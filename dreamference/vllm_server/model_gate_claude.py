@@ -20,9 +20,12 @@ from typing import Any, Final
 
 try:
     client_tools = importlib.import_module("dreamference.vllm_server.model_gate_claude_tools")
+    server_tools = importlib.import_module("dreamference.vllm_server.model_gate_claude_web")
 except ImportError:
     client_tools = importlib.import_module("model_gate_claude_tools")
+    server_tools = importlib.import_module("model_gate_claude_web")
 ClaudeTools = client_tools.ModelGateClaudeTools
+ClaudeWeb = server_tools.ModelGateClaudeWeb
 
 MESSAGES_PATH: Final[str] = "/v1/messages"
 COUNT_PATH: Final[str] = "/v1/messages/count_tokens"
@@ -172,9 +175,17 @@ SAMPLING: Final[dict[str, tuple[float, float]]] = {
 FORMAT: Final[str] = "format"
 EFFORT: Final[str] = "effort"
 TOOL_NAME: Final[re.Pattern[str]] = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+GO_ON: Final[str] = "continue_final_message"
 CHOICE_TOOL: Final[str] = "tool"
-CHOICES: Final[dict[str, str]] = {"auto": "auto", "any": "required", "none": "none"}
+NO_TOOL: Final[str] = "none"
+CHOICES: Final[dict[str, str]] = {"auto": "auto", "any": "required", "none": NO_TOOL}
 
+# Why a message ends (CL-12).
+END_TURN: Final[str] = "end_turn"
+MAX_TOKENS: Final[str] = "max_tokens"
+WINDOW_FULL: Final[str] = "model_context_window_exceeded"
+PAUSE_TURN: Final[str] = "pause_turn"
+TOO_LONG: Final[str] = "prompt is too long"
 UNREADABLE_CALL: Final[str] = "The model made a tool call the node cannot read."
 FINISH_LENGTH: Final[str] = "length"
 FINISH_STOP: Final[str] = "stop"
@@ -193,6 +204,9 @@ OVERFLOW_TOTAL: Final[re.Pattern[str]] = re.compile(
 
 # An engine that gave no answer, or whose server says it is not up.
 NOT_UP: Final[tuple[int, ...]] = (0, 502, 503)
+# What the cluster's door says itself (`group_endpoint/errors.py`), in words meant for the client.
+DOOR_CODES: Final[tuple[str, ...]] = ("server_overloaded", "user_sessions_busy", "server_held")
+DOOR_TOO_LONG: Final[str] = "context_length_exceeded"
 # The API's error for an engine's status, and its words when the engine has none or is not quoted.
 OTHER_REFUSALS: Final[dict[int, tuple[str, str]]] = {
     404: (NOT_FOUND, "The model is not served."),
@@ -390,7 +404,7 @@ class ModelGateClaude:
             chat["tool_stream"] = True  # A call's input as it is written (CL-8).
         if chat["messages"][-1]["role"] == ROLE_ASSISTANT:
             # The API continues a trailing assistant turn; an engine without the switch starts a new one.
-            chat["continue_final_message"] = True
+            chat[GO_ON] = True
             notes.add("mapped" if continues else "ignored", PREFILL)
         chat |= cls.sampling(record, version)
         chat |= cls.output_format(record.get("output_config"), notes)
@@ -518,6 +532,13 @@ class ModelGateClaude:
         kind = tool.get("type")
         if kind in (None, CUSTOM_TOOL):
             return cls.function(index, tool, notes)
+        if ClaudeWeb.name(kind) is not None:
+            notes.map(str(kind))
+            for name in ClaudeWeb.without_effect(tool):
+                notes.ignore(name)
+            description, schema = ClaudeWeb.definition(tool)
+            tool = {**tool, "description": description, "input_schema": schema}
+            return cls.function(index, tool, notes)
         if ClaudeTools.name(kind) is None:
             notes.ignore(str(kind))
             return None
@@ -626,10 +647,8 @@ class ModelGateClaude:
                 out += cls.system(cls.without_tool_changes(blocks, notes), notes)
                 continue
             cls.check_answered(calls, [], where)
-            turn = cls.assistant_turn(blocks, where, version, notes)
-            calls = [call["id"] for call in turn.get("tool_calls", ())]
-            if turn["content"] or calls:
-                out.append(turn)
+            out += cls.assistant_turn(blocks, where, version, notes)
+            calls = [block["id"] for block in blocks if block["type"] == TOOL_USE]
         cls.check_answered(calls, [], "messages")
         if not any(message["role"] != ROLE_SYSTEM for message in out):
             raise ClaudeError(INVALID, "messages: the conversation has no content")
@@ -771,16 +790,31 @@ class ModelGateClaude:
     @classmethod
     def assistant_turn(
         cls, blocks: list[dict[str, Any]], where: str, version: str, notes: ClaudeNotes
-    ) -> dict[str, Any]:
+    ) -> list[dict[str, Any]]:
         """An assistant turn: its text, its reasoning, and its tool calls with their ids kept.
 
         Its thinking blocks are this node's own: `ModelGateClaudeThinking.settle` left no other.
+        The node's own searches and fetches in it (§5.4) are calls too, each step of the turn that
+        made some followed by their results.
         """
-        calls = []
-        thoughts = []
-        rest = []
+        out: list[dict[str, Any]] = []
+        calls: list[dict[str, Any]] = []
+        thoughts: list[str] = []
+        rest: list[dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
         for block in blocks:
-            if block["type"] == TOOL_USE:
+            if block["type"] in server_tools.RESULT_TYPES:
+                if block.get(CACHE_CONTROL):
+                    notes.ignore(CACHE_CONTROL)
+                text = ClaudeWeb.text(block)
+                results.append(
+                    {"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": text}
+                )
+                continue
+            if results:
+                out += [*cls.step(cls.parts(rest, where, notes), thoughts, calls), *results]
+                calls, thoughts, rest, results = [], [], [], []
+            if block["type"] == TOOL_USE or ClaudeWeb.is_call(block):
                 calls.append(cls.tool_call(block, where, notes))
             elif block["type"] == THINKING:
                 thoughts.append(block[THINKING])
@@ -794,15 +828,20 @@ class ModelGateClaude:
                 )
             else:
                 rest.append(block)
-        turn: dict[str, Any] = {
-            "role": ROLE_ASSISTANT,
-            "content": cls.content(cls.parts(rest, where, notes), ""),
-        }
+        return [*out, *cls.step(cls.parts(rest, where, notes), thoughts, calls), *results]
+
+    @classmethod
+    def step(
+        cls, parts: Iterable[Part], thoughts: list[str], calls: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """One message of the assistant: text, reasoning and tool calls; none for an empty one."""
+        content = cls.content(parts, "")
+        turn: dict[str, Any] = {"role": ROLE_ASSISTANT, "content": content}
         if any(thoughts):  # A block whose text was left out of the answer is empty.
             turn["reasoning_content"] = "\n\n".join(filter(None, thoughts))
         if calls:
             turn["tool_calls"] = calls
-        return turn
+        return [turn] if content or calls else []
 
     @classmethod
     def tool_call(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> dict[str, Any]:
@@ -1059,14 +1098,14 @@ class ModelGateClaude:
         """
         if choice.get("finish_reason") == FINISH_LENGTH:
             reached = output_tokens >= chat["max_tokens"]
-            return ("max_tokens" if reached else "model_context_window_exceeded"), None
+            return (MAX_TOKENS if reached else WINDOW_FULL), None
         if any(block["type"] == TOOL_USE for block in content):
             return TOOL_USE, None
         if choice.get("finish_reason") == FINISH_STOP:
             for name in ("matched_stop", "stop_reason"):
                 if choice.get(name) in chat.get("stop", ()):
                     return "stop_sequence", choice[name]
-        return "end_turn", None
+        return END_TURN, None
 
     @classmethod
     def usage(cls, usage: dict[str, Any]) -> dict[str, Any]:
@@ -1092,8 +1131,8 @@ class ModelGateClaude:
         }
 
     @classmethod
-    def error_text(cls, body: bytes) -> str:
-        """The sentence in an engine's error body; empty when it has none."""
+    def error_text(cls, body: bytes, name: str = "message") -> str:
+        """The sentence, or another named text, in an engine's error body; empty when it has none."""
         try:
             record = json.loads(body)
         except (ValueError, RecursionError):
@@ -1101,7 +1140,7 @@ class ModelGateClaude:
         if not isinstance(record, dict):
             return ""
         nested = record.get("error")
-        text = (nested if isinstance(nested, dict) else record).get("message")
+        text = (nested if isinstance(nested, dict) else record).get(name)
         return text if isinstance(text, str) else ""
 
     @classmethod
@@ -1117,8 +1156,12 @@ class ModelGateClaude:
     def engine_error(cls, status: int, body: bytes) -> ClaudeError:
         """The API's error for an engine's refusal; a prompt that does not fit in its own words."""
         text = cls.error_text(body)
+        code = cls.error_text(body, "code")
         if status in NOT_UP:
-            return ClaudeError(OVERLOADED, "The model server is starting or not answering.")
+            words = text if code in DOOR_CODES else ""
+            return ClaudeError(
+                OVERLOADED, words or "The model server is starting or not answering."
+            )
         if status in OTHER_REFUSALS:
             kind, words = OTHER_REFUSALS[status]
             return ClaudeError(kind, text or words)
@@ -1128,12 +1171,14 @@ class ModelGateClaude:
             return cls.too_long(found[1], found[2])
         if found := OVERFLOW_WINDOW_FIRST.search(text) or OVERFLOW_TOTAL.search(text):
             return cls.too_long(found[2], found[1])
+        if code == DOOR_TOO_LONG:  # The door only estimates the prompt, so it names no length.
+            text = f"prompt is too long: {text}"
         return ClaudeError(INVALID, text or "The model server refused the request.")
 
     @classmethod
     def too_long(cls, prompt: str, window: str) -> ClaudeError:
         """The API's error for a prompt that does not fit; clients compact on these words (CL-12)."""
-        return ClaudeError(INVALID, f"prompt is too long: {prompt} tokens > {window} maximum")
+        return ClaudeError(INVALID, f"{TOO_LONG}: {prompt} tokens > {window} maximum")
 
     # -- the model list ------------------------------------------------------------------------
 
@@ -1182,7 +1227,7 @@ class ModelGateClaude:
                 "effort": yes | dict.fromkeys(efforts, yes),
                 "image_input": {"supported": images},
                 "pdf_input": {"supported": pdf},
-                "server_tools": no | {"code_execution": no, "web_search": no},
+                "server_tools": yes | {"code_execution": no, "web_search": yes},
                 "structured_outputs": yes,
                 "thinking": yes | {"types": thinking | {"enabled": {"supported": budgets}}},
             },

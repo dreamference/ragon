@@ -318,9 +318,41 @@ def test_a_redirect_is_followed(node, web):
     assert web.asked == ["pictures.example", "pictures.example", "cdn.example"]
 
 
+def test_a_redirect_to_a_malformed_address_is_refused(node, web):
+    """The client gets the usual 400, for each place in which the address is found malformed."""
+    for told in ("http://[::1/a.png", "//[/a.png", "http://pictures.example:port/a.png"):
+        web.pages["/hop"] = (302, {"Location": told}, b"")
+        assert "it is not a valid URL" in refused(node, "http://pictures.example/hop"), told
+    assert {path for _, path in web.seen} == {"/hop"}
+
+
+@pytest.mark.parametrize(
+    ("sent", "asked"),
+    [
+        ("/café.png".encode(), "/caf%C3%A9.png"),
+        ("/é b.png?k=é".encode(), "/%C3%A9%20b.png?k=%C3%A9"),
+        (b"/\xe9.png", "/%E9.png"),  # not UTF-8: the bytes as they came
+        (b"/%C3%A9.png", "/%C3%A9.png"),
+    ],
+)
+def test_a_redirect_with_utf8_bytes_is_asked_for_at_those_bytes(node, web, sent, asked):
+    web.pages["/hop"] = (302, {"Location": sent.decode("latin-1")}, b"")
+    web.pages[asked] = (200, {}, PNG)
+    assert content(node, image("http://pictures.example/hop")) == [seen()]
+    assert [path for _, path in web.seen] == ["/hop", asked]
+
+
+def test_a_redirect_to_a_host_in_utf8_bytes_is_followed(node, web):
+    told = "http://bücher.example/a.png".encode().decode("latin-1")
+    web.pages["/hop"] = (302, {"Location": told}, b"")
+    assert content(node, image("http://pictures.example/hop")) == [seen()]
+    assert web.asked == ["pictures.example", "xn--bcher-kva.example"]
+
+
 @pytest.mark.parametrize(
     ("page", "said"),
     [
+        ((302, {"Location": "http://[::1/a.png"}, b""), "not a valid URL"),
         ((302, {"Location": "/a.png"}, b""), "redirects too often"),
         ((302, {"Location": "ftp://x.example/a.png"}, b""), "only http and https"),
         ((302, {}, b""), "its server answered 302"),

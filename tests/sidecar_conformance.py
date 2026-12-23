@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
 import tempfile
 import threading
 import time
+import warnings
 import wave
 from email import policy
 from email.parser import BytesParser
@@ -30,6 +32,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 DATA = Path(__file__).parent / "data" / "sidecar_conformance" / "cases.json"
@@ -706,18 +709,46 @@ class StandInPlatform:
                 self.models.add(model)
 
 
+def on_node() -> bool:
+    """Whether the run says it is on the node itself (`RAGON_SIDECAR_ON_NODE=1`).
+
+    With forwarded ports, this machine's home and Docker are not the node's.
+    """
+    return os.environ.get("RAGON_SIDECAR_ON_NODE") == "1"
+
+
 class LivePlatform:
     """A real node's sidecars on their real loopback ports (`RAGON_SIDECAR_LIVE=<platform>`)."""
 
-    def __init__(self, name: str, image_token=None, pids=None) -> None:
+    def __init__(self, name: str, image_token=None, pids=None, home=None) -> None:
         self.name = name
+        self.home = home
         self.token = os.environ.get("RAGON_IMAGE_SECRET") if image_token is None else image_token
         self.pids = pids
         self.data = load()
+        self.seen = None  # what the scan's one look at the machine found (`_look`)
+
+    def port(self, name: str) -> int:
+        """The live port of a sidecar, or of the forge's Git over SSH (`forge-ssh`).
+
+        The recorded port, unless `RAGON_SIDECAR_PORTS` (a JSON object) names another: a CI job
+        boots the sidecar on free ports, so nothing else on the machine can answer for it.
+        """
+        forge = self.data["sidecars"]["forge"]
+        recorded = {n: s["port"] for n, s in self.data["sidecars"].items()}
+        recorded["forge-ssh"] = forge["extra_ports"][0]
+        moved = json.loads(os.environ.get("RAGON_SIDECAR_PORTS") or "{}")
+        if (
+            not isinstance(moved, dict)
+            or not set(moved) <= set(recorded)
+            or any(type(port) is not int or not 0 < port < 65536 for port in moved.values())
+        ):
+            raise ValueError("RAGON_SIDECAR_PORTS must map sidecars to ports")
+        return {**recorded, **moved}[name]
 
     def base(self, sidecar: str) -> str:
-        """The sidecar's base URL on its recorded port."""
-        return f"http://{LOOPBACK}:{self.data['sidecars'][sidecar]['port']}"
+        """The sidecar's base URL on its live port."""
+        return f"http://{LOOPBACK}:{self.port(sidecar)}"
 
     def speech_status(self):
         from dreamference.chat.speech_sidecar import SpeechSidecar
@@ -725,19 +756,29 @@ class LivePlatform:
         return SpeechSidecar.status_lines()[0]
 
     def service_allowance(self):
+        """What the model server's start sets aside; with `home`, on the node of that home.
+
+        conftest.py gives every test an empty home, where no forge was ever set up.
+        """
         from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
-        return dict(VLLMServerManager.side_service_allowance())
+        home = {} if self.home is None else dict.fromkeys(("HOME", "USERPROFILE"), str(self.home))
+        with mock.patch.dict(os.environ, home):
+            return dict(VLLMServerManager.side_service_allowance())
 
     def headers(self, case):
         return image_headers(case, self.token)
 
-    def listening(self, sidecar, process=None):
-        """Inspect the configured listener process for each role, including unexpected ports."""
-        if process is None:
-            from psutil import Process
+    def listening(self, sidecar, process=None, system=None):
+        """Inspect the configured listener process for each role, including unexpected ports.
 
-            process = Process
+        A Docker port proxy holds one of its container's sockets, and another user's is closed to
+        the node's user: `_look` reads them all from what every user may see. It looks once, so
+        every sidecar of this adapter is judged on the same listing.
+        """
+        import psutil
+
+        process = process or psutil.Process
         pids = self.pids
         if pids is None:
             config = os.environ.get("RAGON_SIDECAR_PIDS", "")
@@ -746,18 +787,92 @@ class LivePlatform:
             pids = json.loads(config)
         if (
             not isinstance(pids, dict)
-            or set(pids) != set(SIDECARS)
+            or sidecar not in pids
+            or not set(pids) <= set(SIDECARS)
             or any(type(pid) is not int or pid <= 0 for pid in pids.values())
         ):
             raise ValueError("invalid sidecar process map")
-        sockets = [
-            (c.laddr.ip, c.laddr.port)
-            for c in process(pids[sidecar]).net_connections(kind="tcp")
-            if c.status == "LISTEN"
-        ]
-        if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
+        system = system or psutil
+        pid = pids[sidecar]
+        try:
+            sockets = [
+                (c.laddr.ip, c.laddr.port)
+                for c in process(pid).net_connections(kind="tcp")
+                if c.status == "LISTEN"
+            ]
+        except psutil.AccessDenied:
+            sockets = None
+        if self.seen is None:
+            self.seen = self._look(system, set(pids.values()))
+        proxies, unread, published, named = self.seen
+        if pid in proxies:
+            of_container = [at for at, container in published if container == proxies[pid][0]]
+            sockets = list(dict.fromkeys([*(sockets or []), *of_container]))
+        elif sockets is None or pid in unread:
+            raise ValueError(
+                f"process {pid} is another user's and no Docker port proxy, so its sockets cannot "
+                f"be read; listening sockets whose owner cannot be told: {named}"
+            )
+        if self.port(sidecar) not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
+
+    @staticmethod
+    def _port_proxies(system) -> tuple[dict[int, tuple[str, tuple[str, int]]], set[int]]:
+        """Docker's TCP port proxies: PID to (container address, published address and port).
+
+        The second value holds the port proxies whose command line does not say what they publish.
+        """
+        proxies, unread = {}, set()
+        for found in system.process_iter(["name", "cmdline"]):
+            words = found.info["cmdline"] or [""]
+            if "docker-proxy" not in (found.info["name"], Path(words[0]).name):
+                continue
+            options = dict(itertools.pairwise(words))
+            try:
+                at = (options["-host-ip"], int(options["-host-port"]))
+                if options["-proto"] == "tcp":
+                    proxies[found.pid] = (options["-container-ip"], at)
+            except (KeyError, ValueError):
+                unread.add(found.pid)
+        return proxies, unread
+
+    def _look(self, system, pids: set[int]):
+        """One look at every listening socket of the machine, whatever kind of process `pids` are.
+
+        A socket belongs to its owner, or to the container of the proxy that names its address and
+        port. One that nothing owns fails the scan when it is open beyond loopback and may be a
+        sidecar's: on a recorded sidecar port, on a port that a container of `pids` publishes, or
+        on any port while a port proxy cannot be read. Any other is named in a warning.
+
+        Returns:
+            The port proxies and the unread ones (`_port_proxies`), the containers' sockets as
+            (address and port, container), and the names of the sockets nothing owns.
+        """
+        proxies, unread = self._port_proxies(system)
+        claimed = {at: container for container, at in proxies.values()}
+        published, unowned = [], set()
+        for c in system.net_connections(kind="tcp"):
+            if c.status != "LISTEN":
+                continue
+            at = (c.laddr.ip, c.laddr.port)
+            container = proxies[c.pid][0] if c.pid in proxies else claimed.get(at)
+            if container is not None:
+                published.append((at, container))
+            elif c.pid is None or c.pid in unread:
+                unowned.add(at)
+        named = ", ".join(f"{address} port {port}" for address, port in sorted(unowned)) or "none"
+        scanned = {proxies[pid][0] for pid in pids if pid in proxies}
+        ports = {at[1] for container, at in proxies.values() if container in scanned}
+        ports |= {self.port(name) for name in self.data["sidecars"]}
+        if any(unread or at[1] in ports for at in non_loopback(sorted(unowned))):
+            raise ValueError(
+                "a socket open beyond loopback may be a sidecar's; "
+                f"listening sockets whose owner cannot be told: {named}"
+            )
+        if unowned:
+            warnings.warn(f"listening sockets whose owner cannot be told: {named}", stacklevel=3)
+        return proxies, unread, published, named
 
 
 # Live searches reach public engines (rule I4 PACING): at most one request per engine every 10 s,

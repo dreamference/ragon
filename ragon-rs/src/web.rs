@@ -18,12 +18,15 @@ use ragon_web_server::primary_only::{self, PrimaryPage};
 
 use crate::node;
 
-/// The model server the app-server child is pointed at: the configured one, or loopback on a node.
+/// The model server the app-server child is pointed at: the configured one, or loopback on a node
+/// that follows no primary.
 /// A client with nothing configured leaves it to the child's own tiers, as `ragon` does by itself.
 fn child_env() -> Vec<(String, String)> {
     let inputs = node::inputs();
-    let host = inputs.configured.or_else(|| inputs.is_node.then(|| crate::DEFAULT_VLLM_HOST.to_string()));
-    host.map(|host| vec![("DREAMFERENCE_VLLM_HOST".to_string(), host)]).unwrap_or_default()
+    if inputs.configured.is_none() && inputs.serves_itself() {
+        return vec![("DREAMFERENCE_VLLM_HOST".to_string(), crate::DEFAULT_VLLM_HOST.to_string())];
+    }
+    node::configured_env(&inputs)
 }
 
 /// The Windows node's web home, under `ProgramData` (`C:\ProgramData` when unset).

@@ -36,6 +36,9 @@ BUILD_JOBS: Final = {
     "ragon-clients",
     "mac-engine",
     "desktop-mac",
+    "desktop-stop-revert-mac",
+    "desktop-stop-revert-windows",
+    "desktop-remote-awake",
     "ide-extension",
     "required-jobs",
 }
@@ -119,6 +122,35 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "winget_refresh",  # builds nothing: it skips the builds and runs the winget job alone
     }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
+def test_a_release_that_builds_the_agent_without_the_desktop_app_is_refused_first() -> None:
+    # The release check suites always download the packaged app when the agent is built.
+    jobs = workflow("release.yml")["jobs"]
+    step = jobs["validate"]["steps"][0]
+    assert step["env"] == {
+        "BUILD_RAGON": "${{ inputs.build_ragon }}",
+        "BUILD_DESKTOP": "${{ inputs.build_desktop }}",
+    }
+    for name in ("build", "suites", "release"):
+        assert "validate" in jobs[name]["needs"]
+    for ragon, desktop, code in (
+        ("true", "true", 0),
+        ("false", "false", 0),
+        ("false", "true", 0),
+        ("true", "false", 1),
+    ):
+        done = subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env={"PATH": "/usr/bin:/bin", "BUILD_RAGON": ragon, "BUILD_DESKTOP": desktop},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == code, (ragon, desktop)
+        assert done.stdout.count("::error::") == code
 
 
 def test_the_extension_reaches_the_marketplaces_only_after_a_published_release() -> None:
@@ -266,6 +298,21 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
         if name in release_inputs:
             assert spec.get("default") == release_inputs[name].get("default"), name
     assert build_inputs["sign"]["default"] is False
+
+
+def test_native_keep_awake_runs_on_hosted_mac_and_windows() -> None:
+    build = workflow("release-build.yml")["jobs"]
+    assert build["desktop-remote-awake"] == {"uses": "./.github/workflows/desktop-remote-awake.yml"}
+    assert "desktop-remote-awake" in build["required-jobs"]["needs"]
+    native = workflow("desktop-remote-awake.yml")["jobs"]["native"]
+    assert native["runs-on"] == "${{ matrix.runner }}"
+    assert native["strategy"]["matrix"]["runner"] == ["macos-15", "windows-2025"]
+    step = next(
+        step for step in native["steps"] if step.get("name") == "Run remote-awake-native.cjs"
+    )
+    assert "node node_modules/electron/cli.js e2e/remote-awake-native.cjs" in step["run"]
+    assert {"if", "continue-on-error"}.isdisjoint(step)
+    assert "continue-on-error" not in native
 
 
 def test_account_browser_check_uses_only_the_current_release_build_artifact() -> None:
@@ -639,6 +686,24 @@ def test_desktop_release_runs_the_ssh_project_on_the_bundled_ragon() -> None:
     proof = (ROOT / "scripts" / "ci" / "ssh_project_proof.sh").read_text(encoding="utf-8")
     assert "--setenv RAGON_REQUIRE_REAL 1" in proof
     assert "vitest run src/ssh-project.real.test.ts" in proof
+
+
+def test_desktop_release_runs_real_ragon_docs_against_staged_binaries() -> None:
+    """Tracker #23 / b-file-01: real-ragon.test.ts and docs.test.ts run with RAGON_REAL_DOCS=1."""
+    steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    bundled = steps["Bundled binaries"]["run"]
+    assert 'gunzip -c "dist/ragon-docs-$target.gz" > "$RUNNER_TEMP/ragon-docs"' in bundled
+    calls = steps["Desktop calls against the bundled ragon"]
+    assert calls.get("continue-on-error") in (None, False)
+    assert "if" not in calls
+    run = calls["run"]
+    assert 'test -x "$RUNNER_TEMP/ragon-docs"' in run
+    assert 'RAGON_REAL_BIN="$PWD/resources/ragon"' in run
+    assert 'RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"' in run
+    assert "RAGON_REAL_DOCS=1" in run
+    assert "src/real-ragon.test.ts" in run
+    assert "src/docs.test.ts" in run
+    assert 'export RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"' in steps["Electron e2e specs"]["run"]
 
 
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:

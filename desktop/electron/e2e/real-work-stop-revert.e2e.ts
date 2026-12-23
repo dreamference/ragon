@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { assertDiskRestored, packagedRealApp } from "../src/real-ragon";
-import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
+import { closeDriven, launchOverCdp, welcomed, type DrivenApp } from "./debug-port";
 
 const exe = packagedRealApp(path.join(__dirname, ".."));
 
@@ -141,6 +141,7 @@ function createSyntheticRepo(): { root: string; notesPath: string; initialConten
   const notesPath = path.join(base, "notes.txt");
   const gitEnv = { ...process.env, HOME: base, GIT_CONFIG_NOSYSTEM: "1" };
   execFileSync("git", ["init", "-q"], { cwd: base, env: gitEnv });
+  execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: base, env: gitEnv });
   execFileSync("git", ["config", "user.name", "Synthetic Tester"], { cwd: base, env: gitEnv });
   execFileSync("git", ["config", "user.email", "tester@example.invalid"], { cwd: base, env: gitEnv });
   fs.writeFileSync(notesPath, initialContent, "utf8");
@@ -150,20 +151,13 @@ function createSyntheticRepo(): { root: string; notesPath: string; initialConten
 }
 
 async function launchWorkOnRepo(appExe: string, stubUrl: string, repoRoot: string): Promise<DrivenApp> {
-  const welcomed = (home: string) => {
-    const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
-    fs.mkdirSync(prefs, { recursive: true });
-    fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
-    fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
-  };
-  const savedArgs = process.env.RAGON_E2E_APP_ARGS;
-  process.env.RAGON_E2E_APP_ARGS = [savedArgs ?? "", "--work", "--cwd", repoRoot].filter(Boolean).join(" ");
-  try {
-    return await launchOverCdp(appExe, { DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_HIDDEN: "1" }, 90_000, welcomed);
-  } finally {
-    if (savedArgs === undefined) delete process.env.RAGON_E2E_APP_ARGS;
-    else process.env.RAGON_E2E_APP_ARGS = savedArgs;
-  }
+  return launchOverCdp(
+    appExe,
+    { DREAMFERENCE_VLLM_HOST: stubUrl, DREAMFERENCE_CONFIG_PATH: "", RAGON_BIN: "", RAGON_HIDDEN: "1" },
+    90_000,
+    welcomed,
+    () => ["--work", "--cwd", repoRoot],
+  );
 }
 
 test.describe("Work window Stop and Revert on the packaged app and real ragon", () => {
@@ -304,7 +298,15 @@ test.describe("Work window Stop and Revert on the packaged app and real ragon", 
     await composer.fill(userPrompt);
     await page.getByRole("button", { name: "Send" }).click();
 
-    await expect(page.getByText("Synthetic edit applied to notes.txt.")).toBeVisible({ timeout: 90_000 });
+    const edited = page.getByText("Synthetic edit applied to notes.txt.");
+    if (process.platform === "win32") {
+      // Without a sandbox an administrator set up, the app asks before it changes a file. Linux and macOS have
+      // their own sandbox, so a card there stays a failure.
+      const card = page.locator(".approval", { hasText: "Apply these changes?" });
+      await expect(edited.or(card).first()).toBeVisible({ timeout: 90_000 });
+      if (await card.isVisible()) await card.getByRole("button", { name: "Allow once" }).click();
+    }
+    await expect(edited).toBeVisible({ timeout: 90_000 });
     expect(fs.readFileSync(repo.notesPath, "utf8")).toBe(editedContent);
 
     const revertButton = page.locator(".turn").last().getByRole("button", { name: "Revert" });

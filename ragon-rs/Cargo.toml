@@ -35,11 +35,15 @@ codex-features = { workspace = true }
 codex-extension-api = { workspace = true }
 # The name-to-address binding and pin-only roots of a session over the overlay (patch 0047).
 codex-http-client = { workspace = true }
+# The hook runner starts the launcher's own Windows hooks without a shell (patch 0060).
+codex-hooks = { workspace = true }
 codex-models-manager = { workspace = true }
 # The desktop approval reviewer answers with Codex's own decision types (src/approval_review.rs).
 codex-protocol = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.
 codex-prompts = { workspace = true }
+# The daemon's control socket, on every platform (src/daemon_update.rs).
+codex-uds = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-cli = { workspace = true }
 codex-utils-home-dir = { workspace = true }
@@ -84,6 +88,9 @@ httparse = "1"
 # Code Mode's `exec` as a function on a server that drops custom tools: the launcher sets the
 # choice, Codex's core translates (patch 0020; src/exec_tool.rs).
 ragon-tools = { path = "tools" }
+# The place in the primary's queue while a request waits: the launcher names the primary, Codex's
+# core shows it (patch 0059).
+ragon-queue = { path = "queue" }
 # Skills from other agents: the on-disk half, testable without the Codex workspace (src/skills.rs).
 ragon-skills = { path = "skills" }
 # `ragon monitor`: the session monitor, plain code over the agents' transcripts (src/monitor.rs).
@@ -106,9 +113,10 @@ serde_yaml = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "signal", "sync", "time"] }
 # `ragon relay-forward` and `--watch`: TLS to the primary under its pin (src/relay_forward.rs).
 tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 
@@ -162,6 +170,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The user's own Root store takes a node's certificate (src/auth/pin.rs root_store).
+    "Win32_Security_Cryptography",
     # MoveFileExW: Night Shift puts a new task file in place without replacing (src/night.rs place_new).
     "Win32_Storage_FileSystem",
     "Win32_System_Console",

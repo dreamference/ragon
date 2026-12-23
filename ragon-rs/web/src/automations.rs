@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ragon_automations_sched::api::{PairedOwners, owner_collection};
+use ragon_automations_sched::host::{node_refusal, primary_of_node};
 use ragon_automations_sched::serve::now_ms;
 use ragon_automations_sched::{Api, ApiResponse};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -442,11 +443,15 @@ impl SchedulerRoutes {
                 self.api
                     .handle_primary(&peers, method, path, query, body, now)?
             }
+            NodeMode::Member if method == "POST" && (rest.is_empty() || starts_run(rest)) => {
+                let primary = primary_of_node(&self.home).unwrap_or_default();
+                return Some((409, json!({ "error": node_refusal(&primary) })));
+            }
             NodeMode::Local | NodeMode::Member => {
                 if method == "POST"
                     && rest.is_empty()
                     && let Some(refused) =
-                        check_local_create_owner(self.api.machine(), body, mode == NodeMode::Member)
+                        check_local_create_owner(self.api.machine(), body)
                 {
                     return Some((refused.status, refused.body));
                 }
@@ -457,7 +462,12 @@ impl SchedulerRoutes {
     }
 }
 
-fn check_local_create_owner(machine: &str, body: &[u8], is_member: bool) -> Option<ApiResponse> {
+/// Whether `rest` (after `/api/automations`) is `/<id>/run`: a new run of an automation.
+fn starts_run(rest: &str) -> bool {
+    matches!(rest.trim_start_matches('/').split('/').collect::<Vec<_>>().as_slice(), [id, "run"] if *id != "runs")
+}
+
+fn check_local_create_owner(machine: &str, body: &[u8]) -> Option<ApiResponse> {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return None;
     };
@@ -466,11 +476,7 @@ fn check_local_create_owner(machine: &str, body: &[u8], is_member: bool) -> Opti
         Some(owner) if owner == machine => None,
         Some(owner) if !owner.is_empty() => Some(api_error(
             409,
-            if is_member {
-                "foreign create requires the primary"
-            } else {
-                "foreign create requires an owner-scoped route"
-            },
+            "foreign create requires an owner-scoped route",
         )),
         _ if node.is_null() => None,
         _ => Some(api_error(400, "sidecar: invalid node")),
@@ -540,6 +546,8 @@ struct VerifiedPairing {
     tls_roots: Option<Arc<rustls::RootCertStore>>,
     account_id: Option<String>,
     fingerprint: String,
+    /// A paired node, not a user's own computer.
+    is_node: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -627,6 +635,10 @@ impl PairedOwners for ProductionPairedOwners<'_> {
         let Some(pairing) = pairings.iter().find(|p| p.owner == owner) else {
             return api_error(403, "owner is not paired");
         };
+        // What a node already has can still be changed and deleted.
+        if pairing.is_node && matches!(target_op, DispatchOp::Create | DispatchOp::Run) {
+            return api_error(409, &node_refusal(self.local_machine));
+        }
         let reply = match send_owner_once(pairing, method, path, body) {
             Ok(reply) => reply,
             Err(OwnerSendError::Offline) => {
@@ -918,6 +930,7 @@ impl ProductionPairedOwners<'_> {
                 tls_roots,
                 account_id: pairing.account_id,
                 fingerprint,
+                is_node: !node_stamp.is_empty(),
             });
         }
 
@@ -1015,6 +1028,13 @@ fn fetch_owner_views(pairing: &VerifiedPairing) -> Result<Vec<Value>, OwnerFetch
         }
     };
 
+    // A node of the cluster accepts only the link: it runs no automation, so it has none to list.
+    if reply.status == 403
+        && serde_json::from_slice::<Value>(&reply.body)
+            .is_ok_and(|body| body.pointer("/error/code").and_then(Value::as_str) == Some(crate::primary_only::PRIMARY_ONLY_CODE))
+    {
+        return Ok(Vec::new());
+    }
     if reply.status != 200 {
         return Err(OwnerFetchError::Failed(api_error(
             502,
@@ -1322,9 +1342,8 @@ mod connect_first_tests {
 
     #[test]
     fn a_dead_first_address_falls_through_to_the_live_one() {
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        let dead_addr = SocketAddr::from(([127, 0, 0, 1], 1));
         let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let live_addr = live.local_addr().unwrap();
         let tcp = connect_first(&[dead_addr, live_addr]).expect("the second address connects");
@@ -1334,9 +1353,8 @@ mod connect_first_tests {
 
     #[test]
     fn no_live_address_is_offline() {
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        let dead_addr = SocketAddr::from(([127, 0, 0, 1], 1));
         assert!(connect_first(&[dead_addr]).is_none());
         assert!(connect_first(&[]).is_none());
     }

@@ -257,7 +257,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         // remembered one: the system's store never stands in for it, or a password could go to
         // whatever answers under the primary's name.
         if ca_pem.is_none() {
-            let remembered = pin::trusted_at(codex_home, &super::node_label(&gate)).or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+            let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
                 let path = pin::path(codex_home, &id);
                 match std::fs::read(&path) {
@@ -510,6 +510,20 @@ impl Primary {
         let empty = self.client.post(format!("{}/v1/messages", self.gate)).json(&json!({}));
         let refused = ask(empty).await.map_err(http_error)?.status() == reqwest::StatusCode::UNAUTHORIZED;
         Ok(if refused { Probe::Refused } else { found })
+    }
+
+    /// The primary's update script; `None` when it refuses to hand one out.
+    ///
+    /// # Errors
+    /// The gate cannot be reached, or answers anything else.
+    pub async fn update_script(&self, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let name = self.primary_name();
+        let response = self.client.get(format!("{}{path}", self.gate)).send().await.with_context(|| format!("could not reach {name}"))?;
+        match response.status().as_u16() {
+            200 => Ok(Some(response.bytes().await.with_context(|| format!("{name} did not finish its answer"))?.to_vec())),
+            403 => Ok(None),
+            status => bail!("{name} has no update script: it answered {status}."),
+        }
     }
 
     /// The file with the CA this connection trusts, for a client that needs it too.

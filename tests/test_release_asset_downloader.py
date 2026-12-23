@@ -71,6 +71,17 @@ def test_download_then_present_and_ensure_skips_network(tmp_path):
     assert _run(tmp_path, Dl.is_present, "m") is False
 
 
+def test_download_without_the_symlink_privilege(tmp_path, no_symlinks):
+    """Bug #1380: an ordinary Windows account may not make a symbolic link."""
+    opener = mock.Mock(side_effect=lambda *a, **k: _Resp(DATA))
+    assert _run(tmp_path, Dl.download, "m", opener=opener) is True
+    snapshot = tmp_path / "models--node-a" / "snapshots" / "rev1"
+    assert [path.name for path in snapshot.iterdir()] == ["w.bin"]
+    assert (snapshot / "w.bin").samefile(tmp_path / "models--node-a" / "blobs" / SHA)
+    assert _run(tmp_path, Dl.ensure, "m", opener=opener) is True
+    assert opener.call_count == 1
+
+
 def test_hash_mismatch_leaves_no_blob(tmp_path):
     opener = mock.Mock(side_effect=lambda *a, **k: _Resp(b"tampered"))
     assert _run(tmp_path, Dl.download, "m", opener=opener) is False

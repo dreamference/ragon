@@ -10,10 +10,11 @@ use serde_json::json;
 
 #[test]
 fn the_scope_has_night_shifts_limits_and_node_jobs_task_limit() {
+    // 30 minutes of work, 30 of waiting for a seat (ragon-tracker #1111) and the grace.
     let argv = Limits::new(None, None).scope_prefix("ragon-automation-r1");
     assert_eq!(&argv[..5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"]);
     assert!(argv.contains(&"--unit=ragon-automation-r1".to_owned()));
-    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=1920"] {
+    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=3720"] {
         assert!(argv.windows(2).any(|w| w[0] == "-p" && w[1] == prop), "{prop} in {argv:?}");
     }
     assert_eq!(argv.last().unwrap(), "--");
@@ -35,7 +36,7 @@ fn the_command_is_wrapped_only_where_a_scope_exists() {
     let limits = Limits::new(Some(5), None);
     let program = Path::new("install/ragon");
     let wrapped = app_server_command(program, &limits, Some("ragon-automation-r"));
-    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=420"));
+    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=2220"));
     let bare = app_server_command(program, &limits, None);
     assert_eq!(bare.len(), 2);
     assert_eq!(bare[0], program.as_os_str());
@@ -80,6 +81,8 @@ fn the_environment_names_the_codex_home_and_the_model_server() {
     assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "10.0.0.2:8000".to_owned())));
     assert!(env.contains(&("RAGON_AUTOMATION_ID".to_owned(), "a-1".to_owned())));
     assert!(env.contains(&("DREAMFERENCE_RAGON_AIRGAPPED".to_owned(), "on".to_owned())));
+    // Nobody waits for a run: its requests go after those of people (ragon-tracker #1111).
+    assert!(env.contains(&("DREAMFERENCE_RAGON_CLASS".to_owned(), "background".to_owned())));
     let env = run_env(Path::new("/h"), "a", None, false);
     assert!(env.iter().all(|(k, _)| k != "DREAMFERENCE_RAGON_AIRGAPPED"));
     assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "127.0.0.1".to_owned())));
@@ -315,4 +318,55 @@ fn candidate_sockets_never_share_the_owner_socket_with_a_second_home() {
     );
     let explicit = candidate_sockets(&owner_codex, Some(home), Some(Path::new("/tmp/custom.sock")));
     assert_eq!(explicit, vec![PathBuf::from("/tmp/custom.sock")]);
+}
+
+#[test]
+fn the_production_air_gap_reader_reads_the_chats_own_level() {
+    use ragon_automations_runner::run::{Host, SystemHost};
+    use std::path::Path;
+    use std::process::Command;
+
+    const CHILD: &str = "RAGON_AUTOMATION_CHAT_READER_FIXTURE";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        assert_eq!(SystemHost.airgapped_in_thread("thr-x", Path::new(".")), expected == "on");
+        // The folder's own answer never looks at a chat.
+        assert!(!SystemHost.airgapped_on(Path::new(".")));
+        return;
+    }
+    // (the chat's level file, the environment, what the turn runs at)
+    for (level, environment, expected) in [
+        (Some("on"), None, "on"),
+        (Some("on"), Some("off"), "on"),
+        (Some("not a level"), None, "on"),
+        (Some(""), None, "on"),
+        (Some("off"), None, "off"),
+        (None, None, "off"),
+        (None, Some("off"), "off"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        let file = home.join(ragon_airgapped::SESSION_DIR).join("thr-x");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if let Some(level) = level {
+            std::fs::write(&file, level).unwrap();
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "the_production_air_gap_reader_reads_the_chats_own_level"])
+            .current_dir(dir.path())
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("CODEX_HOME", &home)
+            .env(CHILD, expected);
+        if let Some(value) = environment {
+            cmd.env(ragon_airgapped::ENV_VAR, value);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{level:?} {environment:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
 }

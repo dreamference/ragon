@@ -55,14 +55,22 @@ pub const RAGON_VERSION: Option<&str> = match option_env!("RAGON_VERSION") {
 /// binary was built as. Cargo takes semantic versions only, so a patch release of a release
 /// (`0.9.8.1`) is stamped `0.9.8+1`; `--version`, the session header, the status card and
 /// `exec`'s banner print `0.9.8.1`, the number the release, the updater and the QA checks use.
-/// Every crate of the workspace carries the same version, so the first answer is kept (and a
-/// source build's is allocated once).
+/// A source build's text is allocated once for each version asked about; that is one, or two in a
+/// snapshot test that puts its own text in the version's place.
 pub fn shown_version(cargo: &str) -> &'static str {
-    static SHOWN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    SHOWN.get_or_init(|| match RAGON_VERSION {
-        Some(release) => release,
-        None => Box::leak(release_form(cargo).unwrap_or_else(|| cargo.to_owned()).into_boxed_str()),
-    })
+    static SHOWN: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if let Some(release) = RAGON_VERSION {
+        return release;
+    }
+    let form = release_form(cargo).unwrap_or_else(|| cargo.to_owned());
+    let mut shown = SHOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = shown.get(form.as_str()) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(form.into_boxed_str());
+    shown.insert(kept);
+    kept
 }
 
 /// The release form of Cargo's stamp for a patch release (`0.9.8+1` -> `0.9.8.1`); `None` for
@@ -115,9 +123,13 @@ pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
 /// never looking it up on PATH.
 pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 
+/// The program of the update rollback (`ragon-rs/update-rollback/`); `ragon update --set-up-rollback`
+/// copies it to its fixed path. In the Mac and Windows releases only.
+pub const RESCUE_COMMAND: &str = "ragon-rescue";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 8] {
+pub fn optional_commands() -> [&'static str; 9] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -127,6 +139,7 @@ pub fn optional_commands() -> [&'static str; 8] {
         MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
+        RESCUE_COMMAND,
     ]
 }
 
@@ -134,7 +147,7 @@ pub fn optional_commands() -> [&'static str; 8] {
 pub fn linked_onto_path(name: &str) -> bool {
     !matches!(
         name,
-        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | RESCUE_COMMAND
     )
 }
 
@@ -424,7 +437,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 8] {
+pub fn optional_asset_names(target: &str) -> [String; 9] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -760,8 +773,11 @@ pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> 
     Some((file, record))
 }
 
+/// The Homebrew formula writes this file beside the programs (scripts/publish_homebrew.sh).
+pub(crate) const HOMEBREW_MARKER: &str = ".ragon-homebrew-managed";
+
 fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
-    if install_dir.join(".ragon-homebrew-managed").is_file() {
+    if install_dir.join(HOMEBREW_MARKER).is_file() {
         bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
     }
     Ok(())
@@ -783,7 +799,34 @@ pub async fn run() -> anyhow::Result<()> {
     {
         eprintln!("⚠️  Night Shift migration did not complete: {error:#}.");
     }
+    #[cfg(target_os = "linux")]
+    if let Some(admin) = crate::node_command::admin_path()
+        && let Err(error) = run_blocking("the node's upgrade notice failed", move || tell_node_upgrade(&admin)).await
+    {
+        eprintln!("⚠️  {error:#}");
+    }
     Ok(())
+}
+
+/// Has a node's own `ragon-admin` say what the release changed for it and what is left to do
+/// (specs/DREAMFERENCE_FRONTDOOR.md §2.11). This command does not replace that package, and an
+/// older one does not know the word: then the installer is the missing step.
+#[cfg(target_os = "linux")]
+fn tell_node_upgrade(admin: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new(admin)
+        .args(["node", "upgrade", "--notice"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("could not start ragon-admin node upgrade")?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(2) => bail!(
+            "This machine is a node, and its node package (ragon-admin) is older than this ragon. \
+             Run the release installer here to update it; until then the node works as before."
+        ),
+        _ => bail!("ragon-admin node upgrade exited with {status}"),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -813,8 +856,8 @@ struct ReleaseSource {
     offer_prerelease: bool,
     /// The release this process counts as running; production passes its own build's.
     running: Option<&'static str>,
-    /// Where this installation would keep the record of update rollback (update_rollback.rs).
-    record: Option<ragon_update_rollback::Layout>,
+    /// The installation and its record of update rollback (update_rollback.rs).
+    here: Option<crate::update_rollback::Here>,
 }
 
 impl ReleaseSource {
@@ -825,7 +868,7 @@ impl ReleaseSource {
             extra_keys: Vec::new(),
             offer_prerelease: false,
             running: RAGON_VERSION,
-            record: crate::update_rollback::layout()?,
+            here: crate::update_rollback::here_for_update()?,
         })
     }
 }
@@ -834,19 +877,29 @@ async fn update_release() -> anyhow::Result<()> {
     update_release_from(ReleaseSource::github()?).await
 }
 
-async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
+async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
+    let Some(mut here) = source.here.take() else {
+        return install_release(&source, None).await.map(|_| ());
+    };
+    if here.updates_through_the_record()? {
+        let (stage, programs) = here.stage()?;
+        let updated = install_release(&source, Some(&programs)).await;
+        return here.install(stage, updated);
+    }
+    let _update_lock = here.before_update()?;
+    install_release(&source, None).await.map(|_| ())
+}
+
+/// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
+/// `stage` is the folder of the programs in a copy of the installed version: then only that copy changes,
+/// and no link on `PATH`.
+async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow::Result<Option<String>> {
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
             std::env::consts::ARCH,
             std::env::consts::OS
         );
-    };
-    // An unfinished update or rollback stops this one before anything is downloaded, and the shared
-    // lock keeps the next one out until this one is over.
-    let _update_lock = match &source.record {
-        Some(layout) => ragon_update_rollback::before_update(layout).map_err(anyhow::Error::msg)?,
-        None => None,
     };
     let installed_node = || {
         source.install_dir.is_none().then(crate::node_update::installed).flatten()
@@ -917,7 +970,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     }
     let latest = tag.trim_start_matches('v');
 
-    let exe = match &source.install_dir {
+    let exe = match stage.or(source.install_dir.as_deref()) {
         Some(dir) => dir.canonicalize()?.join("ragon"),
         None => std::env::current_exe()?.canonicalize()?,
     };
@@ -956,7 +1009,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
         has_node(&node),
     ) {
         say_current(&version_decision, latest);
-        return Ok(());
+        return Ok(None);
     }
     let mut binaries_due = match version_decision {
         Decision::UpToDate if sibling_missing => false,
@@ -1017,7 +1070,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums));
     if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
         say_current(&version_decision, latest);
-        return Ok(());
+        return Ok(None);
     }
     if node.as_ref().is_some_and(|node| !node_older(node, tag)) {
         println!("⬆️  the node is on {latest} without its sidecars; adding the release's sidecar archive");
@@ -1060,7 +1113,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
             binaries_due = true;
         } else if app.is_none() && !has_node(&node) && !mirror_wanted {
             println!("✅ Ragon {latest} is the latest release.");
-            return Ok(());
+            return Ok(None);
         } else if app.is_none() && !has_node(&node) {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
@@ -1074,7 +1127,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
     // before anything is replaced. Written here, not by a browser: no quarantine mark, no Mark of
     // the Web.
-    let work = match &source.install_dir {
+    let work = match stage.or(source.install_dir.as_deref()) {
         Some(dir) => dir.join(".update-work"),
         None => std::env::temp_dir().join(format!("ragon-update-{}", std::process::id())),
     };
@@ -1185,10 +1238,10 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
         place_plugin_mirror(staged_mirror);
         let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
         finish_app(staged_app, &work, tag)?;
-        return node_result;
+        return node_result.map(|()| Some(latest.into()));
     }
     if let Err(error) = install_binaries_async(
-        install_dir, &exe_name, latest, source.running, binaries,
+        install_dir, &exe_name, latest, source.running, binaries, stage.is_none(),
     )
     .await
     {
@@ -1202,10 +1255,12 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
-    println!("✅ Ragon {latest} installed in {}", install_dir.display());
+    if stage.is_none() {
+        println!("✅ Ragon {latest} installed in {}", install_dir.display());
+    }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
-    node_result
+    node_result.map(|()| Some(latest.into()))
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
@@ -1314,6 +1369,7 @@ where
                 | AUTOMATIONS_RUNNER_COMMAND
                 | AUTOMATIONS_CLI_COMMAND
         ) && !cfg!(target_os = "linux")
+            || name == RESCUE_COMMAND && cfg!(target_os = "linux")
         {
             continue;
         }
@@ -1352,7 +1408,7 @@ where
 /// commands onto the PATH.
 fn install_binaries(install_dir: &Path, binaries: Vec<(String, Vec<u8>)>) -> anyhow::Result<()> {
     let _lock = acquire_destination_lock(install_dir)?;
-    install_binaries_locked(install_dir, binaries)
+    install_binaries_locked(install_dir, binaries, true)
 }
 
 async fn install_binaries_async(
@@ -1361,6 +1417,7 @@ async fn install_binaries_async(
     latest: &str,
     running_release: Option<&str>,
     binaries: Vec<(String, Vec<u8>)>,
+    links: bool,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
     let launcher = launcher_name.to_string();
@@ -1384,7 +1441,7 @@ async fn install_binaries_async(
                 );
             }
         }
-        install_binaries_locked(&dir, binaries)
+        install_binaries_locked(&dir, binaries, links)
     })
     .await
 }
@@ -1411,10 +1468,12 @@ fn is_running_executable(_destination: &Path) -> bool {
 fn install_binaries_locked(
     install_dir: &Path,
     binaries: Vec<(String, Vec<u8>)>,
+    links: bool,
 ) -> anyhow::Result<()> {
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
-        if optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
+        if links
+            && optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
             link_onto_path(install_dir, &installed);
         }
     }
@@ -2375,7 +2434,10 @@ mod tests {
         let shown = shown_version("0.9.8+1");
         match RAGON_VERSION {
             Some(release) => assert_eq!(shown, release),
-            None => assert_eq!(shown, "0.9.8.1"),
+            None => {
+                assert_eq!(shown, "0.9.8.1");
+                assert_eq!(shown_version("<VERSION>"), "<VERSION>", "an earlier answer is not another version's");
+            }
         }
         assert!(!shown.contains('+'));
     }
@@ -2813,7 +2875,8 @@ mod tests {
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2823,6 +2886,7 @@ mod tests {
         assert!(optional_commands().contains(&"ragon-automations"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
+        assert!(!linked_onto_path("ragon-rescue"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));
@@ -2880,6 +2944,30 @@ mod tests {
         std::fs::write(dir.join("ragon-admin.fail"), "").unwrap();
         let error = run_night_migration(&admin).unwrap_err();
         assert!(error.to_string().contains("exit status: 1"), "{error:#}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_asks_the_node_package_what_changed_and_names_the_installer_when_it_is_older() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = install_scratch("node-upgrade");
+        let admin = dir.join("ragon-admin");
+        let script = "#!/bin/sh\n[ \"$*\" = \"node upgrade --notice\" ] || exit 99\nexit $(cat \"$0.code\")\n";
+        std::fs::write(&admin, script).unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let code = dir.join("ragon-admin.code");
+
+        std::fs::write(&code, "0").unwrap();
+        tell_node_upgrade(&admin).unwrap();
+        // What argparse of an older package answers to a word it does not know.
+        std::fs::write(&code, "2").unwrap();
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("Run the release installer here"), "{error}");
+        std::fs::write(&code, "1").unwrap();
+        let error = tell_node_upgrade(&admin).unwrap_err().to_string();
+        assert!(error.contains("exit status: 1"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3661,6 +3749,7 @@ mod tests {
                 (CODE_MODE_HOST.to_string(), b"host-0.9.12".to_vec()),
                 (AUTOMATIONS_RUNNER_COMMAND.to_string(), b"runner-0.9.12".to_vec()),
             ],
+            true,
         )
         .await
         .unwrap();
@@ -3721,6 +3810,7 @@ mod tests {
                         ("ragon".into(), b"stale launcher".to_vec()),
                         (AUTOMATIONS_RUNNER_COMMAND.into(), b"stale runner".to_vec()),
                     ],
+                    true,
                 )
                 .await
                 .unwrap_err();
@@ -3751,6 +3841,7 @@ mod tests {
                 ("ragon".into(), b"release launcher".to_vec()),
                 (AUTOMATIONS_RUNNER_COMMAND.into(), b"release runner".to_vec()),
             ],
+            true,
         )
         .await
         .unwrap();
@@ -3943,6 +4034,8 @@ mod tests {
             .env("USERPROFILE", home.path())
             .env("RAGON_MAC_PREFIX", home.path())
             .env("RAGON_NODE_PROGRAM_FILES", home.path())
+            // Always set on Windows; the updater looks for its rollback record there.
+            .env("ProgramFiles", home.path())
             .env("RAGON_RELEASE_API", &proxy)
             .env("RAGON_RELEASE_REPO", "fixture/ragon")
             .env("GH_TOKEN", "synthetic-release-credential")

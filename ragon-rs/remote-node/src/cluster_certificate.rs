@@ -39,7 +39,7 @@ const ISSUER: &str = "ragon-primary";
 /// The name in a node's certificate is made from its id, not from its address, which may change.
 const NODE_SUFFIX: &str = ".node.ragon.internal";
 const MAX_LABEL: usize = 63;
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const CERTIFICATE_LABEL: &str = "CERTIFICATE";
 const CERTIFICATE_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const CERTIFICATE_END: &str = "-----END CERTIFICATE-----";
@@ -185,6 +185,26 @@ impl ClusterNode {
     /// The node whose files are the account's with this `home`.
     pub fn new(home: &Path, node_id: Option<String>) -> ClusterNode {
         ClusterNode { folder: directory(home), pin: primary_pin::path(home), node_id }
+    }
+
+    /// The request a pairing sends along with its proof.
+    ///
+    /// # Errors
+    /// The key could not be made or kept.
+    pub fn certificate_request(&self) -> Result<String, String> {
+        let _lock = self.lock()?;
+        self.request()
+    }
+
+    /// Installs the certificate a primary answered a pairing with. The caller had this answer from
+    /// the primary itself, over the connection verified under its CA; what the certificate and the
+    /// trust must be is checked here as for every other install.
+    ///
+    /// # Errors
+    /// The certificate or the trust is refused, or could not be written.
+    pub fn install_paired(&self, certificate: &str, trust: &str) -> Result<(), String> {
+        let _lock = self.lock()?;
+        self.install(certificate, trust)
     }
 
     /// Answers one of [`OPERATIONS`] over the pairing's SSH connection: 0 when done, 1 when refused

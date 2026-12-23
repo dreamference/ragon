@@ -92,15 +92,20 @@ def test_voice_cli_lifecycle(monkeypatch, capsys):
             0,
             "",
         ),
+        # The server's models are asked for until it listens; only a missing one is fetched.
         (
             [
-                "docker",
-                "exec",
-                container,
-                "curl",
-                "-s",
-                "-X",
-                "POST",
+                *("docker", "exec", container, "curl", "-sSf"),
+                *("--retry", "120", "--retry-delay", "1", "--retry-max-time", "120"),
+                *("--retry-all-errors", "--max-time", "10"),
+                "http://127.0.0.1:8000/v1/models",
+            ],
+            0,
+            '{"data": []}',
+        ),
+        (
+            [
+                *("docker", "exec", container, "curl", "-sSf", "-X", "POST"),
                 "http://127.0.0.1:8000/v1/models/Systran/faster-whisper-small",
             ],
             0,

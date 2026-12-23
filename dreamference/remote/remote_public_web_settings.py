@@ -182,6 +182,9 @@ class PublicWebSettings:
         """Replaces the file by one rename, mode 0600; a name that is not a host name is refused."""
         if not valid_name(name):
             raise PublicRouteError(f"not a usable public name: {name!r}")
+        if fcntl is None:
+            # Before any file: without the lock no web server here could start the page (PW-53).
+            raise PublicRouteError("only a node that runs Linux or macOS can open the public page.")
         text = (
             f'enabled = {str(enabled).lower()}\nname = "{name}"\nstaging = {str(staging).lower()}\n'
         )

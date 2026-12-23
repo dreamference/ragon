@@ -9,16 +9,21 @@ use crate::fleet::{LookupClock, LookupStamp, WatchedPairings, health_inventory};
 use crate::health::{MAX_SNAPSHOT_BYTES, Snapshot};
 use crate::health_state::Watch;
 use crate::host::{Host, RealHost};
+use crate::repair::take_lock;
+use crate::repair_run::home_store;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The whole request. The node's forced command refuses any other spelling.
 pub const REQUEST: &str = "monitor-status";
+/// Held by the one monitor of an installation that asks and judges the other nodes.
+const LOCK_FILE: &str = "health.lock";
 /// A few nodes are asked every 20 s and a large fleet every 30 s: the service has 5 % of one CPU.
 const INTERVAL: Duration = Duration::from_secs(20);
 const LARGE_FLEET_INTERVAL: Duration = Duration::from_secs(30);
@@ -614,7 +619,39 @@ impl HealthPuller {
     }
 }
 
-/// Runs the pull beside the sampler until the process ends.
+/// The peers' states, their history and their notices. They go with the installation, like the
+/// repair notices, and not with the sampler's `--db`: the admins are told from this one store. Of
+/// several monitors one asks and judges, so that an incident has one start and is told once.
+struct Judge {
+    _lock: File,
+    dir: PathBuf,
+    db: PathBuf,
+    store: Option<Store>,
+    watch: Watch,
+}
+
+impl Judge {
+    /// None while another monitor of this installation judges.
+    fn take(host: &dyn Host) -> io::Result<Option<Self>> {
+        let db = home_store(host).ok_or(io::ErrorKind::NotFound)?;
+        let dir = db.parent().ok_or(io::ErrorKind::InvalidInput)?.to_owned();
+        std::fs::create_dir_all(&dir)?;
+        let lock = match take_lock(&dir.join(LOCK_FILE)) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            lock => lock?,
+        };
+        Ok(Some(Self {
+            _lock: lock,
+            dir,
+            db,
+            store: None,
+            watch: Watch::default(),
+        }))
+    }
+}
+
+/// Runs the pull beside the sampler until the process ends. Its checkpoint is in `db`, where the
+/// fleet monitor keeps the addresses that it starts from.
 pub fn run(host: &RealHost, db: &Path) -> io::Result<()> {
     let start = Instant::now();
     let clock = LookupClock::new(host, Duration::ZERO);
@@ -622,29 +659,46 @@ pub fn run(host: &RealHost, db: &Path) -> io::Result<()> {
     let mut puller = HealthPuller::default();
     let mut store = None;
     let mut inventory_due = Duration::ZERO;
-    let mut watch: Option<Watch> = None;
+    let mut judge: Option<Judge> = None;
+    let mut said = String::new();
     loop {
         let now = start.elapsed();
         if now >= inventory_due {
             inventory_due = now + INVENTORY_INTERVAL;
-            let inventory = health_inventory(host);
+            let mut inventory = health_inventory(host);
+            let mut fault = String::new();
             if inventory.is_none() {
-                store = None;
-                watch = None;
-            } else if store.is_none() {
-                store = Store::open(db)
+                judge = None;
+            } else if judge.is_none() {
+                judge = Judge::take(host).unwrap_or_else(|error| {
+                    fault = format!("the other nodes' health is not judged: {error}");
+                    None
+                });
+            }
+            // A lasting fault is said once, not at every round.
+            if fault != said && !fault.is_empty() {
+                eprintln!("{fault}");
+            }
+            said = fault;
+            let open = |db: &Path| {
+                Store::open(db)
                     .inspect_err(|error| eprintln!("health pull has no store: {error}"))
-                    .ok();
+                    .ok()
+            };
+            if let Some(judge) = &mut judge {
+                store = store.or_else(|| open(db));
+                judge.store = judge.store.take().or_else(|| open(&judge.db));
+            } else {
+                inventory = None;
+                store = None;
             }
             puller.set_inventory(inventory.as_ref(), store.as_ref());
-            if inventory.is_some() {
-                watch.get_or_insert_default();
-            }
         }
         let wake = puller.step(now, &clock.stamp(now), &children, store.as_mut());
-        if let (Some(watch), Some(dir)) = (&mut watch, db.parent()) {
+        if let Some(judge) = &mut judge {
             let at = i64::try_from(host.now_unix()).unwrap_or(i64::MAX);
-            watch.observe(at, &puller, host, dir, store.as_mut());
+            let store = judge.store.as_mut();
+            judge.watch.observe(at, &puller, host, &judge.dir, store);
         }
         std::thread::sleep(wake.min(inventory_due).saturating_sub(start.elapsed()));
     }

@@ -371,6 +371,102 @@ async fn rate_limits_are_waited_out() {
     assert_eq!(stand.bodies("sendMessage").len(), 2);
 }
 
+/// Telegram answers the first send of `out` with a rate limit, and the air gap comes on during that
+/// wait. Returns the sends Telegram saw: with the gap on, and after it went off again.
+async fn sends_around_the_gap(tag: &str, supervised: bool, rich: bool, chat: &str, out: Outbound) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+    const LAST: &str = "The air gap is on, so desk work from the phone is off";
+    let gap = Arc::new(AtomicBool::new(false));
+    let (limited, on) = (AtomicBool::new(false), gap.clone());
+    let answer: Answer = Arc::new(move |method, _, _| match method {
+        "getMe" => ok(json!({ "id": 1, "username": "my_ragon_bot" })),
+        "sendMessage" | "sendRichMessage" | "sendMessageDraft" if !limited.swap(true, SeqCst) => {
+            on.store(true, SeqCst);
+            (StatusCode::TOO_MANY_REQUESTS, json!({ "ok": false, "error_code": 429, "description": "Too Many Requests", "parameters": { "retry_after": 1 } }))
+        }
+        "sendMessage" | "sendRichMessage" => ok(json!({ "message_id": 900 })),
+        _ => ok(json!(true)),
+    });
+    let (stand, api) = stand_in(answer).await;
+    let dir = scratch(&format!("gap-{tag}"));
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let (to_chat, out_rx) = mpsc::unbounded_channel();
+    let options = ragon_chat::telegram::Options { rich, ..Default::default() };
+    let read = gap.clone();
+    let airgapped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || read.load(SeqCst));
+    let mut running = None;
+    if supervised {
+        running = Some(ragon_chat::telegram::start_supervised(api, dir.clone(), Vec::new(), dir.clone(), Vec::new(), hub, out_rx, options, airgapped).await);
+    } else {
+        ragon_chat::telegram::start(api, dir.clone(), hub, out_rx, options, airgapped).await.unwrap();
+    }
+    let sends = || -> Vec<(String, Value)> {
+        stand.calls.lock().unwrap().iter().filter(|(method, _)| method.starts_with("send") && method != "sendChatAction").cloned().collect()
+    };
+    let seen = async |text: &str| {
+        for _ in 0..500 {
+            if sends().iter().any(|(_, body)| body.to_string().contains(text)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{tag}: {text:?} never came: {:?}", sends());
+    };
+    let chat = || chat.to_string();
+    for out in [
+        out,
+        // What waited behind it, and then what the hub sends when it sees the gap itself.
+        Outbound::Message { chat: chat(), markdown: "SECRET, the next one".into() },
+        Outbound::File { chat: chat(), name: "SECRET.txt".into(), bytes: b"SECRET".to_vec() },
+        Outbound::ApprovalClosed { chat: chat(), id: "ab12".into(), outcome: "SECRET outcome".into() },
+        Outbound::TurnEnded { chat: chat() },
+        Outbound::Notice { chat: chat(), text: ragon_chat::hub::airgap_withheld("telegram") },
+        Outbound::Notice { chat: chat(), text: LAST.into() },
+    ] {
+        to_chat.send(out).unwrap();
+    }
+    seen(LAST).await;
+    let with_the_gap = sends();
+    gap.store(false, SeqCst);
+    to_chat.send(Outbound::Message { chat: chat(), markdown: "The next answer.".into() }).unwrap();
+    seen("The next answer.").await;
+    drop(running);
+    std::fs::remove_dir_all(dir).unwrap();
+    (with_the_gap.clone(), sends().split_off(with_the_gap.len()))
+}
+
+#[tokio::test]
+async fn a_rate_limited_send_is_withheld_when_the_air_gap_comes_on_during_the_wait() {
+    let private = || "telegram:111".to_string();
+    let group = || "telegram:-100200".to_string();
+    let long = || format!("SECRET {}", "word ".repeat(1500));
+    let approval = Outbound::Approval { chat: private(), id: "ab12".into(), text: "SECRET command".into(), options: vec!["Approve".into(), "Decline".into()] };
+    let (stopped, paused) = (ragon_chat::hub::airgap_withheld("telegram"), ragon_chat::hub::airgap_pause("telegram"));
+    let cases = [
+        ("answer", true, false, private(), Outbound::Message { chat: private(), markdown: long() }, &stopped),
+        ("group", true, false, group(), Outbound::Message { chat: group(), markdown: long() }, &stopped),
+        ("unsupervised", false, false, private(), Outbound::Message { chat: private(), markdown: long() }, &stopped),
+        ("rich", true, true, private(), Outbound::Message { chat: private(), markdown: long() }, &stopped),
+        ("draft", true, false, private(), Outbound::Draft { chat: private(), text: "SECRET so far".into() }, &stopped),
+        ("approval", true, false, private(), approval, &stopped),
+        ("notice", true, false, private(), Outbound::Notice { chat: private(), text: "SECRET threads".into() }, &paused),
+    ];
+    let runs = cases.map(|(tag, supervised, rich, chat, out, line)| {
+        let line = line.clone();
+        tokio::spawn(async move { (tag, line, sends_around_the_gap(tag, supervised, rich, &chat, out).await) })
+    });
+    for run in runs {
+        let (tag, line, (during, after)) = run.await.unwrap();
+        // The attempt Telegram refused, one line about the gap, and the hub's own last line.
+        assert_eq!(during.len(), 3, "{tag}: {during:?}");
+        assert!(during[0].1.to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!((during[1].0.as_str(), &during[1].1["text"]), ("sendMessage", &json!(line)), "{tag}");
+        assert!(!json!(during[1..]).to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!(after.len(), 1, "{tag}: what was withheld is not sent later: {after:?}");
+    }
+}
+
 #[tokio::test]
 async fn the_token_never_appears_in_an_error() {
     // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
@@ -405,13 +501,14 @@ async fn an_approval_whose_html_is_refused_still_shows_its_buttons() {
 
 #[tokio::test]
 async fn telegram_starts_even_when_it_does_not_answer_yet() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let api = TelegramApi::new(&format!("http://127.0.0.1:{port}"), TOKEN);
     let (hub, _inbound) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
-    let started = ragon_chat::telegram::start(api, scratch("unreachable"), hub, out_rx, ragon_chat::telegram::Options::default()).await;
+    let started = ragon_chat::telegram::start(api, scratch("unreachable"), hub, out_rx, ragon_chat::telegram::Options::default(), Arc::new(|| false)).await;
     assert!(started.is_err());
     // The renderer is running all the same: its channel is still open.
     assert!(out_tx.send(Outbound::TurnEnded { chat: "telegram:111".into() }).is_ok());
@@ -611,7 +708,7 @@ async fn the_mini_app_is_the_paired_users_menu_button_and_follows_the_setting() 
     let (hub, _inbound) = mpsc::unbounded_channel();
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
     let options = ragon_chat::telegram::Options { mini_app_url: Some(MINI_APP.to_string()), ..Default::default() };
-    ragon_chat::telegram::start(api.clone(), scratch("miniapp-on"), hub.clone(), out_rx, options).await.unwrap();
+    ragon_chat::telegram::start(api.clone(), scratch("miniapp-on"), hub.clone(), out_rx, options, Arc::new(|| false)).await.unwrap();
     let commands = &stand.bodies("setMyCommands")[0]["commands"];
     assert!(commands.as_array().unwrap().iter().any(|c| c["command"] == "app"));
     let buttons = stand.bodies("setChatMenuButton");
@@ -619,7 +716,7 @@ async fn the_mini_app_is_the_paired_users_menu_button_and_follows_the_setting() 
 
     let (stand, api) = stand_in(default_answer()).await;
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
-    ragon_chat::telegram::start(api, scratch("miniapp-off"), hub, out_rx, ragon_chat::telegram::Options::default()).await.unwrap();
+    ragon_chat::telegram::start(api, scratch("miniapp-off"), hub, out_rx, ragon_chat::telegram::Options::default(), Arc::new(|| false)).await.unwrap();
     assert!(!stand.bodies("setMyCommands")[0]["commands"].as_array().unwrap().iter().any(|c| c["command"] == "app"));
     assert_eq!(stand.bodies("setChatMenuButton"), vec![json!({ "chat_id": 111, "menu_button": { "type": "default" } })]);
 }
@@ -2116,9 +2213,13 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
         ("DREAMFERENCE_RAGON_CODE_TOOLS".to_string(), "0".to_string()),
         ("DREAMFERENCE_RAGON_DOCS".to_string(), "0".to_string()),
     ];
+    // Codex's own tests run with this variable set, under which the launcher leaves the model's address alone.
+    let start = root.join("ragon");
+    std::fs::write(&start, format!("#!/bin/sh\nunset RAGON_UPSTREAM_TESTS\nexec '{}' \"$@\"\n", ragon_bin.display())).unwrap();
+    std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let config = Config {
         socket: socket_path,
-        launch: Launch { ragon: ragon_bin, env: launch_env, log: state_dir.join("app-server.log") },
+        launch: Launch { ragon: start, env: launch_env, log: state_dir.join("app-server.log") },
         user_config: Some(user_config),
         forge_url: Some(forge_url),
         ..Config::for_test(&root, codex_home.clone(), port)
@@ -2789,7 +2890,9 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     let count = |method: &str| calls.lock().unwrap().iter().filter(|(m, _)| m == method).count();
     let mut config = HubConfig::new(dir.clone());
     config.messenger_groups = true;
-    let mut hub = Hub::new(config, agent, Box::new(|| false));
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut hub = Hub::new(config, agent, Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)));
     let (out, mut shown) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", out);
     let in_topic = |user: i64, text: &str, topic: i64| {
@@ -2839,6 +2942,23 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     }
     let answer = stand.bodies("sendMessage").pop().unwrap();
     assert_eq!((&answer["chat_id"], &answer["message_thread_id"], &answer["text"]), (&json!(GROUP), &json!(41), &json!("A language.")));
+
+    // The air gap comes on while the next answer is written: the group is told, and gets none of it.
+    poller.handle(&in_topic(222, "@my_ragon_bot and what is cargo", 41)).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    let sent = stand.bodies("sendMessage").len();
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    let item = json!({ "type": "agentMessage", "id": "b", "text": "A build tool.", "phase": "final_answer" });
+    hub.on_event(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+    hub.on_tick();
+    hub.on_event(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } } })).await;
+    while let Ok(out) = shown.try_recv() {
+        renderer.render(out).await;
+    }
+    let told = stand.bodies("sendMessage").split_off(sent);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0]["text"].as_str().unwrap().starts_with("The air gap was turned on"), "{told:?}");
+    assert!(!serde_json::to_string(&*stand.bodies("sendMessageDraft")).unwrap().contains("build tool"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -59,6 +59,8 @@ LANDING_JOBS: Final = {
         "lint (ragon-docs-rs/eval/rustpdf)",
     ),
     "search-service-conformance.yml": ("conformance",),
+    # Green while it only warns; it goes red on a lowered number once tests/coverage/floors.toml says so.
+    "coverage-change.yml": ("Coverage of the changed code",),
 }
 DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
 # The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
@@ -88,6 +90,9 @@ def release_build_jobs(
     if inputs["run_tests"] is not True:
         raise ValueError("release builds require run_tests=true")
     jobs = ["test", "python-dist", "messengers-e2e / messengers-e2e"]
+    jobs.extend(
+        f"desktop-remote-awake / Keep-awake ({runner})" for runner in ("macos-15", "windows-2025")
+    )
     if not inputs["skip_release_notes"]:
         jobs.extend(f"release-note-row ({locale})" for locale in RELEASE_LOCALES)
     if inputs["build_ragon"]:

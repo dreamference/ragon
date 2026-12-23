@@ -52,7 +52,7 @@ import sys
 import time
 import urllib.parse
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -163,6 +163,13 @@ CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
 KEY_METER: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar("key_meter", default=None)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
+# The routes that this node's own services answer while the same switch is on
+# (`model_gate_api_services.SERVICES`).
+API_SERVICE_PATHS: Final[tuple[str, ...]] = (
+    "/v1/embeddings",
+    "/v1/audio/transcriptions",
+    "/v1/audio/speech",
+)
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
 FRAMING_CHUNKED: Final[str] = "chunked"
@@ -180,6 +187,8 @@ HTTP_CONTINUE: Final[int] = 100
 HTTP_SWITCHING_PROTOCOLS: Final[int] = 101
 HTTP_OK_FLOOR: Final[int] = 200
 HTTP_BAD_REQUEST: Final[int] = 400
+# How often the gate takes the results of the cloud tasks this machine ran.
+CLOUD_REPORTS_EVERY_S: Final[float] = 5.0
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
 # The longest a refused node call is drained, so that the caller can still read the refusal.
@@ -206,6 +215,14 @@ ACCOUNT_PATHS: Final[tuple[str, ...]] = (
     "/ragon/v1/setup",
     "/ragon/v1/feedback",
     "/ragon/v1/update-policy",
+)
+# Company sign-in from the desktop app and `ragon login --device-auth` (AUTH §5.5): Codex's device
+# client asks for a code, polls for its approval and names the page to open. These three requests
+# and no other method or path below them, and on a primary's gate only.
+ACCOUNT_DEVICE_ROUTES: Final[tuple[tuple[str, str], ...]] = (
+    ("POST", "/api/accounts/deviceauth/usercode"),
+    ("POST", "/api/accounts/deviceauth/token"),
+    ("GET", "/codex/device"),
 )
 # Added for a loopback peer only, any copy a client sends dropped: the accounts service makes the
 # node's first account only for a caller on the node itself (specs/DREAMFERENCE_AUTH.md §8.6).
@@ -308,6 +325,13 @@ CLOSE_BRACE: Final[int] = ord("}")
 # Answered by the gate itself, open to anyone, even while a run holds the gate: who this node is
 # and the CA its certificate is signed by (specs/DREAMFERENCE_AUTH.md §5.1, §6).
 INFO_PATH: Final[str] = "/ragon/v1/info"
+# The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
+CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
+PRIMARY_ONLY_CODE: Final[str] = "primary_only"
+PRIMARY_ONLY: Final[str] = (
+    "This machine is a node of a Ragon cluster and serves only its primary, {primary}. "
+    "Use {primary} instead: update Ragon on this computer, or set its address to that of {primary}."
+)
 VERSION_PATH: Final[str] = "/ragon/v1/version"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
@@ -327,6 +351,23 @@ INSTALL_SCRIPT: Final[bytes] = (
     b'exec "$ragon_bin" update\n'
 )
 SCRIPT_TYPE: Final[str] = "text/x-shellscript; charset=utf-8"
+# The same for a Windows daemon, behind `[features] remote_sessions`. The updater looks for the two
+# CODEX_ names before it runs a script, and the launcher it runs is never the daemon's own copy.
+POWERSHELL_INSTALL_PATH: Final[str] = "/ragon/v1/install.ps1"
+POWERSHELL_INSTALL_SCRIPT: Final[bytes] = (
+    b"$ErrorActionPreference = 'Stop'\r\n"
+    b"if ($env:CODEX_INSTALL_IF_LATEST -ne '1') { throw 'Expected a latest-channel update' }\r\n"
+    b"$ragon = Get-Command ragon -CommandType Application -ErrorAction Stop | Select-Object -First 1\r\n"
+    b"if ($env:CODEX_INSTALL_DAEMON_ONLY -eq '1') {\r\n"
+    b"    $packages = [IO.Path]::GetFullPath((Join-Path $env:CODEX_HOME 'packages')) + '\\'\r\n"
+    b"    if ($ragon.Source.StartsWith($packages, [StringComparison]::OrdinalIgnoreCase)) {\r\n"
+    b"        throw 'Expected the installed Ragon launcher outside the daemon package'\r\n"
+    b"    }\r\n"
+    b"}\r\n"
+    b"& $ragon.Source update\r\n"
+    b"exit $LASTEXITCODE\r\n"
+)
+POWERSHELL_SCRIPT_TYPE: Final[str] = "text/plain; charset=utf-8"
 # Codex's cloud environment lookups (`wham/environments`, `.../by-repo/...`): no task service
 # here, so they get the same 404 shape as `wham/tasks` (spec A8; the store is §7.5).
 CLOUD_ENV_TAIL: Final[str] = "wham/environments"
@@ -345,6 +386,9 @@ PLAIN_DAYS_KEPT: Final[int] = 7
 # The remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6, A1, A2). Codex's
 # listener answers its two health paths with 200 and no body, GET and HEAD only.
 SESSION_PATH: Final[str] = "/"
+# In `NODE_FILE` on a node that is not paired: the text that says how to pair it.
+UNPAIRED: Final[str] = "unpaired"
+UNPAIRED_CODE: Final[str] = "node_not_paired"
 HEALTH_PATHS: Final[tuple[str, ...]] = ("/readyz", "/healthz")
 HEALTH_METHODS: Final[str] = "GET,HEAD"
 UPGRADE: Final[bytes] = b"upgrade"
@@ -403,6 +447,7 @@ class ModelGateService:
         self.state_dir = state_dir
         self.server: asyncio.AbstractServer | None = None
         self.report: Any = None  # the port the primary asks (`--link`)
+        self.cluster_dir: Path | None = None  # this node's cluster certificate (`--cluster-tls`)
         self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
@@ -434,6 +479,7 @@ class ModelGateService:
         self.cloud_reports_reading = 0
         self.telemetry = self.load_telemetry()
         self.claude: Any = None  # the Claude routes, loaded on their first request
+        self.api_services: Any = None  # the services' routes, loaded so too
         self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
         self.key_usage: Any = None  # what each API key used, loaded with the first count
         self.ids: list[str] = []
@@ -1116,6 +1162,79 @@ class ModelGateService:
                 cls.copy_body(reader, framing, None, DRAIN_LIMIT), DRAIN_TIMEOUT_S
             )
 
+    def primary_only(self, node: dict[str, Any]) -> bool:
+        """Whether this node accepts only its primary: `NodePrimaryOnly.on`, read here again.
+
+        Args:
+            node: The node's own record, `node.json`.
+        """
+        folder = self.cluster_dir
+        return (
+            folder is not None
+            and node.get("secondary") is True
+            and all((folder / name).is_file() for name in CLUSTER_FILES)
+        )
+
+    @classmethod
+    def from_container(cls, peer: str) -> bool:
+        """Whether a caller is in one of the networks Docker has on this machine."""
+        try:
+            networks = list(GateDoor.docker_gateways().values())
+        except (ImportError, OSError, AttributeError):  # Windows
+            return False
+        return cls.from_networks(peer, networks)
+
+    async def refuse_other_machine(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        caller: tuple[str, bytes],
+    ) -> bool:
+        """Refuses other machines on a paired node (FRONTDOOR R36, R59); True when it did.
+
+        The primary does not come here: it has the link port (`model_gate_report.py`). Who the node
+        is stays readable, because a client finds the primary with it.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            caller: The client's address and the raw head.
+        """
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        if not self.primary_only(node):
+            return False
+        method, path, headers = request
+        peer, head = caller
+        route = path.split("?", 1)[0]
+        if route == INFO_PATH and method in (METHOD_GET, METHOD_HEAD):
+            return False
+        here = self.on_this_machine(writer, peer) or self.from_container(peer)
+        if here and self.relayed_local(head):
+            return False
+        self.log(f"refused {method} {route} from {peer}: only the primary is served")
+        primary = node.get("follows_name") or node.get("follows") or "the primary"
+        # Answered first: a client may send no body before it hears from the gate.
+        await self.respond(
+            writer,
+            FORBIDDEN,
+            "Forbidden",
+            {
+                "type": "error",  # with it the Claude clients show the message too
+                "error": {
+                    "message": PRIMARY_ONLY.format(primary=primary),
+                    "type": "permission_error",
+                    "code": PRIMARY_ONLY_CODE,
+                    "param": None,
+                },
+            },
+            head_only=method == METHOD_HEAD,
+        )
+        waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        await self.drain(reader, self.framing(headers), waits)
+        return True
+
     @classmethod
     def is_loopback(cls, peer: str) -> bool:
         """True for a loopback peer, IPv4, IPv6 or IPv4-mapped."""
@@ -1170,10 +1289,11 @@ class ModelGateService:
         """
         if self.tls_context is None or writer.get_extra_info("ssl_object") is not None:
             return False
-        if self.is_loopback(peer_address) or self.is_claude(request):
-            return False  # The Claude routes apply the rule themselves, in the API's shape.
+        own = self.is_api_service(request) or self.is_claude(request)
+        if own or self.is_loopback(peer_address):
+            return False  # These routes apply the rule themselves, in the API's shape.
         method, path, headers = request
-        if not self.needs_https(path, headers):
+        if not self.needs_https(path, headers) and not self.is_device_route(method, path):
             self.count_plain(peer_address)
             return False
         route = path.split("?", 1)[0]
@@ -1204,6 +1324,50 @@ class ModelGateService:
             await self.discard_refused_call(reader)
         return True
 
+    async def refuse_unpaired(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> bool:
+        """Refuses every request on a node that is not paired, but those that ask what it is.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            peer_address: The client's address.
+
+        Returns:
+            bool: True when the request was answered `403` here.
+        """
+        message = (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get(UNPAIRED)
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        if not message or (
+            method in READ_METHODS and route in (PROBE_PATH, INFO_PATH, CA_PATH, *HEALTH_PATHS)
+        ):
+            return False
+        self.log(f"refused {method} {route} from {peer_address} (not paired)")
+        expects_continue = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        await self.drain(reader, self.framing(headers), expects_continue)
+        await self.respond(
+            writer,
+            FORBIDDEN,
+            "Forbidden",
+            {
+                "error": {
+                    "message": message,
+                    "type": "invalid_request_error",
+                    "code": UNPAIRED_CODE,
+                    "param": None,
+                }
+            },
+            head_only=method == METHOD_HEAD,
+        )
+        return True
+
     def node_info(self, door_ca: str | None = None) -> dict[str, Any]:
         """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint.
 
@@ -1214,8 +1378,11 @@ class ModelGateService:
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
             key: node.get(key)
-            for key in ("node_id", "name", "primary_id", "primary_name", "issuer")
+            for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
+        # A node of a cluster names its primary: a client that reaches it by an address turns there.
+        if follows := node.get("follows"):
+            info["follows"] = follows
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
         info["accounts"] = node.get("accounts") is True
@@ -1281,18 +1448,23 @@ class ModelGateService:
                 writer, route.removeprefix(DESKTOP_PATH), head_only=head_only
             )
             return True
-        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, INSTALL_PATH):
+        installers = {
+            INSTALL_PATH: (SCRIPT_TYPE, INSTALL_SCRIPT),
+            POWERSHELL_INSTALL_PATH: (POWERSHELL_SCRIPT_TYPE, POWERSHELL_INSTALL_SCRIPT),
+        }
+        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, *installers):
             return False
-        if route == INSTALL_PATH:
+        if route in installers:
             config = self.placement.config()
-            if self.placement.unusable or (
-                config is not None and not await self.updates_enabled(config)
+            if (
+                self.placement.unusable
+                or (route == POWERSHELL_INSTALL_PATH and not self.remote_sessions_on())
+                or (config is not None and not await self.updates_enabled(config))
             ):
                 await self.respond_empty(writer, (FORBIDDEN, "Forbidden"), [])
                 return True
-            await self.respond_raw(
-                writer, (200, "OK", SCRIPT_TYPE), INSTALL_SCRIPT, head_only=head_only
-            )
+            content_type, script = installers[route]
+            await self.respond_raw(writer, (200, "OK", content_type), script, head_only=head_only)
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
             await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
@@ -1363,6 +1535,10 @@ class ModelGateService:
             or await self.answer_relay_account(reader, writer, request, peer_address)
             or await self.control.answer(reader, writer, request)
             or await self.answer_cloud_route(reader, writer, request, peer_address)
+            or (
+                self.nodes is not None
+                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+            )
         ):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
@@ -1381,8 +1557,29 @@ class ModelGateService:
         """Tell the request's trace of a step (`ModelGateTrace.<step>`); nothing without a trace."""
         return getattr(trace, step)(*args) if trace else None
 
-    async def open_engine(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
-        """A connection to the engine, or None when it takes none in time."""
+    async def client_side(
+        self,
+        reader: asyncio.StreamReader,
+        framing: tuple[str, int],
+        engine: asyncio.StreamWriter | None,
+    ) -> None:
+        """Copies the body to the engine, unless None because it has it; ends when the client leaves."""
+        if engine is not None:
+            await self.copy_body(reader, framing, engine)
+        await self.watch_client(reader)
+
+    async def open_engine(
+        self, seat: contextlib.ExitStack, method: str, path: str
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+        """A connection to the engine, or None when it takes none in time.
+
+        Args:
+            seat: Gets the request's seat, which the cluster's door counts until it is closed.
+            method: The request's method.
+            path: Its path.
+        """
+        if self.nodes is not None:
+            seat.enter_context(self.nodes.seat(method, path))
         try:
             return await asyncio.wait_for(
                 asyncio.open_connection(*self.upstream), UPSTREAM_CONNECT_TIMEOUT_S
@@ -1396,6 +1593,7 @@ class ModelGateService:
         tasks: list[asyncio.Task] = []
         tap: dict[str, Any] | None = None
         trace: Any = None  # the request's spans, while telemetry is on
+        seat = contextlib.ExitStack()  # of a request that goes past the cluster's door
         try:
             peer = writer.get_extra_info("peername")
             peer_address = str(peer[0]) if peer else ""
@@ -1410,8 +1608,11 @@ class ModelGateService:
             method, path, headers = request
             state = self.state(self.state_dir)
             context = (peer_address, state, head)
-            if await self.answer_here(reader, writer, request, context) or await self.answer_claude(
-                reader, writer, request, context
+            if (
+                await self.refuse_unpaired(reader, writer, request, peer_address)
+                or await self.refuse_other_machine(reader, writer, request, (peer_address, head))
+                or await self.answer_here(reader, writer, request, context)
+                or await self.answer_claude(reader, writer, request, context)
             ):
                 return
             framing = self.framing(headers)
@@ -1425,7 +1626,7 @@ class ModelGateService:
             if admitted is None or engine_head is None:
                 return
             user, _, forward = admitted
-            opened = await self.open_engine()
+            opened = await self.open_engine(seat, method, path)
             if opened is None:
                 self.note(trace, "unreachable")
                 await self.respond_bad_gateway(writer, method)
@@ -1433,17 +1634,15 @@ class ModelGateService:
             upstream_reader, upstream_writer = opened
             upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
-
-            async def client_side() -> None:
-                if forward[1] is None:
-                    await self.copy_body(reader, framing, upstream_writer)
-                await self.watch_client(reader)
-
             tap = self.answer_tap(method, path, headers)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
-                asyncio.ensure_future(client_side()),
+                asyncio.ensure_future(
+                    self.client_side(
+                        reader, framing, upstream_writer if forward[1] is None else None
+                    )
+                ),
                 asyncio.ensure_future(
                     self.pipe_response(
                         self.openai_reader(upstream_reader),
@@ -1470,6 +1669,7 @@ class ModelGateService:
         finally:
             left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
+            seat.close()
             self.end_tap(tap, left=left)
             self.note(trace, "finish")
 
@@ -1521,18 +1721,21 @@ class ModelGateService:
         if self.nodes is None or (plan is not None and plan.functions):
             return None
         peer_address, (user, subject, forward) = context
-        run_networks = self.state(self.state_dir).get("networks") or []
-        if self.from_networks(peer_address, run_networks):
-            return None  # the run's own, paused or not: it measures this machine's engine
+        if self.is_of_run(peer_address):
+            return None
         caller = (user, subject, peer_address)
         return await self.nodes.answer(reader, writer, request, caller, forward)
+
+    def is_of_run(self, peer: str) -> bool:
+        """Whether a request is a benchmark run's own, paused or not: it measures this engine."""
+        return self.from_networks(peer, self.state(self.state_dir).get("networks") or [])
 
     def maintenance_here(self, state: dict[str, Any], peer: str, method: str) -> "Decision | None":
         """The refusal of what only the own engine of a primary under maintenance could answer.
 
         None without nodes, as maintenance then stops no model request, and for a run's own.
         """
-        if method != POST or self.nodes is None or not self.nodes.active():
+        if method != POST or self.nodes is None or not self.nodes.has_nodes():
             return None
         if self.from_networks(peer, state.get("networks") or []):
             return None
@@ -1613,7 +1816,7 @@ class ModelGateService:
         Without placement data only a node that names itself as its own primary counts: a missing
         or malformed record, and a node with no primary yet, prove nothing.
         """
-        if not self.control.enabled(self.state_dir):
+        if not self.remote_sessions_on():
             return False
         if config is not None:
             return config.role == gate_placement.PRIMARY
@@ -1720,7 +1923,7 @@ class ModelGateService:
             headers,
             (user, context[0]),
             (decision.target, decision.ticket),
-            (config, decision.receipt, managed),
+            (config, decision.receipt, managed, decision.held_only),
         )
 
     async def answer_claude(
@@ -1744,6 +1947,9 @@ class ModelGateService:
         Returns:
             bool: True when the request was answered here.
         """
+        if self.is_api_service(request):
+            await self.api_services.answer(reader, writer, request, context)
+            return True
         if not self.is_claude(request):
             return False
         await self.claude.answer(reader, writer, request, context)
@@ -1760,9 +1966,32 @@ class ModelGateService:
         known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
         if not known or method == METHOD_OPTIONS or not self.claude_api():
             return False
+        return bool(self.claude_route().applies(method, path, headers))
+
+    def claude_route(self) -> Any:  # noqa: ANN401 - a `ModelGateClaudeRoute`, loaded when it is used
+        """The Claude routes, now loaded."""
         if self.claude is None:
             self.claude = self.load_claude().ModelGateClaudeRoute(self)
-        return bool(self.claude.applies(method, path, headers))
+        return self.claude
+
+    def thinking_keys(self) -> Any:  # noqa: ANN401 - as `claude_route`
+        """The keys of the thinking blocks, None while `[features] claude_api` is off."""
+        return self.claude_route().keys if self.claude_api() else None
+
+    def is_api_service(self, request: tuple[str, str, list[tuple[bytes, bytes]]]) -> bool:
+        """Whether a request is for one of this node's own services, whose routes are now loaded."""
+        method, path, _ = request
+        if path not in API_SERVICE_PATHS or method == METHOD_OPTIONS or not self.claude_api():
+            return False
+        if self.api_services is None:
+            module = self.load_key_usage("model_gate_api_services")
+            self.api_services = module.ModelGateApiServices(self, self.claude_route())
+        return True
+
+    @classmethod
+    def caller_key(cls) -> str | None:
+        """The reference of the API key this request came with; None without one."""
+        return CALLER_KEY.get()
 
     def answer_tap(
         self,
@@ -2011,7 +2240,6 @@ class ModelGateService:
             home=home,
             nodes=allowed,
             opener=opener,
-            place=self.routed_place(config, user),
             registry=self.pause_registry,
             account=user,
             managed=functools.partial(ManagedConfig.add, settings=managed) if managed else None,
@@ -2101,39 +2329,17 @@ class ModelGateService:
 
         return ticket_for
 
-    def routed_place(
-        self, config: "Config", user: str
-    ) -> Callable[[dict[str, Any]], Awaitable[str | None]]:
-        """The per-thread placement of a routed connection: the §7.2 rule, no ticket issued.
-
-        It is the attach's own decision: maintenance, the account's assigned model (which a
-        thread's `model` never overrides), the per-node rules, then the rule. A refusal (or an
-        unreadable model table) names no node, so the thread stays on the home node the attach
-        was admitted to.
-        """
-
-        async def place(params: dict[str, Any]) -> str | None:
-            if self.placement.check_maintenance() is not None:
-                return None
-            model = params.get("model") if isinstance(params.get("model"), str) else None
-            decided = await self.placement.decide(config, user, {"model": model} if model else {})
-            if isinstance(decided, gate_placement.Decision):
-                return None
-            (chosen, _reason), _nodes = decided
-            return chosen.node_id
-
-        return place
-
     async def decide_placement(
         self,
         config: "Config | None",
         user: str,
         headers: list[tuple[bytes, bytes]],
     ) -> "Decision":
-        """Where an admitted attach goes (§7.2): here, or forwarded to the node the primary names.
+        """Where an admitted attach goes: to the primary, here or forwarded (FrontDoor R48).
 
         Without `placement.json` it is always here. A secondary asks the primary with the user's
-        own bearer and serves here only when the primary cannot be reached at all.
+        own bearer. When the primary cannot be reached at all it serves the sessions it holds, and
+        starts no new one (`held_only`).
         """
         maint = self.placement.check_maintenance()
         if maint is not None:
@@ -2142,7 +2348,7 @@ class ModelGateService:
         if config is None:
             return local
         if config.role == gate_placement.PRIMARY:
-            return await self.placement.place(config, user, {}, None)
+            return self.placement.place(config, user, None)
         bearer = self.auth.credential(headers)
         if bearer is None:
             return gate_placement.Decision(
@@ -2150,8 +2356,10 @@ class ModelGateService:
             )
         decided = await self.placement.ask_primary(config, bearer, {})
         if decided is None:
-            self.log(f"placement: primary unreachable, serving user={user} here")
-            return local
+            self.log(f"placement: primary unreachable, user={user} gets the sessions held here")
+            primary = config.primary.node_id if config.primary else "unknown"
+            reason = gate_placement.PRIMARY_AWAY.format(primary=primary)
+            return gate_placement.Decision(gate_placement.LOCAL, held_only=reason)
         return decided
 
     async def attach_ticketed(
@@ -2203,7 +2411,7 @@ class ModelGateService:
                 )
                 return
         await self.carry_session(
-            reader, writer, headers, (user, peer_address), route, (config, None, {})
+            reader, writer, headers, (user, peer_address), route, (config, None, {}, "")
         )
 
     async def attach_relay_ticket(
@@ -2329,12 +2537,12 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         request: tuple[str, str, list[tuple[bytes, bytes]]],
     ) -> bool:
-        """`GET` and `POST /ragon/v1/sessions/placement`: the account's own placement (S22).
+        """`GET` and `POST /ragon/v1/sessions/placement`: where the account's sessions run.
 
-        `GET` says where the account's next attach goes and why, and lists the nodes it may use
-        with their load. `POST {"node": "<id>" | "auto" | null}` sets a one-shot choice for the
-        next attach (two minutes). The account comes from its own bearer; only the primary
-        answers, a secondary names it.
+        `GET` says that the next session runs on the primary, with the primary's load.
+        `POST {"node": "<id>"}` is what a client of 0.9.11 or older sends to choose a node: any
+        but the primary is refused, with the reason. The account comes from its own bearer; only
+        the primary answers, a secondary names it.
 
         Returns:
             bool: True when the request was for this route (and answered).
@@ -2364,18 +2572,21 @@ class ModelGateService:
             message = {"message": "Send a JSON object with a node.", "code": "bad_request"}
             await self.respond(writer, BAD_REQUEST, "Bad Request", {"error": message})
             return True
-        status, answer = self.placement.set_choice(config, user, sent[gate_placement.CHOICE_KEY])
+        status, answer = self.placement.answer_choice(config, sent[gate_placement.CHOICE_KEY])
         accepted = status == gate_placement.HTTP_OK
-        if accepted:
-            self.log(f"placement choice user={user} node={answer['choice']}")
-        await self.respond(writer, status, "OK" if accepted else "Refused", answer)
+        if not accepted:
+            self.log(f"session on a node refused user={user}")
+        await self.respond(writer, status, "OK" if accepted else "Conflict", answer)
         return True
 
-    @classmethod
     def choice_route_refusal(
-        cls, config: "Config | None", method: str
+        self, config: "Config | None", method: str
     ) -> tuple[int, str, dict[str, Any], list[tuple[str, str]]] | None:
         """The choice route's answer before any credential: no placement, not the primary, method."""
+        if config is None and self.placement.unusable:
+            # Such a gate refuses every session: it is not a single box, which answers 404.
+            error = {"message": "The placement file cannot be used.", "code": "no_node"}
+            return gate_placement.HTTP_UNAVAILABLE, "Service Unavailable", {"error": error}, []
         if config is None:
             error = {"message": "Not found.", "code": "not_found"}
             return NOT_FOUND, "Not Found", {"error": error}, []
@@ -2456,15 +2667,12 @@ class ModelGateService:
             )
             return
         if gate_placement.ATTACHED in document:
-            receipt = document[gate_placement.ATTACHED]
-            accepted = isinstance(receipt, str) and self.placement.confirm(receipt, caller, user)
-            await self.respond(
-                writer, 200 if accepted else FORBIDDEN, "OK" if accepted else "Forbidden", {}
-            )
+            # The receipt of a session that ran on the asking node: none is given any more.
+            await self.respond(writer, FORBIDDEN, "Forbidden", {})
             return
         decision = await self.place_relays(config, headers, caller)
         if decision is None:
-            decision = await self.placement.place(config, user, hint or {}, caller)
+            decision = self.placement.place(config, user, caller)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
             return
@@ -2474,14 +2682,9 @@ class ModelGateService:
             f"session placed user={user} node={decision.node} reason={decision.reason} via={caller}"
         )
         why = {"placed": decision.node, "reason": decision.reason}
-        if decision.kind == gate_placement.LOCAL:
-            await self.respond(
-                writer, 200, "OK", {"node": caller, "receipt": decision.receipt, **why}
-            )
-        else:
-            await self.respond(
-                writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket, **why}
-            )
+        await self.respond(
+            writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket, **why}
+        )
 
     async def place_relays(
         self, config: "Config", headers: list[tuple[bytes, bytes]], caller: str
@@ -2624,7 +2827,7 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         who: tuple[str, str],
         route: tuple["Target | None", str | None] = (None, None),
-        placement: tuple["Config | None", str | None, dict[str, Any]] = (None, None, {}),
+        placement: tuple["Config | None", str | None, dict[str, Any], str] = (None, None, {}, ""),
     ) -> None:
         """Carries an admitted attach to the app-server's socket (or another node) and copies bytes.
 
@@ -2638,13 +2841,14 @@ class ModelGateService:
             headers: The client's upgrade headers.
             who: The user's name and the client's address.
             route: The other node and its ticket when the attach is forwarded; else both None.
-            placement: Configuration and primary receipt for recording a successful attach, and the
-                account's managed settings. With any, the client's messages are read, and the ones
+            placement: Configuration and primary receipt for recording a successful attach, the
+                account's managed settings, and why this client may start no session here
+                (`Decision.held_only`). With any settings, the client's messages are read, and the ones
                 that load a thread get them; the answers are copied as ever.
         """
         user, peer_address = who
-        config, receipt, managed = placement
-        if managed:  # its messages are read here, so they come without a compression
+        config, receipt, managed, held_only = placement
+        if managed or held_only:  # its messages are read here, so they come without a compression
             headers = [pair for pair in headers if pair[0] != EXTENSIONS_HEADER]
         opened = await self.open_session(headers, route)
         if opened is None:
@@ -2672,10 +2876,13 @@ class ModelGateService:
                         self.auth.credential(headers),
                     )
             self.log(f"session attached user={user} from {peer_address}")
-            tasks = [
-                asyncio.ensure_future(self.pipe_client(reader, upstream_writer, managed)),
-                asyncio.ensure_future(self.pipe(upstream_reader, writer)),
-            ]
+            if held_only:
+                tasks = self.pipe_held((reader, writer), opened[:2], managed, held_only)
+            else:
+                tasks = [
+                    asyncio.ensure_future(self.pipe_client(reader, upstream_writer, managed)),
+                    asyncio.ensure_future(self.pipe(upstream_reader, writer)),
+                ]
             self.count_session(route[0], 1)
             counted = True
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -2701,6 +2908,30 @@ class ModelGateService:
         # A client that breaks the rules or goes away ends the session, as with the plain copy.
         with contextlib.suppress(ValueError, asyncio.IncompleteReadError, ConnectionError):
             await ManagedConfig.carry(client, server, managed, module.MAX_MESSAGE)
+
+    def pipe_held(
+        self,
+        client: tuple[asyncio.StreamReader, asyncio.StreamWriter],
+        upstream: tuple[asyncio.StreamReader, asyncio.StreamWriter],
+        managed: dict[str, Any],
+        reason: str,
+    ) -> list[asyncio.Task]:
+        """The two copies of an attach that may start no session (`HeldSessions`)."""
+        module = self.load_router()
+        near = module.WsLink(*client, server_side=True)
+        far = module.WsLink(*upstream, server_side=False)
+        held = module.HeldSessions(near, reason)
+
+        async def quietly(copy: Coroutine[Any, Any, None]) -> None:
+            # A side that breaks the rules or goes away ends the session, as with the plain copy.
+            with contextlib.suppress(ValueError, asyncio.IncompleteReadError, ConnectionError):
+                await copy
+
+        carry = ManagedConfig.carry(near, far, managed, module.MAX_MESSAGE, held.refused)
+        return [
+            asyncio.ensure_future(quietly(carry)),
+            asyncio.ensure_future(quietly(held.relay(far))),
+        ]
 
     def count_session(self, target: "Target | None", step: int) -> None:
         """Counts a carried session: on this node's app-server, or forwarded to another node."""
@@ -2731,8 +2962,8 @@ class ModelGateService:
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes] | None:
         """Hands the upgrade on to the app-server's socket, or to another node, and reads the head.
 
-        Another node is dialled over TLS under its pinned CA, its certificate and name verified,
-        with every wait bounded.
+        Another node is dialled at a local address only, over TLS under its pinned CA, its
+        certificate and name verified, with every wait bounded.
 
         Returns:
             tuple | None: The app-server's stream, its writer and its answer's head; None when
@@ -2743,16 +2974,7 @@ class ModelGateService:
             return None
         held: list[asyncio.StreamWriter] = []
         try:
-            if target is None:
-                connect = self._connect_local_app_server()
-            else:
-                connect = asyncio.open_connection(
-                    target.host,
-                    target.port,
-                    ssl=target.context(),
-                    server_hostname=target.server_name,
-                    limit=HEAD_LIMIT,
-                )
+            connect = target.open(HEAD_LIMIT) if target else self._connect_local_app_server()
             upstream_reader, upstream_writer = await asyncio.wait_for(
                 connect, UPSTREAM_CONNECT_TIMEOUT_S
             )
@@ -2921,7 +3143,7 @@ class ModelGateService:
         """
         state, framing, expects_continue = decision
         method, path, peer_address, head = request
-        if self.is_account_route(path):
+        if self.is_account_route(path) or self.is_device_route(method, path):
             on_machine = self.on_this_machine(writer, peer_address)
             socket_address = writer.get_extra_info("sockname")
             interface = str(socket_address[0]) if socket_address else UNKNOWN_SOURCE
@@ -3086,7 +3308,7 @@ class ModelGateService:
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
             if bearer is None
-            else await self.auth.check_credential(bearer, headers, placement_group=method == POST)
+            else await self.placed_credential(bearer, headers)
         )
         if outcome["verdict"] != gate_auth.SERVE:
             await self.respond(
@@ -3107,13 +3329,18 @@ class ModelGateService:
                 await self.drain_refused_body(reader, gate_cloud.CREATE_BODY_LIMIT)
                 return
             data = taken
+            refused = self.cloud_refusal()
+            if refused is not None:
+                self.log(f"cloud task refused user={user}: {refused['error']['code']}")
+                await self.respond(writer, gate_placement.HTTP_CONFLICT, "Conflict", refused)
+                return
         await self.sync_cloud_away()
         query = dict(urllib.parse.parse_qsl(path.partition("?")[2]))
         status, document = self.cloud.answer(user, method, tail, query, data)
         self.log(f"cloud {method} /backend-api/{tail} user={user} -> {status}")
         identifier = document.get("id") if isinstance(document, dict) else None
         if method == POST and status == HTTP_OK_FLOOR and isinstance(identifier, str):
-            self.start_cloud_job(user, identifier, outcome.get("placement_group"))
+            self.start_cloud_job(user, identifier)
         await self.respond(
             writer,
             status,
@@ -3123,14 +3350,22 @@ class ModelGateService:
             head_only=method == METHOD_HEAD,
         )
 
-    def start_cloud_job(self, user: str, identifier: str, group: str | None) -> None:
-        """Place the new task and hand it to a node, off the request (the answer does not wait)."""
+    def cloud_refusal(self) -> dict[str, Any] | None:
+        """Why this machine takes no cloud task at all: it is a node, or not Linux. None: it does."""
+        config = self.placement.config()
+        if config is not None and config.primary is not None:
+            return gate_cloud.node_refused(config.primary.node_id)
+        return None if self.cloud.can_run() else gate_cloud.LINUX_ONLY_BODY
+
+    def start_cloud_job(self, user: str, identifier: str) -> None:
+        """Start the new task on this machine, off the request (the answer does not wait)."""
+
+        async def launch(node: str, job: dict[str, Any]) -> bool:
+            return await self.cloud_launch(node, job, user)
 
         async def run() -> None:
             try:
-                place = functools.partial(self.cloud_place, group=group)
-                launch = functools.partial(self.cloud_launch, user=user, group=group)
-                await self.cloud.dispatch(user, identifier, place, launch)
+                await self.cloud.dispatch(user, identifier, self.cloud_place, launch)
             except (OSError, ValueError) as error:
                 self.log(f"cloud dispatch of {identifier} failed: {type(error).__name__}")
 
@@ -3138,76 +3373,61 @@ class ModelGateService:
         self.cloud_jobs.add(future)
         future.add_done_callback(self.cloud_jobs.discard)
 
-    async def sync_cloud_away(self) -> None:
-        """Pause or resume running task clocks from the placed secondaries' reachability."""
-        running = self.cloud.running_nodes()
-        config = self.placement.config() if running else None
-        if not running or config is None or config.role != gate_placement.PRIMARY:
-            return
-        away: set[str] = set()
-        for node_id in running:
-            peer = config.peers.get(node_id)
-            if peer is None or await self.placement.report(config, peer) is None:
-                away.add(node_id)
-        self.cloud.sync_away(away)
+    def cloud_home(self) -> str | None:
+        """The id cloud tasks run under on this gate; None on a node and with an unusable file.
 
-    async def cloud_place(self, user: str, *, group: str | None = None) -> str | None:
-        """A secondary that is up for a task; None when this gate is no primary or none can take it.
-
-        Only a node the per-node rules let this account use, and none under maintenance.
-
-        Never the primary itself: a job runs on a node the primary reports to by a signed call, and
-        a gate with no placement file has no node to give it (the task then ends as an error).
+        A gate with no placement file is a primary with no nodes.
         """
         config = self.placement.config()
-        if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
-            return None
-        if self.placement.check_maintenance() is not None:
-            return None
-        views = [
-            view
-            for view in await self.placement.views(config)
-            if not view.primary and self.cloud_node_allowed(config, view.node_id, user, group)
-        ]
-        chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views)
-        return chosen[0].node_id if chosen is not None else None
+        if config is None:
+            return None if self.placement.unusable else gate_cloud.LOCAL_NODE
+        return config.node_id if config.role == gate_placement.PRIMARY else None
 
-    def cloud_node_allowed(self, config: "Config", node: str, user: str, group: str | None) -> bool:
-        """The attach's per-node rules; without a known group, a reserved group refuses."""
-        return self.placement.node_allows_user(config, node, user, [group] if group else [])
+    async def sync_cloud_away(self) -> None:
+        """Take this machine's finished results, then pause or resume the running tasks' clocks.
 
-    async def cloud_launch(
-        self, node: str, job: dict[str, Any], user: str = "", *, group: str | None = None
-    ) -> bool:
-        """Hand a job to a secondary over the signed node channel; True only when it kept it."""
+        Only a task placed on a node before agent work moved to the primary can be away.
+        """
+        home = self.cloud_home()
+        if home is None or not self.cloud.enabled():
+            return
+        own = {home, gate_cloud.LOCAL_NODE}
+        self.cloud.take_local_reports(own)
         config = self.placement.config()
-        peer = config.peers.get(node) if config is not None else None
-        if (
-            not self.cloud.enabled()
-            or config is None
-            or config.role != gate_placement.PRIMARY
-            or peer is None
-            # Again at the start: the rules may have changed since the node was chosen.
-            or self.placement.check_maintenance() is not None
-            or not self.cloud_node_allowed(config, node, user, group)
-        ):
-            return False
-        try:
-            status, document = await self.placement.call(
-                peer.target,
-                POST,
-                gate_cloud.JOB_PATH,
-                json.dumps(job).encode(),
-                (peer.key, config.node_id),
-                None,
-            )
-        except OSError:
-            return False
-        return (
-            status == HTTP_OK_FLOOR
-            and isinstance(document, dict)
-            and document.get("accepted") is True
-        )
+        running = self.cloud.running_nodes()
+        away: set[str] = set()
+        for node_id in running - own:
+            peer = config.peers.get(node_id) if config is not None else None
+            if peer is None or await self.placement.report(config, peer) is None:
+                away.add(node_id)
+        if running:
+            self.cloud.sync_away(away)
+
+    async def follow_cloud_reports(self) -> None:
+        """Takes the results of this machine's cloud tasks while no client asks for them."""
+        while True:
+            try:
+                await self.sync_cloud_away()
+            except (OSError, ValueError) as error:
+                self.log(f"cloud reports: {type(error).__name__}")
+            await asyncio.sleep(CLOUD_REPORTS_EVERY_S)
+
+    async def cloud_place(self, user: str) -> str | None:
+        """The primary itself: nodes only compute the model.
+
+        None on a node, in maintenance and for a user the node rules keep from every node.
+        """
+        if not self.cloud.enabled() or self.placement.check_maintenance() is not None:
+            return None
+        config = self.placement.config()
+        if config is not None and self.placement.barred(config, user) is not None:
+            return None
+        return self.cloud_home()
+
+    async def cloud_launch(self, node: str, job: dict[str, Any], user: str) -> bool:
+        """Hand a job to this machine's own runner; True only when it was kept."""
+        # Asked again at the start: the role, the rules or the maintenance state may have changed.
+        return node == await self.cloud_place(user) and self.cloud.spool(job)
 
     @staticmethod
     async def drain_refused_body(reader: asyncio.StreamReader, limit: int) -> None:
@@ -3335,8 +3555,10 @@ class ModelGateService:
     ) -> bool:
         """`POST /ragon/v1/cloud/report` (the primary) and `POST /ragon/v1/cloud/job` (a secondary).
 
-        Node calls only: cloud on, the right role (a primary takes reports and never jobs, a
-        secondary takes jobs and never reports), TLS, and the caller's signature must hold (a
+        A node takes no new job: a primary that still asks is told why (409). The primary takes the
+        reports of the tasks nodes held before.
+
+        Node calls only: cloud on, the right role, TLS, and the caller's signature must hold (a
         secondary accepts only its primary, the primary only its registered secondaries). The
         signature is checked before the body is read. Any other state answers 404 as if the route
         did not exist.
@@ -3389,16 +3611,9 @@ class ModelGateService:
                 writer, status, "OK" if status == HTTP_OK_FLOOR else "Error", document
             )
             return True
-        try:
-            job = json.loads(body)
-        except (ValueError, RecursionError):
-            job = None
-        kept = self.cloud.spool(job)
+        self.log(f"cloud job from {caller} refused: agent work runs on the primary")
         await self.respond(
-            writer,
-            HTTP_OK_FLOOR if kept else HTTP_BAD_REQUEST,
-            "OK" if kept else "Bad Request",
-            {"accepted": kept},
+            writer, gate_placement.HTTP_CONFLICT, "Conflict", gate_cloud.node_refused(caller)
         )
         return True
 
@@ -3409,6 +3624,17 @@ class ModelGateService:
         return route in ACCOUNT_PATHS or any(
             route == prefix or route.startswith(prefix + "/") for prefix in ACCOUNT_PREFIXES
         )
+
+    def is_device_route(self, method: str, path: str) -> bool:
+        """True for one of the device sign-in's own requests (`ACCOUNT_DEVICE_ROUTES`).
+
+        Never on a secondary: the code's exchange is bound to the primary's own issuer, so a
+        sign-in started there could not finish.
+        """
+        if (method, path.split("?", 1)[0]) not in ACCOUNT_DEVICE_ROUTES:
+            return False
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return node.get("secondary") is not True
 
     @classmethod
     def on_this_machine(cls, writer: asyncio.StreamWriter, peer: str) -> bool:
@@ -3874,13 +4100,17 @@ class ModelGateService:
         server = self.server
         assert server is not None
         reporting = asyncio.create_task(self.report.run()) if self.report is not None else None
+        watching = asyncio.create_task(self.nodes.watch()) if self.nodes is not None else None
+        cloud_reports = asyncio.create_task(self.follow_cloud_reports())
         try:
             async with server:
                 await server.serve_forever()
         finally:
+            cloud_reports.cancel()
             if reporting is not None:
                 reporting.cancel()
-            if self.nodes is not None:
+            if watching is not None:
+                watching.cancel()
                 self.nodes.close()
             if self.key_usage is not None:
                 await self.key_usage.close()
@@ -3916,6 +4146,7 @@ def main(argv: list[str] | None = None) -> int:
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
     service.local_only = args.local_only
+    service.cluster_dir = Path(args.cluster_tls) if args.cluster_tls else None
     if args.link and args.cluster_tls:
         # The node's report to its primary (FRONTDOOR R35, R66), copied beside this file too. It is
         # loaded here because it needs `dreamference.node`, which imports this module's package.

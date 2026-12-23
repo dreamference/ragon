@@ -69,6 +69,36 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_launched_scheduler_retains_a_due_occurrence_until_the_sibling_is_executable() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::Configured);
+}
+
+/// A client with nothing configured: its automations call the primary it remembers, by address
+/// (ragon-tracker #1111). Before, they called this computer's own port 8000, where nothing listens.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clients_automations_call_the_primary_it_remembers() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::Remembered);
+}
+
+/// A client that remembers none, started from a session of `ragon`: the launcher picked the primary
+/// for that session, and nothing else names it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clients_automations_call_the_primary_of_the_session() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::OfTheSession);
+}
+
+/// What tells the scheduler where the model is.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+enum Primary {
+    Configured,
+    Remembered,
+    OfTheSession,
+}
+
+#[cfg(target_os = "linux")]
+fn the_launched_scheduler_runs_a_due_occurrence(primary: Primary) {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::unix::fs::PermissionsExt;
@@ -122,6 +152,7 @@ updated_at = {created}
         &runner,
         r#"#!/bin/sh
 set -eu
+printf '%s' "$DREAMFERENCE_VLLM_HOST" > "$CODEX_HOME/called"
 run_file="$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json"
 sed 's/"state"[[:space:]]*:[[:space:]]*"starting"/"state": "done"/' "$run_file" > "$run_file.tmp"
 mv "$run_file.tmp" "$run_file"
@@ -133,6 +164,15 @@ mv "$run_file.tmp" "$run_file"
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
+    let node = format!(r#"{{"node": "n", "address": "{}", "model_port": {}}}"#, address.ip(), address.port());
+    let named = match primary {
+        Primary::Configured => Some(("DREAMFERENCE_VLLM_HOST", format!("http://{address}/"))),
+        Primary::Remembered => {
+            std::fs::write(codex_home.join("node.json"), node).unwrap();
+            None
+        }
+        Primary::OfTheSession => Some(("RAGON_SESSION_NODE", node)),
+    };
     // The copy above leaves a write descriptor open for a moment; a fork in a sibling test thread
     // can carry it across exec, so a spawn of the fresh binary may see ETXTBSY. Retry briefly.
     let launch = || {
@@ -142,7 +182,7 @@ mv "$run_file.tmp" "$run_file"
                 .env_clear()
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
-                .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
+                .envs(named.clone())
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
             {
@@ -211,6 +251,9 @@ mv "$run_file.tmp" "$run_file"
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].state, RunState::Done);
     assert_eq!(runs[0].scheduled_at_ms, due);
+    let slash = if primary == Primary::Configured { "/" } else { "" };
+    let expected = format!("http://{address}{slash}");
+    assert_eq!(std::fs::read_to_string(codex_home.join("called")).unwrap(), expected);
 }
 
 #[test]
@@ -413,6 +456,9 @@ fn probing_a_free_lock_leaves_it_free_for_a_real_holder() {
         let holder = std::fs::File::open(&path).unwrap();
         // SAFETY: flock on a descriptor this test owns.
         assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "a probe must never make a real `flock -n` fail");
+        // Closing is not enough: a child another test starts right now has a copy of the descriptor until its exec.
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_UN) }, 0);
     }
 }
 
@@ -781,4 +827,62 @@ fn heartbeat_blocker_pauses_a_heartbeat_whose_thread_was_archived_outside_the_we
     );
     let saved = store.load("hb-gone").unwrap().file.unwrap();
     assert_eq!(saved.status, AutomationStatus::Paused);
+}
+
+#[test]
+fn a_node_of_a_primary_starts_no_automation_and_still_works_off_its_night_window() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, Sidecar, SidecarKind,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    let config = home.join(".config/dreamference");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let file = |id: &str, kind: AutomationKind| {
+        let heartbeat = kind == AutomationKind::Heartbeat;
+        AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind,
+                name: id.to_string(),
+                prompt: "Check.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: heartbeat.then(|| "thr-live".to_string()),
+                destination: heartbeat.then(|| "thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap()
+    };
+    let cron = file("cron", AutomationKind::Cron);
+    let heartbeat = file("beat", AutomationKind::Heartbeat);
+    let night = |role| Sidecar { kind: Some(SidecarKind::Night), role: Some(role), ..Sidecar::default() };
+    let refused = |file: &AutomationFile, sidecar: &Sidecar| {
+        host::HostMachine::new(&home, &codex_home).launch_blocker(file, sidecar).is_some_and(|reason| reason.contains("run on the primary, primary-id,"))
+    };
+
+    // The user's own computer, the primary and an unreadable role are not nodes.
+    let role = config.join("node-advertise.json");
+    for text in [None, Some("{\"auth\":\"primary\"}"), Some("{\"primary\":\" \"}"), Some("not json")] {
+        if let Some(text) = text {
+            std::fs::write(&role, text).unwrap();
+        }
+        assert!(!refused(&cron, &Sidecar::default()), "{text:?}");
+        assert!(!refused(&heartbeat, &Sidecar::default()), "{text:?}");
+    }
+
+    std::fs::write(&role, "{\"primary\":\"primary-id\"}").unwrap();
+    assert!(refused(&cron, &Sidecar::default()));
+    assert!(refused(&heartbeat, &Sidecar::default()));
+    assert!(refused(&cron, &night(NightRole::Template)), "a nightly template queues new work");
+    assert!(!refused(&cron, &night(NightRole::Window)), "the window finishes the tasks the node holds");
 }

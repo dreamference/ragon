@@ -37,18 +37,37 @@ use crate::public_restart::RestartPermit;
 pub struct Front {
     router: axum::Router,
     signin: Option<Arc<crate::public_signin::Service>>,
+    server: Option<Arc<crate::server::Server>>,
+}
+
+/// `router`, closed while `server`'s machine is paired with a primary or waits for one.
+fn only_while_primary(router: axum::Router, server: Option<&Arc<crate::server::Server>>) -> axum::Router {
+    let Some(server) = server else { return router };
+    router.layer(axum::middleware::from_fn_with_state(server.clone(), crate::primary_only::before_public))
 }
 
 impl Front {
     /// 401 on every path (PW-34): the page serves nothing.
     pub fn deny() -> Self {
-        Self { router: public::deny_router(), signin: None }
+        Self { router: public::deny_router(), signin: None, server: None }
     }
 
     /// The internet sign-in (`public_signin::router`) in front of `app`, which only a signed-in
     /// session reaches. Its expired sessions are swept with every refresh of the names.
     pub fn signin(service: Arc<crate::public_signin::Service>, app: axum::Router) -> Self {
-        Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service) }
+        Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service), server: None }
+    }
+
+    /// The same front, closed while `server`'s machine is paired with a primary or waits for one:
+    /// the sign-in itself answers in front of the server's own check (primary_only.rs), and port 80
+    /// (the way to HTTPS and the certificate's challenge) does not reach that server at all.
+    pub fn while_primary(self, server: Arc<crate::server::Server>) -> Self {
+        Self { router: only_while_primary(self.router, Some(&server)), server: Some(server), ..self }
+    }
+
+    /// What it serves.
+    pub fn router(&self) -> axum::Router {
+        self.router.clone()
     }
 }
 
@@ -266,6 +285,9 @@ impl Running {
         }
     }
 
+    /// True once the page is closed, by a stop or by the air-gap level; outlives `self`.
+    pub fn closed_flag(&self) -> tokio::sync::watch::Receiver<bool> { self.stop.subscribe() }
+
     /// Resolves when a stop was asked for or the air-gap level closed the page.
     pub async fn closed(&self) {
         let mut rx = self.stop.subscribe();
@@ -315,7 +337,7 @@ pub async fn start_on(
         });
     }
     let permit = permit?;
-    let Front { router: front, signin } = front;
+    let Front { router: front, signin, server } = front;
     let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging, front);
     let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
     let secret = RouteSecret::new(read_credential(home)?).map_err(|e| e.to_string())?;
@@ -340,7 +362,7 @@ pub async fn start_on(
         let _ = rx.wait_for(|stopped| *stopped).await;
     };
     let mut tasks = Vec::new();
-    let http_router = names.router(false);
+    let http_router = only_while_primary(names.router(false), server.as_ref());
     let tls_router = names.router(true);
     {
         let (names, home) = (names.clone(), home.to_path_buf());

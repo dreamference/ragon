@@ -205,6 +205,9 @@ pub struct Server {
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
     pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
+    /// The internet page's name and its live "closed" flag (`public_wiring::Running::closed_flag`), for the
+    /// Admin page's standing notice (PW-54).
+    pub public_page: std::sync::OnceLock<(String, tokio::sync::watch::Receiver<bool>)>,
     /// The way to the telemetry writer, while `[features] telemetry` is on.
     pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
@@ -224,6 +227,8 @@ pub struct Server {
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary this machine follows, and whether it accepts only that one (primary_only.rs).
+    pub primary: Arc<crate::primary_only::Primary>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
 }
@@ -316,6 +321,7 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
+            public_page: Default::default(),
             telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -326,6 +332,7 @@ impl Server {
             #[cfg(unix)]
             door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
+            primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
@@ -660,7 +667,7 @@ impl Server {
 
     /// Whether the request comes from a program on this machine itself: a loopback peer, and no
     /// front in between (a front connects from loopback too). An unknown peer is not this machine.
-    fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+    pub(crate) fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
         peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
     }
 
@@ -820,6 +827,21 @@ impl Server {
         let mut cookie = HeaderValue::from_str(&cookie).expect("a generated cookie is ASCII");
         cookie.set_sensitive(true);
         Some((told, Some(cookie)))
+    }
+
+    /// Takes the browser cookie out of a new token set, so that no page ever reads it, and makes the
+    /// `Set-Cookie` that opens the web page with it. None when the set has none. Err when the set names
+    /// no session: without its number the cookie could not be told from another sign-in's.
+    pub(crate) fn take_browser_cookie(&self, set: &mut serde_json::Value, headers: &HeaderMap, extensions: &axum::http::Extensions) -> Result<Option<HeaderValue>, ()> {
+        let cookie = set.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+        let Some(cookie) = cookie.as_ref().and_then(serde_json::Value::as_str).filter(|cookie| browser_cookie_shaped(cookie)) else { return Ok(None) };
+        let session = set.get("access_token").and_then(serde_json::Value::as_str).and_then(crate::app_session::session_of);
+        let session = session.filter(|session| *session > 0).ok_or(())?;
+        let secure = self.secure_cookie(headers, extensions);
+        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}", browser_cookie_name(session));
+        let mut value = HeaderValue::from_str(&value).map_err(|_| ())?;
+        value.set_sensitive(true);
+        Ok(Some(value))
     }
 
     /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
@@ -1012,6 +1034,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(crate::chat_repos::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+        .layer(axum::middleware::from_fn_with_state(server.clone(), crate::primary_only::before_routes))
         .with_state(server)
 }
 
@@ -1850,9 +1873,23 @@ async fn telegram_pairing_removed() -> Response {
 /// gate's on port 8000; 404 while the server serves no TLS of the node's own.
 async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
-        Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
+        Some(pem) => {
+            let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
+            let lan = !server.config.lan_names.is_empty();
+            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+                response.headers_mut().insert("x-ragon-lan-web", value);
+            }
+            response
+        }
         None => page_refusal(StatusCode::NOT_FOUND, &headers, "/ragon/v1/ca.pem", "This server has no node certificate.\n"),
     }
+}
+
+/// The node's own web address on its network, which the certificate `node_ca` serves covers, for the
+/// lines Admin shows (OP21): the page's address may be a relay's or a forward's. None without `--lan`
+/// or a host name.
+fn lan_origin(label: &str, lan: bool, port: u16) -> Option<String> {
+    (lan && label != "ragon-node").then(|| format!("https://{label}.local:{port}"))
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -3382,5 +3419,12 @@ mod radix_plus_tests {
         assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
         assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
         assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
+    }
+
+    #[test]
+    fn the_certificate_names_the_nodes_own_web_address_or_none() {
+        assert_eq!(super::lan_origin("box", true, 8443).as_deref(), Some("https://box.local:8443"));
+        assert_eq!(super::lan_origin("box", false, 8443), None);
+        assert_eq!(super::lan_origin("ragon-node", true, 8443), None);
     }
 }

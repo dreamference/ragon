@@ -6,11 +6,14 @@
 //! writer that already runs; the restart does. So the first generation becomes the installed one only
 //! after a restart, and only if the old paths still hold what was copied.
 
+use crate::cli::{self, Io, agreed, say};
 use crate::engine::{Engine, OFF, Outcome};
 use crate::files;
 use crate::record::{FORMAT, Generation, Record, State, check_id};
 use crate::{Host, Launch, Result};
 use std::collections::BTreeMap;
+
+const UNPROVEN: &str = "Update rollback is unproven: its set-up has not been tested on real machines yet (tracker #219). Use it only on a machine that you can reinstall.";
 
 /// The installed version, for [`Engine::adopt`].
 pub struct Adopt<'a> {
@@ -21,22 +24,54 @@ pub struct Adopt<'a> {
     pub asked_by: &'a str,
 }
 
-impl<H: Host> Engine<'_, H> {
+/// The set-up command: say what it does and that it is unproven, ask the person at the terminal, and
+/// return the exit code. There is no way to answer beforehand.
+pub fn set_up<H: Host + ?Sized>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) -> i32 {
+    let (line, code) = match ask_and_adopt(engine, adopt, io) {
+        // The other outcomes belong to the boot job.
+        Ok(_) => (cli::PREPARED.into(), 0),
+        Err(why) => (why, 1),
+    };
+    say(io, &line);
+    code
+}
+
+fn ask_and_adopt<H: Host + ?Sized>(
+    engine: &mut Engine<H>,
+    adopt: &Adopt,
+    io: &mut Io,
+) -> Result<Outcome> {
+    // Before the question: nobody should agree to what cannot be done.
+    engine.may_adopt()?;
+    if !io.terminal {
+        return Err(
+            "Only a person at a terminal can set update rollback up. Nothing was changed.".into(),
+        );
+    }
+    say(io, UNPROVEN);
+    say(
+        io,
+        &format!(
+            "Installed: {}. It is copied to {}. The installed programs are closed to older updaters, every service starts through the update record, and this machine has to restart once.",
+            adopt.version,
+            engine.layout.generation(adopt.id).display()
+        ),
+    );
+    if !agreed(io, "Set update rollback up on this machine? [y/N] ") {
+        return Err("Nothing was changed.".into());
+    }
+    engine.adopt(adopt)
+}
+
+impl<H: Host + ?Sized> Engine<'_, H> {
     /// Set rollback up for the version at the old paths. Ends in [`Outcome::Restart`]; the boot job
     /// finishes it with [`Engine::resume`]. An error leaves the machine as it was.
     pub fn adopt(&mut self, adopt: &Adopt) -> Result<Outcome> {
-        if !self.enabled {
-            return Err(OFF.into());
-        }
         check_id(adopt.id)?;
+        self.may_adopt()?;
         files::create_folders([&self.layout.state, &self.layout.generations])?;
         let _locks = self.locks()?;
-        if Record::read(self.layout)?.is_some() {
-            return Err("update rollback is set up already; nothing was changed".into());
-        }
-        if self.layout.old.is_empty() {
-            return Err("no installed version was found; nothing was changed".into());
-        }
+        self.may_adopt()?;
         let mut bytes = 0;
         for old in &self.layout.old {
             bytes += files::tree_bytes(&old.path)?;
@@ -65,6 +100,7 @@ impl<H: Host> Engine<'_, H> {
             boot: None,
             watchdog: None,
         };
+        self.host.prepare_rescue(self.layout)?;
         // Before the first guard: a guard that finds no record starts nothing.
         self.write(&record)?;
         match self.prepare_adoption(&mut record, adopt) {
@@ -74,6 +110,20 @@ impl<H: Host> Engine<'_, H> {
                 Err(error) => error,
             }),
         }
+    }
+
+    /// Asked before the question, and again under the locks.
+    fn may_adopt(&self) -> Result<()> {
+        if !self.enabled {
+            return Err(OFF.into());
+        }
+        if Record::read(self.layout)?.is_some() {
+            return Err("update rollback is set up already; nothing was changed".into());
+        }
+        if self.layout.old.is_empty() {
+            return Err("no installed version was found; nothing was changed".into());
+        }
+        self.host.can_set_up()
     }
 
     fn prepare_adoption(&mut self, record: &mut Record, adopt: &Adopt) -> Result<()> {

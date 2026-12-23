@@ -73,7 +73,7 @@ export const OWN_CONTROLS: ReadonlySet<string> = new Set([
   "services.restart", "night.status", "night.enable", "night.pause", "night.resume", "node.reboot", "node.shutdown",
   "storage.usage", "storage.clean",
   "settings.get", "settings.set",
-  "placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"]);
+  "placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"]);
 
 /**
  * Whether the action reaches its page as a form whose button and inputs carry computed anchors: every action of a

@@ -1,4 +1,5 @@
 import type { MoveTransport } from "./pages/nodes/move/moveFlow";
+import type { Authority } from "./pages/nodes/authority/authority";
 import type { PairingApi } from "./pages/nodes/pairing/api";
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
@@ -131,6 +132,8 @@ export async function webSession(): Promise<Session | "refused" | null> {
 export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
   publicCertificateWarning?: string;
+  /** The internet page's name while it is on (PW-54). */
+  publicPage?: string;
   id: string;
   name: string;
   state: "online" | "offline" | "unknown";
@@ -303,6 +306,8 @@ export interface AdminTransport {
   traces?(days: number): Promise<unknown>;
   trace?(id: string): Promise<unknown>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
+  /** The primary's certificate authority, the file `/ragon/v1/ca.pem` serves. */
+  authority?(): Promise<Authority>;
   /** Ask's mode on the node, as last read (at connect, before a card sends, or from an `ask_advisor` refusal). */
   askMode?(): AskMode;
   watchAskMode?(listener: () => void): () => void;

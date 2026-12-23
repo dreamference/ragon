@@ -84,7 +84,7 @@ const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <na
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
        ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)
-       ragon node remote place [<node> | --auto | --clear]   (where your next remote session goes; choose its node)";
+       ragon node remote place [--address <wss://host:port/>]   (where your next remote session goes)";
 
 /// What the node sends: everything a client needs to join, and nothing that is an address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -758,7 +758,7 @@ pub fn system_store() -> Option<SystemStore> {
 /// the primary only once `ragon node remote trust-ca` has run, and an older primary's CA still in
 /// the store is stale until then. None when the store already holds it, or the pin is unusable.
 pub fn trust_ca_hint(store: &SystemStore, primary_id: &str, pem: &Path) -> Option<String> {
-    let certificate = one_certificate(&std::fs::read(pem).ok()?).ok()?;
+    let certificate = one_certificate(&crate::auth::pin::read_file(pem).ok()??).ok()?;
     let steps = store.plan(Some((primary_id, &certificate)), Path::new("-"), &[]).ok()?;
     if steps.is_empty() {
         return None;
@@ -1690,7 +1690,7 @@ pub enum Request {
     ResetPin { node: Option<String> },
     /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
     AttachCheck { address: String },
-    /// `place [<node> | --auto | --clear] [--address <wss://host:port/>]`: the account's placement (S22).
+    /// `place [--address <wss://host:port/>]`: where the account's next session goes (S22).
     Place(crate::remote_place::Place),
     Usage,
     Primary(primary::Command),
@@ -3559,9 +3559,10 @@ mod tests {
         }
         // An empty address reaches the parser of the address, which refuses it.
         assert_eq!(Request::from_args(&args(&["attach-check", ""])), Request::AttachCheck { address: String::new() });
-        let show = crate::remote_place::Place { choice: crate::remote_place::Choice::Show, address: None };
+        let show = crate::remote_place::Place { node: None, address: None };
         assert_eq!(Request::from_args(&args(&["place"])), Request::Place(show));
-        assert_eq!(Request::from_args(&args(&["place", "--auto"])), Request::Place(crate::remote_place::Place { choice: crate::remote_place::Choice::Auto, address: None }));
+        let named = crate::remote_place::Place { node: Some("a".into()), address: None };
+        assert_eq!(Request::from_args(&args(&["place", "a"])), Request::Place(named));
         assert_eq!(Request::from_args(&args(&["place", "a", "b"])), Request::Usage);
     }
 
@@ -3725,6 +3726,17 @@ mod tests {
         // A pin that is not one certificate never gets a hint (trust-ca would refuse it).
         std::fs::write(&ca, format!("{}{}", pem("A"), pem("B"))).unwrap();
         assert_eq!(trust_ca_hint(&store, PRIMARY, &ca), None);
+        // Nor one the pin store itself does not read: a link, or a file above its limit.
+        let target = root.join("target.pem");
+        std::fs::write(&target, pem("B")).unwrap();
+        std::fs::remove_file(&ca).unwrap();
+        std::os::unix::fs::symlink(&target, &ca).unwrap();
+        assert_eq!(trust_ca_hint(&store, PRIMARY, &ca), None);
+        std::fs::remove_file(&ca).unwrap();
+        std::fs::write(&ca, pem("B") + &"\n".repeat(64 << 10)).unwrap();
+        assert_eq!(trust_ca_hint(&store, PRIMARY, &ca), None);
+        std::fs::write(&ca, pem("B")).unwrap();
+        assert!(trust_ca_hint(&store, PRIMARY, &ca).is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3923,3 +3935,21 @@ mod box_proof;
 #[cfg(test)]
 #[path = "remote_join_r17_proof_tests.rs"]
 mod r17_proof_tests;
+
+#[cfg(test)]
+mod known_bug_487 {
+    use super::*;
+
+    /// The enrolment request must keep the pairing code private to the node and the client.
+    #[test]
+    #[ignore = "bug #487"]
+    fn the_enrolment_request_keeps_the_pairing_code_private() {
+        let code = "12345678";
+        let nonce = "00112233445566778899aabbccddeeff";
+        let proof = client_proof(code, nonce);
+        let bare = hex(&hmac_sha256(code.as_bytes(), nonce.as_bytes()));
+        let labelled = hex(&hmac_sha256(code.as_bytes(), format!("ragon-enrol-client|{nonce}").as_bytes()));
+        assert_ne!(proof, bare, "the enrolment request must keep the pairing code private");
+        assert_ne!(proof, labelled, "the enrolment request must keep the pairing code private");
+    }
+}

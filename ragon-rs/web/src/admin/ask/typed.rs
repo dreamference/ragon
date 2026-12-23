@@ -8,6 +8,10 @@
 //! check never relies on it. A typed reply is then turned into the object `checked_object` vets, so every rule
 //! of the box (secrets, refusals the words call for, destinations, citations) holds here too.
 //!
+//! An answer needs a source that can be shown. What this node has or does is read, so it needs a fact. What
+//! something in Admin is or does is in the reference, so there the control, action or page that says it is the
+//! source (`asks_what_admin_has`, `reference_sources`).
+//!
 //! This pass takes the place of the second pass (`check`): never more than two answers are asked of the model.
 //! The second may take `RETRY_BUDGET`. Acting mode never comes here. The node's log gets one line for each
 //! question, with codes and counters only, never the words or the reply.
@@ -139,7 +143,7 @@ enum Broken {
     Kind,
     /// No text where the kind needs one.
     Empty,
-    /// A cited fact the node did not read.
+    /// A cited fact the node did not read, or a cited reference entry the model was not shown.
     Fact,
     /// A page or control the installation does not have.
     Place,
@@ -149,7 +153,7 @@ enum Broken {
     Node,
     /// The text offers a change to confirm; there is none in advisor mode.
     Offer,
-    /// A factual answer without a citation that can be shown.
+    /// An answer without a source that can be shown.
     Evidence,
 }
 
@@ -174,21 +178,22 @@ impl Broken {
             Broken::Shape => "Write exactly one JSON object with \"kind\" (answer, open, clarify, change or refuse) and \"answer\", and only the fields of the REPLY FORMAT.",
             Broken::Kind => "The request is a plain question: use kind \"answer\" and answer it from FACTS and the REFERENCE.",
             Broken::Empty => "\"answer\" is empty: write the text the administrator reads.",
-            Broken::Fact => "\"cite\" names a fact that is not in FACTS: copy each id as it is written there.",
+            Broken::Fact => "\"cite\" names a fact that is not in FACTS: copy each id as it is written there, or cite the id of a control or action the REFERENCE lists, or of a page.",
             Broken::Place => "Only link to an Admin page the REFERENCE lists. Use its id in \"page\" and leave \"control\" empty for a whole page, or name a control on that page. If no page applies, answer without a link.",
             Broken::Action => "Name only actions the REFERENCE lists; kind \"change\" needs one of them in \"action\".",
             Broken::Node => "\"node\" must be a node id from FLEET, or empty for the TARGET NODE.",
             Broken::Offer => "Your answer offers a change to confirm, and this box makes none: use kind \"change\" with its \"action\", or do not speak of a proposal.",
-            Broken::Evidence => "Your answer cites no fact that can be shown: copy an id from FACTS for a fact your answer rests on, and state its value.",
+            Broken::Evidence => "Your answer cites no fact that can be shown: copy an id from FACTS for a fact your answer rests on, and state its value. Only when the question asks what something in Admin is or does, cite the id of the control or action in the REFERENCE, or of the page, that your answer explains, and say nothing of what this node has or does now.",
         }
     }
 }
 
 /// The rules of the reply, after the box's own instructions: they describe the object of acting mode.
 const FORMAT: &str = "REPLY FORMAT. This replaces the JSON object described above. Write exactly one JSON object, \"kind\" first: \
-{\"kind\": \"answer|open|clarify|change|refuse\", \"answer\": \"...\", \"cite\": [\"<fact id>@<node id>, as written in FACTS\"], \
+{\"kind\": \"answer|open|clarify|change|refuse\", \"answer\": \"...\", \"cite\": [\"<fact id>@<node id>, as written in FACTS, or a control, action or page id\"], \
 \"page\": \"<page id or empty>\", \"control\": \"<control id or empty>\", \"node\": \"<fleet node id or empty>\", \"action\": \"<action id or empty>\"}. \
 \"answer\": answer the question in \"answer\" and cite at least one fact from FACTS that it rests on in \"cite\". \
+Only when the question asks what something in Admin is or does, cite instead the control or action from the REFERENCE, or the page, that your answer explains, and no fact that has nothing to do with it. \
 \"open\": the administrator wants to find, show or open something: say so in \"answer\" and put its page in \"page\" and its control in \"control\" (empty for the whole page). \
 \"clarify\": the request can mean two things: put your one question in \"answer\"; never ask for an input of a change. \
 \"change\": they ask you to do something: put the action in \"action\" and nothing about its inputs; the box itself explains the change and links to its page. \
@@ -196,7 +201,7 @@ const FORMAT: &str = "REPLY FORMAT. This replaces the JSON object described abov
 Where the text above says \"go\" and \"goPage\" write \"control\" and \"page\", for \"goNode\" write \"node\", for \"ask\" use kind \"clarify\", and for \"propose\" use kind \"change\".";
 
 /// The schema of a reply to `context`, the system message the model gets: `kind` first, and only the facts,
-/// controls and actions that message lists. Within the subset every engine takes (`type`, `properties`,
+/// controls and actions that message lists (`cite` takes these and the pages, the facts first). Within the subset every engine takes (`type`, `properties`,
 /// `required`, `additionalProperties`, `items`, `enum`); a field with nothing to name is left out.
 fn schema(reference: &Reference, question: &Question, context: &str) -> Schema {
     let or_none = |mut ids: Vec<String>| {
@@ -211,7 +216,7 @@ fn schema(reference: &Reference, question: &Question, context: &str) -> Schema {
         .map(|fact| format!("{}{}", fact.id, fact.node.as_deref().map(|node| format!("@{node}")).unwrap_or_default()))
         .filter(|id| context.contains(&format!("\n- {id}: ")))
         .collect();
-    let controls = reference.controls.iter().filter(|control| context.contains(&format!("\n- control {} on page {} (", control.id, control.page))).map(|control| control.id.clone()).collect();
+    let controls: Vec<&Control> = reference.controls.iter().filter(|control| context.contains(&format!("\n- control {} on page {} (", control.id, control.page))).collect();
     let actions: Vec<String> = reference
         .actions
         .keys()
@@ -219,15 +224,20 @@ fn schema(reference: &Reference, question: &Question, context: &str) -> Schema {
         .filter(|id| action_place(reference, id).is_some())
         .cloned()
         .collect();
+    // A fact's own control is no source: what it shows is read, and cited as a fact.
+    let explains = controls.iter().filter(|control| control.kind != "fact").map(|control| &control.id);
+    let offers = actions.iter().filter(|id| action_place(reference, id).is_some_and(|(_, control)| control.is_some()));
+    let entries: std::collections::BTreeSet<&String> = explains.chain(offers).chain(&reference.pages).collect();
+    let sources: Vec<String> = facts.into_iter().chain(entries.into_iter().cloned()).collect();
     let kinds = Kind::ALL.iter().filter(|kind| **kind != Kind::Change || !actions.is_empty()).map(|kind| kind.code().to_string()).collect();
     let fleet = context.split_once("\nFLEET:\n").and_then(|(_, rest)| rest.split_once("FACTS:\n")).map_or("", |(fleet, _)| fleet);
     let shown_nodes = fleet.lines().filter_map(|line| line.strip_prefix("- ")).filter_map(|line| line.split_whitespace().next());
     let properties = Properties {
         kind: text(kinds),
         answer: text(Vec::new()),
-        cite: (!facts.is_empty()).then(|| List { of: "array", items: text(facts) }),
+        cite: (!sources.is_empty()).then(|| List { of: "array", items: text(sources) }),
         page: or_none(reference.pages.iter().cloned().collect()),
-        control: or_none(controls),
+        control: or_none(controls.into_iter().map(|control| control.id.clone()).collect()),
         node: or_none(shown_nodes.map(str::to_string).collect()),
         action: (!actions.is_empty()).then(|| or_none(actions)),
     };
@@ -353,6 +363,168 @@ fn change(reference: &Reference, question: &Question, typed: &Typed) -> Option<P
     Some(Proposed { node: node.to_string(), action: typed.action.clone(), inputs: json!({}) })
 }
 
+fn pattern(cell: &'static OnceLock<regex::Regex>, text: &str) -> &'static regex::Regex {
+    cell.get_or_init(|| regex::Regex::new(text).expect("pattern"))
+}
+
+/// Whether the words ask only what something in Admin is or does ("What is a group?", "What does Invite a
+/// person do?", "What happens if I remove a person?"), which the reference says. Anything else, a second
+/// question behind the first one, and a word about now or about a named node need a fact. Closed: a phrasing
+/// that is not known here needs a fact too.
+fn asks_what_admin_has(reference: &Reference, question: &Question) -> bool {
+    static ASKS: OnceLock<regex::Regex> = OnceLock::new();
+    static NOT: OnceLock<regex::Regex> = OnceLock::new();
+    let asks = pattern(&ASKS, r"(?xi)^\s*(?:
+        what(?:'s|\u{2019}s|\s+is|\s+are)\s+an?\s.+
+        | what\s+are\s+[a-z-]+
+        | what(?:'s|\u{2019}s|\s+is|\s+are)\s.+\s(?:used\s+)?for
+        | what\s+(?:does|do|would|will)\s.+\s(?:do|mean|change|affect)
+        | what\s+happens\s+(?:if|when|to)\s.+
+        | how\s+(?:does|do)\s.+\swork
+        | how\s+(?:do|can|could|would|should)\s+(?:i|we|you|someone|an\s+admin(?:istrator)?)\s.+
+        | (?:can|could)\s+(?:you|ask|ragon|this\s+box)\s.+
+        | (?:tell\s+me|explain|describe)\s+what\s+(?:an?\s.+\s(?:is|means)|.+\s(?:does|means|do|is\s+for))
+        )\s*[?.!]*\s*$");
+    let not = pattern(&NOT, r"(?xi)
+        \b(?:now|currently|today|yesterday|tonight|here|still|yet|already|latest|last|at\s+the\s+moment)\b
+        | \b(?:this|my|our|your|the)\s+(?:node|machine|computer|server|fleet)\b
+        | \b(?:how\s+(?:many|much|long|often)|which|whether|who)\b
+        | \b(?:can|could)\s+(?:you|ask|ragon|this\s+box)\s+(?:please\s+)?(?:tell|check|see|say|look|find|confirm|read|list|count|give)\b
+        | [?.!;,]\s+\S.*[?.!]
+        | \b(?:and|or|but)\s+(?:is|are|was|were|has|have|does|do|did|what|why|when|where|how|if)\b");
+    static HAIL: OnceLock<regex::Regex> = OnceLock::new();
+    let hail = pattern(&HAIL, r"(?i)^\s*(?:(?:hi|hello|hey|please)\b[,!]?\s+)+");
+    let words = hail.replace(&question.words, "");
+    let named = || {
+        let rest = words.trim_end_matches(['?', '.', '!', ' ']).to_lowercase();
+        rest.strip_prefix("what is ").or_else(|| rest.strip_prefix("what's ")).is_some_and(|name| reference.page_names.contains_key(name.strip_prefix("the ").unwrap_or(name)))
+    };
+    (asks.is_match(&words) || named()) && !not.is_match(&words) && named_nodes(question).is_empty()
+}
+
+/// The words English numbers are made of, with their digits: no number can be spelled without one of them.
+/// "One" is left out, it mostly counts nothing ("one of them").
+const NUMBER_WORDS: &[(&str, &str)] = &[
+    ("two", "2"), ("three", "3"), ("four", "4"), ("five", "5"), ("six", "6"), ("seven", "7"), ("eight", "8"), ("nine", "9"), ("ten", "10"), ("eleven", "11"),
+    ("twelve", "12"), ("thirteen", "13"), ("fourteen", "14"), ("fifteen", "15"), ("sixteen", "16"), ("seventeen", "17"), ("eighteen", "18"), ("nineteen", "19"),
+    ("twenty", "20"), ("thirty", "30"), ("forty", "40"), ("fifty", "50"), ("sixty", "60"), ("seventy", "70"), ("eighty", "80"), ("ninety", "90"), ("zero", "0"),
+    ("dozen", "12"), ("hundred", "100"), ("thousand", "1000"), ("million", "1000000"), ("billion", "1000000000"), ("trillion", "1000000000000"),
+];
+/// The first of them, "two" to "twelve", also explain ("a link with two roles to choose from").
+const SMALL_NUMBERS: usize = 11;
+
+/// Whether the text has a number, in digits or in English words, that `read` has in neither form. A small one
+/// in words counts only where the sentence says what there is or ends with it ("You have two.").
+fn has_unread_number(answer: &str, read: &[String]) -> bool {
+    static SAYS: OnceLock<regex::Regex> = OnceLock::new();
+    let says = pattern(&SAYS, r"(?xi)\b(?:is|are|was|were|been|has|have|had|got|exists?|contains?|holds?|includes?|totals?|counts?|numbers?)\b
+        | ['\u{2019}](?:s|re|ve)\b
+        | \b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[\s)*]*$");
+    let has = |form: &str| read.iter().any(|known| known == form);
+    let unread = |word: &str, stated: bool| match NUMBER_WORDS.iter().position(|(spelled, _)| *spelled == word.strip_suffix('s').unwrap_or(word)) {
+        Some(at) => (stated || at >= SMALL_NUMBERS) && ![word, NUMBER_WORDS[at].0, NUMBER_WORDS[at].1].into_iter().any(has),
+        None => word.starts_with(char::is_numeric) && !has(word),
+    };
+    value_words(answer).iter().any(|word| unread(word, false))
+        || answer.split(['.', '!', '?', ';', '\n']).filter(|sentence| says.is_match(sentence)).any(|sentence| {
+            // The parts of a decimal are no words, so only spelled numbers are new here.
+            value_words(sentence).iter().any(|word| !word.starts_with(char::is_numeric) && unread(word, true))
+        })
+}
+
+/// Whether the text says something of the node that only a reading shows: its state, a count, a time or a
+/// number, in digits or in words, that neither the question nor `known` (the cited entries) has, a node's name, or a fact's value.
+fn states_the_node(question: &Question, answer: &str, known: &str) -> bool {
+    static STATE: OnceLock<regex::Regex> = OnceLock::new();
+    static CONDITION: OnceLock<regex::Regex> = OnceLock::new();
+    static MARKER: OnceLock<regex::Regex> = OnceLock::new();
+    const COUNT: &str = "two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety|hundred|several|many|few|couple|handful";
+    let state = STATE.get_or_init(|| regex::Regex::new(&format!(r"(?xi)
+        \b(?:currently|right\s+now|at\s+the\s+moment|at\s+present|so\s+far|today|yesterday)\b
+        | \b(?:this|your|the)\s+(?:node|box|machine|server|fleet)\s+(?:is|has|had|runs|serves|uses|was|keeps|does|holds)\b
+        | \b(?:there\s+(?:is|are|was|were)(?:n['\u{{2019}}]t|\s+not)?|(?:you|we)\s+have)\s+(?:now\s+)?(?:a\s+)?(?:any|no|none|one|only|{COUNT})\b
+        | \b(?:no|one)\s+[a-z-]+\s+exists?\b
+        | \b(?:one|{COUNT})\s+(?:(?:full|whole|more)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|months?|years?)\b
+        ")).expect("pattern"));
+    // "When the forge is running" explains; "The forge is running" reports.
+    static REPORTS: OnceLock<regex::Regex> = OnceLock::new();
+    let reports = pattern(&REPORTS, r"(?xi)\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:(?:not|already|still|now|all|fully|up\s+and)\s+)*
+        (?:(?:on|off|up|down)(?:\s*[,)]|\s*$|\s+and\b)|(?:running|stopped|started|enabled|disabled|healthy|unhealthy|serving|active|inactive|installed|empty|full|failed|failing|online|offline|busy|idle|configured|connected|reachable|unreachable|overdue|expired|missing|set\s+to)\b)");
+    let condition = pattern(&CONDITION, r"(?i)\b(?:if|when|whenever|once|after|before|until|unless|while|whether|can|may|(?:that|which|who)\s+(?:is|are))\b");
+    if state.is_match(answer) || answer.split(['.', '!', '?', ';', '\n']).any(|sentence| reports.is_match(sentence) && !condition.is_match(sentence)) {
+        return true;
+    }
+    // The numbers of a list of steps count nothing.
+    let marker = pattern(&MARKER, r"(?m)^\s*\d{1,2}[.)]\s");
+    let read = value_words(&format!("{} {known}", question.words));
+    has_unread_number(&marker.replace_all(answer, " "), &read)
+        || names_in(&question.fleet, &scope_words(answer)).next().is_some()
+        || !stated_facts(question, answer).is_empty()
+}
+
+/// Words of a question that name nothing an entry could be about; most entries have some of them.
+const QUESTION_WORDS: &[&str] = &[
+    "action", "affect", "change", "control", "could", "describe", "explain", "happen", "hello", "input", "mean", "optional", "page", "risk", "should", "tell", "use", "used", "what",
+    "when", "will", "work", "would",
+];
+
+/// The reference entries a reply cites that have to do with the question: each entry's id, the page it is on
+/// and its text. An entry has to do with it when it, or for a page something on it, has a word of the
+/// question, or when it is the one selected on the page in view. Any other is no source of the answer.
+fn reference_sources<'r>(reference: &'r Reference, question: &Question, cite: &'r [String]) -> Vec<(&'r str, &'r str, String)> {
+    let mut asked = words(&question.words);
+    let of_the_page = asked.iter().any(|word| word == "page");
+    asked.retain(|word| !QUESTION_WORDS.contains(&word.as_str()));
+    let mut found: Vec<(&str, &str, String)> = Vec::new();
+    for id in cite.iter().map(String::as_str).filter(|id| !id.starts_with("fact.")) {
+        let whole = reference.pages.get(id);
+        let Some(page) = whole.or_else(|| reference.controls.iter().find(|control| control.id == id).map(|control| &control.page)) else { continue };
+        let mut text: String = reference
+            .docs
+            .iter()
+            .filter(|doc| doc.id == id || (whole.is_some() && doc.control_page.as_ref() == whole))
+            .map(|doc| format!("{} {}\n", doc.text, doc.summary.to_lowercase()))
+            .collect();
+        if whole.is_some() {
+            text.push_str(&reference.page_labels.get(id).map(|label| label.to_lowercase()).unwrap_or_default());
+        }
+        let selected = question.control.as_deref() == Some(id) || (question.control.is_none() && question.page == id && of_the_page);
+        if (selected || asked.iter().any(|word| text.contains(word.as_str()))) && !found.iter().any(|(known, ..)| *known == id) {
+            found.push((id, page.as_str(), text));
+        }
+    }
+    found
+}
+
+/// Whether an answer has a source that can be shown, with the reply's citations set to the sources it has.
+fn has_a_source(reference: &Reference, question: &Question, typed: &Typed, reply: &mut Reply) -> bool {
+    let mut citations = reply.body["citations"].as_array().cloned().unwrap_or_default();
+    let is = |citation: &Value, fact: &Fact| citation["id"].as_str() == Some(fact.id.as_str()) && citation["node"].as_str() == fact.node.as_deref();
+    let about_admin = asks_what_admin_has(reference, question);
+    if about_admin {
+        // Here a fact is a source only when the answer states it or the question is about it. The audit
+        // retention is always read, and was copied under answers that have nothing to do with it.
+        let asked = words(&question.words);
+        let stated = stated_facts(question, &typed.answer);
+        citations.retain(|citation| {
+            let about = words(citation["id"].as_str().unwrap_or_default());
+            stated.iter().any(|fact| is(citation, fact)) || about.iter().any(|word| word != "fact" && asked.contains(word))
+        });
+    }
+    let read = typed.cite.iter().filter_map(|id| cited_fact(question, id)).any(|fact| citations.iter().any(|citation| is(citation, fact)));
+    let sources = if about_admin { reference_sources(reference, question, &typed.cite) } else { Vec::new() };
+    let known: String = sources.iter().map(|(.., text)| text.as_str()).collect();
+    if !read && (sources.is_empty() || states_the_node(question, &typed.answer, &known)) {
+        return false;
+    }
+    // An entry of the reference is installed, not read: it has no value and no time.
+    citations.extend(sources.iter().map(|(id, page, _)| {
+        json!({ "id": id, "value": "", "source": reference.page_labels.get(*page).map_or(*page, String::as_str), "observedAt": "" })
+    }));
+    reply.body["citations"] = json!(citations);
+    true
+}
+
 /// One attempt: the reply to show, if it can be read at all, with the rules it broke.
 struct Attempt {
     typed: Option<Typed>,
@@ -393,19 +565,9 @@ fn attempt(reference: &Reference, catalogue: &AdminCatalogue, question: &Questio
             };
         }
     } else {
-        // An answer needs an explicit citation that survived the same checks as displayed evidence.
-        // Navigation, clarification and refusals do not need a fact.
-        if typed.kind == Kind::Answer
-            && !faults.contains(&Broken::Fact)
-            && !typed.cite.iter().filter_map(|id| cited_fact(question, id)).any(|fact| {
-                reply.body["citations"].as_array().is_some_and(|citations| {
-                    citations.iter().any(|citation| {
-                        citation["id"].as_str() == Some(fact.id.as_str())
-                            && citation["node"].as_str() == fact.node.as_deref()
-                    })
-                })
-            })
-        {
+        // An answer needs an explicit citation that survived the same checks as displayed evidence, or for
+        // what Admin itself has an entry of the reference. Navigation, clarification and refusals need none.
+        if typed.kind == Kind::Answer && !faults.contains(&Broken::Fact) && !has_a_source(reference, question, &typed, &mut reply) {
             faults.push(Broken::Evidence);
         }
         faults.extend(check::code_faults(reference, question, false, &reply).into_iter().filter_map(|fault| match fault {
@@ -770,7 +932,8 @@ mod tests {
         let model = Script::new(&[omitted.clone(), omitted]);
         assert_failed(&ask(&model, &question), "dashboard");
         let sent = model.sent.lock().unwrap();
-        assert!(sent[0].1.as_ref().unwrap().json_schema.schema.properties.cite.is_none());
+        let cite = sent[0].1.as_ref().unwrap().json_schema.schema.properties.cite.as_ref().unwrap();
+        assert!(!cite.items.words.iter().any(|id| id.starts_with("fact.dashboard.")), "{:?}", cite.items.words);
         assert!(sent[1].0.last().unwrap()["content"].as_str().unwrap().contains(Broken::Fact.rule()));
     }
 
@@ -785,7 +948,11 @@ mod tests {
         let schema = serde_json::to_value(&typed).unwrap();
         let properties = schema["properties"].as_object().unwrap();
         assert_eq!(properties["kind"]["enum"], json!(["answer", "open", "clarify", "change", "refuse"]));
-        assert_eq!(properties["cite"]["items"]["enum"], json!(["fact.dashboard.served-model@node-a", "fact.forge.service-state@node-a"]));
+        // The facts first, then what of the reference the model is shown; a fact's own control is not in it.
+        let cite: Vec<&str> = properties["cite"]["items"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(cite[..2], ["fact.dashboard.served-model@node-a", "fact.forge.service-state@node-a"]);
+        assert!(["node.user.invite", "node.user.invite.expires", "accounts"].iter().all(|id| cite.contains(id)), "{cite:?}");
+        assert!(cite[2..].iter().all(|id| !id.starts_with("fact.") && (context.contains(id) || Reference::installed().pages.contains(*id))), "{cite:?}");
         assert_eq!(properties["node"]["enum"], json!(["", "node-a", "node-b"]));
         assert_eq!(properties["page"]["enum"].as_array().unwrap().len(), Reference::installed().pages.len() + 1);
         for (name, wanted) in [("control", "node.user.invite"), ("action", "node.user.invite")] {
@@ -794,9 +961,102 @@ mod tests {
             assert!(ids.iter().all(|id| context.contains(id.as_str().unwrap())), "{name}: {ids:?}");
         }
         assert_eq!((&schema["additionalProperties"], &schema["required"]), (&json!(false), &json!(["kind", "answer"])));
-        // Nothing read: no field to cite with, rather than an empty list no engine takes.
+        // Nothing read: the reference alone can be cited.
         let bare = Question { facts: Vec::new(), ..question };
-        assert!(super::schema(Reference::installed(), &bare, context).properties.cite.is_none());
+        let cite = super::schema(Reference::installed(), &bare, context).properties.cite.unwrap().items.words;
+        assert!(cite.contains(&"accounts".to_string()) && !cite.iter().any(|id| id.starts_with("fact.")), "{cite:?}");
+    }
+
+    #[test]
+    fn only_a_question_about_admin_itself_rests_on_the_reference() {
+        let about = |words: &str| asks_what_admin_has(Reference::installed(), &question("accounts", words));
+        for words in [
+            "What is a group?", "What's a group?", "What are groups?", "What is a group for?", "what does \"group\" mean?", "Tell me what a group is.",
+            "What does Invite a person do?", "Please explain what Invite a person does.", "What happens if I remove a person?", "How does the night shift work?",
+            "How do I invite a person?", "What is the Audit page for?", "What is Night Shift?", "Can this box restart the model server?", "Hello, what is a group?",
+        ] {
+            assert!(about(words), "{words}");
+        }
+        for words in [
+            SERVED, "Is the audit log trimmed?", "What is the audit retention policy?", "How long do audit lines stay?", "Is the forge running?",
+            "What is a group, and how many are there?", "What is a group? Is the forge on?", "What is a group and is the forge running?", "What does the forge do now?",
+            "Can you tell me if the forge is running?", "What is a good time, and which backup failed?", "What does this node do?", "What does bravo do?", "How many groups are there?",
+            "Who can sign in?", "Tell me about audit retention.", "What is the version?",
+        ] {
+            assert!(!about(words), "{words}");
+        }
+    }
+
+    #[test]
+    fn an_answer_about_admin_is_shown_with_the_entry_it_explains() {
+        let cases = [
+            ("What is a group?", "A group is a set of people who share the same limits.", vec!["node.group.set"], vec!["node.group.set"]),
+            ("What is a group?", "A group is a set of people who share the same limits.", vec!["accounts"], vec!["accounts"]),
+            ("What does Invite a person do?", "It makes a link with two roles to choose from: user or admin.", vec!["node.user.invite"], vec!["node.user.invite"]),
+            // Only the entry that has to do with the question is its source, and no fact that has not.
+            ("What does Invite a person do?", "It makes a link one person can use to sign up.", vec!["node.user.invite", "backups", "fact.dashboard.served-model@node-a"], vec!["node.user.invite"]),
+            ("How do I invite a person?", "1. Open Accounts.\n2. Choose Invite a person.", vec!["node.user.invite"], vec!["node.user.invite"]),
+        ];
+        for (words, answer, cite, sources) in cases {
+            let model = Script::new(&[json!({ "kind": "answer", "answer": answer, "cite": cite })]);
+            let (reply, kept) = ask(&model, &question("accounts", words));
+            assert_eq!(model.calls(), 1, "{words} {cite:?}: {}", reply.body);
+            assert_eq!(reply.body["summary"], answer);
+            let shown: Vec<&str> = reply.body["citations"].as_array().unwrap().iter().filter_map(|citation| citation["id"].as_str()).collect();
+            assert_eq!(shown, sources, "{words}");
+            assert_eq!(reply.body["citations"][0], json!({ "id": sources[0], "value": "", "source": "Accounts", "observedAt": "" }));
+            // The next question shows the model this turn with the same source.
+            assert_eq!(serde_json::from_str::<Typed>(&typed_turn(&kept.unwrap())).unwrap().cite, sources);
+        }
+    }
+
+    #[test]
+    fn a_number_that_was_read_is_a_source_in_digits_and_in_words() {
+        let unread = |answer: &str, read: &str| has_unread_number(answer, &value_words(read));
+        for (answer, read) in [("There are thirteen.", "13 groups"), ("There are 13.", "13 groups"), ("Thirteen groups exist.", "are thirteen groups many?"), ("Version 0.9.11 is on.", "0.9.11")] {
+            assert!(!unread(answer, read), "{answer} {read}");
+        }
+        assert!(!unread("It asks for two things, one after the other.", ""));
+        for word in NUMBER_WORDS.iter().map(|(word, _)| word) {
+            assert!(unread(&format!("There are {word} groups."), "some groups"), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_statement_about_the_node_never_rests_on_the_reference() {
+        let group = "What is a group?";
+        let cases = [
+            (SERVED, "This node serves the usual model.", vec!["server"]),
+            ("Is the forge running?", "The forge is running.", vec!["forge"]),
+            (group, "A group is a set of people. There are three groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people. There are 3 of them.", vec!["node.group.set"]),
+            // A count in words, wherever it stands: every number word, a small one where it states something.
+            (group, "A group is a set of people. There are thirteen groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people, thirteen in all.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Your groups number twenty-one.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Nineteen exist, and a few dozen people use them.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Two groups exist.", vec!["node.group.set"]),
+            (group, "A group is a set of people. You have two groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Groups: two.", vec!["node.group.set"]),
+            (group, "A group is a set of people. You have no groups.", vec!["node.group.set"]),
+            (group, "A group is a set of people. There aren't any.", vec!["node.group.set"]),
+            (group, "A group is a set of people. The forge is running.", vec!["node.group.set"]),
+            (group, "A group is a set of people. Bravo has one.", vec!["node.group.set"]),
+            (group, "A group is a set of people. They are kept for seven days.", vec!["node.group.set"]),
+            (group, "A group is a set of people; this node serves Qwen3.8-27B.", vec!["node.group.set"]),
+            // No source, a source that has nothing to do with the question, and an unrelated fact.
+            (group, "A group is a set of people.", vec![]),
+            (group, "A group is a set of people.", vec!["backups"]),
+            (group, "A group is a set of people.", vec!["fact.dashboard.served-model@node-a"]),
+        ];
+        for (words, answer, cite) in cases {
+            let reply = json!({ "kind": "answer", "answer": answer, "cite": cite });
+            let model = Script::new(&[reply.clone(), reply]);
+            assert_failed(&ask(&model, &question("accounts", words)), "accounts");
+            let sent = model.sent.lock().unwrap();
+            assert_eq!(sent.len(), 2, "{answer}");
+            assert!(sent[1].0.last().unwrap()["content"].as_str().unwrap().contains(Broken::Evidence.rule()), "{answer} {cite:?}");
+        }
     }
 
     #[test]

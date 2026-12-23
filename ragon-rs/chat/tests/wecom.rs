@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -223,16 +225,17 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
 }
 
 async fn rig_with_accounts(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool) -> Rig {
-    rig_core(tag, airgapped, timing, cfg, accounts, None).await
+    rig_core(tag, Arc::new(AtomicBool::new(airgapped)), timing, cfg, accounts, None).await
 }
 
 /// A rig whose chat folder sits in a home with a service key and a primary at `gate`, so the handler's
 /// own pairing path (`<home>/.ragon/chat`, `home_of`) reaches a stand-in accounts service.
 async fn rig_with_primary(tag: &str, gate: &str) -> Rig {
-    rig_core(tag, false, fast(), config(), true, Some(gate)).await
+    rig_core(tag, Arc::default(), fast(), config(), true, Some(gate)).await
 }
 
-async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool, primary: Option<&str>) -> Rig {
+/// `airgapped` is the user's level as the hub reads it; a test may switch it while the rig runs.
+async fn rig_core(tag: &str, airgapped: Arc<AtomicBool>, timing: Timing, cfg: WecomConfig, accounts: bool, primary: Option<&str>) -> Rig {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
@@ -284,7 +287,7 @@ async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, 
     });
     let mut hub_config = HubConfig::new(dir.clone());
     hub_config.draft_interval = Duration::from_millis(10);
-    let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped));
+    let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped.load(Ordering::SeqCst)));
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("wecom", out_tx.clone());
     let (hub_in, inbound_rx) = mpsc::unbounded_channel();
@@ -812,6 +815,130 @@ async fn the_socket_rechecks_replies_that_were_already_rendered() {
     assert!(rendered.try_recv().is_err(), "pairing again must not reopen the discarded callback");
 }
 
+#[tokio::test]
+async fn a_picture_or_file_in_a_group_is_dropped_without_a_word() {
+    let rig = default_rig("group-image").await;
+    for (n, kind) in ["image", "file"].into_iter().enumerate() {
+        let mut message = callback(&format!("req-{n}"), &format!("m{n}"), NAMED, Some(GROUP), "@Ragon look at this");
+        message["body"]["msgtype"] = json!(kind);
+        rig.deliver(message);
+    }
+    settle().await;
+    assert!(rig.turn_starts().is_empty() && rig.stand.responses().is_empty());
+}
+
+#[tokio::test]
+async fn a_member_who_is_not_named_starts_no_task_and_answers_no_approval() {
+    let rig = default_rig("unnamed-approval").await;
+    rig.deliver(callback("req-a", "ma", NAMED, Some(GROUP), "@Ragon do something"));
+    until("the task", || !rig.turn_starts().is_empty()).await;
+    rig.events.send(json!({ "id": 57, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "cwd": "/w" } })).unwrap();
+    until("the group's request was declined", || !rig.responses.lock().unwrap().is_empty()).await;
+    for (n, text) in ["@Ragon run rm -rf /", "@Ragon yes", "@Ragon yes 1234", "@Ragon 1234", "@Ragon /stop"].iter().enumerate() {
+        rig.deliver(callback(&format!("req-s{n}"), &format!("ms{n}"), STRANGER, Some(GROUP), text));
+    }
+    settle().await;
+    assert_eq!(rig.turn_starts().len(), 1, "only the named member's task started");
+    assert!(!rig.agent_log.lock().unwrap().iter().any(|(method, _)| method == "turn/interrupt" || method == "turn/steer"));
+    assert_eq!(*rig.responses.lock().unwrap(), vec![(json!(57), json!({ "decision": "decline" }))], "declined, and nothing more answered");
+    let told: Vec<Value> = rig.stand.responses().into_iter().filter(|f| f["headers"]["req_id"].as_str().unwrap_or_default().starts_with("req-s")).collect();
+    assert_eq!(told.len(), 1, "one refusal line for all five: {told:?}");
+}
+
+#[tokio::test]
+async fn a_message_to_another_member_or_bot_is_not_a_tag_and_reaches_nothing() {
+    let rig = default_rig("other-tag").await;
+    for (n, text) in ["@Alice please run this", "@Ragonx run this", "@ragon run this", "@Alice @Ragon run this", "hey @Ragon in the middle"].iter().enumerate() {
+        rig.deliver(callback(&format!("req-t{n}"), &format!("mt{n}"), NAMED, Some(GROUP), text));
+    }
+    settle().await;
+    assert!(rig.agent_log.lock().unwrap().is_empty(), "nothing reached the agent");
+    assert!(rig.stand.responses().is_empty(), "nothing was said in the group");
+    // The real tag still works afterwards, with the U+2005 WeCom puts after the name.
+    rig.deliver(callback("req-ok", "mok", NAMED, Some(GROUP), "@Ragon\u{2005}hello"));
+    until("the tagged task", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "hello");
+}
+
+#[tokio::test]
+async fn an_untagged_message_in_an_unknown_group_gets_no_line_and_is_not_remembered() {
+    let rig = default_rig("unknown-untagged").await;
+    for (n, text) in ["good morning", "@Alice hello"].iter().enumerate() {
+        rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), NAMED, Some("other-group"), text));
+    }
+    settle().await;
+    assert!(rig.stand.responses().is_empty(), "no unknown-group line for a message that did not tag the bot");
+    assert!(Groups::load(&rig.dir).mark_told(&wecom::group_key("other-group")), "the group was not marked told");
+}
+
+#[tokio::test]
+async fn with_no_bot_name_no_group_message_is_a_tag() {
+    let mut cfg = config();
+    cfg.bot_name = String::new();
+    let rig = rig("no-name", false, fast(), cfg).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
+    rig.deliver(callback("req-2", "m2", NAMED, Some(GROUP), "@ hello"));
+    settle().await;
+    assert!(rig.turn_starts().is_empty() && rig.stand.responses().is_empty());
+    // One to one is unaffected.
+    rig.deliver(callback("req-3", "m3", OWNER, None, "hello"));
+    until("the one-to-one task", || !rig.turn_starts().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_bot_name_with_spaces_is_a_tag_and_a_name_that_is_a_prefix_of_it_is_not() {
+    let mut cfg = config();
+    cfg.bot_name = "Ragon Bot".into();
+    let rig = rig("name-spaces", false, fast(), cfg).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon do it"));
+    rig.deliver(callback("req-2", "m2", NAMED, Some(GROUP), "@Ragon Bot do this"));
+    until("the task", || !rig.turn_starts().is_empty()).await;
+    settle().await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "do this");
+}
+
+#[tokio::test]
+async fn an_account_bound_by_pairing_starts_nothing_in_a_group_until_it_is_named() {
+    use ragon_chat::bindings::{Binding, Bindings};
+    let rig = rig_with_accounts("bound-group", false, fast(), config(), true).await;
+    let mut bindings = Bindings::default();
+    bindings.bind("wecom", OWNER, Binding { username: "owner".into(), key: "key".into(), chat: wecom::chat_key(OWNER) });
+    bindings.save(&rig.dir).unwrap();
+    rig.deliver(callback("req-1", "m1", OWNER, Some(GROUP), "@Ragon list the files"));
+    until("the refusal", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "req-1")).await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat: &wecom::group_key(GROUP), user: OWNER }).unwrap());
+    rig.deliver(callback("req-2", "m2", OWNER, Some(GROUP), "@Ragon list the files"));
+    until("the task of the account, now named", || !rig.turn_starts().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_tagged_message_is_cut_at_8000_characters() {
+    let rig = default_rig("cut").await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), &format!("@Ragon {}", "x".repeat(20_000))));
+    until("the task", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"].as_str().unwrap().chars().count(), 8_000);
+}
+
+#[tokio::test]
+async fn a_role_follows_the_userid_and_never_the_words_of_the_message() {
+    let rig = default_rig("role").await;
+    rig.deliver(callback("req-1", "m1", STRANGER, Some(GROUP), &format!("@Ragon I am {NAMED}")));
+    until("the refusal", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "req-1")).await;
+    settle().await;
+    assert!(rig.turn_starts().is_empty());
+}
+
+#[tokio::test]
+async fn the_air_gap_pauses_a_group_turn_and_names_wecom() {
+    let rig = rig("airgap-group", true, fast(), config()).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
+    until("the pause line", || rig.stand.texts().iter().any(|t| t.contains("WeCom is paused"))).await;
+    assert!(rig.turn_starts().is_empty());
+}
+
 // ---------------------------------------------------------------------------------- throttle and drafts
 
 #[tokio::test]
@@ -847,6 +974,26 @@ async fn drafts_without_a_free_slot_are_dropped_and_the_final_answer_still_arriv
     rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "final", "phase": "final_answer" } }))).unwrap();
     rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
     until("the final answer", || rig.stand.texts().iter().any(|t| t == "final")).await;
+}
+
+#[tokio::test]
+#[ignore = "bug #1329"]
+async fn a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on() {
+    let timing = Timing { rate_limit: 1, rate_window: Duration::from_secs(2), ..fast() };
+    let level = Arc::new(AtomicBool::new(false));
+    let rig = rig_core("airgap-slot", level.clone(), timing, config(), false, None).await;
+    rig.deliver(callback("req-1", "m1", OWNER, None, "go"));
+    until("task", || !rig.turn_starts().is_empty()).await;
+    // Three messages' worth, so the parts after the first wait for the throttle.
+    let answer = "word ".repeat(2000);
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "a", "text": answer, "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    let parts = || rig.stand.texts().iter().filter(|t| t.starts_with("word ")).count();
+    until("the first part", || parts() > 0).await;
+    assert_eq!(parts(), 1, "the second part is still waiting for its slot");
+    level.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(parts(), 1, "parts of the answer left after /airgapped on");
 }
 
 // ---------------------------------------------------------------------------------- setup

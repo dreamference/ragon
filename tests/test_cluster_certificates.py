@@ -6,7 +6,8 @@ the helper's PATH say "root" and leave the owner out. That the key is root's alo
 shown by its modes and by the helper's text here.
 
 With RAGON_CLUSTER_NODE, the path of ragon-rs/remote-node's `cluster_node` example, every test that
-has a node runs a second time against the node without Python (macOS, Windows).
+has a node runs a second time against the node without Python (macOS, Windows), and a third time
+against one whose service runs as an account of its own and keeps the files (an installed Mac node).
 """
 
 import json
@@ -17,6 +18,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -129,15 +131,42 @@ def primary(authority, tmp_path, monkeypatch):
 class Node:
     """A node of its own: a home folder, and processes that run in it."""
 
-    def __init__(self, home: Path, node_id: str, program: str = ""):
-        """`program`: the node without Python; the Linux node when empty."""
+    def __init__(self, home: Path, node_id: str, program: str = "", service: bool = False):
+        """`program`: the node without Python; the Linux node when empty.
+
+        `service`: its service keeps the files, below `kept`, and the paired account asks it.
+        """
         self.home, self.node_id, self.program = home, node_id, program
-        self.folder = home / ".local/share/dreamference/cluster-tls"
+        # Not below `home`: the address of a socket is 100 characters at most.
+        self.kept = Path(tempfile.mkdtemp(prefix="ragon-node-")) if service else home
+        self.folder = self.kept / ".local/share/dreamference/cluster-tls"
         config = home / ".config/dreamference"
         config.mkdir(parents=True)
         (config / "node-id").write_text(node_id + "\n")
-        self.pin = config / NodeAdminHop.primary_key_path().name
+        self.pin = self.kept / ".config/dreamference" / NodeAdminHop.primary_key_path().name
         self.record = {"node": node_id, "name": f"box-{node_id[:4]}", "user": "owner"}
+        self.keeper = None
+        if service:
+            # The program reads the id beside the pin when it opens the ports.
+            self.pin.parent.mkdir(parents=True)
+            shutil.copy(config / "node-id", self.pin.parent)
+            command = [program, str(self.kept), "service", str(home)]
+            self.keeper = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            assert self.keeper.stdout.readline() == "ready\n"
+
+    def close(self):
+        if self.keeper:
+            self.keeper.kill()
+            self.keeper.wait()
+            self.keeper.stdout.close()
+            shutil.rmtree(self.kept)
+            strays = (
+                ".local/share/dreamference/cluster-tls",
+                f".config/dreamference/{self.pin.name}",
+            )
+            assert not any((self.home / name).exists() for name in strays), (
+                "not in the account's home"
+            )
 
     def follow(self, primary_id=None):
         key = NodeAdminRuntime.pairing_key("ssh-ed25519 AAAA", self.node_id)
@@ -161,7 +190,8 @@ class Node:
         return problem
 
     def environment(self):
-        return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)}
+        service = {"RAGON_NODE_SERVICE": str(self.kept)} if self.keeper else {}
+        return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO), **service}
 
     def serve(self, operation, input_text=None):
         if self.program:
@@ -185,16 +215,16 @@ class Node:
 def pytest_generate_tests(metafunc):
     """This file's tests run against the Rust node too; files that import `nodes` have no params."""
     if RUST_NODE and "nodes" in metafunc.fixturenames:
-        metafunc.parametrize("nodes", ["", RUST_NODE], ids=["linux", "rust"], indirect=True)
+        kinds = {"linux": ("",), "rust": (RUST_NODE,), "rust-service": (RUST_NODE, True)}
+        metafunc.parametrize("nodes", list(kinds.values()), ids=list(kinds), indirect=True)
 
 
 @pytest.fixture
-def nodes(request, primary, tmp_path, monkeypatch):
+def nodes(request, primary, tmp_path, monkeypatch, built_example):
     """Two nodes that follow this primary; `NodePairing.run` reaches them as sshd would."""
-    made = {
-        node_id: Node(tmp_path / node_id, node_id, getattr(request, "param", ""))
-        for node_id in (NODE, OTHER)
-    }
+    program, *more = getattr(request, "param", None) or ("",)
+    program = program and built_example(program)
+    made = {node_id: Node(tmp_path / node_id, node_id, program, *more) for node_id in (NODE, OTHER)}
     for node in made.values():
         node.follow()
     made["offline"] = set()
@@ -208,7 +238,9 @@ def nodes(request, primary, tmp_path, monkeypatch):
         return made[record["node"]].serve(request, input_text)
 
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
-    return made
+    yield made
+    for node_id in (NODE, OTHER):
+        made[node_id].close()
 
 
 class Port:
@@ -218,7 +250,7 @@ class Port:
         self.name = ClusterTls.node_name(node.node_id)
         python = [sys.executable, "-u", "-c", NODE_PORT]
         self.process = subprocess.Popen(
-            [node.program, str(node.home), "port"] if node.program else python,
+            [node.program, str(node.kept), "port"] if node.program else python,
             env=node.environment(),
             stdout=subprocess.PIPE,
             text=True,
@@ -370,6 +402,65 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     # Asked again, nothing is due: the same certificate stays.
     assert node.certify() == ""
     assert (node.folder / "node.pem").read_text() == held
+
+
+DOCKER = """#!/bin/sh
+echo "$*" >> "$HOME/docker.log"
+case "$*" in
+    *PortBindings*) cat "$HOME/published" ;;
+    *NetworkMode*) echo ragon-net ;;
+    run*127.0.0.1:8888:*) echo 127.0.0.1 > "$HOME/published" ;;
+    run*0.0.0.0:8888:*) echo 0.0.0.0 > "$HOME/published" ;;
+esac
+"""
+
+
+def test_the_certificate_closes_the_ports_of_a_node_that_follows_the_primary(
+    nodes, primary, pairing_key, tmp_path, monkeypatch, capsys
+):
+    if nodes[NODE].program:
+        pytest.skip("a node without Python has its model port in ragon-tracker #1118's next part")
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    for name, text in (("docker", DOCKER), ("avahi-browse", "#!/bin/sh\n")):
+        (shim / name).write_text(text)
+        (shim / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+    for node_id, follows in ((NODE, NodeIdentity.read()), (OTHER, None)):
+        home = nodes[node_id].home
+        settings = {"advertise": True, "auth": None, "primary": follows}
+        (home / ".config/dreamference/node-advertise.json").write_text(json.dumps(settings))
+        (home / ".local/state/dreamference/model-gate").mkdir(parents=True)
+        (home / "published").write_text("0.0.0.0\n")
+        NodePairing._save(nodes[node_id].record)
+        assert NodeCertificate.ensure(nodes[node_id].record) == ""
+
+    home = nodes[NODE].home
+    record = json.loads((home / ".local/state/dreamference/model-gate/node.json").read_text())
+    assert record["secondary"] is True
+    assert record["follows_name"] == NodeSettings.short_id(NodeIdentity.read())
+    assert (home / "published").read_text() == "127.0.0.1\n"
+    # A node that follows no primary of its own accounts stays as it is.
+    assert (nodes[OTHER].home / "published").read_text() == "0.0.0.0\n"
+
+    said = capsys.readouterr().err
+    name = nodes[NODE].record["name"]
+    assert f"{name}: 🔒 This machine is a node" in said, "the primary's person reads it too"
+    assert nodes[OTHER].record["name"] not in said
+
+    # A renewal finds it closed and starts nothing again.
+    (home / "docker.log").unlink()
+    (nodes[NODE].folder / "node.pem").unlink()
+    assert NodeCertificate.ensure(nodes[NODE].record) == ""
+    assert "run" not in (home / "docker.log").read_text().split()
+    assert capsys.readouterr().err == ""
+
+    # The primary takes the certificate back: the ports open again without a restart there.
+    assert NodeCertificate.withdraw(nodes[NODE].record)
+    assert f"{name}: 🔓 This machine is not a node" in capsys.readouterr().err
+    assert (home / "published").read_text() == "0.0.0.0\n"
+    record = json.loads((home / ".local/state/dreamference/model-gate/node.json").read_text())
+    assert "follows_name" not in record
 
 
 def test_a_pairing_that_stops_at_its_success_message_leaves_the_node_marked_as_new(
@@ -579,6 +670,7 @@ def _short(authority, days):
 
 def test_a_certificate_that_is_due_is_renewed_over_the_pairing(nodes, authority):
     node = nodes[NODE]
+    DoorNodeList.welcome(NODE)  # as every pairing does before it saves the record
     NodePairing._save(node.record)
     whole = authority.script.read_text()
     _short(authority, 40)
@@ -595,6 +687,7 @@ def test_a_certificate_that_is_due_is_renewed_over_the_pairing(nodes, authority)
 
 @pytest.mark.parametrize(("days", "alert"), [(40, False), (20, True)])
 def test_a_renewal_that_keeps_failing_becomes_an_alert(nodes, authority, capsys, days, alert):
+    DoorNodeList.welcome(NODE)  # as every pairing does before it saves the record
     NodePairing._save(nodes[NODE].record)
     whole = authority.script.read_text()
     _short(authority, days)
@@ -739,6 +832,7 @@ def test_an_older_revocation_list_is_not_taken_back(nodes):
 
 def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, monkeypatch):
     for node_id in (NODE, OTHER):
+        DoorNodeList.welcome(node_id)
         NodePairing._save(nodes[node_id].record)
     nodes["offline"].add(NODE)
     # Nothing was revoked, so a node that never answered needs nobody.
@@ -753,6 +847,7 @@ def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, m
 
 
 def test_a_node_that_missed_a_revocation_is_named_until_it_has_it(nodes, capsys):
+    DoorNodeList.welcome(NODE)  # as every pairing does before it saves the record
     NodePairing._save(nodes[NODE].record)
     assert NodeCertificate.renew_all() == []
     nodes["offline"].add(NODE)
@@ -764,6 +859,7 @@ def test_a_node_that_missed_a_revocation_is_named_until_it_has_it(nodes, capsys)
 
 
 def test_a_node_whose_delivery_was_never_recorded_is_named(nodes, monkeypatch, capsys):
+    DoorNodeList.welcome(NODE)
     NodePairing._save(nodes[NODE].record)
     send = NodeCertificate._send
 

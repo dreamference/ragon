@@ -3,7 +3,12 @@
 `python scripts/coverage_change.py --base REV --head REV` runs the test files that belong to the
 change on both revisions, inside a time budget, and compares two numbers per component of
 `tests/coverage/components.toml`: covered lines and branches, and killed mutants in the changed
-functions. It only warns. A number it could not measure is reported as not measured, never as held.
+functions. A number it could not measure is reported as not measured, never as held.
+
+It warns, and exits 0, until the floors file starts the blocking (`scripts/coverage_gate.py`). From
+then on `--gate` exits 1 when a component's coverage fell, when the mutation score of a safety
+component fell, or when changed code of a component with floors could not be measured at all, unless
+`tests/coverage/exceptions.toml` has a live exception for it.
 
 The coverage rule is about lines, not percentages: a component drops when a line or branch the
 change left alone is no longer covered, or when the added code is covered less than the rest was.
@@ -29,7 +34,16 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from coverage import REGISTRY, component_for, mutation_counts, one_line, ratio, read_json
+import coverage_gate as gate
+from coverage import (
+    REGISTRY,
+    component_for,
+    mutation_counts,
+    one_line,
+    ratio,
+    read_json,
+    registered_components,
+)
 
 BASE: Final = "base"
 HEAD: Final = "head"
@@ -47,6 +61,7 @@ COVERED: Final = ("executed_lines", "executed_branches")
 MISSING: Final = ("missing_lines", "missing_branches")
 MAX_SHOWN: Final = 10
 UNREGISTERED: Final = "(no component)"
+UNMEASURED: Final = "not measured"
 # Files no test ever imported have no data; naming them makes the report count them as uncovered.
 REPORT: Final = """
 import sys, coverage
@@ -93,6 +108,15 @@ class Tally:
         base_covered, base_total = self.base
         # New code in a component with no base number: only wholly untested code is a drop.
         return covered * base_total < base_covered * total if base_total else covered == 0
+
+
+@dataclass
+class Lowered:
+    """One number of a component that fell or could not be measured."""
+
+    component: str
+    rule: str
+    text: str
 
 
 def listed(names: list[str]) -> str:
@@ -468,14 +492,17 @@ def warning(text: str) -> str:
 
 
 def render(
-    tallies: dict[str, Tally], scores: dict[str, dict[str, list[int]]], notes: list[str]
-) -> tuple[str, list[str]]:
-    """Write the summary table and one warning per number that dropped."""
+    tallies: dict[str, Tally],
+    scores: dict[str, dict[str, list[int]]],
+    notes: list[str],
+    floors: dict[str, int],
+) -> tuple[str, list[Lowered]]:
+    """Write the summary table and name every number that dropped."""
     rows = [
         "| Component | Lines and branches, base | head | added code | Mutants killed, base | head | Result |",
         "|---|---|---|---|---|---|---|",
     ]
-    warnings = []
+    lowered = []
     for name in sorted(tallies.keys() | scores.keys()):
         tally, score = tallies.get(name, Tally()), scores.get(name, {})
         reasons = []
@@ -486,23 +513,25 @@ def render(
                 detail += f"; no longer covered: {listed(tally.lost)}"
             if tally.added[0] < tally.added[1]:
                 detail += f"; added code {ratio(*tally.added)}"
-            warnings.append(warning(f"{name}: coverage dropped: {detail}"))
+            lowered.append(Lowered(name, gate.COVERAGE_RULE, f"coverage dropped: {detail}"))
+        covered, total = tally.added
+        if 100 * covered < floors.get(name, 0) * total:
+            reasons.append("added code under its floor")
+            text = f"added code {ratio(covered, total)}, its floor is {floors[name]}%"
+            lowered.append(Lowered(name, gate.COVERAGE_RULE, text))
         if score_dropped(score):
             reasons.append("mutation score dropped")
             before, after = ratio(*score[BASE]), ratio(*score[HEAD])
-            warnings.append(
-                warning(
-                    f"{name}: mutants killed in the changed functions: {before} before, {after} now"
-                )
-            )
+            text = f"mutants killed in the changed functions: {before} before, {after} now"
+            lowered.append(Lowered(name, gate.MUTATION_RULE, text))
         cells = [ratio(*side) for side in (tally.base, tally.head, tally.added)]
         cells += [ratio(*score[side]) if side in score else "not measured" for side in (BASE, HEAD)]
         rows.append(f"| {name} | {' | '.join(cells)} | {', '.join(reasons) or 'held'} |")
-    lines = ["## Coverage of the changed code (warns only)", ""]
+    lines = ["## Coverage of the changed code", ""]
     if tallies or scores:
         lines += [*rows, ""]
     lines += [f"- {one_line(note)}" for note in notes]
-    return "\n".join(lines) + "\n", warnings
+    return "\n".join(lines) + "\n", lowered
 
 
 def unmeasured(paths: list[str]) -> list[str]:
@@ -527,8 +556,18 @@ def shared_test_code(changes: list[Change]) -> list[str]:
     return [f"Shared test code changed, its users not all run: {listed(names)}."] * bool(names)
 
 
-def check(base: str, head: str, budget: float, work: Path) -> tuple[str, list[str]]:
-    """Measure a change and return its summary and warnings."""
+def not_measured(scope: list[Change], owners: dict[str, str], reason: str) -> list[Lowered]:
+    """Name each component whose changed code no test run measured."""
+    sources = [change.head for change in scope if change.head and is_source(change.head)]
+    names = {component_for(PurePosixPath(path), owners) or UNREGISTERED for path in sources}
+    text = f"coverage not measured: {reason}"
+    return [Lowered(name, UNMEASURED, text) for name in sorted(names)]
+
+
+def check(
+    base: str, head: str, budget: float, work: Path, floors: dict[str, int]
+) -> tuple[str, list[Lowered]]:
+    """Measure a change and return its summary and the numbers that fell."""
     start = time.monotonic()
     notes = unmeasured(git("diff", "--name-only", base, head).splitlines())
     trees = {BASE: work / BASE / "tree", HEAD: work / HEAD / "tree"}
@@ -543,7 +582,10 @@ def check(base: str, head: str, budget: float, work: Path) -> tuple[str, list[st
         if not scope or not tests:
             reason = "no test file names the changed code" if scope else "no Python code or test"
             files = listed([change.name for change in scope])
-            return render({}, {}, [*notes, f"Coverage not measured: {reason}. {files}".strip()])
+            page, _ = render(
+                {}, {}, [*notes, f"Coverage not measured: {reason}. {files}".strip()], floors
+            )
+            return page, not_measured(scope, owners, reason)
         measurement = Measurement(trees, scope, work)
         exits = measurement.run(tests, [BASE, HEAD], "first", start + budget * COVERAGE_SHARE)
         finished = [t for t in tests if None not in (exits[t, BASE], exits[t, HEAD])]
@@ -555,7 +597,9 @@ def check(base: str, head: str, budget: float, work: Path) -> tuple[str, list[st
         if red:
             notes.append(f"With failing tests here on one side or both: {listed(red)}.")
         if not finished:
-            return render({}, {}, [*notes, "Coverage not measured: no test file finished in time."])
+            reason = "no test file finished in time"
+            page, _ = render({}, {}, [*notes, f"Coverage not measured: {reason}."], floors)
+            return page, not_measured(scope, owners, reason)
         reports = {side: measurement.report(side, finished, ["first"]) for side in trees}
         tallies = compare(scope, reports, trees, owners)
         if any(tally.dropped for tally in tallies.values()):
@@ -569,10 +613,26 @@ def check(base: str, head: str, budget: float, work: Path) -> tuple[str, list[st
         quick = measurement.quick(finished, red, budget * MUTATION_TEST_SHARE)
         scores, note = mutation_scores(scope, trees, owners, quick, work, start + budget)
         notes.append(note)
-        return render(tallies, scores, notes)
+        return render(tallies, scores, notes, floors)
     finally:
         for tree in trees.values():
             git("worktree", "remove", "--force", str(tree))
+
+
+def blockers(lowered: list[Lowered], kinds: dict[str, str], rules: gate.Gate) -> list[str]:
+    """The lowered numbers that stop a change once blocking has started, without the excepted."""
+    found = []
+    for item in lowered:
+        kind = kinds.get(item.component)
+        held = {
+            gate.COVERAGE_RULE: True,
+            gate.MUTATION_RULE: kind == gate.SAFETY,
+            UNMEASURED: kind in gate.CLASSES,
+        }[item.rule]
+        rule = gate.COVERAGE_RULE if item.rule == UNMEASURED else item.rule
+        if held and (item.component, rule) not in rules.exceptions:
+            found.append(f"{item.component}: {item.text}")
+    return found
 
 
 def main() -> None:
@@ -581,13 +641,36 @@ def main() -> None:
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--budget", type=float, default=180, help="seconds for all the test runs")
+    parser.add_argument(
+        "--gate", action="store_true", help="exit 1 on a drop once blocking started"
+    )
+    parser.add_argument("--floors", type=Path, default=gate.FLOORS)
+    parser.add_argument("--exceptions", type=Path, default=gate.EXCEPTIONS)
     args = parser.parse_args()
+    registry = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    kinds = {name: spec["class"] for name, spec in registered_components(registry).items()}
+    day = gate.today()
+    rules = gate.load(args.floors, args.exceptions, set(kinds), day)
     with tempfile.TemporaryDirectory(prefix="coverage-change-") as work:
-        summary, warnings = check(args.base, args.head, args.budget, Path(work).resolve())
+        summary, lowered = check(
+            args.base, args.head, args.budget, Path(work).resolve(), rules.new_code_floors(kinds)
+        )
+    stops = blockers(lowered, kinds, rules)
+    blocking = args.gate and rules.blocking(day)
+    if stops:
+        when = "now" if blocking else rules.waiting()
+        summary += f"- Blocks the change {when}: {listed([one_line(stop) for stop in stops])}\n"
+    for item in lowered:
+        rule = gate.COVERAGE_RULE if item.rule == UNMEASURED else item.rule
+        if reason := rules.exceptions.get((item.component, rule)):
+            summary += f"- Excepted, {item.component}: {one_line(reason)}\n"
+    warnings = [warning(f"{item.component}: {item.text}") for item in lowered]
     sys.stdout.write("\n".join([*warnings, summary]))
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(path).open("a", encoding="utf-8") as page:
             page.write(summary)
+    if blocking and stops:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -3,26 +3,36 @@
 //! A version lives in a sealed generation folder. One record names the installed generation; an
 //! update or a rollback changes the record, not the programs. [`Engine`] runs both and finishes or
 //! reverses an interrupted one, [`program`] tells a guarded entry what it may start, and [`cli`] is the
-//! command line of `ragon-rescue`. Everything that touches services, images or stores goes through
-//! [`Host`].
+//! command line of the program `ragon-rescue` ([`rescue`]). Everything that touches services, images or
+//! stores goes through [`Host`]; [`machine`] is the real one.
 //!
 //! The launcher reads the record: `ragon update --rollback` answers from it, and `ragon update` asks
-//! [`before_update`] first. [`Engine::adopt`] creates the first record, and no installed program calls it
-//! yet. Without a record an update works as it did before and a rollback is refused.
+//! [`before_update`] first. On Linux it updates a machine that is set up through
+//! [`Engine::stage_update`] and [`Engine::install`]. [`Engine::adopt`] creates the first record; only the set-up command
+//! ([`set_up`]) calls it. Without a record an update works as it did before and a rollback is refused.
 
 mod adopt;
+mod boot;
 pub mod cli;
 mod engine;
+#[cfg(unix)]
+mod entries;
+mod fence;
 mod files;
+pub mod machine;
 mod os;
 mod outside;
 mod platform;
 mod record;
+pub mod rescue;
+#[cfg(any(windows, test))]
+mod sddl;
 
-pub use adopt::Adopt;
-pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Update, WATCHDOG_WINDOW_S};
+pub use adopt::{Adopt, set_up};
+pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
-pub use outside::{UpdateLock, before_update};
+pub use os::only_administrators_write;
+pub use outside::{UpdateLock, before_update, ignored, is_set_up};
 pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
@@ -34,6 +44,8 @@ use std::path::{Path, PathBuf};
 
 /// Kept free, and preallocated, so that a full disk cannot stop the record or a restore (§4).
 pub const RESERVE_BYTES: u64 = 2_000_000_000;
+
+const RECORD: &str = "record.json";
 
 /// A message for the person who asked.
 pub type Result<T> = std::result::Result<T, String>;
@@ -73,7 +85,7 @@ impl Layout {
     }
 
     pub fn record(&self) -> PathBuf {
-        self.state.join("record.json")
+        self.state.join(RECORD)
     }
 
     fn lock(&self) -> PathBuf {
@@ -100,6 +112,14 @@ pub trait Host {
     /// Every service starts through its guarded entry, boot recovery is enabled, and no container
     /// restarts on its own (§7). An error refuses before the first hold.
     fn guards(&self) -> Result<()>;
+    /// Everything that [`Engine::adopt`] and its undo need is there, and this user may use it. Asked
+    /// before the first write: a set-up that cannot be undone would leave its record behind, and a
+    /// record stops every update.
+    fn can_set_up(&self) -> Result<()>;
+    /// Put `ragon-rescue` at its fixed path, with what it needs to find this installation. Called before
+    /// the first record, because only that program can finish or undo a set-up. Repeatable; the undo
+    /// leaves it there, and without a record it does nothing.
+    fn prepare_rescue(&mut self, layout: &Layout) -> Result<()>;
     /// Make every service start through its guarded entry, enable the boot job and give the containers
     /// in scope the restart policy `no`; or, with `on` false, put back what was there. Repeatable.
     fn guard_starts(&mut self, on: bool) -> Result<()>;

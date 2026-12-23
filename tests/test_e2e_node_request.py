@@ -76,7 +76,8 @@ def _script(path, text):
 
 
 def _advert(path, node, port, auth=""):
-    record = f'"node={node}" "auth={auth}"'
+    cluster = ' "cluster=main"' if auth else ""
+    record = f'"node={node}" "auth={auth}"{cluster}'
     line = f"=;eth0;IPv4;box;_ragon-node._tcp;local;box.local;{LOOPBACK};{port};{record}"
     return _script(path / "avahi-browse", f"#!/bin/sh\nprintf '%s\\n' {quote(line)}\n")
 
@@ -219,6 +220,8 @@ def world(tools, monkeypatch):
 class Command:
     """`ragon-admin node request` on a terminal of the second machine."""
 
+    verb = "request"
+
     def __init__(self, world, *args):
         import pty  # not on Windows, where this file is only collected
 
@@ -235,7 +238,7 @@ class Command:
                 f"{world.home / 'bin'}{os.pathsep}{os.defpath}",
                 str(world.home / ".local/bin/ragon-admin"),
                 "node",
-                "request",
+                self.verb,
                 *args,
             ],
             stdin=theirs,
@@ -281,8 +284,6 @@ class Command:
 
 def _request(world, *args):
     command = Command(world, *args)
-    if args:
-        command.answer("[y/N]", "y")
     command.answer("Enter to cancel", "1")
     return command
 

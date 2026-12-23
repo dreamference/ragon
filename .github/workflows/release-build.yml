@@ -365,7 +365,8 @@ jobs:
           mkdir -p desktop/electron/resources
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
-          chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
+          gunzip -c "dist/ragon-docs-$target.gz" > "$RUNNER_TEMP/ragon-docs"
+          chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host "$RUNNER_TEMP/ragon-docs"
           # Stage the test companions from this build outside the resources that the app ships.
           mkdir -p "$RUNNER_TEMP/companions"
           gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/companions/ragon-automations"
@@ -431,10 +432,13 @@ jobs:
           # preload or Work's page.
           npm run test:bundles
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
-      # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
+      # (fake-tests audit rows 102, 104, 106; tracker #23): a field renamed in `ragon login status --json`
+      # or `ragon docs status|locate --json` fails here.
       - name: Desktop calls against the bundled ragon
         working-directory: desktop/electron
-        run: RAGON_REAL_BIN="$PWD/resources/ragon" npx vitest run src/real-ragon.test.ts
+        run: |
+          test -x "$RUNNER_TEMP/ragon-docs"
+          RAGON_REAL_BIN="$PWD/resources/ragon" RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts src/docs.test.ts
       # First account and sign-out (audit row 104) against the shipped accounts service and model gate, so
       # this job needs this checkout's Python. The test skips without RAGON_REAL_GATE_PYTHON.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -489,6 +493,7 @@ jobs:
           # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
           export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
           mkdir -p "$RAGON_LOOK_DIR"
+          export RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"
           # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
           export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           # night-shift-real.e2e.ts skips without both, and the guard below refuses that skip.
@@ -762,6 +767,8 @@ jobs:
           python -m pip install pytest
           export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest -q tests/test_codex_daemon_lifecycle.py
+          export RAGON_REQUIRE_CONFORM=1 RAGON_CONFORM_RAGON="$RAGON_DAEMON_TEST_BINARY"
+          python -m pytest -q tests/test_daemon_update.py
       - name: Experimental export matches the patched Rust protocol
         run: |
           sudo apt-get install -y --no-install-recommends zstd
@@ -809,6 +816,12 @@ jobs:
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_shift_compaction_audit_real_ledger.py
+      # Tracker #1260: `ragon exec` ends a turn whose node refuses, falls silent or never answers.
+      - name: Check exec ends when its model node goes away
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_silence.py
       - name: Check Linux node update, Night Shift migration and rollback
         run: |
           export RAGON_LINUX_UPDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
@@ -833,6 +846,18 @@ jobs:
           export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_TEST_BINARY"
           python -m pytest -q tests/test_node_uninstall.py
+      # Tracker #119: a node really switched on, in a container with systemd and Avahi: another
+      # computer finds it and gets its web page, and neither after `node disable`.
+      - name: Test node enable and disable with Avahi
+        if: runner.os == 'Linux'
+        env:
+          RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends avahi-daemon avahi-utils
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_enable_container.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
@@ -955,14 +980,19 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-queue -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
-      - name: Test the cluster certificates against the Rust node
+      # #1118: the same for its report and its two ports.
+      - name: Test the cluster certificates and the ports against the Rust node
         run: |
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
-            python -m pytest -q -rs tests/test_cluster_certificates.py
+            python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \
+            tests/test_node_primary_ports.py
+          # Tracker #369: the same node asks the real primary to pair.
+          RAGON_PAIRING_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request" \
+            python -m pytest -q -rs tests/test_secondary_pairing_native.py
       # Tracker #992: without Tesseract this test returns ok having read nothing; the release gate turns
       # that into a failure, and a filter that matches no test fails on the count.
       - name: Messenger images are read with the real Tesseract
@@ -995,6 +1025,21 @@ jobs:
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
           run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
+      # #1286: Exercise the phone's browser through the built app-server with sandboxed Chromium.
+      - name: Phone browser approvals against the built ragon
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          test -x "$RAGON_BROWSER_EXECUTABLE"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-chat --test real_browser -- --nocapture 2>&1 | tee "$RUNNER_TEMP/phone-browser.log"
+          grep -q '^test result: ok\. 3 passed;' "$RUNNER_TEMP/phone-browser.log" || { echo "::error::not all phone browser approval tests ran"; exit 1; }
       # Tracker #1237: a phone message through the built `ragon chat serve`, `ragon web` and app-server to
       # a stand-in model and back. Without a binary the file skips; the release gate turns that into a
       # failure, and anything but both cases passed fails on the count.
@@ -1005,6 +1050,14 @@ jobs:
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
           grep -q '^2 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not both messenger cases passed"; exit 1; }
+      # Tracker #793: a due heartbeat, with no client open, through the built `ragon web`, runner and
+      # app-server into its own chat. A missing binary fails under the release gate.
+      - name: Heartbeat in its chat against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_heartbeat_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/heartbeat.log"
+          grep -q '^1 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::the heartbeat test did not run"; exit 1; }
       # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
       # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
       # release gate turns that into a failure, and a filter that matches no test fails on the count.
@@ -1235,6 +1288,8 @@ jobs:
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
           # `/usage` typed in the terminal UI shows what a stand-in model server counted.
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_slash_commands.py -k usage_shows_the_tokens -q -rs
+          # `/apps` lists the three apps, and one switched off there is gone from the next session's request.
+          RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_apps_slash.py -q -rs
       - name: Test web sign-in in all browser engines
         timeout-minutes: 20
         run: |
@@ -1482,15 +1537,117 @@ jobs:
       arches: ${{ inputs.dmg_arches }}
       sign: ${{ inputs.sign }}
 
+  desktop-stop-revert-mac:
+    name: Packaged Stop and Revert (macOS)
+    needs: [test, desktop-mac]
+    # A release can stage both DMGs upstream, in which case desktop-mac is intentionally skipped.
+    if: ${{ inputs.build_mac_preview && inputs.build_clients && !failure() && !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      RAGON_REAL_E2E: "1"
+      RAGON_REQUIRE_REAL: "1"
+      RAGON_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          # An arm64 DMG is either built by desktop-mac or staged by the release caller.
+          name: desktop-mac-arm64
+          path: release-app
+      - name: Run real Stop and Revert from the release DMG
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          dmg="$GITHUB_WORKSPACE/release-app/Ragon-$RAGON_VERSION-arm64-preview.dmg"
+          mount="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" && rmdir "$mount"' EXIT
+          app="$mount/Ragon.app/Contents"
+          test -x "$app/Resources/ragon"
+          "$app/Resources/ragon" --version
+          RAGON_GATE_APP="$app/MacOS/Ragon" npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
+          grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+
+  desktop-stop-revert-windows:
+    name: Packaged Stop and Revert (Windows)
+    needs: [test, windows]
+    if: ${{ inputs.build_windows && !failure() && !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RAGON_REAL_E2E: "1"
+      RAGON_REQUIRE_REAL: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-windows-x64
+          path: release-app
+      - name: Install the release app
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release-app/Ragon-Setup-*.exe
+          if (@($setup).Count -ne 1) { throw "Expected one release installer" }
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "The installer exited with $($process.ExitCode)" }
+          $root = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App"
+          $ragon = Join-Path $root "resources\ragon.exe"
+          if (!(Test-Path $ragon)) { throw "The installed app has no ragon.exe" }
+          & $ragon --version
+          if ($LASTEXITCODE -ne 0) { throw "The bundled ragon exited with $LASTEXITCODE" }
+          "RAGON_GATE_APP=$(Join-Path $root 'Ragon.exe')" >> $env:GITHUB_ENV
+      - name: Run real Stop and Revert from the installed app
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
+          grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+
+
+  desktop-remote-awake:
+    uses: ./.github/workflows/desktop-remote-awake.yml
 
   # A reusable workflow may succeed with skipped children. Check the planned jobs, including
   # every matrix leg, against this attempt before either caller can accept the build.
   required-jobs:
-    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac]
+    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require the packaged Stop and Revert checks
+        shell: bash
+        env:
+          MAC_ENABLED: ${{ inputs.build_mac_preview && inputs.build_clients }}
+          MAC_RESULT: ${{ needs.desktop-stop-revert-mac.result }}
+          WINDOWS_ENABLED: ${{ inputs.build_windows }}
+          WINDOWS_RESULT: ${{ needs.desktop-stop-revert-windows.result }}
+        run: |
+          if [[ "$MAC_ENABLED" == true && "$MAC_RESULT" != success ]]; then
+            echo "::error::Packaged Stop and Revert on macOS: $MAC_RESULT"
+            exit 1
+          fi
+          if [[ "$WINDOWS_ENABLED" == true && "$WINDOWS_RESULT" != success ]]; then
+            echo "::error::Packaged Stop and Revert on Windows: $WINDOWS_RESULT"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false

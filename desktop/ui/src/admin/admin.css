@@ -122,6 +122,7 @@
 }
 .admin-fleet-tiles > h2 { grid-column: 1 / -1; }
 .admin-node-card, .admin-tile, .admin-sidecar-card { padding: 14px 16px; min-inline-size: 0; }
+.admin-authority-print, .admin-authority-line { overflow-wrap: anywhere; }
 .admin-shell article h3:first-child { margin-block-start: 0; }
 .admin-node-card header span, .admin-tag { font-size: 12px; color: var(--muted); }
 .admin-node-card header span::before {
@@ -188,4 +189,4 @@
   .admin-dialog form { inline-size: 100%; }
 }
 
-.public-cert-warning { border-inline-start: 4px solid var(--danger); padding-inline-start: 0.75rem; }
+.public-cert-warning, .public-page-notice { border-inline-start: 4px solid var(--danger); padding-inline-start: 0.75rem; }

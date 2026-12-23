@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use ragon_automations::{
     AutomationFile, AutomationKind, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso,
 };
+use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
 
 use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_NO_LIVE_APP_SERVER};
@@ -60,6 +61,21 @@ pub fn machine_name(home: &Path) -> String {
         return name.trim().to_string();
     }
     std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".to_string())
+}
+
+/// Why a node of `primary` starts no automation and takes no new one.
+pub fn node_refusal(primary: &str) -> String {
+    format!("an automation cannot run on a node: nodes only compute the model, and automations run on the primary, {primary}, or on your own computer; create it there")
+}
+
+/// The id of the primary this machine is a node of (`primary` in its `node-advertise.json`). None on
+/// a user's own computer, on the primary and when the file cannot be read.
+pub fn primary_of_node(home: &Path) -> Option<String> {
+    std::fs::read(home.join(".config/dreamference/node-advertise.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|role| role["primary"].as_str().map(|primary| primary.trim().to_string()))
+        .filter(|primary| !primary.is_empty())
 }
 
 /// The IANA zone of the machine, `UTC` when it cannot be read.
@@ -273,7 +289,8 @@ pub type ConnectAppServer = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub struct HostMachine {
     home: PathBuf,
     night_dir: PathBuf,
-    model_host: String,
+    /// The configured model server; without one, [`HostMachine::model_url`] says which it is.
+    model_host: Option<String>,
     model_port: u16,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
@@ -295,8 +312,7 @@ impl HostMachine {
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),
-            model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty())
-                .unwrap_or_else(|| format!("http://{}:{model_port}", Ipv4Addr::LOCALHOST)),
+            model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty()),
             model_port,
             run_one,
             night_admin: None,
@@ -323,10 +339,25 @@ impl HostMachine {
 
     /// Uses the same configured model endpoint as the caller's app-server.
     pub fn with_model_host(mut self, host: Option<String>) -> Self {
-        if let Some(host) = host {
+        if host.is_some() {
             self.model_host = host;
         }
         self
+    }
+
+    /// Where the runs' model calls go, read again for each run: the configured server, else on a
+    /// client its session's primary or the one it remembers, else loopback, which on the primary is the door itself.
+    fn model_url(&self) -> String {
+        self.model_host.clone().unwrap_or_else(|| {
+            self.known_primary()
+                .map_or_else(|| format!("http://{}:{}", Ipv4Addr::LOCALHOST, self.model_port), |node| node.model_url())
+        })
+    }
+
+    /// The primary of this client: the one of the session that started the scheduler, else the one
+    /// this client remembers (`ragon node use`, or the last browse); `None` on a primary.
+    fn known_primary(&self) -> Option<Node> {
+        locator::remote_node_beside(locator::remembered_at(&self.codex_home.join(locator::NODE_FILE)))
     }
 
     /// Replaces the runner's command line (tests, and a build that names `ragon` by path).
@@ -580,7 +611,7 @@ impl HostMachine {
             .env("RAGON_AUTOMATION_ID", &file.id)
             .env("RAGON_AUTOMATION_RUN_ID", &record.run_id)
             .env("RAGON_AUTOMATION_SCHEDULED_MS", record.scheduled_at_ms.to_string())
-            .env("DREAMFERENCE_VLLM_HOST", &self.model_host)
+            .env("DREAMFERENCE_VLLM_HOST", self.model_url())
             .env("PATH", self.night_env_path(Path::new(program)));
         let ragon = self.resolve_ragon();
         if std::env::var_os("RAGON_NIGHT_RAGON_BIN").is_none() && ragon.is_file() {
@@ -738,14 +769,25 @@ impl Machine for HostMachine {
     }
 
     fn model_up(&self) -> bool {
-        model_answers(&self.model_host, self.model_port)
+        // A node at its overlay name is asked nothing before `ragon` has proved it is that node.
+        if self.model_host.is_none()
+            && self.known_primary().is_some_and(|node| node.address.eq_ignore_ascii_case(&node.remote))
+        {
+            return true;
+        }
+        model_answers(&self.model_url(), self.model_port)
     }
 
     fn project_problem(&self, file: &AutomationFile) -> Option<String> {
         file.cwds.iter().find(|cwd| !Path::new(cwd).is_dir()).map(|cwd| format!("project not found: {cwd}"))
     }
 
+    /// A node starts no new run. Its Night Shift window still works off the tasks it already holds.
     fn launch_blocker(&self, file: &AutomationFile, sidecar: &Sidecar) -> Option<String> {
+        let window = sidecar.is_night() && sidecar.role != Some(NightRole::Template);
+        if !window && let Some(primary) = primary_of_node(&self.home) {
+            return Some(node_refusal(&primary));
+        }
         if file.kind == AutomationKind::Heartbeat {
             return self.heartbeat_blocker(file, sidecar);
         }
@@ -770,7 +812,7 @@ impl Machine for HostMachine {
             .env("HOME", &self.home)
             .env("CODEX_HOME", &self.codex_home)
             .env("RAGON_AUTOMATION_ID", &file.id)
-            .env("DREAMFERENCE_VLLM_HOST", &self.model_host);
+            .env("DREAMFERENCE_VLLM_HOST", self.model_url());
         if let Some(sock) = &self.app_server_socket {
             command.env("RAGON_APP_SERVER_SOCKET", sock);
         }

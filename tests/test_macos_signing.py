@@ -1,6 +1,6 @@
 """The Developer ID signing of the macOS builds, gated on the Apple secrets (docs/dev/macos-signing.md).
 
-The workflows are read, never run: their `run:` blocks pass `bash -n` and their shape is asserted.
+The workflows are read, never run: their Bash blocks pass `bash -n` and their shape is asserted.
 The gate script runs here with each mix of secrets; the entitlements are read from their plists and,
 where Node is installed, from desktop/electron/mac/entitlements.mjs itself.
 """
@@ -87,7 +87,12 @@ def step(name: str, title: str) -> dict[str, object]:
 def test_every_run_block_parses_with_bash_n(tmp_path: Path, name: str) -> None:
     jobs = workflow(name)["jobs"]
     assert isinstance(jobs, dict)
-    blocks = [str(s["run"]) for job in jobs.values() for s in job.get("steps", []) if "run" in s]
+    blocks = [
+        str(step["run"])
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if "run" in step and step.get("shell") not in ("pwsh", "powershell")
+    ]
     assert blocks
     for number, block in enumerate(blocks):
         script = tmp_path / f"run-{number}.sh"
@@ -428,10 +433,10 @@ def _script_names(script: str, loop_start: str) -> list[str]:
 def test_sign_binaries_signs_and_verifies_each_binary_with_the_hardened_runtime(
     tmp_path: Path,
 ) -> None:
-    done = _sign(tmp_path, ["ragon", "codex-code-mode-host", "ragon-search"])
+    done = _sign(tmp_path, ["ragon", "codex-code-mode-host", "ragon-search", "ragon-rescue"])
     assert done.returncode == 0, done.stderr
     calls = _calls(tmp_path)
-    for name in ("ragon", "codex-code-mode-host", "ragon-search"):
+    for name in ("ragon", "codex-code-mode-host", "ragon-search", "ragon-rescue"):
         assert any(
             c.startswith("codesign --force --sign")
             and "--options runtime" in c
@@ -439,15 +444,16 @@ def test_sign_binaries_signs_and_verifies_each_binary_with_the_hardened_runtime(
             for c in calls
         )
         assert any("codesign --verify --strict" in c and c.endswith(f"/bin/{name}") for c in calls)
-    assert "Signed 3 binaries" in done.stdout
+    assert "Signed 4 binaries" in done.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 def test_sign_binaries_also_signs_the_automation_binaries(tmp_path: Path) -> None:
-    names = ["ragon", "codex-code-mode-host", "ragon-automations", "ragon-automation-run-one"]
+    names = ["ragon", "codex-code-mode-host", "ragon-rescue"]
+    names += ["ragon-automations", "ragon-automation-run-one"]
     done = _sign(tmp_path, names)
     assert done.returncode == 0, done.stderr
-    assert "Signed 4 binaries" in done.stdout
+    assert "Signed 5 binaries" in done.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
@@ -458,10 +464,14 @@ def test_sign_binaries_fails_when_the_signature_does_not_verify(tmp_path: Path) 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
-def test_sign_binaries_fails_when_ragon_or_the_code_mode_host_is_missing(tmp_path: Path) -> None:
-    done = _sign(tmp_path, ["ragon"])
+@pytest.mark.parametrize("missing", ["codex-code-mode-host", "ragon-rescue"])
+def test_sign_binaries_fails_when_a_binary_every_mac_client_needs_is_missing(
+    tmp_path: Path, missing: str
+) -> None:
+    names = ["ragon", "codex-code-mode-host", "ragon-rescue"]
+    done = _sign(tmp_path, [name for name in names if name != missing])
     assert done.returncode == 1
-    assert "codex-code-mode-host is missing" in done.stdout
+    assert f"{missing} is missing" in done.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")

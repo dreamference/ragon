@@ -62,10 +62,12 @@ pub mod compat_mcp;
 pub mod compat_permissions;
 pub mod compat_memory;
 pub mod compat_keys;
+pub mod compat_plugins;
 pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod daemon_env;
+mod daemon_update;
 pub mod delegate;
 pub mod desk_path;
 pub mod desk_release;
@@ -100,8 +102,12 @@ pub mod node_advertise_windows;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub mod node_job_macos;
 pub mod node_command;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod node_link;
 mod node_model_transfer;
 pub mod node_pairing;
+pub mod node_request;
+mod node_silence;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
@@ -116,6 +122,7 @@ pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
 pub mod remote_wait;
+pub mod request_class;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
@@ -374,10 +381,67 @@ pub fn require_runner_ready_for_client_scheduler(
 /// `T::parse()`; taking `T` lets the launcher read Codex's own option definitions (see
 /// [`first_positional`]) instead of keeping a copy of them.
 pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
+    // Before anything is read or written: this may be the program of another version (update_rollback.rs).
+    update_rollback::hand_over_at_start();
     let mut command = T::command();
     command.build();
     let args = prepare_args(&command, std::env::args_os().collect()).await?;
+    let args = keep_root_config(&command, args)?;
+    // A line clap refuses has no list; its parser reports it below.
+    if let Some(levels) = config_levels(&command)(&args) {
+        airgapped::check_final_settings(&args, levels.last().map(Vec::as_slice).unwrap_or_default()).map_err(anyhow::Error::msg)?;
+    }
     Ok(help::parse::<T>(args))
+}
+
+/// Reads the `-c` values of each level that has any, the root's first; `None` where clap refuses
+/// the line.
+fn config_levels(command: &Command) -> impl Fn(&[OsString]) -> Option<Vec<Vec<String>>> {
+    fn per_level(command: Command) -> Command {
+        command
+            .mut_args(|arg| if arg.get_long() == Some("config") { arg.global(false) } else { arg })
+            .mut_subcommands(per_level)
+    }
+    let id = command.get_arguments().find(|arg| arg.get_long() == Some("config")).map(|arg| arg.get_id().to_string());
+    let command = per_level(command.clone());
+    move |args| {
+        let matches = command.clone().try_get_matches_from(args).ok()?;
+        let mut found = Vec::new();
+        let mut level = Some(&matches);
+        while let Some(matches) = level {
+            if let Some(Ok(Some(values))) = id.as_deref().map(|id| matches.try_get_many::<String>(id)) {
+                found.push(values.cloned().collect());
+            }
+            level = matches.subcommand().map(|(_, matches)| matches);
+        }
+        Some(found)
+    }
+}
+
+/// Keeps the `-c` values given before the subcommand in force together with later ones.
+///
+/// Codex's `-c` is a clap `global` argument, and clap hands on one level's list. The values of the
+/// levels above are repeated in front of the deepest level's first `-c`, so one list holds them all
+/// in the order they were written; where two name the same key, the later one counts. Nothing is
+/// moved: a `-c` also ends the list of a `-i FILE...` before it.
+///
+/// clap says what belongs to which level, with `-c` made an ordinary argument, so a prompt or a
+/// command to run that holds a `-c` is not mistaken for one. A line whose values cannot be joined
+/// this way is refused; one clap refuses is returned as it is, for Codex's parser to report.
+fn keep_root_config(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
+    let levels = config_levels(command);
+    let Some(found) = levels(&args) else { return Ok(args) };
+    let Some((_, above)) = found.split_last().filter(|(_, above)| !above.is_empty()) else { return Ok(args) };
+    let repeated: Vec<OsString> = above.iter().flatten().flat_map(|value| ["-c".into(), value.into()]).collect();
+    let wanted = found.concat();
+    for index in (1..args.len()).rev().filter(|index| args[*index].to_string_lossy().starts_with('-')) {
+        let mut out = args.clone();
+        out.splice(index..index, repeated.iter().cloned());
+        if levels(&out).is_some_and(|found| found.last() == Some(&wanted)) {
+            return Ok(out);
+        }
+    }
+    bail!("The -c after the subcommand cannot be joined with the settings before it. Put it before the subcommand: ragon -c key=value exec ...")
 }
 
 // Set only after a normal launcher invocation has prepared its configuration. The TUI
@@ -388,15 +452,19 @@ pub fn implicit_daemon_allowed() -> bool {
     IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The original argument parse distinguishes user settings from the launcher's injected -c
-/// arguments, even when the user explicitly supplied the same key and value as the launcher.
-fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
-    let enabled = std::fs::read_to_string(home.join("config.toml"))
+/// `[features] remote_sessions` in this computer's `config.toml`.
+fn remote_sessions_on(home: &Path) -> bool {
+    std::fs::read_to_string(home.join("config.toml"))
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
-        .unwrap_or(false);
-    enabled
+        .unwrap_or(false)
+}
+
+/// The original argument parse distinguishes user settings from the launcher's injected -c
+/// arguments, even when the user explicitly supplied the same key and value as the launcher.
+fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
+    remote_sessions_on(home)
         && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
             matches.subcommand_name().is_none()
                 && [
@@ -424,12 +492,13 @@ fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> 
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
-    daemon_env::note();
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // The environment as the terminal gave it, before anything below changes it (#885).
+    daemon_env::note();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
     let args = refine::without_flags(args);
     // `--compat` is the launcher's too (compat.rs): already turned into its variable, checked below.
@@ -552,6 +621,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         println!("Account: {}", auth::commands::doctor_line(home.as_path(), None));
     }
+    if subcommand.is_some_and(|index| user_args[index] == "doctor")
+        && !user_args.iter().any(|arg| arg == "--json")
+        && compat::resolve().is_ok_and(|mode| compat::takeover_enabled(&mode))
+        && let (Ok(dir), Ok(home)) = (std::env::current_dir(), codex_utils_home_dir::find_codex_home())
+    {
+        for line in compat::takeover_hook_notes(&dir, home.as_path()) {
+            println!("{line}");
+        }
+    }
     // A Windows node and a Linux AMD node are told what their firmware needs after a power cut.
     if let Some(index) = subcommand
         && user_args[index] == "doctor"
@@ -567,7 +645,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` and its set-up answer from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
         && let Some(code) = update_rollback::run(&user_args[index + 1..])
@@ -801,6 +879,18 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(claude::run_cli(&user_args[index + 1..]).await);
     }
+    // `app-server daemon update` goes through the primary and `ragon update`; the daemon's next
+    // start finishes what an update had to leave (daemon_update.rs).
+    if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Ok(home) = codex_utils_home_dir::find_codex_home()
+        && remote_sessions_on(home.as_path())
+    {
+        let words = subcommand.map_or(&[][..], |index| &user_args[index..]);
+        if daemon_update::asked(words) {
+            std::process::exit(daemon_update::run_cli(home.as_path()).await);
+        }
+        daemon_update::settle(home.as_path(), words).await;
+    }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
     if let Some(index) = subcommand
@@ -955,6 +1045,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
     let compat_mode = compat::check_at_start(&with_compat)?;
+    let claude_takeover = compat::takeover(&compat_mode).unwrap_or_else(|why| {
+        notice::say(&format!("⚠️  {why}."));
+        false
+    });
     // At a configured `on`, Full Access contradicts the level: there is no sandbox to enforce it.
     let configured = airgapped::resolve(None);
     if let Some(reason) = airgapped::full_access_conflict(&user_args, configured.level) {
@@ -1133,7 +1227,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let docs_block = docs_index::start_and_prompt_block(docs_index::enabled(config_file()));
     // Skills other agents installed are linked in, and the glossary of their tool names joins the
     // prompt when one is offered (specs/DREAMFERENCE_RAGON_SKILLS.md §3, §5).
-    let glossary = skills::start(&codex_home, interactive, model.max_model_len).to_string();
+    // With `[features].claude_takeover`, the repository is the session's (`-C`), here and for `/name`.
+    let takeover_dir = claude_takeover.then(|| code_index::session_dir(&user_args));
+    let glossary = skills::start(&codex_home, interactive, model.max_model_len, takeover_dir.as_deref()).to_string();
+    if let Some(dir) = takeover_dir {
+        compat_keys::take_over(dir);
+    }
     // Old tool outputs may be moved out of the request to saved copies (mask.rs); the prompt says
     // how to read them back.
     let masking = mask::enabled_now();
@@ -1171,7 +1270,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     };
     // Claude Code's memory files through a `SessionStart` hook, in the mode (compat_memory.rs);
     // outside it, `ragon_claude_md` makes a folder's CLAUDE.md Codex's fallback document.
-    let args = compat_memory::prepare(args, compat_mode.mode, &codex_home);
+    let claude_files = compat_mode.mode == compat::Mode::Claude || claude_takeover;
+    let args = compat_memory::prepare(args, claude_files, &codex_home);
     // In the mode: the memory hook and the settings files' hooks (compat_hooks.rs), and the
     // agents of .claude/agents as Codex roles (compat_agents.rs), for this session only.
     let (args, hook_plan) = if compat_mode.mode == compat::Mode::Claude {
@@ -1199,7 +1299,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             (args, Vec::new())
         };
         extra_rules.extend(compat_permissions::rules_from_env());
-        let hook_plan = compat_hooks::prepare(&codex_home, &dir, &extra_rules);
+        let hook_plan = compat_hooks::prepare(&codex_home, &dir, &extra_rules, None);
         let (args, agents, agent_notes) = compat_agents::prepare(args, &codex_home, &dir);
         // The approved MCP servers of .mcp.json and ~/.claude.json (compat_mcp.rs).
         let (args, mcp_plan) = compat_mcp::prepare(args, &codex_home, &dir, configured.level == airgapped::Level::On);
@@ -1210,6 +1310,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             }
         }
         (args, hook_plan)
+    } else if claude_takeover {
+        let dir = code_index::session_dir(&user_args);
+        let plan = compat_hooks::prepare(&codex_home, &dir, &[], Some(configured.level));
+        if tui {
+            notice::say("Claude project files are enabled. See ragon compat doctor for details.");
+        }
+        (args, plan)
     } else {
         (args, compat_hooks::Plan::default())
     };
@@ -1251,6 +1358,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
+    // Unattended work says so to the primary (request_class.rs).
+    let args = request_class::prepare(args);
     // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
     // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
     // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
@@ -1283,6 +1392,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         loop_guard::Process::Exec => turn_trace::configure("cli.exec"),
         loop_guard::Process::Tui => turn_trace::configure("cli.turn"),
     }
+    node_silence::configure(process);
     loop_guard::configure(process, &codex_home, model.reads_workload_hint());
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
@@ -1394,7 +1504,12 @@ async fn with_browser_server(
     let Some(binary) = binary else { return args };
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
-            compat_tui::with_settings(args, &browser_declaration(binary, false))
+            // The chat that `@Browser` switches on has the browser's tools from its first message.
+            let mut settings = browser_declaration(binary, false);
+            if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+                settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+            }
+            compat_tui::with_settings(args, &settings)
         } else {
             args
         };
@@ -2027,7 +2142,7 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
 fn remote_down_advice(host: &str, waited: Duration) -> String {
     format!(
         "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
-         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
+         💡 Check that the primary is up and on your network, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }
@@ -2580,7 +2695,8 @@ pub(crate) fn option_values<'a>(user_args: &'a [String], flags: &'a [&'a str]) -
             } else if flag.starts_with("--") {
                 arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('='))
             } else {
-                arg.strip_prefix(flag).filter(|rest| !rest.is_empty())
+                // As clap reads it, `-c=key=value` is `-c key=value`.
+                arg.strip_prefix(flag).filter(|rest| !rest.is_empty()).map(|rest| rest.strip_prefix('=').unwrap_or(rest))
             }
         })
     })
@@ -2600,6 +2716,7 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
             .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
     };
     let gate = reachable_gate(host.trim_end_matches('/'));
+    ragon_queue::set_gate(&gate);
     let quoted = |text: String| serde_json::Value::String(text).to_string();
     let mut injected: Vec<OsString> = Vec::new();
     let base_key = format!("model_providers.{PROVIDER}.base_url");
@@ -2801,6 +2918,7 @@ mod tests {
         let switchable = declare(&app, false, true).await;
         assert_eq!(switchable[2], command.as_str());
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
         assert!(marker.exists(), "a terminal leaves the desktop state alone");
@@ -2980,6 +3098,137 @@ mod tests {
     fn model_needed(args: &[&str]) -> bool {
         let args = strings(args);
         needs_model(&codex_like(), &args, first_positional(&codex_like(), &args))
+    }
+
+    /// Codex's shape where it matters to `-c`: nested subcommands, an alias, a greedy `-i FILE...`
+    /// and a command line to run, whose words are not options.
+    fn nested_like() -> Command {
+        use clap::Arg;
+        use clap::ArgAction;
+        let image = || Arg::new("images").short('i').long("image").value_parser(clap::value_parser!(PathBuf)).action(ArgAction::Append);
+        let images = || image().num_args(1..);
+        let run = || Arg::new("command").num_args(0..).trailing_var_arg(true);
+        let mut command = Command::new("ragon")
+            .subcommand_negates_reqs(true)
+            .arg(Arg::new("raw_overrides").short('c').long("config").action(ArgAction::Append).global(true))
+            .arg(Arg::new("model").short('m').long("model"))
+            .arg(images())
+            .arg(Arg::new("prompt"))
+            .subcommand(
+                Command::new("exec")
+                    .visible_alias("e")
+                    .arg(Arg::new("sandbox").short('s').long("sandbox"))
+                    .arg(images())
+                    .arg(Arg::new("prompt"))
+                    .subcommand(Command::new("resume").arg(image()).arg(Arg::new("session")).arg(Arg::new("prompt")))
+                    .subcommand(Command::new("review").arg(Arg::new("prompt"))),
+            )
+            .subcommand(Command::new("resume").arg(Arg::new("session")).arg(Arg::new("prompt")))
+            .subcommand(Command::new("fork").arg(Arg::new("session")))
+            .subcommand(Command::new("review").arg(Arg::new("prompt")))
+            .subcommand(Command::new("app-server").arg(Arg::new("yes").short('y').action(ArgAction::SetTrue)))
+            .subcommand(Command::new("sandbox").arg(run()));
+        command.build();
+        command
+    }
+
+    /// The line after [`keep_root_config`], and the `-c` list Codex's own parse gives the subcommand.
+    fn kept(args: &[&str]) -> (Vec<String>, Vec<String>, clap::ArgMatches) {
+        let line: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let out = keep_root_config(&nested_like(), line).unwrap();
+        let matches = nested_like().try_get_matches_from(&out).unwrap();
+        let mut deepest = &matches;
+        while let Some((_, next)) = deepest.subcommand() {
+            deepest = next;
+        }
+        let config = deepest.get_many::<String>("raw_overrides").into_iter().flatten().cloned().collect();
+        (out.iter().map(|arg| arg.to_string_lossy().into_owned()).collect(), config, deepest.clone())
+    }
+
+    #[test]
+    fn a_c_after_the_subcommand_keeps_the_settings_before_it() {
+        for (tail, config) in [
+            (&["exec", "-c", "u=2", "hi"][..], &["l=1", "u=2"][..]),
+            (&["exec", "-cu=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "-c=u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "--config", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "--config=u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "hi", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "-s", "x", "-c", "v=3", "hi"], &["l=1", "u=2", "v=3"]),
+            // The user's own value of a launcher key is still the last, so it wins.
+            (&["exec", "-c", "l=9", "hi"], &["l=1", "l=9"]),
+            (&["-c", "r=0", "exec", "-c", "u=2", "hi"], &["l=1", "r=0", "u=2"]),
+            (&["e", "-c", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "resume", "-c", "u=2", "id"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "resume", "id"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "resume", "-c", "v=3", "id"], &["l=1", "u=2", "v=3"]),
+            (&["exec", "review", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["review", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["resume", "-c", "u=2", "id"], &["l=1", "u=2"]),
+            (&["fork", "id", "-c", "u=2"], &["l=1", "u=2"]),
+            (&["app-server", "-c", "u=2"], &["l=1", "u=2"]),
+            // A cluster: `-y` is a flag, and `-c` takes the rest of the word.
+            (&["app-server", "-ycu=2"], &["l=1", "u=2"]),
+            // clap takes a subcommand after a prompt too.
+            (&["a prompt", "exec", "-c", "u=2", "hi"], &["l=1", "u=2"]),
+            (&["exec", "-c", "u=2", "--", "-cx=1"], &["l=1", "u=2"]),
+        ] {
+            assert_eq!(kept(&[&["ragon", "-c", "l=1"], tail].concat()).1, config, "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_loses_no_setting_is_left_as_it_is() {
+        for tail in [
+            &["exec", "hi"][..],
+            &["-c", "u=2", "exec", "hi"],
+            &["-m", "exec", "-c", "u=2", "hi"],
+            // Words after `--`, and the words of a command to run, are no options.
+            &["exec", "--", "-cu=2"],
+            &["--", "exec"],
+            &["sandbox", "bash", "-c", "x=1"],
+            &["sandbox", "--", "bash", "-c", "x=1"],
+        ] {
+            let line = [&["ragon", "-c", "l=1"], tail].concat();
+            assert_eq!(kept(&line).0, line);
+        }
+        // A line Codex refuses is Codex's to report.
+        let refused: Vec<OsString> = ["ragon", "-c", "l=1", "exec", "-c", "u=2", "--nope"].iter().map(OsString::from).collect();
+        assert_eq!(keep_root_config(&nested_like(), refused.clone()).unwrap(), refused);
+        // Without a setting above there is nothing to keep.
+        assert_eq!(kept(&["ragon", "exec", "-c", "u=2"]).0, ["ragon", "exec", "-c", "u=2"]);
+    }
+
+    #[test]
+    fn keeping_the_settings_leaves_the_images_and_the_prompt_alone() {
+        let images = |matches: &clap::ArgMatches| {
+            matches.get_many::<PathBuf>("images").unwrap().map(|path| path.display().to_string()).collect::<Vec<_>>()
+        };
+        let (_, config, exec) = kept(&["ragon", "-c", "l=1", "exec", "-i", "a.png", "b.png", "-c", "u=2"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&exec), ["a.png", "b.png"]);
+        let (_, config, exec) = kept(&["ragon", "-c", "l=1", "exec", "-i", "a.png", "-c", "u=2", "--", "-c is a flag"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&exec), ["a.png"]);
+        assert_eq!(exec.get_one::<String>("prompt").unwrap(), "-c is a flag");
+        // `exec resume` takes one file per `-i`, so the word after it is the session.
+        let (_, config, resume) = kept(&["ragon", "-c", "l=1", "exec", "resume", "-i", "a.png", "id", "-c", "u=2", "hi"]);
+        assert_eq!(config, ["l=1", "u=2"]);
+        assert_eq!(images(&resume), ["a.png"]);
+        assert_eq!(resume.get_one::<String>("session").unwrap(), "id");
+        assert_eq!(resume.get_one::<String>("prompt").unwrap(), "hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_utf8_stays_as_it_is() {
+        use std::os::unix::ffi::OsStringExt;
+        let image = OsString::from_vec(b"a\xff.png".to_vec());
+        let mut line: Vec<OsString> = ["ragon", "-c", "l=1", "exec", "-i"].iter().map(OsString::from).collect();
+        line.extend([image.clone(), "-c".into(), "u=2".into()]);
+        let out = keep_root_config(&nested_like(), line).unwrap();
+        assert_eq!(config_levels(&nested_like())(&out).unwrap().last().unwrap(), &["l=1", "u=2"]);
+        assert!(out.contains(&image));
     }
 
     #[test]
@@ -4082,6 +4331,23 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
+        // The same for the remembered node's plain address in DREAMFERENCE_VLLM_HOST, as a client's
+        // automations name it (ragon-tracker #1111): no browse, and never plain HTTP to a gate
+        // with accounts.
+        let node = format!(r#"{{"node": "fixture", "name": "fixture", "address": "::ffff:127.0.0.1", "model_port": {port}}}"#);
+        std::fs::write(home.join("node.json"), node).unwrap();
+        // A Night Shift run finds it without a browse, whether or not a setting names it.
+        assert_eq!(node::known_host().await.unwrap(), gate);
+        // SAFETY: this process runs this test alone.
+        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &address) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
+        assert_eq!(node::known_host().await.unwrap(), gate);
+        // The session's primary instead of a remembered one, as the scheduler of a session passes it on.
+        let node = std::fs::read_to_string(home.join("node.json")).unwrap();
+        std::fs::remove_file(home.join("node.json")).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RAGON_SESSION_NODE", node) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
         let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());

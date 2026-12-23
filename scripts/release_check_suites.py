@@ -10,14 +10,23 @@ from the environment of the real node it runs on), runs the suite, and fails whe
   * pytest fails, or runs no test, or
   * any test of the group was skipped (a `skip` in the junit file).
 
+One exception, for the release NAMED_NOT_RUN names and no other: its live searches at public engines may
+stay off (the machine then says RAGON_SIDECAR_LIVE_SEARCH_OK=0). They are printed by name as NOT RUN;
+every other skip and every failure still fails the suite.
+
     release_check_suites.py [--only NAME ...] [--list]
 
 Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON,
 RAGON_T9_BINARY and RAGON_E2E_RAGON must print it from `--version` (the workflow unpacks them from the build's artifacts).
 
-Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built
-files, and RAGON_CONFORM_CODEX an unmodified codex of the pinned tag; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
-live node's web port and forge ssh port; RAGON_VOICE_COOKIE is the paired cookie of the speech cases.
+Arming (all on the node; .github/scripts/release_check_machine.sh sets a machine up): RAGON_CONFORM_RAGON,
+RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built files; RAGON_CONFORM_CODEX names the unmodified
+Codex of the pinned release, the reference remote-conform compares with, and RAGON_CONFORM_HERMETIC_PRIMARY=1 says
+the machine is a primary of its own that sees no other node (without the two, most of remote-conform skips);
+RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
+live node's web port and forge ssh port; RAGON_IMAGE_SECRET is the node's image-search credential,
+RAGON_SIDECAR_ON_NODE=1 says the run is on that node, and
+RAGON_SIDECAR_PIDS maps each sidecar to its listener's PID (tests/data/sidecar_conformance/README.md).
 RAGON_E2E_PLAYWRIGHT_DIR is a node-provided switch (the directory holding the browser test runner's node_modules).
 RAGON_REMOTE_REACHABILITY_BIN_DIR holds the pinned NetBird client and server extracted by the workflow.
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
@@ -57,8 +66,21 @@ class Suite:
 
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
+# 0.9.11: a public engine that refuses stops the live searches after the first one, by their own rule
+# (stop at the first refusal, no retry). (release, suite) -> (the switch that may say 0, its skip message).
+NAMED_NOT_RUN = {
+    ("0.9.11", "sidecars"): (
+        "RAGON_SIDECAR_LIVE_SEARCH_OK",
+        "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1",
+    ),
+}
+
 SUITES: tuple[Suite, ...] = (
-    Suite("remote-conform", ("tests/test_remote_conform_t*.py",), needs=("RAGON_CONFORM_RAGON",)),
+    Suite(
+        "remote-conform",
+        ("tests/test_remote_conform_t*.py",),
+        needs=("RAGON_CONFORM_RAGON", "RAGON_CONFORM_CODEX", "RAGON_CONFORM_HERMETIC_PRIMARY"),
+    ),
     Suite(
         "remote-reachability",
         ("tests/test_remote_reachability_live.py",),
@@ -71,10 +93,12 @@ SUITES: tuple[Suite, ...] = (
         ("tests/test_sidecar_conformance.py", "tests/test_sidecar_conformance_web.py"),
         needs=(
             "RAGON_SIDECAR_LIVE",
+            "RAGON_SIDECAR_ON_NODE",
             "RAGON_SIDECAR_LIVE_SEARCH_OK",
             "RAGON_SIDECAR_WEB_URL",
             "RAGON_SIDECAR_FORGE_SSH",
-            "RAGON_VOICE_COOKIE",
+            "RAGON_IMAGE_SECRET",
+            "RAGON_SIDECAR_PIDS",
         ),
         allowed_skips=(LIVE_IMAGE_SKIP,),
     ),
@@ -108,6 +132,12 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite(
+        "company-signin-page",
+        ("tests/test_accounts_signin_company_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
         "web-user-service",
         ("tests/test_web_user_service.py",),
         needs=("RAGON_E2E_RAGON",),
@@ -123,6 +153,12 @@ SUITES: tuple[Suite, ...] = (
     Suite(
         "admin-storage-browser",
         ("tests/test_admin_storage_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
+        "admin-placement-browser",
+        ("tests/test_admin_placement_browser.py",),
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
@@ -236,6 +272,16 @@ def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, i
     return tests, skipped, bad
 
 
+def skipped_with(path: Path, text: str) -> list[str]:
+    """The names of the tests a pytest junit file lists as skipped with a message containing `text`."""
+    return [
+        case.get("name", "")
+        for case in ET.parse(path).getroot().iter("testcase")
+        for skip in case.findall("skipped")
+        if text in skip.get("message", "") + (skip.text or "")
+    ]
+
+
 def verdict(suite: Suite, missing: list[str], counts: tuple[int, int, int] | None, rc: int | None) -> str | None:
     """None when the suite passed; else the reason it did not."""
     if missing:
@@ -283,6 +329,9 @@ def identity_error(suite: Suite, environ: dict[str, str]) -> str | None:
 
 def run(suite: Suite, environ: dict[str, str]) -> str | None:
     """Run one suite; return the failure reason or None."""
+    switch, text = NAMED_NOT_RUN.get(
+        (environ.get("RAGON_CANDIDATE_VERSION", ""), suite.name), ("", "")
+    )
     missing = unarmed(suite, environ)
     if missing:
         return verdict(suite, missing, None, None)
@@ -302,7 +351,15 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         proc = subprocess.run(cmd, cwd=ROOT, env={**environ, **suite.sets}, check=False)
         if not report.is_file():
             return f"pytest wrote no report (exit {proc.returncode})"
-        return verdict(suite, [], junit_counts(report, suite.allowed_skips), proc.returncode)
+        allowed = suite.allowed_skips
+        if environ.get(switch) == "0":
+            allowed += (text,)
+            names = skipped_with(report, text)
+            print(
+                f"::warning::RELEASE_CHECK_SUITE {suite.name}: NOT RUN, {len(names)} live searches: {', '.join(names)}",
+                flush=True,
+            )
+        return verdict(suite, [], junit_counts(report, allowed), proc.returncode)
 
 
 def main(argv: list[str]) -> int:

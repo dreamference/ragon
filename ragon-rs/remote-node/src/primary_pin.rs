@@ -126,13 +126,12 @@ pub(crate) fn lock(path: &Path) -> io::Result<fs::File> {
 /// Why the key must not be authorised (this node follows another primary, or the pin is not one
 /// made for this node), or what `grant` answered.
 pub fn keep(path: &Path, public_key: &str, member: Option<&str>, grant: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let comment = public_key.split_whitespace().last().unwrap_or_default();
-    if comment.split(':').next() != Some(PIN_COMMENT) {
+    if !is_primarys(public_key) {
         return grant();
     }
-    let _lock = lock(&path.with_extension("lock")).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))?;
+    let _lock = pin_lock(path)?;
     let new = !path.exists();
-    pin(path, comment, member)?;
+    pin(path, comment(public_key), member)?;
     grant().inspect_err(|_| {
         if new {
             let _ = fs::remove_file(path);
@@ -140,12 +139,59 @@ pub fn keep(path: &Path, public_key: &str, member: Option<&str>, grant: impl FnO
     })
 }
 
-fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
+/// Whether a primary sent this pairing key, to be followed.
+pub fn is_primarys(public_key: &str) -> bool {
+    comment(public_key).split(':').next() == Some(PIN_COMMENT)
+}
+
+fn comment(public_key: &str) -> &str {
+    public_key.split_whitespace().last().unwrap_or_default()
+}
+
+fn pin_lock(path: &Path) -> Result<fs::File, String> {
+    lock(&path.with_extension("lock")).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))
+}
+
+/// The first half of [`keep`], for a pin that another account asks for: pins the primary whose
+/// pairing key this is, and returns whether the node had no pin before.
+///
+/// # Errors
+/// As [`keep`].
+pub fn follow(path: &Path, public_key: &str, member: Option<&str>) -> Result<bool, String> {
+    let _lock = pin_lock(path)?;
+    let new = !path.exists();
+    pin(path, comment(public_key), member).map(|()| new)
+}
+
+/// Takes back what [`follow`] pinned for this key; the pin of any other key stays.
+///
+/// # Errors
+/// The pin could not be deleted.
+pub fn unfollow(path: &Path, public_key: &str, member: Option<&str>) -> Result<(), String> {
+    let _lock = pin_lock(path)?;
+    let asked = member.and_then(|member| Pin::from_comment(comment(public_key), member));
+    if asked.is_none() || Pin::read(path) != asked {
+        return Ok(());
+    }
+    fs::remove_file(path).map_err(|error| format!("Could not take back the pin: {error}"))
+}
+
+/// The primary whose pairing key this is, when `member` may follow it: the pin that [`keep`] would
+/// write. Nothing is written.
+///
+/// # Errors
+/// The key carries no pin made for `member`, or this node follows another primary.
+pub fn admissible(path: &Path, public_key: &str, member: Option<&str>) -> Result<Pin, String> {
+    admit(path, comment(public_key), member).map(|(wanted, _)| wanted)
+}
+
+/// The wanted pin and whether it is the one already held.
+fn admit(path: &Path, comment: &str, member: Option<&str>) -> Result<(Pin, bool), String> {
     let wanted = member.and_then(|member| Pin::from_comment(comment, member)).ok_or("Could not pin the primary Admin signing key.")?;
     let remedy = format!("To follow the new one, delete {} here, then pair again.", path.display());
     if path.exists() {
         match Pin::read(path) {
-            Some(held) if held == wanted => return Ok(()),
+            Some(held) if held == wanted => return Ok((wanted, true)),
             // A pin from before the id was kept: the same key, now with its id.
             Some(held) if held.primary.is_empty() && held.pem == wanted.pem => {}
             Some(held) if !held.primary.is_empty() && held.primary != wanted.primary => {
@@ -153,6 +199,14 @@ fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
             }
             _ => return Err(format!("This node holds another key for its primary. {remedy}")),
         }
+    }
+    Ok((wanted, false))
+}
+
+fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
+    let (wanted, held) = admit(path, comment, member)?;
+    if held {
+        return Ok(());
     }
     let text = format!("{PIN_HEADER}{}\n{}", wanted.primary, wanted.pem);
     private_file::write(path, text.as_bytes()).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))

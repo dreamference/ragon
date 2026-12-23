@@ -785,8 +785,7 @@
       "root": "none",
       "network": false,
       "cuts": false,
-      "wave": 1,
-      "planned": "SINGLE_ENDPOINT"
+      "wave": 1
     },
     "node.undrain": {
       "inputs": {
@@ -797,8 +796,18 @@
       "root": "none",
       "network": false,
       "cuts": false,
-      "wave": 1,
-      "planned": "SINGLE_ENDPOINT"
+      "wave": 1
+    },
+    "node.upgrade": {
+      "inputs": {
+        "name": "pick:node.list"
+      },
+      "risk": "change",
+      "long": true,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
     },
     "node.service-key.rotate": {
       "inputs": {},
@@ -2935,6 +2944,38 @@
         ]
       ]
     },
+    "fleet.nodes": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
+    "fleet.cap.set": {
+      "inputs": {
+        "node": "pick:node.list",
+        "cap": "int:1..1024?"
+      },
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
+    "fleet.user-cap.set": {
+      "inputs": {
+        "cap": "int:1..1024?"
+      },
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
     "placement.show": {
       "inputs": {},
       "risk": "read",
@@ -3446,7 +3487,8 @@
       "numSpeculativeTokens": "int:0..16",
       "numSchedulerSteps": "int:1..64",
       "enablePrefixCaching": "bool",
-      "enableChunkedPrefill": "bool"
+      "enableChunkedPrefill": "bool",
+      "maxAgentRuns": "int:0..64"
     },
     "web": {},
     "nightShift": {

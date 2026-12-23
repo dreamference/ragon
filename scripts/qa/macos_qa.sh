@@ -21,7 +21,17 @@
 #      --user-data-dir; skipped while the Mac is short of memory;
 #   6. `ragon uninstall --purge --yes`, removing the app folder, and a check that the real install
 #      did not change.
+#
+# `macos_qa.sh --box-proofs DIR` is another run, for a project Mac with a Rust toolchain and never for
+# the old one: from a checkout, it runs the launcher's ignored Mac tests by pinned name in the Codex
+# export DIR (its codex-rs folder), does none of the checks above, and exits 1 unless each one ran
+# and passed (scripts/qa/box_proofs.py). mac_nightly_launcher.sh starts it.
 set -uo pipefail
+
+if [[ "${1:-}" == "--box-proofs" ]]; then
+    [[ -n "${2:-}" ]] || { echo "error: --box-proofs needs the export's codex-rs folder" >&2; exit 2; }
+    exec python3 "$(dirname "$0")/box_proofs.py" mac --tree "$2"
+fi
 
 REPO="dreamference/ragon"
 REPO_URL="https://github.com/$REPO"

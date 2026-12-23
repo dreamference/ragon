@@ -46,6 +46,7 @@ ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
 REMOVED: Final[str] = "it is being removed, or is not paired any more"
 PENDING: Final[str] = "sent; the daily run confirms that the node holds it"
+NODE_SAYS: Final[tuple[str, ...]] = ("🔒", "🔓", "⚠️")  # how a line for the person begins
 NO_TIMER: Final[str] = (
     "The daily renewal of the certificates is not running; "
     "start it with: ragon-admin node certificates --renew"
@@ -75,7 +76,11 @@ class NodeCertificate:
         if not cls.is_primary():
             return ""
         from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+        from dreamference.node.old_way_nodes import OldWayNodes
 
+        # The renewal gives a certificate to every node that has none, so first of all the ones
+        # that an older release paired are set aside.
+        OldWayNodes.mark()
         if ClusterCertificateTimer.install():
             return ""
         sys.stderr.write(f"⚠️  {NO_TIMER}\n")
@@ -96,11 +101,12 @@ class NodeCertificate:
             sys.stdout.write(f"🔒 {record['name']} has its cluster certificate.\n")
 
     @classmethod
-    def ensure(cls, record: dict[str, Any]) -> str:
+    def ensure(cls, record: dict[str, Any], *, replace: bool = False) -> str:
         """Gives a paired node a certificate when it has none that fits, and the current trust.
 
         Args:
             record: The node's pairing record.
+            replace: Sign a new one even when the one it has fits.
 
         Returns:
             str: Empty when the node now holds both, else why it does not.
@@ -113,7 +119,8 @@ class NodeCertificate:
             held = cls._read(record)
             cls._keep_pairing(record, held.get(PAIRING_ID, ""))
             certificate = held["certificate"]
-            fresh = "" if cls._fits(certificate, trust, node_id) else held["request"]
+            fits = not replace and cls._fits(certificate, trust, node_id)
+            fresh = "" if fits else held["request"]
             if fresh:
                 certificate = cls._sign(node_id, fresh)
             if fresh or held["trust"] != trust:
@@ -270,9 +277,15 @@ class NodeCertificate:
     ) -> subprocess.CompletedProcess[str]:
         token = cls.signed(record, PURPOSE, NodeCertificateReceiver.digest(certificate, trust))
         body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
-        return NodePairing.run(
+        answer = NodePairing.run(
             record, INSTALL_OPERATION, input_text=body + "\n", timeout=NODE_TIMEOUT_S
         )
+        if answer.returncode == 0:
+            # What changed there (R58) is said here too, where the person is.
+            for line in (answer.stderr or "").splitlines():
+                if line.startswith(NODE_SAYS) and line.isprintable():
+                    sys.stderr.write(f"{record['name']}: {line}\n")
+        return answer
 
     @classmethod
     def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
@@ -325,39 +338,53 @@ class NodeCertificate:
         ClusterTls.write(path, key + signed.encode("ascii"))
 
     @classmethod
-    def replace_primary(cls) -> list[str]:
+    def replace_primary(cls, *, nodes_too: bool = False) -> list[str]:
         """Revokes the primary's certificate, makes a new one and tells every node.
 
         For a copied key. A node refuses the old certificate as soon as it has the new list; one
         that is offline gets it from the daily timer. The new certificate works at once with all.
+
+        Args:
+            nodes_too: Give every node a new certificate as well. A restored authority does not
+                know those it signed after the backup, so it could not revoke them later.
 
         Returns:
             list[str]: What went wrong, as `renew_all`; with it each node that has not the new
             list yet, and so still accepts the old certificate.
         """
         cls._sign_primary(None, ClusterAuthority.revoke_primary(), replace=True)
-        return cls.renew_all()
+        return cls.renew_all(replace=nodes_too)
 
     @classmethod
-    def renew_all(cls) -> list[str]:
+    def renew_all(cls, *, replace: bool = False) -> list[str]:
         """Renews what is due, on the primary and on every paired node.
+
+        Args:
+            replace: Renew every node's certificate, due or not.
 
         Returns:
             list[str]: What needs a person: the authority or the primary's certificate failed, or
             a node could not be reached and its certificate ends within `ALERT_DAYS` or it is
             not known to have the latest revocations.
         """
+        from dreamference.node.old_way_nodes import OldWayNodes
+
         try:
+            # Again here: an upgrade that was cut off may have marked none of them.
+            OldWayNodes.mark()
             latest = NodeCertificateReceiver.parse_trust(cls.ensure_primary())[1]
             current = NodeCertificateReceiver.list_number(latest)
         except FAILURES as error:
             return [f"primary: {error}"]
+
         alerts = []
         for record in NodePairing.paired():
             if not NodePairing.is_member(str(record["node"])):
                 continue  # removed since this run began, or its removal was cut off
+            if OldWayNodes.waits(record):
+                continue
             before = cls._noted(str(record["node"]))
-            problem = cls.ensure(record)
+            problem = cls.ensure(record, replace=replace)
             end, number = before["not_after"], before["list_number"]
             # No number: nothing shows that the node ever got a list. That matters only once
             # something was revoked; an older node that cannot answer yet is no alert before.
@@ -371,7 +398,15 @@ class NodeCertificate:
     @classmethod
     def nodes(cls) -> list[NodeCertificateRecord]:
         """Returns the last known state of each paired node's certificate, asking no node."""
-        return [cls._noted(str(record["node"])) for record in NodePairing.paired()]
+        from dreamference.node.old_way_nodes import WAITS, OldWayNodes
+
+        found = []
+        for record in NodePairing.paired():
+            row = cls._noted(str(record["node"]))
+            if OldWayNodes.waits(record):
+                row["problem"] = WAITS.format(name=record["name"])
+            found.append(row)
+        return found
 
     @classmethod
     def _noted(cls, node_id: str) -> NodeCertificateRecord:

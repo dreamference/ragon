@@ -21,7 +21,7 @@ From a shell, write `ragon night add …`, `ragon night list` and so on. Queuein
 |---|---|
 | `--test "<command>"` | The command that must pass for the task to count |
 | `--best-of N` | How many attempts this task gets (3 unless you change it) |
-| `--on <node>` | Send the task to another of your [nodes](../nodes/connect.md), which works it once |
+| `--on <primary>` | From a client: send the task to your primary, which works it once. Other [nodes](../nodes/connect.md) only compute the model and refuse it |
 
 Without `--test`, the model compares the attempts and picks one.
 

@@ -452,7 +452,7 @@ Verified means fetched or read on 2026-11-28 by this spec's author. Reported mea
 | As the editor's machine (client) | Linux: yes | Linux: yes | Windows: yes | Windows: yes | yes |
 | As the node of a session (I9) | yes, after RS2 | yes | yes | yes, once its box exists | yes |
 | Remote-SSH onto it | yes | yes | yes | yes | yes |
-| Dev containers onto it | yes | yes | inside the Ragon WSL2 distribution's Docker (NODE_SIDECARS) | inside the Ragon WSL2 distribution's Docker | no Docker on a Mac node: Remote-SSH only |
+| Dev containers onto it | yes | yes | no Docker on a Windows node (the WSL2 distribution was dropped, NODE_SIDECARS): Remote-SSH only | the same | no Docker on a Mac node: Remote-SSH only |
 
 ### 14.4 Rows added
 

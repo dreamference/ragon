@@ -231,6 +231,37 @@ class AccountsService:
         return cls.systemctl("try-restart", UNIT) == 0
 
     @classmethod
+    def pause(cls, note: Path) -> bool:
+        """Stops a running service for as long as its files are moved; `resume` starts it again.
+
+        Args:
+            note: The file that says so, made before the stop: it outlives a killed command.
+
+        Returns:
+            bool: Whether it ran.
+
+        Raises:
+            OSError: When it runs and did not stop: its files must stay where they are.
+        """
+        if shutil.which("systemctl") is None or not (cls.unit_dir() / UNIT).is_file():
+            return False
+        if cls.systemctl("is-active", "--quiet", UNIT) != 0:
+            return False
+        note.touch()
+        if cls.systemctl("stop", UNIT) != 0:
+            note.unlink()
+            raise OSError(f"the accounts service did not stop: systemctl --user stop {UNIT}")
+        return True
+
+    @classmethod
+    def resume(cls) -> bool:
+        """Starts the service that `pause` stopped, in the role this node has now."""
+        started = cls.systemctl("start", UNIT) == 0
+        if not started:
+            print(f"⚠️  The accounts service did not start: systemctl --user status {UNIT}")  # noqa: T201
+        return started
+
+    @classmethod
     def stop(cls) -> bool:
         """Stops and disables the unit, as `server stop` stops the gate it answers behind.
 
@@ -399,7 +430,7 @@ class AccountsService:
             argv: The arguments; defaults to the command line.
 
         Returns:
-            int: The exit status.
+            int: The exit status; 1 when its accounts are not in their place (systemd tries again).
         """
         parser = argparse.ArgumentParser(prog="dreamference.accounts.accounts_service")
         parser.add_argument("--port", type=int, default=ACCOUNTS_PORT, help="The port to listen on")
@@ -410,9 +441,16 @@ class AccountsService:
         )
         parser.add_argument("--primary-url", default=None, help="the pinned primary's gate")
         args = parser.parse_args(argv)
+        from dreamference.node.cluster_archive import ClusterArchive
+        from dreamference.node.cluster_archive_error import ClusterArchiveError
         from dreamference.node.node_settings import NodeSettings
 
         if args.store is None:
+            try:
+                ClusterArchive.before_service()
+            except (ClusterArchiveError, OSError) as error:
+                cls.log(f"the accounts service does not start: {error}")
+                return 1
             cls.undo_cut_off_update()
         # The pin decides, not only the flag: a unit written before `node primary` must not
         # answer sign-ins from a local store a secondary never keeps (§7).

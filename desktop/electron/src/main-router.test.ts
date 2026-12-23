@@ -67,7 +67,7 @@ vi.mock("electron", () => ({
   shell: { openExternal: desktop.openExternal, openPath: desktop.openPath, showItemInFolder: desktop.reveal },
   Menu: {
     buildFromTemplate: () => ({ popup: desktop.popup }),
-    getApplicationMenu: () => ({ items: [{ label: "File", submenu: { popup: desktop.popup } }] }),
+    getApplicationMenu: () => ({ items: [{ id: "File", label: "File", submenu: { popup: desktop.popup } }] }),
   },
   Notification: class {
     static isSupported() { return true; }
@@ -487,6 +487,9 @@ const cases = {
     return [{ certificate }, value({ ok: true, message: null })];
   },
   "remote-sessions": () => [{ action: "devices" }, value({ on: false })],
+  // Nobody is signed in here: Admin asks for nothing, and a password typed all the same goes nowhere.
+  "account/adminState": () => [{}, value({ wants: null })],
+  "account/adminSignIn": () => [{ password: "fixture-only", binding: "fixture" }, value({ ok: false, reason: "unreachable" })],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyCancel": () => [{}, value({ ok: true })],
   "ssh-project/enabled": ({ agent }) => {
@@ -679,6 +682,7 @@ const cases = {
   "recall/prune": () => [{ keep: [thread] }, value(0)],
   "monitor/status": () => [{}, value({ state: "unknown", lines: [] })],
   "voice/transcribe": () => [{ mime: "audio/webm", data }, value({ text: "fixture transcript" })],
+  "app/language": () => [{ locale: null }, value(null)],
   "app/menu": ({ own }) => [{ name: "File", x: 1, y: 2 }, value(null, () => {
     expect(desktop.popup).toHaveBeenCalledWith({ window: own, x: 2, y: 4 });
   })],
@@ -904,8 +908,9 @@ const cases = {
     return [{ doc }, value(null, () => expect(desktop.openPath).toHaveBeenCalledWith(file))];
   },
   "docs/status": ({ home }) => {
-    stubRagon(home, [["docs", "status", "--json"], '{"collections":[]}']);
-    return [{}, value({ collections: [] })];
+    const answer = { collections: [], runtime_missing: null };
+    stubRagon(home, [["docs", "status", "--json"], JSON.stringify(answer)]);
+    return [{}, value(answer)];
   },
   "docs/add": ({ home }) => {
     stubRagon(home, [["docs", "add", home], "added"]);

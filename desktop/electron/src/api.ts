@@ -50,6 +50,9 @@ export type FromView =
   | { type: "account/signOut" }
   /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
   | { type: "account/trustPrimary"; certificate: string }
+  /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password with the `binding` it was asked under. */
+  | { type: "account/adminState" }
+  | { type: "account/adminSignIn"; password: string; binding: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }
@@ -73,6 +76,8 @@ export type FromView =
   | { type: "voice/transcribe"; mime: string; data: string }
   /** The node monitor's chip (monitor.ts): `ragon web`'s /api/monitor/status, read by the main process. */
   | { type: "monitor/status" }
+  /** The language the page shows (`desktop_languages`), for the application menu; null is English. */
+  | { type: "app/language"; locale: string | null }
   /** One of the application menu's menus, opened under its name in the title row. */
   | { type: "app/menu"; name: string; x: number; y: number }
   | { type: "context-menu"; x: number; y: number; editable: boolean; selection: string }

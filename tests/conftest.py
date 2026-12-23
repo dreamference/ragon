@@ -7,6 +7,7 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 """
 
 import contextlib
+import functools
 import ipaddress
 import os
 import re
@@ -15,7 +16,7 @@ import socketserver
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from weakref import WeakKeyDictionary
@@ -993,7 +994,8 @@ def _night_systemd_check_run_kv(
     if opt in ("-v", "--volume"):
         return _night_systemd_allowed_volume(lease, val)
     fixed_values = {
-        "--cap-add": ("SYS_ADMIN",),
+        # NET_ADMIN: the network is always `none`, so it can only make interfaces inside.
+        "--cap-add": ("SYS_ADMIN", "NET_ADMIN"),
         "--security-opt": ("apparmor=unconfined", "no-new-privileges"),
     }
     return val in fixed_values[opt] if opt in fixed_values else bool(val)
@@ -2215,6 +2217,23 @@ def _installed_binary(program) -> str:
     return ""
 
 
+@pytest.fixture(scope="session")
+def built_example(tmp_path_factory) -> Callable[[str], str]:
+    """Copies a Rust test example out of the build's target directory and returns the copy's path.
+
+    The release build makes its examples in `~/.cache/dreamference/ragon-codex/target`, one of
+    INSTALLED_BINARY_DIRS, where no unmarked test may start a program. An example is not the
+    installed ragon, and the `installed_binary` mark would also lift the ban on the network.
+    """
+
+    @functools.cache
+    def staged(binary: str) -> str:
+        folder = tmp_path_factory.mktemp("built-example")
+        return str(shutil.copy2(binary, folder / Path(binary).name))
+
+    return staged
+
+
 # The model server's public port and the engine's behind the gate (vllm_server/model_gate.py).
 MODEL_SERVER_PORTS: tuple = (8000, 18000)
 
@@ -3193,3 +3212,15 @@ def ask_docker(request, monkeypatch):
     fake = FakeDocker()
     monkeypatch.setattr(stage_a, "_docker", fake)
     return fake
+
+
+@pytest.fixture
+def no_symlinks(monkeypatch) -> None:
+    """A Windows account without the privilege to create symbolic links (WinError 1314)."""
+
+    def refused(source, link, *_args, **_kwargs):
+        error = OSError(22, "A required privilege is not held by the client", str(source))
+        error.winerror = 1314
+        raise error
+
+    monkeypatch.setattr(os, "symlink", refused)

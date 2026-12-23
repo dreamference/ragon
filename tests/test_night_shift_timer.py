@@ -633,8 +633,13 @@ def start_night_systemd_container(
     window_hour: int = 1,
     window_minute: int = 30,
     lead_seconds: int = 4,
+    extra_capabilities: tuple[str, ...] = (),
 ) -> Iterator[NightSystemdContainer]:
-    """Starts an isolated `--network none` user-systemd container whose clock approaches `HH:MM:00`."""
+    """Starts an isolated `--network none` user-systemd container whose clock approaches `HH:MM:00`.
+
+    `extra_capabilities` are for what root sets up in it; NET_ADMIN is the only one the guard in
+    tests/conftest.py lets through, and without a network it reaches nothing but the container.
+    """
     enforce_night_systemd_container_gate()
     systemd_bin = _systemd_binary_path()
     assert systemd_bin is not None
@@ -709,6 +714,7 @@ def start_night_systemd_container(
             for spec in ro_mounts:
                 mount_flags.extend(["-v", spec])
             mount_flags.extend(["-v", f"{work_dir}:/work:rw"])
+            capability_flags = [flag for name in extra_capabilities for flag in ("--cap-add", name)]
 
             state.container_attempted = True
             started = subprocess.run(
@@ -726,6 +732,7 @@ def start_night_systemd_container(
                     "private",
                     "--cap-add",
                     "SYS_ADMIN",
+                    *capability_flags,
                     "--security-opt",
                     "apparmor=unconfined",
                     "--pids-limit",

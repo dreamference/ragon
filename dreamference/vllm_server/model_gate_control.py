@@ -32,7 +32,6 @@ import hashlib
 import importlib
 import json
 import sys
-import tomllib
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -205,10 +204,11 @@ class ModelGateControl:
             try:
                 writer.write(head + data)
                 await writer.drain()
-                raw = await reader.read(-1)  # the accounts service closes after its answer
-                if len(raw) > MAX_BODY:
-                    raise OSError("accounts service answer too large")
-                return raw
+                try:
+                    await reader.readexactly(MAX_BODY + 1)
+                except asyncio.IncompleteReadError as end:
+                    return end.partial  # the accounts service closes after its answer
+                raise OSError("accounts service answer too large")
             finally:
                 writer.close()
 
@@ -222,7 +222,7 @@ class ModelGateControl:
         payload = rest.partition(b"\r\n\r\n")[2]
         try:
             return status, json.loads(payload) if payload else None
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     # ---- the routes the gate answers before its own bearer check --------------------------
@@ -329,16 +329,6 @@ class ModelGateControl:
         if with_owner:
             shown.update(owner=host.owner, owner_name=host.owner_name)
         return shown
-
-    @staticmethod
-    def enabled(state_dir: str) -> bool:
-        """Reads the default-off controller switch from the gate's config.toml."""
-        try:
-            with (Path(state_dir) / "config.toml").open("rb") as stream:
-                features = tomllib.load(stream).get("features")
-        except (OSError, ValueError, RecursionError):
-            return False
-        return isinstance(features, dict) and features.get("remote_sessions") is True
 
     async def answer_account(
         self,

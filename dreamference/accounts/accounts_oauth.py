@@ -129,6 +129,8 @@ FORGEJO_CLIENTS_PATH: Final[str] = NODES_PATH + "/forgejo"
 AUTHORIZE_PATH: Final[str] = "/oauth/authorize"
 # The login page on the primary's `ragon web` that serves Forgejo's authorization step (§14.4).
 WEB_PORT_ON_PRIMARY: Final[int] = 3100
+# The page Codex's device client tells a person to open, `{issuer}/codex/device`.
+DEVICE_PAGE_PATH: Final[str] = "/codex/device"
 SECRET_HASH: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 # The one redirect URI a node's Forgejo may register: its `ragon` source's callback behind the
 # node's own `ragon web` (`http(s)://<name>.local:3100/forge/user/oauth2/ragon/callback`, <name>
@@ -246,6 +248,7 @@ class AccountsOauth:
             "/oauth/userinfo": ((GET, POST), lambda headers, _b: self.userinfo(headers)),
             "/api/accounts/deviceauth/usercode": ((POST,), self.codex_usercode),
             "/api/accounts/deviceauth/token": ((POST,), self.codex_poll),
+            DEVICE_PAGE_PATH: ((GET,), self.codex_device_page),
             "/oauth/device/code": ((POST,), self.standard_code),
             USERS_PATH: ((GET, POST), self.users_root),
             ADMIN_IDENTITY_PATH: ((GET,), lambda headers, _body: self.admin_identity(headers)),
@@ -719,7 +722,14 @@ class AccountsOauth:
             return self.oauth_error(400, "invalid_request", "client_id is required.")
         if values[0] == RESERVED_CLIENT or reserved_lookalike(values[0]):
             return self.reserved_client_refused()
+        wait = self.limiter.device_start_wait(headers.get(":source", LOCAL_SOURCE))
+        if wait:
+            return self.limits.too_many(wait)
         return 200, {}, self.device.codex_usercode(values[0])
+
+    def codex_device_page(self, _headers: dict[str, str], _body: bytes) -> Answer:
+        """`GET /codex/device`: the page Codex names, on the primary's `ragon web` (AUTH §5.5)."""
+        return 302, {"Location": self.device.verification_uri}, {}
 
     def codex_poll(self, headers: dict[str, str], body: bytes) -> Answer:
         """Codex's `POST /api/accounts/deviceauth/token`: 403 while pending."""

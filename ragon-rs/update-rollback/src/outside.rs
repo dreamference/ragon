@@ -4,12 +4,29 @@
 use crate::engine::settled;
 use crate::record::Record;
 use crate::{Layout, Result, files};
+use std::path::Path;
 
 const SET_UP: &str = "update rollback is set up on this machine, and this version cannot update a machine that keeps its previous version";
 
 /// The shared update lock, held until it is dropped.
 pub struct UpdateLock {
     _lock: files::Lock,
+}
+
+/// Why nothing in the state folder of `layout` counts, or `None`: it counts, or there is no such folder.
+///
+/// On Windows every user may create that folder, and what is in it can stop each start of `ragon`, an
+/// update and an uninstall. So all three ask this first, as `ragon-rescue` does. `trusted` says whether
+/// nobody but an administrator can change a path; the real one is [`crate::only_administrators_write`].
+pub fn ignored(layout: &Layout, trusted: fn(&Path) -> Result<()>) -> Option<String> {
+    // The record too: a user's own file stays theirs in a folder that was closed later.
+    [layout.state.clone(), layout.record()]
+        .iter()
+        .filter(|path| match path.symlink_metadata() {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        })
+        .find_map(|path| trusted(path).err())
 }
 
 /// Ask before the first download, and keep the answer until the update is over.
@@ -33,6 +50,12 @@ pub fn before_update(layout: &Layout) -> Result<Option<UpdateLock>> {
     // Whoever held the lock until now may have left a record.
     never_set_up(layout)?;
     Ok(Some(UpdateLock { _lock: lock }))
+}
+
+/// Whether updates of this installation go through the record. A record in any other state than a settled
+/// one is for [`before_update`] to refuse.
+pub fn is_set_up(layout: &Layout) -> Result<bool> {
+    Ok(Record::read(layout)?.is_some_and(|record| settled(record).is_ok()))
 }
 
 fn never_set_up(layout: &Layout) -> Result<()> {

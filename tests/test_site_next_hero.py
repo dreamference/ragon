@@ -18,7 +18,10 @@ HERO_HTML = WEBSITE / "src" / "next" / "sections" / "hero.html"
 HERO_CSS = WEBSITE / "src" / "next" / "css" / "hero.css"
 HERO_EN = WEBSITE / "i18n" / "next" / "hero" / "en.json"
 OLD_EN = WEBSITE / "i18n" / "en.json"
-HEADLINE = "Frontier AI on hardware you own. Fully compatible with Claude and OpenAI."
+LABEL = "A turnkey local AI engine. Fully compatible with Claude and Codex."
+HEADLINE = "Match Anthropic and OpenAI on hardware you own."
+PLATFORMS = "Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
+DEFINITION = WEBSITE / "src" / "definition.json"
 CLAMP = re.compile(r"font-size:\s*clamp\(\s*48px,\s*5\.25vw,\s*75\.6px\s*\);")
 
 
@@ -39,6 +42,36 @@ def _hero_strings() -> dict[str, str]:
 def test_hero_headline_is_the_old_page_headline_under_a_new_key() -> None:
     old = json.loads(OLD_EN.read_text(encoding="utf-8"))
     assert _hero_strings()["hero.title"] == old["install.h101"] == HEADLINE
+
+
+def test_the_first_screen_reads_as_the_product_sentence_in_every_language() -> None:
+    """Label, headline and platforms line together are the sentence that search engines are given.
+
+    A language left behind on an older headline or an older sentence is named.
+    """
+    definitions = json.loads(DEFINITION.read_text(encoding="utf-8"))
+    assert len(definitions) == 20, sorted(definitions)
+    assert definitions["en"] == f"{LABEL} {HEADLINE} {PLATFORMS}"
+    wrong = []
+    for language, sentence in definitions.items():
+        hero = json.loads((HERO_EN.parent / f"{language}.json").read_text(encoding="utf-8"))
+        page = json.loads((OLD_EN.parent / f"{language}.json").read_text(encoding="utf-8"))
+        shown = "".join(hero[f"hero.{part}"] for part in ("label", "title", "platforms"))
+        # Chinese and Japanese put no space between sentences.
+        if shown.replace(" ", "") != sentence.replace(" ", ""):
+            wrong.append(f"{language}: the first screen")
+        wrong += [
+            f"{language}: {key}"
+            for key in ("meta.description", "meta.og_description")
+            if page[key] != sentence
+        ]
+        wrong += [
+            f"{language}: {key} has no {name}"
+            for key in ("meta.og_title", "install.h101")
+            for name in ("Anthropic", "OpenAI")
+            if name not in page[key]
+        ]
+    assert not wrong, wrong
 
 
 def test_hero_headline_h1_uses_the_title_key_and_is_the_only_h1() -> None:
@@ -82,7 +115,9 @@ def test_hero_headline_built_page_carries_the_h1(tmp_path: Path) -> None:
     builder = _load_builder().WebsiteBuilder
     builder.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
-    assert f"<h1>{HEADLINE}</h1>" in page
+    label = page.index(f'<p class="hero-label">{LABEL}</p>')
+    headline = page.index(f"<h1>{HEADLINE}</h1>")
+    assert label < headline < page.index(f'<p class="hero-platforms">{PLATFORMS}</p>')
     assert "with no cloud account." in page
 
 

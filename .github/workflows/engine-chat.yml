@@ -1,0 +1,86 @@
+name: Pinned server chat
+
+# GitHub's runners have no GB10. They build the pinned server, compare its contracts with the required set and check
+# the record of the run a person made on a GB10 (docs/dev/engine-hand-run.md). Nothing here waits for another runner.
+on:
+  push:
+    branches: [main, "next/**"]
+    paths:
+      - ragon-engine
+      - .gitmodules
+      - .github/engine-hand-runs/**
+      - .github/workflows/engine-chat.yml
+      - scripts/engine_hand_run.py
+      - scripts/engine_server_build.sh
+  # A pull request that moves the pin or adds a record shows here whether the two belong together.
+  pull_request:
+    paths:
+      - ragon-engine
+      - .gitmodules
+      - .github/engine-hand-runs/**
+      - .github/workflows/engine-chat.yml
+      - scripts/engine_hand_run.py
+      - scripts/engine_server_build.sh
+  workflow_dispatch:
+    inputs:
+      engine_commit:
+        description: "Engine commit of the hand run on a GB10 (the full SHA this ref pins)"
+        required: true
+        type: string
+      results_sha256:
+        description: "SHA-256 of that run's results.xml"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One push run per branch at a time; the newest waits. A manual run has its own group.
+concurrency:
+  group: pinned-server-chat-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  server-build:
+    name: Pinned server build and contract list (no GPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 ragon-engine
+      - name: Install build dependencies
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/cuda-keyring.deb" https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 libnvjpeg-dev-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev
+      - name: Build the grammar-enabled server
+        run: bash scripts/engine_server_build.sh ragon-engine "$RUNNER_TEMP/engine"
+      - name: Require the engine to register exactly the required contracts
+        run: python3 scripts/engine_hand_run.py list "$RUNNER_TEMP/engine/registered.json"
+
+  # No condition and no `needs`: GitHub shows a skipped job as passed. Without a record of this pin the job is red.
+  gpu-hand-run:
+    name: Recorded GB10 run of the pinned server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # The engine's own files say which cases a run must have passed.
+      - run: git submodule update --init --depth 1 ragon-engine
+      - run: python3 -m pip install --quiet --break-system-packages pytest==9.1.1
+      - name: Check the hand run against this commit's pin
+        env:
+          HAND_RUN_COMMIT: ${{ inputs.engine_commit }}
+          HAND_RUN_SHA256: ${{ inputs.results_sha256 }}
+        run: |
+          named=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            named=("--named=$HAND_RUN_COMMIT" "--sha256=$HAND_RUN_SHA256")
+          fi
+          pin=$(git rev-parse HEAD:ragon-engine)
+          python3 scripts/engine_hand_run.py check .github/engine-hand-runs "$pin" ragon-engine "${named[@]}"

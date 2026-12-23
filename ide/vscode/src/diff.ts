@@ -7,7 +7,7 @@ import { parse } from "smol-toml";
 import * as vscode from "vscode";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
-import { NATIVE_STRINGS } from "./strings";
+import { fillText, stringsFor, type Strings } from "./strings";
 import type { ApprovalSession } from "./approvals";
 
 export const BEFORE_SCHEME = "ragon-before";
@@ -268,7 +268,7 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "
  * The files a group added or moved onto that are not known to be new, with the reason. An "add" and a
  * move do not say that they replaced a file, so undoing one would delete that file or lose it.
  */
-function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: ResolvedChange[]): Map<string, string> {
+function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: ResolvedChange[], strings: Strings): Map<string, string> {
   const name = (file: string) => {
     const relative = relativeInside(turn.diffRoot, file);
     return relative === null ? null : relative.split(path.sep).join("/");
@@ -286,9 +286,9 @@ function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: Re
         return from !== null && headers.has(`diff --git a/${from} b/${to}`);
       });
       if (own !== undefined) {
-        if (!own.startsWith("new file mode ")) found.set(target, NATIVE_STRINGS.nativeUndoReplaced);
+        if (!own.startsWith("new file mode ")) found.set(target, strings.nativeUndoReplaced);
       } else if (!renamed && !turn.absent.has(target)) {
-        found.set(target, NATIVE_STRINGS.nativeUndoMaybeReplaced);
+        found.set(target, strings.nativeUndoMaybeReplaced);
       }
     }
     touched.add(target);
@@ -296,7 +296,7 @@ function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: Re
   return found;
 }
 
-function captureCompleted(root: string, turn: Turn): Completed {
+function captureCompleted(root: string, turn: Turn, strings: Strings): Completed {
   const groups: ResolvedChange[][] = [];
   const skipped: UndoSkip[] = [];
   const badPaths = new Set<string>();
@@ -308,7 +308,7 @@ function captureCompleted(root: string, turn: Turn): Completed {
       if (!done || !source || !target) {
         skipped.push({
           path: change.path,
-          reason: !done ? NATIVE_STRINGS.nativeUndoIncomplete : NATIVE_STRINGS.nativeUndoUnsafePath,
+          reason: !done ? strings.nativeUndoIncomplete : strings.nativeUndoUnsafePath,
         });
         if (source) badPaths.add(source);
         if (target) badPaths.add(target);
@@ -331,18 +331,18 @@ function captureCompleted(root: string, turn: Turn): Completed {
   const headers = diffHeaders(turn.diff);
   for (const group of groups) {
     group.sort((a, b) => a.order - b.order);
-    const unknown = notKnownNew(turn, headers, group);
+    const unknown = notKnownNew(turn, headers, group, strings);
     if (unknown.size) {
       skipped.push(...[...unknown].map(([file, reason]) => ({ path: path.relative(root, file), reason })));
       skipped.push(...group.filter(({ source }) => !unknown.has(source))
-        .map(({ change }) => ({ path: change.path, reason: NATIVE_STRINGS.nativeUndoLinked })));
+        .map(({ change }) => ({ path: change.path, reason: strings.nativeUndoLinked })));
       continue;
     }
     const plan = group.some(({ source, target }) => badPaths.has(source) || badPaths.has(target))
       ? null : reverseGroup(root, group);
     if (plan && plan !== "lineEndings") reversible.push(plan);
     else {
-      const reason = plan === "lineEndings" ? NATIVE_STRINGS.nativeUndoLineEndings : NATIVE_STRINGS.nativeUndoUnverified;
+      const reason = plan === "lineEndings" ? strings.nativeUndoLineEndings : strings.nativeUndoUnverified;
       skipped.push(...group.map(({ change }) => ({ path: change.path, reason })));
     }
   }
@@ -408,7 +408,7 @@ export class DiffSession {
       this.turns.delete(key);
       this.documents.detach(key, this);
       if (info?.status === "completed" && !turn.invalid && turn.items.size) {
-        this.completed = captureCompleted(this.root, turn);
+        this.completed = captureCompleted(this.root, turn, this.documents.strings);
       }
       return;
     }
@@ -517,30 +517,30 @@ export class DiffSession {
       if (attempted && this.completed === turn) this.completed = null;
       this.undoing = false;
     }
-    if (failed) await vscode.window.showWarningMessage(NATIVE_STRINGS.nativeUndoFailed);
+    if (failed) await vscode.window.showWarningMessage(this.documents.strings.nativeUndoFailed);
     if (skipped.length) {
-      const details = skipped.map(({ path, reason }) => NATIVE_STRINGS.nativeUndoSkipDetail(path, reason));
-      await vscode.window.showWarningMessage(NATIVE_STRINGS.nativeUndoSkipped([...new Set(details)]));
+      const details = skipped.map(({ path, reason }) => `${path} (${reason})`);
+      await vscode.window.showWarningMessage(fillText(this.documents.strings.nativeUndoSkipped, { files: [...new Set(details)].join("; ") }));
     }
   }
 
   private undoBlock(turn: Completed, file: string, after: FileState, doc?: vscode.TextDocument): string | null {
-    if (this.completed !== turn || this.turns.size || !this.activeRoot()) return NATIVE_STRINGS.nativeUndoInterrupted;
-    if (!this.matches(file, after)) return NATIVE_STRINGS.nativeUndoChanged;
+    if (this.completed !== turn || this.turns.size || !this.activeRoot()) return this.documents.strings.nativeUndoInterrupted;
+    if (!this.matches(file, after)) return this.documents.strings.nativeUndoChanged;
     if (!doc) return null;
     if (doc.uri.scheme !== "file" || diffPathKey(doc.uri.fsPath) !== diffPathKey(file) || doc.isClosed) {
-      return NATIVE_STRINGS.nativeUndoEditor;
+      return this.documents.strings.nativeUndoEditor;
     }
-    if (doc.isDirty) return NATIVE_STRINGS.nativeUndoDirty;
+    if (doc.isDirty) return this.documents.strings.nativeUndoDirty;
     // The editor shows a file of mixed line endings with one of them; the bytes on disk were compared above.
     const plain = (text: string) => after && mixesLineEndings(after.text) ? text.replace(/\r\n/g, "\n") : text;
-    if (after && plain(doc.getText()) !== plain(after.text)) return NATIVE_STRINGS.nativeUndoChanged;
+    if (after && plain(doc.getText()) !== plain(after.text)) return this.documents.strings.nativeUndoChanged;
     return null;
   }
 
   private autoSaveBlock(file: string): string | null {
     const autoSave = vscode.workspace.getConfiguration("files", vscode.Uri.file(file)).get("autoSave");
-    return autoSave === "off" ? null : NATIVE_STRINGS.nativeUndoAutoSave;
+    return autoSave === "off" ? null : this.documents.strings.nativeUndoAutoSave;
   }
 
   /** Why a file of the turn cannot be undone now. */
@@ -606,9 +606,9 @@ export class DiffSession {
         blocked = block(document);
         if (blocked) return blocked;
         editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
-        if (editor.document !== document) return NATIVE_STRINGS.nativeUndoEditor;
+        if (editor.document !== document) return this.documents.strings.nativeUndoEditor;
       } catch {
-        return NATIVE_STRINGS.nativeUndoEditor;
+        return this.documents.strings.nativeUndoEditor;
       }
     }
     // Opening the model or showing the editor can yield to workspace and child events.
@@ -678,16 +678,21 @@ export class DiffDocuments implements vscode.Disposable {
   readonly sessions = new Set<DiffSession>();
   private readonly registrations: vscode.Disposable[];
 
-  constructor() {
+  constructor(private readonly locale: () => string | undefined = () => vscode.env?.language) {
     this.registrations = ([BEFORE_SCHEME, PROPOSED_SCHEME] as const).map((scheme) =>
       vscode.workspace.registerTextDocumentContentProvider(scheme, {
         onDidChange: this.emitters[scheme].event,
         provideTextDocumentContent: (uri) => {
           const doc = this.contents.get(uri.toString());
-          if (!doc || uri.scheme !== scheme) throw new Error(NATIVE_STRINGS.nativeDiffUnavailable);
+          if (!doc || uri.scheme !== scheme) throw new Error(this.strings.nativeDiffUnavailable);
           return doc.text;
         },
       }));
+  }
+
+  /** The texts in the editor's language. */
+  get strings(): Strings {
+    return stringsFor(this.locale());
   }
 
   async open(sessions: ReadonlySet<DiffSession>): Promise<void> {
@@ -699,15 +704,15 @@ export class DiffDocuments implements vscode.Disposable {
         byTurn.set(view.turn, list);
       }
       return [...byTurn.values()].flatMap((views) => {
-        const description = views[0].proposal ? NATIVE_STRINGS.nativeDiffProposed : NATIVE_STRINGS.nativeDiffCompleted;
+        const description = views[0].proposal ? this.strings.nativeDiffProposed : this.strings.nativeDiffCompleted;
         return [
-          ...(views.length > 1 ? [{ label: NATIVE_STRINGS.nativeDiffAll, description, session, generation: session.generation, views }] : []),
+          ...(views.length > 1 ? [{ label: this.strings.nativeDiffAll, description, session, generation: session.generation, views }] : []),
           ...views.map((view) => ({ label: view.label, description, session, generation: session.generation, views: [view] })),
         ];
       });
     });
     if (!choices.length) {
-      await vscode.window.showInformationMessage(NATIVE_STRINGS.nativeDiffUnavailable);
+      await vscode.window.showInformationMessage(this.strings.nativeDiffUnavailable);
       return;
     }
     const picked = await vscode.window.showQuickPick(choices);
@@ -734,7 +739,7 @@ export class DiffDocuments implements vscode.Disposable {
     if (resources.length === 1) {
       await vscode.commands.executeCommand("vscode.diff", resources[0][1], resources[0][2], picked.label);
     } else if (resources.length) {
-      await vscode.commands.executeCommand("vscode.changes", NATIVE_STRINGS.nativeDiffAll, resources);
+      await vscode.commands.executeCommand("vscode.changes", this.strings.nativeDiffAll, resources);
     }
   }
 
@@ -799,7 +804,7 @@ export class DiffDocuments implements vscode.Disposable {
       if (JSON.parse(key)[0] !== turnKey) continue;
       const view = views.get(key);
       for (const [index, doc] of pair.entries()) {
-        const text = view ? (index ? view.after : view.before) : NATIVE_STRINGS.nativeDiffUnavailable;
+        const text = view ? (index ? view.after : view.before) : this.strings.nativeDiffUnavailable;
         if (doc.text !== text) {
           doc.text = text;
           this.emitters[doc.scheme].fire(doc.uri);

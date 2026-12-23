@@ -513,6 +513,7 @@ dependencies = [
  "clap",
  "ego-tree",
  "encoding_rs",
+ "libc",
  "ragon-airgapped",
  "regex",
  "scraper",

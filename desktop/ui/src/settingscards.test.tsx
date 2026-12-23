@@ -6,6 +6,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as bridge from "./bridge";
+import type { AdminLocale } from "./i18n";
+import { DesktopLanguage } from "./i18n/desktop";
+import { KEYMAP } from "./keymap";
 import { DEFAULT_PREFS, type Prefs } from "./prefs";
 import { SettingsDialog, type SettingsPage, type SettingsProps } from "./SettingsDialog";
 
@@ -41,7 +44,7 @@ afterEach(() => {
   host.remove();
 });
 
-async function show(page: SettingsPage, extra: Partial<SettingsProps> = {}) {
+async function show(page: SettingsPage, extra: Partial<SettingsProps> = {}, locale: AdminLocale | null = null) {
   const props: SettingsProps = {
     page, setPage: vi.fn(), prefs: DEFAULT_PREFS, onChange: vi.fn(), onClose: vi.fn(),
     worktrees: { root: null, autoCleanup: true, keep: 15, acrossRepos: false } as SettingsProps["worktrees"], onWorktree: vi.fn(),
@@ -50,7 +53,7 @@ async function show(page: SettingsPage, extra: Partial<SettingsProps> = {}) {
     memoryStatus: async () => ({ v2ConsolidatedThreads: 7, v2Ready: true }), resetMemories: async () => {},
     ...extra,
   };
-  await act(async () => root.render(<SettingsDialog {...props} />));
+  await act(async () => root.render(<DesktopLanguage.Provider value={locale}><SettingsDialog {...props} language={locale ? { locale, choice: locale } as SettingsProps["language"] : undefined} /></DesktopLanguage.Provider>));
   return props;
 }
 
@@ -159,6 +162,57 @@ describe("every Settings group is the one card", () => {
     expect(sidebar.querySelector(".key-line:last-child > button.recording")).not.toBeNull();
   });
 
+  it("the shortcuts page speaks the chosen language, its search, its buttons and its refusal too (tracker #939)", async () => {
+    const prefs = { ...DEFAULT_PREFS, keyOverrides: { toggleSidebar: ["Ctrl+B", "Ctrl+Alt+Y"], searchChats: [] } };
+    const shown = () => main().textContent + [...main().querySelectorAll("[title], [aria-label], [placeholder]")]
+      .flatMap((node) => ["title", "aria-label", "placeholder"].map((name) => `\n${node.getAttribute(name) ?? ""}`)).join("");
+    const search = (value: string) => act(async () => {
+      const field = main().querySelector<HTMLInputElement>('input[type="search"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const titles = () => [...main().querySelectorAll(".setting-title")].map((title) => title.textContent);
+    /** Ctrl+N, which a new chat has, pressed for the sidebar's second key. */
+    const clash = async (edit: string) => {
+      await act(async () => main().querySelectorAll<HTMLButtonElement>(`.key-line button[title="${edit}"]`)[0].click());
+      await act(async () => main().querySelector(".key-line .recording")!.dispatchEvent(new KeyboardEvent("keydown", { key: "n", code: "KeyN", ctrlKey: true, bubbles: true })));
+      const refused = main().querySelector(".notice")?.textContent;
+      await act(async () => main().querySelector(".key-line .recording")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      return refused;
+    };
+
+    const props = await show("shortcuts", { prefs }, "pt");
+    expect(main().querySelector("h3")?.textContent).toBe("Atalhos de teclado");
+    expect(host.querySelector('.settings-nav button[aria-current="page"]')?.textContent).toBe("Atalhos de teclado");
+    expect([...main().querySelectorAll("fieldset > h4")].map((title) => title.textContent)).toEqual(["Geral", "Conversas", "Entrada", "Área de trabalho"]);
+    expect(titles()).toHaveLength(KEYMAP.length);
+    expect(titles()).toContain("Limpar o terminal — terminal");
+    expect(titles()).toContain("Enviar a mensagem — caixa de mensagem");
+    const words = shown();
+    for (const action of KEYMAP) {
+      expect(words, action.id).not.toContain(action.note);
+      expect(titles().map((title) => title!.split(" — ")[0]), action.id).not.toContain(action.label);
+    }
+    expect(words).not.toMatch(/Search|Record|Reset|Add a|Set a|Edit |Delete|No key|composer|approval|preview/);
+    await search("barra lateral");
+    expect(titles()).toEqual(["Mostrar ou ocultar a barra lateral"]);
+    await search("sidebar");
+    expect(titles()).toEqual([]);
+    expect(main().querySelector(".empty")?.textContent).toBe("Nenhum atalho corresponde.");
+    await search("");
+    expect(await clash("Editar Ctrl+Alt+Y")).toBe("Ctrl+N já está em uso: Nova conversa");
+    expect(props.onChange).not.toHaveBeenCalled();
+
+    const rows = [...new Set(KEYMAP.map((action) => action.group))].flatMap((group) => KEYMAP.filter((action) => action.group === group));
+    for (const locale of [null, "en"] as const) {
+      await show("shortcuts", { prefs }, locale);
+      expect(main().querySelector("h3")?.textContent).toBe("Keyboard shortcuts");
+      expect(titles()).toEqual(rows.map((action) => action.label + (action.context === "global" ? "" : ` — ${action.context}`)));
+      expect([...main().querySelectorAll(".setting-note")].map((note) => note.textContent)).toEqual(rows.map((action) => action.note));
+      expect(await clash("Edit Ctrl+Alt+Y")).toMatch(/^Ctrl\+N is taken: Ctrl\+N in global: \w+ and \w+$/);
+    }
+  });
+
   it("the notes under Personalization's settings name no path (tracker #968)", async () => {
     await show("personalization");
     for (const note of main().querySelectorAll(".setting-note")) expect(note.textContent).not.toMatch(/~\/|\/home\//);
@@ -263,6 +317,14 @@ describe("every Settings group is the one card", () => {
     expect(main().querySelector(".status-text")?.textContent).toBe("Signal: not set up");
     expect(main().querySelector("details:not([open]) code")?.textContent).toBe("ragon signal setup");
     expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["On this computer", "Messenger bridges"]);
+  });
+
+  // bug #1416: the note still names a pairing code
+  it.fails("Devices says that a phone signs in with a Ragon username and password", async () => {
+    await show("connections");
+    const note = [...main().querySelectorAll("p, small, span, div")].map((el) => el.textContent ?? "").find((text) => text.startsWith("A phone or another computer"));
+    expect(note).toMatch(/username and password/);
+    expect(note).not.toMatch(/pairing code/);
   });
 
   it("with memories off the three switches under it wait", async () => {

@@ -400,8 +400,10 @@ function sc.exe {
 function Get-Service { if (Test-Path -LiteralPath $env:T_REG) { 'service' } }
 function Stop-Service { if (Note 'stop') { throw 'cannot stop' } }
 function Start-Service { if (Note 'start') { throw 'cannot start' } }
-function New-Service {
+function New-Service($Name, $BinaryPathName, $DisplayName, $StartupType, $Credential) {
   if (Note 'new') { throw 'cannot create' }
+  # As Windows does for a virtual account: it takes no password, and an empty one is a password.
+  if ($Credential) { throw 'the password is invalid for the account name specified' }
   Set-Content -LiteralPath $env:T_REG -Value 'x'
 }
 function Start-Process {
@@ -498,7 +500,10 @@ def test_an_install_then_a_purge_leaves_nothing(machine: Machine) -> None:
     assert (code, machine.files()) == (0, MADE), said
     assert said == "ragon-public-web-ready public half" and machine.service.exists()
     calls = machine.log.read_text().splitlines()
-    assert calls.index("keygen") < calls.index("new") < calls.index("start") == len(calls) - 1
+    # The service has its own account before it starts for the first time.
+    account = calls.index(r"sc config ragon-public-web obj= NT SERVICE\ragon-public-web")
+    assert calls.index("keygen") < calls.index("new") < account
+    assert account < calls.index("start") == len(calls) - 1
     (machine.state / "known_hosts").write_text("box")
     code, said = machine.purge()
     assert (code, said) == (0, "ragon-public-web-purged")
@@ -507,7 +512,7 @@ def test_an_install_then_a_purge_leaves_nothing(machine: Machine) -> None:
     assert machine.purge() == (0, "ragon-public-web-purged")
 
 
-FAILURES = ["keygen", "icacls", "new", "sc sidtype", "sc privs", "sc failure", "start"]
+FAILURES = ["keygen", "icacls", "new", "sc config", "sc sidtype", "sc privs", "sc failure", "start"]
 
 
 @runs_scripts

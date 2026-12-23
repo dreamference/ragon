@@ -14,8 +14,9 @@ from typing import Final
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.node.cluster_name import ClusterName
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_service_file import NodeServiceFile
+from dreamference.node.node_service_file import CLUSTER_RECORD, NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
 
 CHOICE_PRIMARY: Final[str] = "primary"
@@ -239,6 +240,7 @@ class AccountsMigrate:
         path.write_bytes(pem)
         cls.register_node_key(entry, node_id)
         cls.choose_primary(node_id)
+        ClusterName.remember(entry.get(CLUSTER_RECORD))
         cls.advertise()
         cls.follow_role()
         return fingerprint
@@ -285,12 +287,14 @@ class AccountsMigrate:
         answered every sign-in and key from its own empty store (the w48s test pair, 11-24).
         """
         from dreamference.accounts.accounts_service import AccountsService
+        from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
 
         if AccountsService.follow_role():
             cls._say("🔄 The accounts service follows the new role.")
         if GATE_DIR.is_dir():
             ModelGate.write_node_info()
+        NodePrimaryOnly.apply()
 
     @classmethod
     def describe(cls, own: str | None) -> str:

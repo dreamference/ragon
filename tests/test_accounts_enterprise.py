@@ -38,6 +38,10 @@ from dreamference.accounts.accounts_store import AccountsStore
 
 WEB = "https://primary.local:3100"
 CALLBACK = WEB + "/auth/enterprise/callback"
+# Only a request that never gets its answer takes this long: a busy machine needs seconds for one
+# password. The fake provider holds its answer longer, so a request that waits for it is caught.
+ANSWER_S = 30
+HELD_S = 3 * ANSWER_S
 
 
 class MemoryIdentity(EnterpriseIdentity):
@@ -129,7 +133,7 @@ def operator(node):
 
 
 def _post_accounts(port, path, fields):
-    with closing(http.client.HTTPConnection(LISTEN_HOST, port, timeout=8)) as connection:
+    with closing(http.client.HTTPConnection(LISTEN_HOST, port, timeout=ANSWER_S)) as connection:
         connection.request("POST", path, json.dumps(fields), {"Content-Type": "application/json"})
         answer = connection.getresponse()
         return answer.status, json.loads(answer.read())
@@ -150,7 +154,7 @@ def _hold_provider_response(node, monkeypatch, fields):
         form = dict(urllib.parse.parse_qsl(body.decode()))
         if form.get("code") == fields["code"]:
             entered.set()
-            assert release.wait(7), "test never released the fake provider"
+            assert release.wait(HELD_S), "test never released the fake provider"
         return token(headers, body)
 
     monkeypatch.setattr(node.provider, "token", hold_first_exchange)
@@ -160,12 +164,12 @@ def _hold_provider_response(node, monkeypatch, fields):
         port = service.server_address[1]
         try:
             callback = clients.submit(_post_accounts, port, CALLBACK_PATH, fields)
-            assert entered.wait(4), "company sign-in did not reach the fake provider"
+            assert entered.wait(ANSWER_S), "company sign-in did not reach the fake provider"
             yield port, release, callback, clients
         finally:
             release.set()
             service.shutdown()
-            thread.join(timeout=3)
+            thread.join(timeout=ANSWER_S)
 
 
 def _password_fields(node):
@@ -186,12 +190,12 @@ def test_password_sign_in_while_company_provider_waits(node, monkeypatch):
     with _hold_provider_response(node, monkeypatch, _callback_fields(node)) as blocked:
         port, release, callback, clients = blocked
         status, tokens = clients.submit(_post_accounts, port, "/oauth/token", local).result(
-            timeout=3
+            timeout=ANSWER_S
         )
         assert status == 200 and tokens["access_token"]
         assert not callback.done()
         release.set()
-        assert callback.result(timeout=3)[1]["ok"] is True
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
 
 
 def test_a_second_company_callback_waits_its_turn_and_succeeds(node, monkeypatch):
@@ -204,8 +208,8 @@ def test_a_second_company_callback_waits_its_turn_and_succeeds(node, monkeypatch
         with pytest.raises(TimeoutError):
             waiting.result(timeout=1)
         release.set()
-        assert callback.result(timeout=3)[1]["ok"] is True
-        assert waiting.result(timeout=3)[1]["ok"] is True
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
+        assert waiting.result(timeout=ANSWER_S)[1]["ok"] is True
 
 
 def test_a_callback_beyond_the_queue_is_refused_and_can_be_sent_again(node, monkeypatch):
@@ -216,11 +220,11 @@ def test_a_callback_beyond_the_queue_is_refused_and_can_be_sent_again(node, monk
     with _hold_provider_response(node, monkeypatch, first) as blocked:
         port, release, callback, clients = blocked
         status, answer = clients.submit(_post_accounts, port, CALLBACK_PATH, second).result(
-            timeout=3
+            timeout=ANSWER_S
         )
         assert status == 503 and answer["error"]["code"] == "provider_busy"
         release.set()
-        assert callback.result(timeout=3)[1]["ok"] is True
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
         assert _post_accounts(port, CALLBACK_PATH, second)[1]["ok"] is True
 
 
@@ -235,8 +239,8 @@ def test_a_connection_beyond_the_cap_waits_instead_of_being_dropped(node, monkey
         with pytest.raises(TimeoutError):
             queued.result(timeout=1)
         release.set()
-        assert callback.result(timeout=3)[1]["ok"] is True
-        assert queued.result(timeout=3)[0] == 200
+        assert callback.result(timeout=ANSWER_S)[1]["ok"] is True
+        assert queued.result(timeout=ANSWER_S)[0] == 200
 
 
 def test_disabling_company_sign_in_during_provider_wait_cancels_the_callback(node, monkeypatch):
@@ -247,7 +251,7 @@ def test_disabling_company_sign_in_during_provider_wait_cancels_the_callback(nod
         port, release, callback, _clients = blocked
         node.state.set_state("mode", "off")
         release.set()
-        status, answer = callback.result(timeout=3)
+        status, answer = callback.result(timeout=ANSWER_S)
         assert status == 200 and answer["ok"] is False and answer["reason"] == "off"
         assert (
             _post_accounts(port, "/internal/enterprise/handoff", {"handle": fields["handle"]})[0]

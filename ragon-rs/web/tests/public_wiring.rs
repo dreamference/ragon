@@ -196,6 +196,46 @@ async fn the_page_serves_the_certificate_the_challenge_and_nothing_else() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn both_ports_close_while_the_machine_is_paired_or_waits_for_its_primary() {
+    use ragon_web_server::server::{Config, Server};
+
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    home.challenge("tok-1", "tok-1.thumb");
+    let server = Server::new(Config::for_test(&home.0, home.0.join(".ragon"), 3100)).unwrap();
+    server.primary.follow(&home.0);
+    let front = Front::deny().while_primary(server);
+    let running = public_wiring::start_on(&home.0, front, loopback(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    let role = home.0.join(".config/dreamference/node-advertise.json");
+    let challenge = "/.well-known/acme-challenge/tok-1";
+    let closed = [
+        (r#"{"unpaired": true}"#, "not paired"),
+        (r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#, "not served here"),
+    ];
+    for (settings, line) in closed {
+        std::fs::write(&role, settings).unwrap();
+        for path in ["/", "/anything?x=1", challenge] {
+            for answer in [plain_get(running.http_addr, path).await, tls_get(running.tls_addr().unwrap(), path).await.1] {
+                assert!(answer.starts_with("HTTP/1.1 503") && answer.contains(line), "{settings} {path}: {answer}");
+                assert!(!answer.contains("7c1e0c7a") && !answer.to_lowercase().contains("location:"), "{settings} {path}: {answer}");
+            }
+        }
+        // A primary again, or out of the cluster: both ports answer as before, without a restart.
+        for open in [r#"{"auth": "primary"}"#, r#"{"advertise": true}"#] {
+            std::fs::write(&role, open).unwrap();
+            assert!(plain_get(running.http_addr, challenge).await.ends_with("tok-1.thumb"), "{open}");
+            assert!(plain_get(running.http_addr, "/").await.starts_with("HTTP/1.1 301"), "{open}");
+            assert!(tls_get(running.tls_addr().unwrap(), "/").await.1.starts_with("HTTP/1.1 401"), "{open}");
+        }
+    }
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn staging_serves_the_staging_pair_and_never_pins_hsts() {
     let home = Home::new();
     home.settings(&enabled(true));
@@ -218,7 +258,9 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
     let level = Arc::new(AtomicBool::new(false));
     let running = start(&home, level.clone()).await.unwrap().expect("started");
     let (tls, http) = (running.tls_addr().unwrap(), running.http_addr);
+    let closed = running.closed_flag();
     assert!(plain_get(http, "/").await.starts_with("HTTP/1.1 301"));
+    assert!(!*closed.borrow(), "the Admin notice stands while the page is on");
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed within the check interval");
     let gone = async {
@@ -231,6 +273,7 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
         false
     };
     assert!(gone.await, "both listeners stopped accepting");
+    assert!(*closed.borrow(), "and is gone with it");
     running.stop().await.unwrap();
 }
 

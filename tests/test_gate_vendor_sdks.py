@@ -6,8 +6,11 @@ node's own environment, so a machine without them skips; with `RAGON_REQUIRE_VEN
 the workflow, a missing SDK fails instead.
 """
 
+import base64
+import hashlib
 import importlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -17,11 +20,16 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+from api_service import EMBEDDED, HEARD, SPEECH, ApiService, staged
 from picture_web import PictureWeb, level_off
 from recorded_engine import MODEL, REPLY, WINDOW, chunks, completion
 from test_model_gate_claude import Gate
 
+if os.name != "nt":  # That module skips itself there, and would take every test of this one along.
+    from test_model_gate_claude_web import FETCH, PAGE, SEARCH, Node, calls, fetch, search, streamed
+
 KEY = "sk-ragon-test"
+REVOKED = "sk-ragon-revoked"
 ASK = [{"role": "user", "content": "ping"}]
 WEATHER = {
     "name": "weather",
@@ -41,6 +49,7 @@ CALL = {
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 PICTURE = "http://pictures.example/a.png"
 TYPESCRIPT = Path(__file__).parent / "vendor_sdks"
+NODE = shutil.which("node")  # looked up here: a test may change the PATH
 
 
 def missing(what):
@@ -268,6 +277,67 @@ def test_the_anthropic_python_sdk_sends_images(gate, web):
     assert "media_type: Input should be 'image/jpeg'" in error.value.body["error"]["message"]
 
 
+@pytest.fixture
+def node(monkeypatch):
+    """A gate with its web service, which runs stand-ins for the search and the fetch."""
+    if os.name == "nt":
+        pytest.skip("the gate's web service has a Unix socket")
+    running = Node(monkeypatch)
+    running.gate.service.auth.check = signed_in
+    yield running
+    running.close()
+
+
+def queue_a_search_and_a_fetch(node):
+    """A search and a fetch in one turn, streamed and not, then a search with the air gap on."""
+    turn = [calls(search(), text="I will look."), calls(fetch()), completion({"content": "Sunny."})]
+    node.queue(*(streamed(answer) for answer in turn), *turn)
+
+
+def the_web_blocks_were_read(blocks):
+    """What an SDK made of the turn: every block typed, none lost."""
+    assert [block["type"] for block in blocks] == [
+        "text",
+        "server_tool_use",
+        "web_search_tool_result",
+        "server_tool_use",
+        "web_fetch_tool_result",
+        "text",
+    ]
+    assert blocks[1]["input"] == {"query": "weather Lisbon"}
+    assert [entry["title"] for entry in blocks[2]["content"]] == ["Lisbon", "Porto"]
+    page = blocks[4]["content"]
+    assert (page["type"], page["content"]["title"]) == ("web_fetch_result", "Lisbon today")
+    assert page["content"]["source"]["data"].startswith("It is sunny.")
+    assert blocks[5]["text"] == "Sunny."
+
+
+def test_the_anthropic_python_sdk_searches_and_fetches(node):
+    anthropic = sdk("anthropic")
+
+    client = anthropic.Anthropic(
+        base_url=f"http://127.0.0.1:{node.gate.port}", api_key=KEY, max_retries=0, timeout=20
+    )
+    asked = {"model": MODEL, "max_tokens": 64, "tools": [SEARCH, FETCH]}
+    ask = [{"role": "user", "content": PAGE}]
+    queue_a_search_and_a_fetch(node)
+    with client.messages.stream(messages=ask, **asked) as stream:
+        first = stream.get_final_message()
+    whole = client.messages.create(messages=ask, **asked)
+    for message in (first, whole):
+        assert isinstance(message.content[2], anthropic.types.WebSearchToolResultBlock)
+        assert isinstance(message.content[4], anthropic.types.WebFetchToolResultBlock)
+        the_web_blocks_were_read(message.to_dict()["content"])
+        assert message.usage.server_tool_use.web_search_requests == 1
+    # The turn goes back in as the SDK gives it, and the error form reads as one.
+    node.level("on")
+    node.queue(calls(search()), completion())
+    turns = [*ask, whole.to_param(), {"role": "user", "content": "again"}]
+    refused = client.messages.create(messages=turns, **asked).content[1]
+    assert isinstance(refused.content, anthropic.types.WebSearchToolResultError)
+    assert refused.content.error_code == "unavailable"
+
+
 def test_the_openai_python_sdk(gate):
     openai = sdk("openai")
     client = openai.OpenAI(
@@ -280,11 +350,10 @@ def test_the_openai_python_sdk(gate):
 
 def typescript(gate, script, *more):
     """What a script of `tests/vendor_sdks` read from the gate."""
-    node = shutil.which("node")
-    if node is None or not (TYPESCRIPT / "node_modules").is_dir():
+    if NODE is None or not (TYPESCRIPT / "node_modules").is_dir():
         missing("the TypeScript SDKs (npm ci in tests/vendor_sdks)")
     run = subprocess.run(
-        [node, script, f"http://127.0.0.1:{gate.port}", KEY, MODEL, *more],
+        [NODE, script, f"http://127.0.0.1:{gate.port}", KEY, MODEL, *more],
         cwd=TYPESCRIPT,
         capture_output=True,
         text=True,
@@ -344,3 +413,104 @@ def test_the_anthropic_typescript_sdk_sends_images_by_url(gate, web):
     assert typescript(gate, "images.mjs", "", PICTURE)["text"] == REPLY
     the_images_arrived(gate)
     assert web.seen == [("pictures.example", "/a.png")]
+
+
+def test_the_anthropic_typescript_sdk_searches_and_fetches(node):
+    queue_a_search_and_a_fetch(node)
+    node.queue(calls(fetch("https://elsewhere.test/")), completion())
+    read = typescript(node.gate, "web.mjs", PAGE, json.dumps([SEARCH, FETCH]))
+    for blocks in (read["streamed"], read["whole"]):
+        the_web_blocks_were_read(blocks)
+    assert read["refused"]["type"] == "web_fetch_tool_result_error"
+    assert read["refused"]["error_code"] == "url_not_in_prior_context"
+    assert "elsewhere.test" not in str(node.ran("ragon-fetch"))
+
+
+# -- the node's own services: embeddings, speech to text, text to speech (row CA17) ---------------
+
+
+@pytest.fixture
+def services(gate):
+    """The three stand-in services behind the gate, with its real sign-in."""
+    del gate.service.auth.check
+    # As for the good key: the answer is kept, so no accounts service of this machine is asked.
+    refused = hashlib.sha256(REVOKED.encode()).hexdigest()
+    gate.service.auth.cache[refused] = (math.inf, None)
+    running = {name: ApiService() for name in ("embeddings", "transcriptions", "speech")}
+    running["embeddings"].says(EMBEDDED)
+    running["transcriptions"].says(HEARD)
+    running["speech"].says(SPEECH, kind="audio/mpeg")
+    staged(gate.state, {name: service.port for name, service in running.items()})
+    yield running
+    for service in running.values():
+        service.stop()
+
+
+def openai_client(gate, key=KEY):
+    openai = sdk("openai")
+    return openai, openai.OpenAI(
+        base_url=f"http://127.0.0.1:{gate.port}/v1", api_key=key, max_retries=0, timeout=20
+    )
+
+
+def service_calls(client):
+    """One call of each service, as an app makes them."""
+    return {
+        "embeddings": lambda: client.embeddings.create(
+            model="text-embedding-3-small", input="ping", encoding_format="float"
+        ),
+        "transcriptions": lambda: client.audio.transcriptions.create(
+            model="whisper-1", file=("a.wav", b"RIFF-sound", "audio/wav")
+        ),
+        "speech": lambda: client.audio.speech.create(model="tts-1", voice="alloy", input="ping"),
+    }
+
+
+def the_services_were_asked(services):
+    assert {name: len(service.seen) for name, service in services.items()} == {
+        "embeddings": 1,
+        "transcriptions": 1,
+        "speech": 1,
+    }
+    form = services["transcriptions"].seen[0][2]
+    assert b"served/speech-to-text" in form and b"whisper-1" not in form and b"RIFF-sound" in form
+    assert all("authorization" not in service.seen[0][1] for service in services.values())
+
+
+def test_the_openai_python_sdk_uses_the_services(gate, services):
+    _, client = openai_client(gate)
+    calls = service_calls(client)
+    embedded = calls["embeddings"]()
+    assert embedded.data[0].embedding == [0.5, -0.25]
+    assert embedded.usage.total_tokens == 3
+    assert calls["transcriptions"]().text == HEARD["text"]
+    assert calls["speech"]().read() == SPEECH
+    the_services_were_asked(services)
+
+
+def test_the_openai_python_sdk_names_a_missing_service_and_a_revoked_key(gate, services):
+    openai, client = openai_client(gate)
+    _, stranger = openai_client(gate, REVOKED)
+    for call in service_calls(stranger).values():
+        with pytest.raises(openai.AuthenticationError) as error:
+            call()
+        assert error.value.code == "invalid_api_key"
+    staged(gate.state, {})
+    for call in service_calls(client).values():
+        with pytest.raises(openai.InternalServerError) as error:
+            call()
+        assert (error.value.status_code, error.value.code) == (503, "service_unavailable")
+        assert error.value.request_id.startswith("req_")
+    assert not any(service.seen for service in services.values())
+
+
+def test_the_openai_typescript_sdk_uses_the_services(gate, services):
+    assert typescript(gate, "services.mjs") == {
+        "embeddings": [0.5, -0.25],
+        "transcription": HEARD["text"],
+        "speech": base64.b64encode(SPEECH).decode(),
+    }
+    the_services_were_asked(services)
+    staged(gate.state, {})
+    missing_one = {"status": 503, "type": "server_error", "code": "service_unavailable"}
+    assert set(map(str, typescript(gate, "services.mjs").values())) == {str(missing_one)}

@@ -116,9 +116,8 @@ class NightShiftRunner:
             # what they did goes into the morning report's notes.
             # Autofill (night_shift_autofill.py) follows when `[night] autofill` is on: up to five
             # bounded tasks from QA findings, failing CI tests and open spec items; never fatal.
-            repeating = NightShiftRecurring.queue_due(
-                night_dir, ragon_bin, date.today()
-            ) + NightShiftAutofill.for_run(night_dir, settings, ragon_bin, date.today())
+            # A node of a primary queues neither, and works off what it holds.
+            repeating = cls._queue_new(night_dir, settings, ragon_bin)
             pending = cls.pending_tasks(night_dir)
             sent = cls.remote.sent_tasks(night_dir)
             if not pending and not sent:
@@ -183,6 +182,16 @@ class NightShiftRunner:
             f"✅ Night Shift finished: {summary}. Report: {path or f'not written, see {night_dir / "tasks"}'}"
         )
         return 0 if path else 1
+
+    @classmethod
+    def _queue_new(cls, night_dir: Path, settings: NightShiftSettings, ragon_bin: str) -> list[str]:
+        """Queues tonight's repeating and autofilled tasks, except on a node; the report's notes."""
+        nothing = cls.remote.nothing_new(night_dir, settings.autofill)
+        if nothing is not None:
+            return nothing
+        today = date.today()
+        repeating = NightShiftRecurring.queue_due(night_dir, ragon_bin, today)
+        return repeating + NightShiftAutofill.for_run(night_dir, settings, ragon_bin, today)
 
     @classmethod
     def _summary(cls, final: list[dict[str, Any]]) -> str:

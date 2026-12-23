@@ -391,7 +391,7 @@ def test_requests_with_a_thread_id_go_to_the_node_that_holds_the_thread():
     run(go())
 
 
-def test_thread_start_is_placed_per_thread_and_the_follow_ups_and_forks_follow_it():
+def test_thread_start_is_placed_per_thread_and_the_follow_ups_follow_it_but_a_fork_is_refused():
     async def go():
         async def place(params):
             return "B"
@@ -404,7 +404,8 @@ def test_thread_start_is_placed_per_thread_and_the_follow_ups_and_forks_follow_i
             assert ident.startswith("B-")
             assert not [m for m in nodes["A"].received if m.get("method") == "thread/start"]
             fork = await rig.driver.call("thread/fork", {"threadId": ident})
-            assert fork["result"]["thread"]["id"] == "B-fork"
+            assert fork["error"]["message"] == mgr.FORK_REFUSED
+            assert not [m for m in nodes["B"].received if m.get("method") == "thread/fork"]
             await rig.driver.call("turn/start", {"threadId": ident})
             assert [m["method"] for m in nodes["B"].received if m.get("method") == "turn/start"]
             assert not [m for m in nodes["A"].received if m.get("method") == "turn/start"]

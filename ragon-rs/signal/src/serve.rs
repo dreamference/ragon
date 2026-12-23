@@ -2672,6 +2672,8 @@ done
             .env("DREAMFERENCE_RAGON_CODE_TOOLS", "0")
             .env("DREAMFERENCE_RAGON_DOCS", "0")
             .env("RUST_LOG", "warn")
+            // Set for Codex's own tests; under it the launcher leaves the model's address alone.
+            .env_remove("RAGON_UPSTREAM_TESTS")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

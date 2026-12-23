@@ -74,15 +74,22 @@ fn a_refused_host_key_leaves_the_known_hosts_file_untouched() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A stand-in client, written by a child process. If this process had the file open for writing, a child
+/// that another test starts at that moment would inherit it, and the kernel would refuse to run the script
+/// ("Text file busy").
 #[cfg(unix)]
 fn script(name: &str, body: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("ragon-remote-gaps-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let fake = dir.join("netbird");
-    fs::write(&fake, body).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let wrote = std::process::Command::new("sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&fake)
+        .arg(body)
+        .status()
+        .unwrap();
+    assert!(wrote.success(), "{wrote}");
     (dir, fake)
 }
 

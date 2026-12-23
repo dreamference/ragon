@@ -1,0 +1,10 @@
+[
+  { "id": "curl", "tool": "curl", "line": "curl --cacert ragon-ca.pem {web}/ragon/v1/ca.pem" },
+  { "id": "requests", "tool": "Python (requests)", "line": "export REQUESTS_CA_BUNDLE=\"$PWD/ragon-ca.pem\"" },
+  { "id": "openai", "tool": "Python (OpenAI client)", "line": "export SSL_CERT_FILE=\"$PWD/ragon-ca.pem\"" },
+  { "id": "node", "tool": "Node", "line": "export NODE_EXTRA_CA_CERTS=\"$PWD/ragon-ca.pem\"" },
+  { "id": "git", "tool": "git", "line": "git config --global http.{web}/.sslCAInfo \"$PWD/ragon-ca.pem\"" },
+  { "id": "linux", "tool": "Linux (Debian, Ubuntu)", "line": "sudo cp ragon-ca.pem /usr/local/share/ca-certificates/ragon-ca.crt && sudo update-ca-certificates" },
+  { "id": "macos", "tool": "macOS", "line": "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ragon-ca.pem" },
+  { "id": "windows", "tool": "Windows (administrator prompt)", "line": "certutil -addstore -f Root ragon-ca.pem" }
+]

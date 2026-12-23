@@ -412,10 +412,8 @@ X-Ragon-File-Name: %C3%9Cbersicht%20%E6%BC%A2%E5%AD%97%20100%25.pdf\r\nX-Ragon-F
 
     #[test]
     fn a_download_error_names_its_cause() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr").to_string();
-        drop(listener);
-        assert!(matches!(download(&addr, "/x", None, Duration::from_millis(500)), Err(DownloadError::Unreachable(_))));
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        assert!(matches!(download("127.0.0.1:1", "/x", None, Duration::from_millis(500)), Err(DownloadError::Unreachable(_))));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
         let server = std::thread::spawn(move || {
@@ -471,9 +469,7 @@ X-Ragon-File-Name: %C3%9Cbersicht%20%E6%BC%A2%E5%AD%97%20100%25.pdf\r\nX-Ragon-F
 
     #[test]
     fn a_closed_port_is_an_error_not_a_hang() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr").to_string();
-        drop(listener);
-        assert!(get(&addr, "/status", None, Duration::from_millis(500)).is_err());
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        assert!(get("127.0.0.1:1", "/status", None, Duration::from_millis(500)).is_err());
     }
 }

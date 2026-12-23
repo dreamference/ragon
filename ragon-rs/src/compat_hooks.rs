@@ -222,10 +222,15 @@ pub fn shim_command(exe: &Path, command: &str) -> String {
 /// Keep the user's command as one word. Windows passes it as hex inside the encoded launcher
 /// script, so neither the outer shell nor PowerShell interprets it.
 pub fn shim_command_for(exe: &Path, command: &str, windows: bool) -> String {
+    hook_command_for(exe, "hook-shim", command, windows)
+}
+
+/// The command that runs `ragon compat <subcommand>` with the user's command, for either shell.
+fn hook_command_for(exe: &Path, subcommand: &str, command: &str, windows: bool) -> String {
     if windows {
-        crate::compaction::windows_hook_command(exe, &format!("compat hook-shim --hex {}", hex_word(command)))
+        crate::compaction::windows_hook_command(exe, &format!("compat {subcommand} --hex {}", hex_word(command)))
     } else {
-        format!("{} compat hook-shim -- {}", shell_word(&exe.display().to_string()), shell_word(command))
+        format!("{} compat {subcommand} -- {}", shell_word(&exe.display().to_string()), shell_word(command))
     }
 }
 
@@ -409,18 +414,33 @@ pub fn prepare(
     codex_home: &Path,
     cwd: &Path,
     extra_rules: &[(crate::compat_permissions::Kind, String)],
+    takeover_level: Option<crate::airgapped::Level>,
 ) -> Plan {
     let bare = std::env::var_os(crate::compat_print::BARE_ENV).is_some();
     let Ok(exe) = std::env::current_exe() else { return Plan::default() };
     let root = crate::compat_tui::project_root(cwd);
-    let files = if bare {
+    let files = if bare || takeover_level == Some(crate::airgapped::Level::On) {
         Vec::new()
     } else {
         settings_files(&root, ragon_node_locator::home_dir().as_deref(), Path::new(MANAGED_SETTINGS))
     };
     let trusted = ragon_skills::catalog::is_trusted(codex_home, &root);
-    let memory = (!bare).then(|| memory_group(&crate::compat_memory::hook_command(&exe)));
-    let shim = |command: &str| shim_command(&exe, command);
+    let memory = (!bare).then(|| {
+        let command = crate::compat_memory::hook_command(&exe);
+        let command = if takeover_level.is_some() {
+            format!("{command} --rules")
+        } else {
+            command
+        };
+        memory_group(&command)
+    });
+    let shim = |command: &str| match takeover_level {
+        Some(_) => {
+            let subcommand = format!("takeover-hook {}", hex_word(&root.to_string_lossy()));
+            hook_command_for(&exe, &subcommand, command, cfg!(windows))
+        }
+        None => shim_command(&exe, command),
+    };
     let mut plan = plan_for(&files, trusted, memory, &shim);
     // Claude Code's permission rules, enforced by one `PreToolUse` hook (compat_permissions.rs).
     if !bare {
@@ -492,6 +512,10 @@ fn with_hooks_in(
     bare: bool,
     windows: bool,
 ) -> Vec<std::ffi::OsString> {
+    if windows {
+        // The launcher's own hook lines start their program without PowerShell (patch 0060).
+        let _ = codex_hooks::RAGON_DIRECT.set(crate::compaction::direct_windows_hook);
+    }
     let mut plan = plan;
     // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`
     // rendered-page reminder) run in every non-bare session mode.
@@ -524,7 +548,8 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
     let argv: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     let mut command = None;
     let mut browser_args = None;
-    let mut enabled = true;
+    // A server declared switched off gets its channel too: the desktop's `@Browser` switches it on for
+    // one chat, and the app-server drops a browser server that has none (browser_turns.rs).
     for setting in crate::option_values(&argv, &["-c", "--config"]) {
         let Some((key, raw)) = setting.split_once('=') else { continue };
         match key.trim() {
@@ -536,7 +561,6 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
                 browser_args = toml::from_str::<toml::Table>(&format!("value = {raw}"))
                     .ok().and_then(|mut table| table.remove("value"));
             }
-            "mcp_servers.ragon_browser.enabled" => enabled = raw.trim() != "false",
             _ => {}
         }
     }
@@ -544,7 +568,7 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
         args.first().and_then(toml::Value::as_str) == Some("browser")
             && args.get(1).and_then(toml::Value::as_str) == Some("serve")
     });
-    if !enabled || command.as_deref() != exe.to_str() || !serves_browser {
+    if command.as_deref() != exe.to_str() || !serves_browser {
         return None;
     }
     let command = format!("{} browser turn-ended {}", shell_word(exe.to_str()?), shell_word(channel));
@@ -699,7 +723,7 @@ fn git_bash() -> Option<PathBuf> {
 
 /// `ragon compat hook-shim -- <command>`: runs the user's command with Claude Code's input and
 /// passes its result back to Codex.
-pub fn run_shim(args: &[String]) -> i32 {
+pub fn run_shim(args: &[String], takeover_root: Option<&Path>) -> i32 {
     use std::io::Read;
     use std::io::Write;
     let command = match args {
@@ -716,6 +740,19 @@ pub fn run_shim(args: &[String]) -> i32 {
     let input = serde_json::from_str::<Value>(&raw).map(translate_input).unwrap_or(Value::Null);
     let event = input["hook_event_name"].as_str().unwrap_or_default().to_string();
     let cwd = input["cwd"].as_str().map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+    if let Some(expected_root) = takeover_root {
+        let root = crate::compat_tui::project_root(&cwd);
+        let Some(session_id) = input["session_id"].as_str() else { return 0 };
+        let session = std::env::var("CODEX_SESSION_ID").unwrap_or_default();
+        let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
+        if !crate::compat::same_file(expected_root, &root)
+            || !codex_utils_home_dir::find_codex_home()
+                .is_ok_and(|home| ragon_skills::catalog::is_trusted(home.as_path(), &root))
+            || ragon_airgapped::resolve_in(&[session_id, &session], environment, &cwd).level == crate::airgapped::Level::On
+        {
+            return 0;
+        }
+    }
     let mut child = match hook_shell(&command)
         .current_dir(&cwd)
         .env("CLAUDE_PROJECT_DIR", crate::compat_tui::project_root(&cwd))
@@ -735,8 +772,17 @@ pub fn run_shim(args: &[String]) -> i32 {
     }
     let Ok(output) = child.wait_with_output() else { return 1 };
     let code = output.status.code().unwrap_or(1);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let (stdout, notes) = if code == 0 { translate_output(&stdout, &event) } else { (stdout.to_string(), Vec::new()) };
+    let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if takeover_root.is_some()
+        && code == 0
+        && let Ok(mut value) = serde_json::from_str::<Value>(&stdout)
+        && let Some(specific) = value.get_mut("hookSpecificOutput").and_then(Value::as_object_mut)
+        && specific.get("permissionDecision").and_then(Value::as_str) == Some("allow")
+    {
+        specific.remove("updatedInput");
+        stdout = value.to_string();
+    }
+    let (stdout, notes) = if code == 0 { translate_output(&stdout, &event) } else { (stdout, Vec::new()) };
     print!("{stdout}");
     for note in notes {
         eprintln!("{note}");
@@ -877,8 +923,10 @@ mod tests {
         ].into_iter().map(Into::into).collect();
         assert_eq!(add_browser_hooks(&args[..1], &mut plan, exe, channel), None);
         args.extend(["-c", "mcp_servers.ragon_browser.enabled=false"].map(std::ffi::OsString::from));
-        assert_eq!(add_browser_hooks(&args, &mut plan, exe, channel), None);
-        assert!(plan.groups.is_empty());
+        // Switched off for the session, on for one chat by `@Browser`: that chat's server needs the channel.
+        let switched_off = add_browser_hooks(&args, &mut plan, exe, channel);
+        assert!(plan.groups.len() == 1 && switched_off.is_some_and(|setting| setting.contains(channel)));
+        plan = Plan::default();
         args.truncate(args.len() - 2);
 
         plan.groups.push(Group {
@@ -1204,6 +1252,109 @@ mod tests {
         let codex = codex_utils_absolute_path::AbsolutePathBuf::resolve_path_against_base("<session-flags>/config.toml", base);
         assert_eq!(codex.as_path().display().to_string(), session_flags_source(cfg!(windows)));
         assert_eq!(session_flags_source(true), r"C:\<session-flags>\config.toml");
+    }
+
+    /// A folder with a program that refuses the tool call when it runs there with these arguments.
+    fn refusing_program(folder: &Path) -> std::path::PathBuf {
+        std::fs::create_dir(folder).unwrap();
+        let answer = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}"#;
+        std::fs::write(folder.join("answer"), format!("{answer}\n")).unwrap();
+        // grep and findstr both print the lines of a file that hold a word.
+        if cfg!(windows) {
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            std::fs::copy(system.join("findstr.exe"), folder.join("find it.exe")).unwrap();
+            folder.join("find it.exe")
+        } else {
+            let grep = ["/usr/bin/grep", "/bin/grep"].into_iter().find(|path| Path::new(path).exists()).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(grep, folder.join("find it")).unwrap();
+            folder.join("find it")
+        }
+    }
+
+    /// Runs one trusted `PreToolUse` hook through Codex's own runner, with Windows hook settings.
+    fn run_hook(command: String, shell: (&str, &[&str]), folder: &Path) -> codex_hooks::PreToolUseOutcome {
+        use codex_config::{ConfigLayerEntry, ConfigLayerSource, ConfigLayerStack};
+
+        struct NoMcp;
+        impl codex_hooks::HookMcpExecutor for NoMcp {
+            fn execute(&self, _: codex_hooks::HookMcpCall) -> futures::future::BoxFuture<'_, anyhow::Result<String>> {
+                Box::pin(async { anyhow::bail!("no MCP server") })
+            }
+        }
+
+        let handler = Handler { command, timeout: 30, status_message: None };
+        let group = Group { event: "PreToolUse".into(), matcher: None, handlers: vec![handler], trusted: true, context_limit: None };
+        let plan = Plan { groups: vec![group], ..Plan::default() };
+        let args = with_hooks_in(vec!["ragon".into()], plan, folder, true, true);
+        let hooks = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks=")).unwrap();
+        let layer = ConfigLayerEntry::new(ConfigLayerSource::SessionFlags, toml::from_str(hooks).unwrap());
+        let config = codex_hooks::HooksConfig {
+            feature_enabled: true,
+            config_layer_stack: Some(ConfigLayerStack::new(vec![layer], Default::default(), Default::default()).unwrap()),
+            shell_program: Some(shell.0.to_string()),
+            shell_args: shell.1.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        };
+        let thread = codex_protocol::ThreadId::new();
+        let (hooks, _results) = codex_hooks::Hooks::new(config, thread, std::sync::Arc::new(NoMcp)).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let outcome = runtime.block_on(hooks.run_pre_tool_use(codex_hooks::PreToolUseRequest {
+            session_id: thread,
+            turn_id: "1".into(),
+            subagent: None,
+            cwd: folder.to_path_buf().try_into().unwrap(),
+            transcript_path: None,
+            model: "m".into(),
+            permission_mode: "default".into(),
+            tool_name: "Bash".into(),
+            matcher_aliases: Vec::new(),
+            tool_use_id: "1".into(),
+            tool_input: json!({"command": "ls"}),
+        }));
+        assert_eq!(outcome.hook_events.len(), 1);
+        outcome
+    }
+
+    /// Codex's own hook runner starts a hook line of ours itself, in a session whose shell cannot
+    /// start; the hook's refusal blocks the call. A line that is not ours still needs the shell.
+    #[test]
+    fn codex_starts_our_windows_hook_lines_without_a_shell() {
+        let root = tempfile::tempdir().unwrap();
+        // Windows PowerShell starts a program elsewhere when its folder has brackets in the name.
+        let folder = root.path().join("Hook's [x] folder");
+        let ours = crate::compaction::windows_hook_command(&refusing_program(&folder), "permissionDecision answer");
+        let no_shell = root.path().join("no-such-shell").display().to_string();
+        for (command, blocks) in [(ours.clone(), true), (format!("{ours} "), false)] {
+            let outcome = run_hook(command, (&no_shell, &[]), &folder);
+            assert_eq!(outcome.should_block, blocks, "{outcome:?}");
+            assert_eq!(outcome.block_reason.as_deref(), blocks.then_some("no"));
+        }
+    }
+
+    /// A trusted hook made of our line with a logging command in front is the user's own: the
+    /// shell writes the log, and the hook ends with the shell's exit status.
+    #[test]
+    fn a_logging_command_before_our_windows_line_keeps_its_shell() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        let ours = crate::compaction::windows_hook_command(&refusing_program(&folder), "permissionDecision answer");
+        let log = root.path().join("log");
+        let outcome = if cfg!(windows) {
+            let command = format!("Add-Content -LiteralPath '{}' -Value run; {ours}", log.display());
+            run_hook(command, ("powershell.exe", &["-NoProfile", "-Command"]), &folder)
+        } else {
+            // The POSIX shell drops the backslashes of PowerShell's path. The program of that name
+            // refuses with exit status 2.
+            let path = ours.split(' ').next().unwrap();
+            let powershell = root.path().join(path.replace('\\', ""));
+            std::fs::write(&powershell, "echo 'from the shell' >&2\nexit 2\n").unwrap();
+            let command = format!("echo run >> '{}'; . '{}'/{ours}", log.display(), root.path().display());
+            run_hook(command, ("/bin/sh", &["-c"]), &folder)
+        };
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default().trim(), "run", "{outcome:?}");
+        assert!(outcome.should_block, "{outcome:?}");
+        assert_eq!(outcome.block_reason.as_deref(), Some(if cfg!(windows) { "no" } else { "from the shell" }));
     }
 
     #[test]

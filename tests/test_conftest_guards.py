@@ -711,6 +711,10 @@ def test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd(
         )
         bridge_run = [w if w != "none" else "bridge" for w in valid_run]
         assert not _throwaway_night_systemd(request, bridge_run)
+        net_admin_run = [w if w != "SYS_ADMIN" else "NET_ADMIN" for w in valid_run]
+        assert _throwaway_night_systemd(request, net_admin_run)
+        ptrace_run = [w if w != "SYS_ADMIN" else "SYS_PTRACE" for w in valid_run]
+        assert not _throwaway_night_systemd(request, ptrace_run)
         sibling_mount_run = [
             w if w != f"{owned}/work:/work:rw" else f"{sibling}:/work:rw" for w in valid_run
         ]
@@ -753,3 +757,16 @@ def test_a_test_sees_no_page_agent_of_this_mac():
     assert PublicWebLaunchd.state(WEB_LABEL) == "absent" and PublicWebLaunchd.web_pid() == 0
     with pytest.raises(AssertionError, match="real launchd command"):
         PublicWebLaunchd._run(["launchctl", "bootout", f"gui/501/{WEB_LABEL}"])
+
+
+def test_a_built_example_runs_from_a_copy_outside_the_install(built_example, tmp_path, monkeypatch):
+    """The release build's examples lie in the build's own folder; tests start a copy of them."""
+    built = tmp_path / "target" / "release" / "examples" / "probe"
+    built.parent.mkdir(parents=True)
+    built.write_text("#!/bin/sh\necho started\n")
+    built.chmod(0o755)
+    monkeypatch.setattr("conftest.INSTALLED_BINARY_DIRS", (os.path.realpath(tmp_path / "target"),))
+    with pytest.raises(AssertionError, match="tried to run the installed"):
+        subprocess.run([str(built)], check=True)
+    ran = subprocess.run([built_example(str(built))], check=True, capture_output=True, text=True)
+    assert ran.stdout == "started\n"

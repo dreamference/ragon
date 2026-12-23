@@ -4,21 +4,20 @@ Executed inside the gate's container beside `model_gate_service.py`, so it uses 
 library only. Without `placement.json` in the gate's state folder none of it applies: every attach
 is served on the node itself, exactly as before.
 
-The primary decides where an attach goes (the rule of owner ruling S22, `choose`). A secondary that
-gets an attach asks the primary through `POST /ragon/v1/sessions/place`, with the user's own bearer
-(the primary checks it itself) and a node signature; the primary answers with a node and a short
-ticket. The node that holds the attach opens a TLS connection to the chosen node under that node's
-pinned CA and hands the upgrade on with the ticket in place of the bearer.
+The primary runs every session itself: a node only computes the model, so none is placed there
+(specs/DREAMFERENCE_FRONTDOOR.md R48). A secondary that gets an attach asks the primary through
+`POST /ragon/v1/sessions/place`, with the user's own bearer (the primary checks it itself) and a
+node signature; the primary answers with itself and a short ticket. The secondary opens a TLS
+connection to the primary under its pinned CA and hands the upgrade on with the ticket in place of
+the bearer. The primary still hands a client on to a node that holds an older thread of the user.
 
 The ticket and the node calls are keyed MACs, one key per primary-secondary pair (a secondary holds
 only its own key, so it can mint a ticket for itself and for nobody else). A ticket names the
 account, the node that verifies it, a 30 s lifetime and a nonce that works once. Every failure
 refuses; the one fallback is to serve on this node when the primary cannot be reached at all.
 
-Load is each node's own status, read by the primary over `GET /ragon/v1/sessions/status`: its
-sessions and capacity, its free memory (`MemAvailable`, when the node can read it) and whether it
-admits sessions now (no benchmark run holds its gate closed, no maintenance). Placement happens once,
-at the upgrade; a running session is never moved (owner ruling S25).
+A node's status (`GET /ragon/v1/sessions/status`) says its sessions and capacity, its free memory
+and whether it admits sessions now. The primary reads it to know whether a node still answers.
 
 `placement.json`::
 
@@ -35,6 +34,7 @@ import contextlib
 import errno
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -42,7 +42,6 @@ import secrets
 import socket
 import ssl
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -52,7 +51,6 @@ from typing import Any, ClassVar, Final
 
 PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
-MODELS_FILE: Final[str] = "account-models.json"
 # What Admin saves about nodes and users (FrontDoor, spec §2.6 and R55), written by
 # `dreamference.vllm_server.model_gate_settings`:
 # {"version": 1, "user_cap": 4, "nodes": {"<id>": {"drain": true, "cap": 8, "accepts": false,
@@ -64,11 +62,10 @@ LAST_FILE: Final[str] = "placement-last.json"
 RUNTIME_DIR: Final[str] = "runtime"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
-# The user's own view of placement and the one-shot choice of a node (account bearer, primary only).
+# The user's own view of where its sessions run (account bearer, primary only). A client of 0.9.11
+# or older also asks for a node here; any but the primary is refused.
 CHOICE_PATH: Final[str] = "/ragon/v1/sessions/placement"
-CHOICE_TTL_S: Final[float] = 120.0
 AUTO: Final[str] = "auto"
-CHOSEN: Final[str] = "chosen"
 CHOICE_KEY: Final[str] = "node"
 TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
 NODE_HEADER: Final[bytes] = b"ragon-node"
@@ -90,11 +87,13 @@ BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
 DEFAULT_CAPACITY: Final[int] = 12
+# Above any real session count, and small enough that a load is always a finite float.
+MAX_COUNT: Final[int] = (1 << 31) - 1
 # The `placement.json` Admin writes to make a rule apply on a box that had none: it names no
 # capacity and, while it has no peers, sets no session limit.
 GENERATED_KEY: Final[str] = "generated_by"
 GENERATED_BY: Final[str] = "admin-rules"
-UNCAPPED: Final[int] = sys.maxsize
+UNCAPPED: Final[int] = MAX_COUNT
 TICKET_KEY_LABEL: Final[bytes] = b"ragon-session-ticket"
 CALL_KEY_LABEL: Final[bytes] = b"ragon-node-call"
 PRIMARY: Final[str] = "primary"
@@ -105,22 +104,25 @@ RELAY_TARGET: Final[str] = "relay:"
 REFUSE: Final[str] = "refuse"
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
-HTTP_NOT_FOUND: Final[int] = 404
+HTTP_CONFLICT: Final[int] = 409
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
-# A node with less free memory than this is "tight" and sorts after every node that is not.
-# Memory is a floor, not a fine ordering: MemAvailable moves by megabytes between two reads.
-MEMORY_FLOOR_MB: Final[int] = 4096
 MEMINFO: Final[str] = "/proc/meminfo"
 # How long the gate waits for its engine's model list before it counts the model as down: an
 # engine that cannot list its models in this time cannot serve a session either.
 MODEL_PROBE_TIMEOUT_S: Final[float] = 2.0
-LAST: Final[str] = "last"
-LEAST_LOADED: Final[str] = "least_loaded"
-# Appended to the reason when no node admits sessions now (all gates held by runs or maintenance):
-# the attach still goes to the best node that is up, so a client can work with its threads.
-BUSY: Final[str] = "_busy"
+# Why a session is where it is: agent work runs on the primary and nowhere else.
+ON_PRIMARY: Final[str] = "primary"
+NODE_REFUSED: Final[str] = (
+    "A session cannot run on another node: nodes only compute the model, and every session runs on "
+    "the primary, {primary}. Start it without naming a node."
+)
+PRIMARY_AWAY: Final[str] = (
+    "A new session cannot start now: nodes only compute the model, every session runs on the primary, "
+    "and the primary, {primary}, cannot be reached. Start it when the primary is back. A session this "
+    "node already holds can still be opened."
+)
 ACCOUNT_TICKET_LIMIT: Final[int] = 16
 STAMP_DIGITS: Final[int] = 14
 # A receiver reads a stamp in milliseconds or in seconds; a sender still stamps in seconds, the
@@ -128,6 +130,22 @@ STAMP_DIGITS: Final[int] = 14
 STAMP_PER_S: Final[int] = 1000
 SEEN_PER_CALLER: Final[int] = 1024
 NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+IPV6_SOCKADDR_LEN: Final[int] = 4
+ZONE_MARK: Final[str] = "%"
+OVERLAY_RANGE: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def is_local_address(text: str) -> bool:
+    """True for a loopback, private, link-local or overlay address (an IPv6 zone is ignored)."""
+    try:
+        ip = ipaddress.ip_address(text.split(ZONE_MARK, 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in OVERLAY_RANGE:
+        return True
+    return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -151,6 +169,47 @@ class Target:
         context.check_hostname = True
         context.verify_mode = ssl.CERT_REQUIRED
         return context
+
+    async def addresses(self) -> list[str]:
+        """The node's addresses as its host resolves now; OSError when any is not local.
+
+        Nodes are dialled on the local network or the overlay only. The check is on the resolved
+        address and the caller dials that address, so a second lookup cannot change the answer.
+        """
+        found = await asyncio.get_running_loop().getaddrinfo(
+            self.host, self.port, type=socket.SOCK_STREAM
+        )
+        addresses: list[str] = []
+        for entry in found:
+            sockaddr: tuple[Any, ...] = entry[4]
+            address = str(sockaddr[0])
+            if not is_local_address(address):
+                raise OSError(f"node {self.node_id} is not on the local network or the overlay")
+            scope = sockaddr[3] if len(sockaddr) == IPV6_SOCKADDR_LEN else 0
+            if scope and ZONE_MARK not in address:
+                address = f"{address}{ZONE_MARK}{scope}"
+            if address not in addresses:
+                addresses.append(address)
+        return addresses
+
+    async def connect(self, **options: Any) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:  # noqa: ANN401
+        """The first of the node's local addresses that accepts (`asyncio.open_connection` options).
+
+        A TLS failure ends the dial: the node was reached and is not the one trusted here.
+        """
+        failure = OSError(f"node {self.node_id} has no address")
+        for address in await self.addresses():
+            try:
+                return await asyncio.open_connection(address, self.port, **options)
+            except ssl.SSLError:
+                raise
+            except OSError as error:
+                failure = error
+        raise failure
+
+    async def open(self, limit: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """A TLS stream to the node, its certificate and name verified under its pinned CA."""
+        return await self.connect(ssl=self.context(), server_hostname=self.server_name, limit=limit)
 
 
 @dataclass
@@ -178,30 +237,6 @@ class Config:
 
 
 @dataclass
-class View:
-    """One node as the rule sees it."""
-
-    node_id: str
-    primary: bool
-    up: bool
-    room: bool
-    load: float
-    models: list[str] | None
-    admitting: bool = True
-    memory_mb: int | None = None
-    model_up: bool = True
-
-    @property
-    def tight(self) -> bool:
-        """True when the node reported less free memory than the floor (unknown is not tight)."""
-        return self.memory_mb is not None and self.memory_mb < MEMORY_FLOOR_MB
-
-    def serves(self, model: str | None) -> bool:
-        """True when the node serves the model (no model asked, or none listed, serves all)."""
-        return model is None or self.models is None or model in self.models
-
-
-@dataclass
 class Decision:
     """What the front door does with an attach."""
 
@@ -214,6 +249,8 @@ class Decision:
     receipt: str | None = None
     node: str = ""
     reason: str = ""
+    # Why the client may start no session on this attach; empty when it may.
+    held_only: str = ""
 
 
 def b64(raw: bytes) -> str:
@@ -369,41 +406,6 @@ class NodeCall:
         return hmac.compare_digest(want.encode(), mac.encode("ascii", "replace"))
 
 
-class Rule:
-    """The placement rule (owner ruling S22: the last node used, else the least loaded)."""
-
-    @classmethod
-    def choose(
-        cls, last: str | None, nodes: list[View], model: str | None = None
-    ) -> tuple[View, str] | None:
-        """The node an attach goes to and why; None when no node can take it.
-
-        Only nodes that are up and serve the model count (the model in the node's list, or no
-        list). Among them, the nodes that admit sessions now are asked first: (1) the node where
-        the account last attached, also when it is full (its threads are there; its app-server
-        answers an overload itself); (2) otherwise the least loaded node with room (fewer
-        sessions than its capacity): a node above the memory floor before a tight one, then the
-        lower sessions over capacity, then the node id. The primary is one node like the others.
-        When no node admits sessions, the same order runs over the nodes that are up and the
-        reason says so (`BUSY`).
-
-        Returns:
-            tuple[View, str] | None: The node and `LAST` or `LEAST_LOADED` (with `BUSY` appended
-            when no node admitted sessions).
-        """
-        able = [n for n in nodes if n.up and n.serves(model)]
-        admitting = [n for n in able if n.admitting]
-        pool, suffix = (admitting, "") if admitting else (able, BUSY)
-        previous = next((n for n in pool if n.node_id == (last or "")), None)
-        if previous is not None:
-            return previous, LAST + suffix
-        roomy = [n for n in pool if n.room]
-        if not roomy:
-            return None
-        best = min(roomy, key=lambda n: (n.tight, n.load, n.node_id))
-        return best, LEAST_LOADED + suffix
-
-
 class GatePlacement:
     """One gate's placement: its config, the primary's rule, tickets, and the node calls."""
 
@@ -433,14 +435,11 @@ class GatePlacement:
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.seen: dict[str, tuple[float, str]] = {}
         self.unusable = False
-        self.pending: dict[str, tuple[float, str, str]] = {}
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
         # Account -> placement group, from the credential check of its last request.
         self.groups: dict[str, str] = {}
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
-        # One-shot choices: account -> (expiry, node id or AUTO). Used by the account's next place.
-        self.choices: dict[str, tuple[float, str]] = {}
 
     # -- the file --------------------------------------------------------------------------
 
@@ -477,10 +476,12 @@ class GatePlacement:
 
     @classmethod
     def models_of(cls, value: Any) -> list[str] | None:  # noqa: ANN401
-        """A model list from the file; None (all) when absent or not a list of text."""
+        """A model list: None (all) when absent, empty (none) when it is not a list of text."""
+        if value is None:
+            return None
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             return list(value)
-        return None
+        return []
 
     def config(self) -> Config | None:
         """The parsed file, re-read when it changes; None when there is none or it is unusable.
@@ -595,6 +596,20 @@ class GatePlacement:
         group = self.groups.get(user)
         return [group] if group else []
 
+    def barred(self, config: Config, user: str) -> Decision | None:
+        """The refusal of an account that the owner's rules keep from every node; None otherwise.
+
+        A rule on one of several nodes only says who may use that node's model. An account that no
+        node takes, such as any other account on a single box reserved for one, stays refused.
+        """
+        groups = self.groups_of(user)
+        if any(
+            self.node_allows_user(config, node, user, groups)
+            for node in (config.node_id, *config.peers)
+        ):
+            return None
+        return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+
     def check_maintenance(self) -> Decision | None:
         """Returns a 503 `maintenance` refusal when an unexpired `maintenance.json` is active."""
         path = self.state_dir / MAINTENANCE_FILE
@@ -651,7 +666,7 @@ class GatePlacement:
             router is None
             or not isinstance(capacity, int)
             or isinstance(capacity, bool)
-            or capacity < 1
+            or not 1 <= capacity <= MAX_COUNT
         ):
             return None
         config = Config(
@@ -769,7 +784,7 @@ class GatePlacement:
                 return None
         if not isinstance(capacity, int) or not isinstance(sessions, int):
             return None
-        if capacity < 1 or sessions < 0:
+        if not 1 <= capacity <= MAX_COUNT or not 0 <= sessions <= MAX_COUNT:
             return None
         # An older node sends none of these fields: it admits, with its memory unknown and its
         # model counted as up (its own `admitting` already covers a model that is down).
@@ -820,44 +835,6 @@ class GatePlacement:
         except Exception:  # noqa: BLE001 - a broken probe must not stop placement
             return True
 
-    async def views(self, config: Config) -> list[View]:
-        """Every node the primary knows, as the rule sees it."""
-        model_up = await self.model_is_up()
-        nodes = [
-            View(
-                config.node_id,
-                True,
-                True,
-                self.sessions < config.capacity,
-                self.sessions / config.capacity,
-                config.models,
-                self.admits_now(model_up),
-                self.memory_available_mb(),
-                model_up,
-            )
-        ]
-        peers = list(config.peers.values())
-        reports = await asyncio.gather(*(self.report(config, peer) for peer in peers))
-        for peer, report in zip(peers, reports, strict=True):
-            if report is None:
-                nodes.append(View(peer.target.node_id, False, False, False, 1.0, None))
-                continue
-            held = max(report["sessions"], self.forwarded.get(peer.target.node_id, 0))
-            nodes.append(
-                View(
-                    peer.target.node_id,
-                    False,
-                    True,
-                    held < report["capacity"],
-                    held / report["capacity"],
-                    peer.models if peer.models is not None else report["models"],
-                    report["admitting"],
-                    report["memory_available_mb"],
-                    report["model_up"],
-                )
-            )
-        return nodes
-
     def issue(self, key: bytes, claims: dict[str, str | None]) -> str:
         """A ticket, remembered when the primary will itself be asked to verify it."""
         now = self.clock()
@@ -889,189 +866,89 @@ class GatePlacement:
         self.sweep(table, self.clock())
         return len(table) < TABLE_LIMIT
 
-    def account_model(self, user: str) -> str | None:
-        """Reads the primary's operator-managed model assignment for an authenticated account."""
-        try:
-            table = self.read_state(self.state_dir / MODELS_FILE)
-        except FileNotFoundError:
-            return None
-        if not isinstance(table, dict):
-            raise ValueError("invalid account model table")
-        model = table.get(user)
-        if user in table and not (isinstance(model, str) and model.strip() and model.isprintable()):
-            raise ValueError("invalid account model")
-        return model
+    def refused(self, config: Config, user: str) -> Decision | None:
+        """Why the account's next session cannot start now; None when it can."""
+        return self.check_maintenance() or self.barred(config, user) or self.full(config, user)
 
-    async def place(
-        self, config: Config, user: str, hint: dict[str, Any], via: str | None
-    ) -> Decision:
-        """The primary's choice for an account: serve here, or forward to a secondary.
+    def full(self, config: Config, user: str) -> Decision | None:
+        """The refusal of a primary that holds as many sessions as its `capacity`; None otherwise.
+
+        An account that was last on the primary is still taken: its threads are there, and its
+        app-server answers an overload itself.
+        """
+        if self.sessions < config.capacity or self.last_table().get(user) == config.node_id:
+            return None
+        return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
+
+    def place(self, config: Config, user: str, via: str | None) -> Decision:
+        """Where an account's session runs: on the primary, always (FrontDoor R48).
+
+        Refused in maintenance, when the node rules keep the account from every node (`barred`) and
+        when the primary is full (`full`).
 
         Args:
             config: The primary's config.
             user: The account, taken from a bearer the primary verified.
-            hint: What the client or secondary asked for; only `model` and `groups` are read.
             via: The secondary that asked, or None for an attach at the primary.
         """
-        maint = self.check_maintenance()
-        if maint is not None:
-            return maint
-        decided = await self.decide(config, user, hint)
-        if isinstance(decided, Decision):
-            return decided
-        (chosen, reason), _ = decided
-        if not self.room(self.issued):
-            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
-        decision = self._dispatch_chosen(config, chosen, user, via)
-        decision.node, decision.reason = chosen.node_id, reason
-        if decision.kind != REFUSE:
-            self.choices.pop(user, None)  # a choice is spent by the placement it made
+        refused = self.refused(config, user)
+        if refused is not None:
+            return refused
+        decision = Decision(LOCAL)
+        if via is not None:
+            if not self.room(self.issued):
+                return self.refusal(HTTP_UNAVAILABLE, "Too many pending attaches.", "no_node")
+            own = config.node_id
+            claims: dict[str, str | None] = {"aud": own, "sub": user, "iss": via, "to": own}
+            decision = Decision(FORWARD, None, self.issue(config.peers[via].key, claims))
+        decision.node, decision.reason = config.node_id, ON_PRIMARY
         return decision
 
-    def chosen_view(self, eligible: list[View], choice: str, model: str | None) -> View | Decision:
-        """The node the account chose, or the refusal saying why it cannot take the session."""
-        view = next((v for v in eligible if v.node_id == choice), None)
-        if view is None or not (view.up and view.room):
-            why = f"The node you chose ({choice}) cannot take a session now."
-        elif not view.serves(model):
-            return self.refusal(
-                HTTP_UNAVAILABLE,
-                f"The node you chose ({choice}) does not serve your model.",
-                "chosen_node_unavailable",
-            )
-        elif not view.model_up:
-            why = f"The model of the node you chose ({choice}) is not up."
-        else:
-            return view
-        return self.refusal(
-            HTTP_UNAVAILABLE,
-            f"{why} Choose another node, or let Ragon choose: ragon node remote place --auto.",
-            "chosen_node_unavailable",
-        )
+    def answer_choice(self, config: Config, node: object) -> tuple[int, dict[str, Any]]:
+        """The answer to a client that asks for a node: only the primary can be asked for.
 
-    async def decide(
-        self, config: Config, user: str, hint: dict[str, Any]
-    ) -> tuple[tuple[View, str], list[View]] | Decision:
-        """The node for the account's next attach and why, with the nodes it may see; or a refusal.
-
-        The account's one-shot choice comes first: a chosen node that is down, full or does not
-        serve the account's model is a refusal naming it (never a silent move elsewhere); one a
-        run holds busy is honoured with the reason `chosen_busy`; `AUTO` skips the last node. Then
-        the rule (S22). Only nodes the per-node rules let this account use are considered.
-        """
-        try:
-            model = self.account_model(user) or hint.get("model")
-        except (OSError, ValueError, RecursionError):
-            return self.refusal(HTTP_UNAVAILABLE, "Account model unavailable.", "no_node")
-        raw_groups = hint.get("groups")
-        groups = (
-            [g for g in raw_groups if isinstance(g, str)] if isinstance(raw_groups, list) else []
-        ) + self.groups_of(user)
-        eligible = [
-            v
-            for v in await self.views(config)
-            if self.node_allows_user(config, v.node_id, user, groups)
-        ]
-        choice = self.choice_of(user)
-        if choice is not None and choice != AUTO:
-            view = self.chosen_view(eligible, choice, model)
-            if isinstance(view, Decision):
-                return view
-            # A node a run holds busy is still honoured when chosen; the reason says so (a node
-            # whose model is down is not: it could not serve the session).
-            return (view, CHOSEN + ("" if view.admitting else BUSY)), eligible
-        last = None if choice == AUTO else self.last_table().get(user)
-        picked = Rule.choose(last, eligible, model)
-        if picked is None:
-            return self.refusal(HTTP_UNAVAILABLE, "No node can take the session now.", "no_node")
-        return picked, eligible
-
-    def choice_of(self, user: str) -> str | None:
-        """The account's unexpired one-shot choice, if any."""
-        self.sweep(self.choices, self.clock())
-        held = self.choices.get(user)
-        return held[1] if held else None
-
-    def set_choice(self, config: Config, user: str, node: Any) -> tuple[int, dict[str, Any]]:  # noqa: ANN401
-        """Records the account's choice for its next attach: a node id, `AUTO`, or None to clear.
-
-        A node the account may not use answers exactly like a node that does not exist.
+        `AUTO` and None ask for nothing. Every other name gets the same refusal, so it does not
+        tell whether such a node exists.
 
         Returns:
             tuple[int, dict[str, Any]]: The status and the answer's document.
         """
-        if node is None:
-            self.choices.pop(user, None)
+        if node in (None, AUTO, config.node_id):
             return HTTP_OK, {"choice": None}
-        known = node == AUTO or (
-            isinstance(node, str)
-            and node in {config.node_id, *config.peers}
-            and self.node_allows_user(config, node, user, self.groups_of(user))
-        )
-        if not known:
-            return HTTP_NOT_FOUND, {"error": {"message": "No such node.", "code": "unknown_node"}}
-        if user not in self.choices and not self.room(self.choices):
-            return HTTP_UNAVAILABLE, {
-                "error": {"message": "Too many pending choices.", "code": "busy"}
+        return HTTP_CONFLICT, {
+            "error": {
+                "message": NODE_REFUSED.format(primary=config.node_id),
+                "code": "sessions_on_primary_only",
             }
-        self.choices[user] = (self.clock() + CHOICE_TTL_S, str(node))
-        return HTTP_OK, {"choice": node, "expires_in": int(CHOICE_TTL_S)}
+        }
 
     async def view_document(self, config: Config, user: str) -> dict[str, Any]:
-        """The account's view: where its next attach goes and why, and the nodes it may use."""
-        maint = self.check_maintenance()
-        decided = await self.decide(config, user, {})
-        if maint is None and not isinstance(decided, Decision):
-            (chosen, reason), nodes = decided
-            following: dict[str, Any] = {"node": chosen.node_id, "reason": reason}
-        else:
-            refusal = maint or (decided if isinstance(decided, Decision) else None)
-            refusal = refusal or self.refusal(HTTP_UNAVAILABLE, "No node.", "no_node")
-            nodes = [
-                v
-                for v in await self.views(config)
-                if self.node_allows_user(config, v.node_id, user, [])
-            ]
-            following = {"refused": refusal.code, "message": refusal.message}
+        """The account's view: its next session runs on the primary, and the primary's load."""
+        refused = self.refused(config, user)
+        following = (
+            {"node": config.node_id, "reason": ON_PRIMARY}
+            if refused is None
+            else {"refused": refused.code, "message": refused.message}
+        )
+        model_up = await self.model_is_up()
         return {
             "primary": config.node_id,
             "last": self.last_table().get(user),
-            "choice": self.choice_of(user),
+            "choice": None,
             "next": following,
             "nodes": [
                 {
-                    "node": v.node_id,
-                    "primary": v.primary,
-                    "up": v.up,
-                    "admitting": v.admitting,
-                    "model_up": v.model_up,
-                    "room": v.room,
-                    "load": round(v.load, 3),
-                    "memory_available_mb": v.memory_mb,
+                    "node": config.node_id,
+                    "primary": True,
+                    "up": True,
+                    "admitting": self.admits_now(model_up),
+                    "model_up": model_up,
+                    "room": self.sessions < config.capacity,
+                    "load": round(self.sessions / config.capacity, 3),
+                    "memory_available_mb": self.memory_available_mb(),
                 }
-                for v in nodes
             ],
         }
-
-    def _dispatch_chosen(
-        self, config: Config, chosen: View, user: str, via: str | None
-    ) -> Decision:
-        if via is None:
-            if chosen.primary:
-                return Decision(LOCAL)
-            peer = config.peers[chosen.node_id]
-            ticket = self.issue(peer.key, {"aud": peer.target.node_id, "sub": user})
-            return Decision(FORWARD, peer.target, ticket)
-        if chosen.node_id == via:
-            return self.local_receipt(via, user)
-        # The secondary that asked reaches only the primary: the ticket is for the primary, which
-        # hands the attach on to the chosen node.
-        asker = config.peers[via]
-        ticket = self.issue(
-            asker.key,
-            {"aud": config.node_id, "sub": user, "iss": via, "to": chosen.node_id},
-        )
-        return Decision(FORWARD, None, ticket)
 
     def relay_ticket(self, config: Config, caller: str, owner: str, server_id: str) -> Decision:
         """Issues a secondary a primary-only ticket for one owned relay host."""
@@ -1083,24 +960,6 @@ class GatePlacement:
             {"aud": config.node_id, "sub": owner, "iss": caller, "to": target},
         )
         return Decision(FORWARD, ticket=ticket, node=target, reason="paired_host")
-
-    def local_receipt(self, via: str, user: str) -> Decision:
-        """Reserve a bounded, single-use confirmation for an upgrade on the asking node."""
-        if not self.room(self.pending):
-            return self.refusal(503, "Too many pending attaches.", "no_node")
-        receipt = secrets.token_urlsafe(24)
-        self.pending[receipt] = (self.clock() + TICKET_TTL_S, via, user)
-        return Decision(LOCAL, receipt=receipt)
-
-    def confirm(self, receipt: str, caller: str, user: str) -> bool:
-        """Records a successful secondary upgrade once, for the account and node placed there."""
-        self.sweep(self.pending, self.clock())
-        held = self.pending.get(receipt)
-        if held is None or held[1:] != (caller, user):
-            return False
-        del self.pending[receipt]
-        self.remember_last(user, caller)
-        return True
 
     # -- tickets ---------------------------------------------------------------------------
 
@@ -1198,9 +1057,7 @@ class GatePlacement:
 
         context = target.context()
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(target.host, target.port), CALL_TIMEOUT_S
-            )
+            reader, writer = await asyncio.wait_for(target.connect(), CALL_TIMEOUT_S)
         except OSError as error:
             if not isinstance(error, (TimeoutError, socket.gaierror)) and error.errno not in (
                 errno.ECONNREFUSED,

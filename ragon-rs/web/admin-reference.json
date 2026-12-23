@@ -2031,6 +2031,28 @@
   },
   {
    "page": "nodes",
+   "id": "fleet.cap.set",
+   "kind": "action",
+   "action": "fleet.cap.set",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "fleet.nodes",
+   "kind": "action",
+   "action": "fleet.nodes",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
+   "id": "fleet.user-cap.set",
+   "kind": "action",
+   "action": "fleet.user-cap.set",
+   "perNode": false
+  },
+  {
+   "page": "nodes",
    "id": "node.drain",
    "kind": "action",
    "action": "node.drain",
@@ -2080,6 +2102,14 @@
    "id": "node.undrain",
    "kind": "action",
    "action": "node.undrain",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
+   "id": "node.upgrade",
+   "kind": "action",
+   "action": "node.upgrade",
    "perNode": false,
    "perRow": true
   },
@@ -4803,10 +4833,8 @@
      "nodes/node.undrain"
     ]
    },
-   "proposable": false,
-   "helpKey": "node.drain",
-   "planned": "SINGLE_ENDPOINT",
-   "notProposable": "planned: SINGLE_ENDPOINT"
+   "proposable": true,
+   "helpKey": "node.drain"
   },
   {
    "id": "node.undrain",
@@ -4858,10 +4886,53 @@
      "nodes/node.drain"
     ]
    },
-   "proposable": false,
-   "helpKey": "node.undrain",
-   "planned": "SINGLE_ENDPOINT",
-   "notProposable": "planned: SINGLE_ENDPOINT"
+   "proposable": true,
+   "helpKey": "node.undrain"
+  },
+  {
+   "id": "node.upgrade",
+   "cli": "ragon-admin node upgrade",
+   "help": "Settle what this machine is after an update, or take a node into the cluster",
+   "route": {
+    "operationId": "node.upgrade",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/membership:upgrade",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "(On the primary) a node paired before 0.9.12: from now on it accepts only this one",
+     "helpKey": "node.upgrade.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": true,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.upgrade"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.upgrade"
   },
   {
    "id": "node.service-key.rotate",
@@ -13322,6 +13393,138 @@
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
   },
   {
+   "id": "fleet.nodes",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.nodes",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet/nodes",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.nodes"
+   ],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "fleet.nodes",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "fleet.cap.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.cap.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet-caps:set",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "node": {
+     "kind": "pick:node.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.cap.set.node"
+    },
+    "cap": {
+     "kind": "int:1..1024",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.cap.set.cap"
+    }
+   },
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.cap.set"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "fleet.cap.set"
+  },
+  {
+   "id": "fleet.user-cap.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.user-cap.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet-user-cap:set",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "cap": {
+     "kind": "int:1..1024",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.user-cap.set.cap"
+    }
+   },
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.user-cap.set"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "fleet.user-cap.set"
+  },
+  {
    "id": "placement.show",
    "cli": null,
    "help": "",
@@ -17509,6 +17712,74 @@
    "action": "node.migrate"
   },
   {
+   "path": "node become-primary",
+   "help": "Turn a node whose primary is gone into a fresh primary with no accounts or nodes",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The cluster's name (default: the name this node's cluster had)"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask; needed without a terminal"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node join",
+   "help": "Make this machine a node of another cluster; its own accounts are archived",
+   "options": [
+    {
+     "name": "address",
+     "dest": "address",
+     "help": "The primary's name or address (default: choose from a list)"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Archive this machine's accounts without asking"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node archive",
+   "help": "List or export the accounts and folders this machine archived",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node archive list",
+   "help": "Show every archive on this machine",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node archive export",
+   "help": "Write an archive's users and folders into one file",
+   "options": [
+    {
+     "name": "archive_id",
+     "dest": "archive_id",
+     "help": "The archive (default: the only one)"
+    },
+    {
+     "name": "--out",
+     "dest": "out",
+     "help": "The file (default: ragon-archive-<id>.tar.gz here)"
+    },
+    {
+     "name": "--without-homes",
+     "dest": "without_homes",
+     "help": "Leave out the home folders of further accounts, which only root can read"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node emergency-code",
    "help": "Make a one-time code for this secondary's emergency page (run with sudo at the node)",
    "options": [],
@@ -18053,6 +18324,29 @@
     }
    ],
    "action": null
+  },
+  {
+   "path": "node wait",
+   "help": "Make this machine a node that waits for a primary: it serves nothing until paired",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node upgrade",
+   "help": "Settle what this machine is after an update, or take a node into the cluster",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "(On the primary) a node paired before 0.9.12: from now on it accepts only this one"
+    },
+    {
+     "name": "--notice",
+     "dest": "notice",
+     "help": "Only say what the update changed and what is left"
+    }
+   ],
+   "action": "node.upgrade"
   },
   {
    "path": "node check",

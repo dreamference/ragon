@@ -1,10 +1,12 @@
 {
-  "hero.title": "Une IA de pointe sur du matériel qui vous appartient. Entièrement compatible avec Claude et OpenAI.",
+  "hero.title": "Rivalisez avec Anthropic et OpenAI sur votre propre matériel.",
   "hero.lede": "Rien ne quitte la machine.",
   "hero.install": "Installer",
   "hero.docs": "Documentation",
   "hero.demo_pill": "Démo en direct",
   "hero.requirements": "Vérifiez si votre machine peut faire tourner Ragon",
   "hero.intro": "Ragon exécute l'IA sur votre propre machine, sans compte cloud.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "Un moteur d’IA local, prêt à l’emploi. Entièrement compatible avec Claude et Codex.",
+  "hero.platforms": "Il s’exécute entièrement sur votre DGX Spark, votre Mac Apple silicon ou votre PC AMD Ryzen AI Max."
 }

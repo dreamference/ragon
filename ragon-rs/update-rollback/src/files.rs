@@ -78,6 +78,30 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     put(path, bytes, os::publish)
 }
 
+/// The text of a file that a user can write, read as root or SYSTEM: only a plain file of at most
+/// `limit` bytes, and no link in its path is followed.
+pub(crate) fn read_foreign(path: &Path, limit: u64) -> io::Result<String> {
+    for folder in path.ancestors() {
+        if fs::symlink_metadata(folder)?.is_symlink() {
+            return Err(io::Error::other("a link in the path"));
+        }
+    }
+    let file = os::open_foreign(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let mut text = String::new();
+    if file.take(limit + 1).read_to_string(&mut text)? as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(text)
+}
+
+/// As [`atomic_write`], for a program that everybody can start.
+pub(crate) fn install_program(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put(path, bytes, os::publish_program)
+}
+
 /// As [`atomic_write`]; `rights` sets who can use the new file before it gets its name.
 fn put(path: &Path, bytes: &[u8], rights: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -183,9 +207,32 @@ pub fn build(
     let entries = walk(source)
         .map_err(|error| at(source, error))?
         .into_iter()
+        .filter(|(name, _)| Path::new(name).file_name() != Some(INSTALL_LOCK.as_ref()))
         .map(|(name, data)| (source.join(&name), name, data))
         .collect();
     build_entries(layout, id, version, entries, launch, stores)
+}
+
+/// Make `folder` hold the files of `generation` without its manifest. Files are links to the sealed ones,
+/// so an updater must replace them, never write into them.
+pub(crate) fn stage(layout: &Layout, generation: &Generation, folder: &Path) -> Result<()> {
+    let root = layout.generation(&generation.id);
+    fs::create_dir(folder).map_err(|error| at(folder, error))?;
+    for (name, data) in walk(&root).map_err(|error| at(&root, error))? {
+        let (from, to) = (root.join(&name), folder.join(&name));
+        let made = if name == MANIFEST {
+            Ok(())
+        } else if data.is_symlink() {
+            fs::read_link(&from).and_then(|link| os::link(&link, &to))
+        } else if data.is_dir() {
+            fs::create_dir(&to).and_then(|()| os::seal(&to, &data))
+        } else {
+            // Not every file system has such links.
+            fs::hard_link(&from, &to).or_else(|_| fs::copy(&from, &to).map(|_| ()))
+        };
+        made.map_err(|error| at(&from, error))?;
+    }
+    Ok(())
 }
 
 /// As [`build`], from the old paths.

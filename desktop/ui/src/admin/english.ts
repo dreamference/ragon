@@ -59,6 +59,7 @@ export const catalogueText = localized({
     "node.balancer.sessions": "List balanced sessions",
     "node.drain": "Drain a node",
     "node.undrain": "Resume accepting work",
+    "node.upgrade": "Pair a node of an older release",
     "node.service-key.rotate": "Rotate the node service key",
     "node.promote": "Promote a node",
     "placement.show": "Show fleet placement",
@@ -229,6 +230,7 @@ export const en = localized({
   connecting: "Connecting to Admin…", connectFailed: "Admin could not connect to the primary.",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
   preview: "Preview with sample nodes. Actions only change sample data.",
+  publicPage: (name: string, command: string) => msg("This node's page is on the internet at {name}. Anyone who knows or guesses the address and a password can reach the sign-in page, the chat and work threads, the admin pages and Full Access. To close it, run {command} on the primary.", { name, command }),
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",
   fleetOverview: "Fleet overview", fleetAudit: "Fleet audit log",
   connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.",
@@ -364,6 +366,7 @@ export const en = localized({
   idleUnlockAction: "Unlock Admin",
   idleUnlocking: "Unlocking…",
   idleUnlockFailed: "The password was not accepted.",
+  companyAccount: "Admin does not open in the app for company accounts yet.",
 });
 
 export const unavailableArea = localized({

@@ -111,9 +111,12 @@ def test_an_update_changes_one_record_and_keeps_the_rest():
     assert NodeServiceFile.read()["state"] == "ready" and NodeServiceFile.read()["port"] == "8010"
 
 
+PRIMARY = "0f0e0d0c-1111-4222-8333-444455556666"
+
+
 def _place():
     records = NodeServiceFile.read()
-    return records.get("role"), records.get("cluster")
+    return records.get("role"), records.get("cluster"), records.get("primary")
 
 
 def test_the_advert_says_what_the_machine_is_in_its_cluster_as_soon_as_that_changes(tmp_path):
@@ -124,26 +127,26 @@ def test_the_advert_says_what_the_machine_is_in_its_cluster_as_soon_as_that_chan
         NodeServiceFile.render(8000, NODE_ID, "0.9.11", "ready", main=True),
         encoding="utf-8",
     )
-    assert _place() == (None, None)
+    assert _place() == (None, None, None)
     NodeServiceFile.update(version="0.9.12")
-    assert _place() == (None, "ragon")  # a primary with no nodes
+    assert _place() == (None, "ragon", None)  # a primary with no nodes
     ClusterName.set("office")
-    assert _place() == (None, "office")
+    assert _place() == (None, "office", None)
     NodeSettings.set_self_primary()
-    assert _place() == (None, "office") and NodeServiceFile.read()["auth"] == "primary"
-    NodeSettings.set_pinned_primary("0f0e0d0c-1111-4222-8333-444455556666")
-    assert _place() == ("node", None) and "auth" not in NodeServiceFile.read()
+    assert _place() == (None, "office", None) and NodeServiceFile.read()["auth"] == "primary"
+    NodeSettings.set_pinned_primary(PRIMARY)
+    assert _place() == ("node", None, PRIMARY) and "auth" not in NodeServiceFile.read()
     for state in ("stopped", "loading", "ready"):
         NodeServiceFile.update(state=state)
-        assert _place() == ("node", None)
+        assert _place() == ("node", None, PRIMARY)
     # Out of the cluster with no model running it waits to be paired; serving, it works alone.
     NodeServiceFile.update(state="stopped")
     NodeSettings.write_value("primary", None)
-    assert _place() == ("unpaired", None)
+    assert _place() == ("unpaired", None, None)
     NodeServiceFile.update(state="ready")
-    assert _place() == (None, "office")
+    assert _place() == (None, "office", None)
     NodeServiceFile.update(state="stopped")
-    assert _place() == (None, "office")
+    assert _place() == (None, "office", None)
 
 
 def test_a_role_change_that_cannot_be_advertised_is_kept_and_said(monkeypatch, capsys):
@@ -160,20 +163,20 @@ def test_a_fresh_box_is_unpaired_until_its_model_starts_and_pairing_still_finds_
     monkeypatch.setattr(NodeAdvertiser, "model_answers", classmethod(lambda cls, port: False))
     NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable() is True
-    assert _place() == ("unpaired", None)
+    assert _place() == ("unpaired", None, None)
     assert NodeAdvertiser.enable() is True  # once more, as an update does
-    assert _place() == ("unpaired", None)
+    assert _place() == ("unpaired", None, None)
     # What the admin's side browses with leaves no machine out.
     records = NodeServiceFile.read()
     text = " ".join(f'"{key}={value}"' for key, value in records.items() if key != "port")
     line = f"=;eth0;IPv4;box;_ragon-node._tcp;local;box.local;192.0.2.4;8000;{text}"
     assert [entry["node"] for entry in NodeBrowser.parse(line)] == [records["node"]]
     NodeServiceFile.update(state="loading")
-    assert _place() == (None, "ragon")
+    assert _place() == (None, "ragon", None)
     NodeServiceFile.update(state="stopped")
-    assert _place() == (None, "ragon")
+    assert _place() == (None, "ragon", None)
     assert NodeAdvertiser.enable() is True
-    assert _place() == (None, "ragon")
+    assert _place() == (None, "ragon", None)
 
 
 def test_a_machine_is_called_by_its_clusters_name_and_its_own():
@@ -512,14 +515,14 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(privileged))
     assert NodeAdvertiser.enable() is True
     out = capsys.readouterr().out
-    assert "paired" in out  # what sharing the web UI means, said at enable
+    assert "is on the local network" in out  # what sharing the web UI means, said at enable
     assert "searxng" in machine
     assert asked[0][:3] == ["install", "-m", "644"] and asked[0][-1] == str(
         NodeServiceFile.service_path
     )
     records = NodeServiceFile.read()
     assert records["node"] == NodeIdentity.read()
-    # The advert names `ragon web`, which enable put on the network (pairing still guards it).
+    # The advert names `ragon web`, which enable put on the network (signing in guards it).
     assert (records["web"], records["search"], records["state"], records["main"]) == (
         "3100",
         "8888",
@@ -527,7 +530,7 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
         "1",
     )
     assert ragon_web() == ["web start --lan"]
-    assert "ragon web pair" in out
+    assert "The Ragon web UI" in out
 
     # `ragon web start` wrote its unit with --lan; a stand-in for it, since the fake ragon writes none.
     unit = tmp_path / "ragon-web.service"
@@ -537,12 +540,21 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     assert len(asked) == 1
     assert ragon_web()[-1] == "web start"  # back on loopback
     assert "web" not in NodeServiceFile.read() and NodeServiceFile.read()["search"] == "8888"
-    assert "ragon web pair" not in capsys.readouterr().out.split("advertised as")[-1]
+    assert "The Ragon web UI" not in capsys.readouterr().out.split("advertised as")[-1]
 
     assert NodeAdvertiser.disable() is True
     assert asked[-1] == ["rm", "-f", str(NodeServiceFile.service_path)]
     assert not NodeServiceFile.service_path.exists()
     assert NodeSettings.load() == {"advertise": False, "web": False}
+
+
+def test_enable_says_that_a_browser_signs_in_to_the_web_page(machine, monkeypatch, capsys):
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    assert NodeAdvertiser.enable() is True
+    _, notice = capsys.readouterr().out.split("🌐")
+    assert "signs in with a Ragon username and password" in notice
+    assert "`ragon login`" in notice
+    assert "pair" not in notice  # `ragon web pair` gives a browser no code any more
 
 
 def test_disable_without_root_still_stops_the_advertisement(machine, monkeypatch, capsys):
@@ -846,7 +858,7 @@ def test_enable_warns_off_a_gb10_and_says_nothing_of_a_web_ui_it_does_not_share(
     NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable(no_web=True) is True
     out = capsys.readouterr().out
-    assert "does not look like a GB10" in out and "ragon web pair" not in out
+    assert "does not look like a GB10" in out and "The Ragon web UI" not in out
 
 
 def test_strix_halo_node_advertises_platform_without_untested_warning(machine, monkeypatch, capsys):
@@ -4164,10 +4176,12 @@ def test_the_txt_keys_are_the_shared_vector():
     keys = re.findall(r"<txt-record>([a-z]+)=", node_block)
     assert keys == vector["keys"]
     assert {k: records[k] for k in keys} == vector["values"]
-    member = NodeServiceFile.render(8000, NODE_ID, "1", role="node").splitlines()
-    ((key, value),) = vector["member"].items()
-    last = [line for line in member if "<txt-record>" in line][-1]
-    assert last.strip() == f"<txt-record>{key}={value}</txt-record>"
+    place = vector["member"]
+    member = NodeServiceFile.render(
+        8000, NODE_ID, "1", role=place["role"], primary=place["primary"]
+    )
+    last = re.findall(r"<txt-record>([a-z]+)=([^<]*)</txt-record>", member)[-len(place) :]
+    assert last == list(place.items())
     forge_block = NodeServiceFile.service_block(text, "_ragon-forge._tcp")
     assert re.findall(r"<txt-record>([a-z]+)=", forge_block or "") == vector["forge"]["keys"]
 

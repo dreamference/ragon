@@ -4,11 +4,14 @@ Every Mac tool is a stand-in in the test's own HOME (sysctl, sw_vers, sudo that 
 on the test's own folders): nothing is read from or written to the machine running the tests.
 """
 
+import fcntl
 import hashlib
 import io
 import json
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -54,6 +57,12 @@ esac
     "launchctl": r"""echo "launchctl $*" >> "$HOME/launchctl.log"
 [ "$1 $2" = "print-disabled system" ] && echo '"com.openssh.sshd" => enabled'
 exit 0""",
+    # flock(1) on the open descriptor is the same kernel lock as the Mac's `lockf -s -t 0 FD`.
+    "lockf": r"""
+[ -x /usr/bin/lockf ] && exec /usr/bin/lockf "$@"
+[ "$1 $2 $3" = "-s -t 0" ] || exit 64
+PATH=/usr/bin:/bin exec flock -n "$4"
+""",
     "xcode-select": r'[ -n "$FAKE_NO_CLT" ] && exit 2; echo /Library/Developer/CommandLineTools',
     "pmset": r"""echo "Now drawing from 'AC Power'" """,
     "route": r'echo "   interface: en0"',
@@ -143,9 +152,9 @@ def engine_tarball(members=None):
     return buffer.getvalue()
 
 
-def mac_release(engine=True, listed=True, tarball=None, corrupt=False):
+def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None):
     """A signed release for the Mac: binaries, a fit check that says client only, the engine."""
-    assets = binaries(signed=False, target=MAC_TARGET)
+    assets = binaries(signed=False, target=MAC_TARGET, launcher=launcher)
     assets["fit.sh"] = (
         b"""echo '{"schema":1,"tier":"client","chip":"Fixture","memory_gb":48,"disk_short_gb":0}'\n"""
     )
@@ -422,7 +431,69 @@ def test_a_mac_below_the_smallest_recipe_starts_with_the_launchers_warning(
     assert "❌" not in result.stdout and "Nothing was installed" not in result.stdout
 
 
-@pytest.mark.parametrize("gb", [36, 48, 64, 128, 256])
+def installer_constant(name):
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    found = re.search(rf'^{name}="?(.*?)"?(?:\s+#.*)?$', text, re.MULTILINE)
+    assert found, f"install.sh has no {name}"
+    return found.group(1)
+
+
+@pytest.mark.parametrize("chip", ["Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro"])
+def test_a_48_gb_mac_is_admitted_with_the_fit_checks_warning(tmp_path, release_server, chip):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=chip, FAKE_MEM_GB="48")
+    assert result.returncode == 0, result.stdout + result.stderr
+    warning = (
+        "This Mac has 48 GB of memory: the model fits, but there is little room for a long "
+        "conversation."
+    )
+    assert f"⚠️  memory: 48 GB. {warning}" in result.stdout
+    assert "✅ memory" not in result.stdout and "❌" not in result.stdout
+    guide = (REPO_ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    assert "the model fits, but there is little room for a long conversation" in guide
+
+
+CHIPS = ("M1", "M2 Ultra", "M3", "M3 Ultra", "M4", "M4 Pro", "M5", "M5 Max")
+
+
+@pytest.mark.parametrize("chip", CHIPS)
+@pytest.mark.parametrize("gb", [48, 64, 96, 128, 192])
+def test_the_fit_check_and_the_installer_give_one_answer(tmp_path, release_server, chip, gb):
+    """The same Mac is a node, or a client, for both; with the same reason or the same warning."""
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    fit = fit_check(tmp_path, f"Apple {chip}", gb)
+    assert (result.returncode == 0) == (fit["tier"] != "client"), (result.stdout, fit)
+    warned = re.search(r"⚠️  memory: \d+ GB\. (.*)", result.stdout)
+    assert (warned.group(1) if warned else None) == fit.get("warning")
+    if fit["tier"] == "client":
+        assert "needs an Apple M3 or later chip" in result.stdout
+        assert fit["reason_key"] == "fc.client_chip_m3"
+
+
+@pytest.mark.parametrize("chip", ["M1", "M2", "M3", "M4 Pro"])
+@pytest.mark.parametrize("gb", [16, 24, 32, 36])
+def test_below_48_gb_an_older_mac_is_a_client_for_both(tmp_path, release_server, chip, gb):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    assert result.returncode == 1
+    assert fit_check(tmp_path, f"Apple {chip}", gb)["tier"] == "client"
+
+
+def fit_check(tmp_path, chip, gb):
+    """The fit check's JSON answer, from its own embedded table, for a Mac of this chip and size."""
+    facts = tmp_path / "fit"
+    shutil.copytree(REPO_ROOT / "tests/fixtures/fit/m5max-128-macos26", facts)
+    (facts / "cpu_brand").write_text(f"{chip}\n", encoding="utf-8")
+    (facts / "memsize").write_text(f"{gb * 1073741824}\n", encoding="utf-8")
+    done = subprocess.run(
+        ["sh", str(REPO_ROOT / "scripts/fit/fit.sh"), "--json"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(facts), "HOME": str(tmp_path)},
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("gb", [36, 64, 128, 256])
 def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
     result = dry_run(tmp_path, release_server, FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -635,6 +706,12 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     family = next(f for f in table["families"] if f["id"] == "apple-silicon")
     assert family["min_os"] == value("MAC_MIN_MACOS")
     assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
+    # the size that is admitted with the little-room warning, and its words, are the fit check's
+    for apple in (f for f in table["families"] if f["match"].get("os") == "macos" and f["engine"]):
+        assert apple["warn_memory_gb"] == int(value("MAC_TIGHT_GB")), apple["id"]
+    assert installer_constant("MAC_TIGHT_WARNING") == re.search(
+        r'^MAC_TIGHT_WARNING="(.*)"$', fit, re.MULTILINE
+    ).group(1)
 
     from dreamference.hardware import model_matrix_registry as registry
 
@@ -824,6 +901,9 @@ if [ "${FAKE_SSH_DENIED:-0}" = 1 ]; then
     exit 1
 fi
 [ "${FAKE_SSH_NO_CHANGE:-0}" = 1 ] || echo "$next" > "$HOME/remote-login-state"
+# The change took effect and the installer stopped there, as at a power loss.
+[ "${FAKE_SSH_CUT:-0}" = 1 ] && kill -9 "$PPID"
+exit 0
 """
     )
     systemsetup.chmod(0o755)
@@ -854,7 +934,7 @@ def write_pairing_switch(home, value):
     config.write_text(f"[features]\nnode_pairing_v2 = {value}\n")
 
 
-def undo_remote_login(home, release_server, answer):
+def undo_remote_login(home, release_server, answer, **extra):
     """Run standalone undo against the same disposable Mac."""
     return run_install(
         home,
@@ -866,7 +946,7 @@ def undo_remote_login(home, release_server, answer):
         capture_terminal=True,
         uname_s="Darwin",
         uname_m="arm64",
-        env_extra=prepare(home),
+        env_extra={**prepare(home), **extra},
     )
 
 
@@ -947,6 +1027,67 @@ def test_mac_remote_login_preserves_state(tmp_path, release_server, remote_login
     assert not calls.exists()
 
 
+@pytest.mark.parametrize("target", ["on", "off"])
+def test_a_remote_login_change_cut_short_can_still_be_undone(
+    tmp_path, release_server, remote_login, target
+):
+    """#376: the installer dies right after macOS made the change; nothing it held blocks undo."""
+    state, _ = remote_login
+    write_pairing_switch(tmp_path, "true")
+    cut = {"FAKE_SSH_CUT": "1"} if target == "on" else {}
+    installed(tmp_path, release_server, "--no-model", terminal_input="y\n", **cut)
+    assert state.read_text() == "on\n"
+    receipt = tmp_path / "mac/lib/remote-login-enabled"
+    assert receipt.is_dir()
+    if target == "off":
+        assert undo_remote_login(tmp_path, release_server, "y\n", FAKE_SSH_CUT="1").returncode != 0
+        assert receipt.is_dir()
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Remote Login (SSH) restored to off." in result.stdout
+    assert state.read_text() == "off\n"
+    assert not receipt.exists()
+
+
+def test_a_lock_folder_left_by_an_earlier_installer_does_not_block_undo(
+    tmp_path, release_server, remote_login
+):
+    state, _ = remote_login
+    write_pairing_switch(tmp_path, "true")
+    installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    old = tmp_path / "mac/lib/remote-login.lock"
+    old.mkdir()
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+    assert not old.exists()
+
+
+def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
+    tmp_path, release_server, remote_login
+):
+    state, calls = remote_login
+    write_pairing_switch(tmp_path, "true")
+    installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    receipt = tmp_path / "mac/lib/remote-login-enabled"
+    with (tmp_path / "mac/lib/remote-login.flock").open() as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode != 0
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+    assert receipt.is_dir()
+
+    refused = undo_remote_login(tmp_path, release_server, "y\n", FAKE_SSH_NO_CHANGE="1")
+    assert refused.returncode != 0
+    assert state.read_text() == "on\n"
+    assert receipt.is_dir()
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+    assert not receipt.exists()
+
+
 @pytest.mark.parametrize("refusal", ["FAKE_SSH_DENIED", "FAKE_SSH_NO_CHANGE"])
 def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     tmp_path, release_server, remote_login, refusal
@@ -970,3 +1111,74 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     result = undo_remote_login(tmp_path, release_server, "y\n")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no Remote Login (SSH) change to undo" in result.stdout
+
+
+# Stands in for the launcher: what the installer asked it, and what it was answered on the terminal.
+PAIRING_LAUNCHER = b"""#!/bin/bash
+echo "$*" >> "$HOME/launcher-calls"
+if [ "$1 $2" = "node request" ]; then
+    printf 'Request pairing with an existing primary? [y/N] '
+    read -r answer
+    [ -t 0 ] && [ -t 1 ] && echo "answered $answer" >> "$HOME/launcher-calls"
+    echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
+    exit "${FAKE_REQUEST_EXIT:-0}"
+fi
+"""
+
+
+def pairing_calls(home):
+    calls = (home / "launcher-calls").read_text().splitlines()
+    return [call for call in calls if call.startswith(("node request", "answered"))]
+
+
+@pytest.mark.parametrize("code", ["0", "1", "130"])
+def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
+    tmp_path, release_server, remote_login, code
+):
+    state, _ = remote_login
+    state.write_text("on\n")
+    write_pairing_switch(tmp_path, "true")
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=PAIRING_LAUNCHER),
+        terminal_input="yes\n",
+        FAKE_REQUEST_EXIT=code,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == ["node request --installer", "answered yes"]
+    assert "Comparison code: ABCD-EFGH-JKMN-PQRS" in result.stdout
+    assert "🎉 Done." in result.stdout and "❌" not in result.stdout
+    logs = [path for path in tmp_path.rglob("*.log") if path.is_file()]
+    assert logs and not any("Comparison code" in path.read_text(errors="replace") for path in logs)
+
+
+@pytest.mark.parametrize(
+    ("switch", "remote", "answer"),
+    [
+        pytest.param(None, "on", "yes\n", id="default-off"),
+        pytest.param("false", "on", "yes\n", id="explicit-off"),
+        pytest.param("true", "on", None, id="unattended"),
+        pytest.param("true", "off", "n\n", id="remote-login-declined"),
+        pytest.param("true", "unknown", "yes\n", id="remote-login-unknown"),
+    ],
+)
+def test_mac_node_install_asks_for_no_pairing(
+    tmp_path, release_server, remote_login, switch, remote, answer
+):
+    state, _ = remote_login
+    state.write_text(f"{remote}\n")
+    if switch is not None:
+        write_pairing_switch(tmp_path, switch)
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=PAIRING_LAUNCHER),
+        terminal_input=answer,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == []
+    assert ("then run `ragon node request`" in result.stdout) == (remote != "on")
+    assert "Request pairing" not in result.stdout

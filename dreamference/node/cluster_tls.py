@@ -22,6 +22,10 @@ from pathlib import Path
 from typing import Final, TypedDict
 
 DIRECTORY: Final[str] = "~/.local/share/dreamference/cluster-tls"
+# An installed Mac node keeps it in its service's folder instead (`STATE_DIR` of `macos_launchd.rs`).
+MAC_SERVICE_DIRECTORY: Final[str] = (
+    "/Library/Application Support/Ragon/node/.local/share/dreamference/cluster-tls"
+)
 NODE_FILE: Final[str] = "node.pem"
 PRIMARY_FILE: Final[str] = "primary.pem"
 TRUST_FILE: Final[str] = "trust.pem"

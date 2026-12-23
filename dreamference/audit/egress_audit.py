@@ -17,6 +17,7 @@ under `$CODEX_HOME/audit/`.
 import contextlib
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
@@ -29,7 +30,7 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlparse
 
 from dreamference import toml_reader
@@ -43,6 +44,9 @@ from dreamference.audit.strace_parser import StraceParser
 from dreamference.audit.tui_session import TuiSession
 from dreamference.config.ports import SEARXNG_PORT, WEB_PORT
 from dreamference.node.service_key import ServiceKey
+
+if TYPE_CHECKING:
+    from dreamference.vllm_server.model_gate_placement import Target
 
 # The loopback port each implemented search backend uses, by the name `[search] backends` gives it
 # (ragon-web-rs/src/backend.rs). Only a backend that is turned on is allowed and named.
@@ -1200,15 +1204,16 @@ class EgressAudit:
         - Remote access (`ragon-admin remote setup`, REMOTE_ACCESS §6): the user unit
           `ragon-remote-tunnel.service` keeps an SSH tunnel to the box, and NetBird's client
           reaches the box's relay and the peers.
+        - Session placement (`placement.json` in the gate's state folder): the gate dials the other
+          nodes on the local network or the overlay.
 
         Returns:
             List[str]: One line per enabled exception; empty when there is none.
         """
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
-            return (
-                [cls._telegram_line(supervised=True)] if cls.supervised_telegram_running() else []
-            )
+            telegram = cls.supervised_telegram_running()
+            return ([cls._telegram_line(supervised=True)] if telegram else []) + cls.node_lines()
         lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
@@ -1221,7 +1226,55 @@ class EgressAudit:
             )
         lines += cls._public_web_exceptions()
         lines += cls.forge_lines()
+        lines += cls.node_lines()
         return lines
+
+    @classmethod
+    def node_lines(cls) -> list[str]:
+        """Name the nodes the gate dials to place sessions (REMOTE_SESSIONS §7.2, owner answer 10).
+
+        A primary dials its secondaries and a secondary its primary, from the gate's own process,
+        so no traced session shows it. A file the gate cannot use places nothing and dials nobody.
+
+        Returns:
+            list[str]: One line per node dialled; empty without placement.
+        """
+        from dreamference.vllm_server.model_gate import GATE_DIR
+        from dreamference.vllm_server.model_gate_placement import GatePlacement
+
+        config = GatePlacement(str(GATE_DIR)).config()
+        if config is None:
+            return []
+        targets = [peer.target for peer in config.peers.values()]
+        if config.primary is not None:
+            targets.append(config.primary)
+        return [cls._node_line(target) for target in targets]
+
+    @classmethod
+    def _node_line(cls, target: "Target") -> str:
+        """The line for one node: allowed at a local address, unchecked by name, else not allowed."""
+        from dreamference.vllm_server.model_gate_placement import is_local_address
+
+        where = f"node {target.node_id} at {target.host}:{target.port}"
+        removal = "Removing `placement.json` from the gate's state folder turns it off."
+        if is_local_address(target.host):
+            return (
+                f"Session placement enabled: the gate dials {where}, a local network or overlay "
+                f"address, over TLS under that node's CA, outside this trace. {removal}"
+            )
+        try:
+            ipaddress.ip_address(target.host.split("%", 1)[0])
+        except ValueError:
+            return (
+                f"Session placement enabled: the gate dials {where} over TLS under that node's CA, "
+                "outside this trace. This is a name, and this audit did not look it up: it is an "
+                "allowed exception only while it resolves to local network or overlay addresses, "
+                f"which the gate checks at each dial, refusing any other. {removal}"
+            )
+        return (
+            f"Session placement names {where}, which is NOT on the local network or the overlay: "
+            "this is not an allowed exception, and the gate refuses to dial it."
+        )
 
     @classmethod
     def _say_declared(cls, cluster: ClusterConnections) -> None:

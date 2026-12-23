@@ -1,8 +1,9 @@
 """The primary's look at its nodes: where they are, and whether they may take requests (R40 to R42).
 
 `NodePoolCheck.run` is `ragon-admin node check`, which a user timer starts every minute
-(`node_pool_timer.py`). It makes the list of the nodes from the pairings, so a cluster that was
-paired before this release gets its list without a new pairing. For each node it:
+(`node_pool_timer.py`). It makes the list of the nodes from the pairings, without the nodes that an
+older release paired and nobody has taken in yet (`old_way_nodes.py`): those it only asks whether
+their pairing names this primary, for Admin's page. For each other node it:
 
 - asks for the report at the listed address, and looks the node up on the network only when it gives
   none there. The node's certificate says who answers, so a wrong address is never taken for it;
@@ -42,6 +43,7 @@ from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
 from dreamference.node.node_serve import FIRST_MODEL_OPERATION
 from dreamference.node.node_verdict import NodeVerdict
+from dreamference.node.old_way_nodes import WAITS, OldWayNodes
 from dreamference.node.removed_nodes import PAIRING_S, RemovedNodes
 
 # How long a node that failed its self-test rests before the next one, if nothing changed there.
@@ -189,7 +191,9 @@ class NodePoolCheck:
         rows, out = DoorNodeList.rows(), []
         for record in NodePairing.paired():
             row = rows.get(str(record["node"]))
-            if row is None:
+            if OldWayNodes.waits(record):
+                state = WAITS.format(name=record["name"])
+            elif row is None:
                 state = "not found on the network yet"
             elif row["tested"]:
                 speed = row.get("speed")
@@ -207,7 +211,11 @@ class NodePoolCheck:
         """Look at each paired node once and bring the list in line."""
         NodePairing.resolve_wait_s = LOOKUP_S  # this command is a process of its own
         DoorNodeList.keep()
-        records = {str(record["node"]): record for record in NodePairing.paired()}
+        paired = NodePairing.paired()
+        old = {str(record["node"]): record for record in paired if OldWayNodes.waits(record)}
+        records = {
+            str(record["node"]): record for record in paired if str(record["node"]) not in old
+        }
         rows = DoorNodeList.rows()
         reports: dict[str, NodeReport | None] = self.each(
             {
@@ -225,6 +233,11 @@ class NodePoolCheck:
             },
             NODE_S,
             self._overdue,
+        )
+        # Last, so that one of them that hangs delays no node of the cluster.
+        self.each(
+            {node: partial(OldWayNodes.look, record, INFO_S) for node, record in old.items()},
+            INFO_S,
         )
 
     @staticmethod

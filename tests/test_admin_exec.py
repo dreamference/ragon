@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from dreamference.admin import catalogue
+from dreamference.admin.backups import AdminBackups
 from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
@@ -440,7 +441,7 @@ def test_t27_every_catalogue_action_gets_an_answer_never_a_hole(monkeypatch):
 
 
 def test_planned_and_unwired_actions_are_greyed(monkeypatch):
-    out = run(monkeypatch, "node.drain", {"name": "n1"}, platform="linux", airgapped=False)
+    out = run(monkeypatch, "node.promote", {"name": "n1"}, platform="linux", airgapped=False)
     assert out["greyed"] is True and "SINGLE_ENDPOINT" in out["reason"]
     out = run(monkeypatch, "admin.key.list", {}, platform="linux", airgapped=False)
     assert out["greyed"] is True
@@ -730,6 +731,29 @@ def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_pat
     assert AdminRunner._read_bridges() == dict.fromkeys(summary["fields"]["bridges"], False)
 
 
+def test_tags_and_history_know_the_fleet_without_a_list_from_the_caller():
+    """The web server sends an action's inputs alone, so the runner brings the nodes itself."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    node = {"node": NodeIdentity.ensure()}
+    for action, inputs, field in (
+        ("fleet.tag.set", {**node, "tag": "canary"}, ("tags", ["canary"])),
+        ("fleet.tag.remove", {**node, "tag": "canary"}, ("tags", [])),
+        ("metrics.history", {**node, "period": "24h"}, ("series", [])),
+    ):
+        answer = AdminRunner.run(
+            {"action": action, "inputs": inputs}, platform="linux", airgapped=False
+        )
+        assert answer["ok"] is True, answer
+        assert answer["fields"][field[0]] == field[1]
+        stranger = AdminRunner.run(
+            {"action": action, "inputs": {**inputs, "node": "another-fleet"}},
+            platform="linux",
+            airgapped=False,
+        )
+        assert stranger["refused"] == "inputs", stranger
+
+
 def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
     from dreamference.hardware.hardware_manager import HardwareManager
     from dreamference.node.node_identity import NodeIdentity
@@ -740,10 +764,8 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
 
     admin_dir = home / ".local/share/dreamference/admin"
     admin_dir.mkdir(parents=True, exist_ok=True)
-    (admin_dir / "backup-status.json").write_text(
-        json.dumps({"state": "failed", "when": "2026-12-04", "detail": "share full"}),
-        encoding="utf-8",
-    )
+    # A backup that really fails: nobody chose a destination yet.
+    failed = AdminBackups().run()
     (admin_dir / "update-status.json").write_text(
         json.dumps({"state": "failed", "detail": "checksum"}),
         encoding="utf-8",
@@ -824,7 +846,10 @@ def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
     assert fields["gpu"] == {"name": "NVIDIA GB10", "inUse": True}
     assert fields["temperatureC"] == 55.0
     assert fields["watts"] == 79.0
-    assert fields["lastBackup"]["state"] == "failed"
+    assert (fields["lastBackup"]["state"], fields["lastBackup"]["detail"]) == (
+        "failed",
+        failed["summary"],
+    )
     assert fields["tags"] == ["canary"]
     assert len(fields["history"]) >= 1
     problem_kinds = {item["kind"] for item in fields["problems"]}

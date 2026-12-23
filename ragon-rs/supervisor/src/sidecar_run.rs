@@ -213,8 +213,7 @@ pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<
     };
     let dir = plan.log_path.parent().map(Path::to_path_buf).unwrap_or_default();
     let stem = plan.log_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| plan.id.clone());
-    let content_free = ragon_log::telemetry::default_config().is_some_and(|config| ragon_log::telemetry::enabled_in(&config));
-    let log = Arc::new(std::sync::Mutex::new(crate::sidecar_log::Log::new(&dir, &stem).without_content(content_free)));
+    let log = Arc::new(std::sync::Mutex::new(crate::sidecar_log::Log::new(&dir, &stem).without_content(crate::telemetry::on())));
     match ChildEngine::new(plan.program.clone(), plan.args.clone(), None) {
         Ok(mut child) => {
             child.capture = true;

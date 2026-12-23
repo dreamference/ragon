@@ -17,7 +17,7 @@ import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
-import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
+import { Composer, PermissionPicker, permissionText, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
@@ -26,7 +26,7 @@ import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
-import { ThreadLoader } from "./loader";
+import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
@@ -88,7 +88,8 @@ import { formatViewResponse, isAutomationThreadSource, isAutomationTool, isPhone
 import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
-import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage } from "./i18n/desktop";
+import { commandText } from "./i18n/commandText";
+import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage, useDesktopText, withParts } from "./i18n/desktop";
 import { adminLocale, adminLocaleAttributes, createAdminI18n } from "./i18n";
 import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
 import { SideChat } from "./SideChat";
@@ -135,7 +136,7 @@ import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, type AccountState } from "./account";
+import { accountView, chipText, isGate, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -336,7 +337,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
-  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number }>();
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; attempt: number; transport: AdminTransport | null | undefined; ask?: AskPorts; lastSuccess?: number; state?: AdminState | null }>();
   const attempted = connectedAdmin?.principal === principal && connectedAdmin?.attempt === connectAttempt;
   const adminTransport = previewTransport ?? (attempted ? connectedAdmin?.transport : undefined);
   // The Ask ports are built once per connection, beside the transport: a new object per render would
@@ -360,14 +361,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // The host's send goes to connectAdmin alone: its gate is then on every Admin message, Ask's included.
     void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
       .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
-      .catch(() => {
+      .catch(async () => {
+        // After a restart or a sign-in in the terminal the app has no Admin grant yet: ask for the password, not for a retry.
+        const state = HOST === "electron" && adminAccounts === true
+          ? await bridge.account.adminState().catch(() => null) : null;
         if (active) setConnectedAdmin(previous => ({
-          principal, attempt: connectAttempt, transport: null,
+          principal, attempt: connectAttempt, transport: null, state,
           lastSuccess: previous?.principal === principal ? previous.lastSuccess : undefined,
         }));
       });
     return () => { active = false; };
   }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  // The question is about one node, account and session, which the name shown does not tell apart: when
+  // another one is active at the next account read, what was typed goes and Admin asks for that one.
+  const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
+  useEffect(() => {
+    if (!askedBinding) return;
+    let active = true;
+    void bridge.account.adminState().then(state => {
+      if (active && (state.wants ? state.binding : null) !== askedBinding) setConnectAttempt(attempt => attempt + 1);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [account, askedBinding]);
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
@@ -482,6 +497,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [adminOpen, allowed, language.locale]);
   const desktopText = (key: Parameters<typeof desktopLabel>[0]) => desktopLabel(key, language.locale);
   const sharedText = createAdminI18n(language.locale ?? "en").t;
+  useEffect(() => {
+    if (HOST === "electron") bridge.appLanguage(language.locale).catch(() => {});
+  }, [language.locale]);
   const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null>(null);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
@@ -1245,19 +1263,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setDrawer(false);
     setInfo(null);
     try {
-      // Read, not resumed: resuming writes to the thread's rollout, which `thread/list` then reports
-      // as activity. A thread loaded already, or running (from another client too), is resumed, so
-      // its events stream here.
-      const known = state.threads[threadId]?.thread;
-      const live = loader.isLoaded(threadId) || known?.status.type === "active";
-      if (live) {
-        const resumed = await client.request("thread/resume", { threadId, model: servedModel });
-        loader.markLoaded(threadId);
-        dispatch({ type: "opened", thread: resumed.thread });
-      } else {
-        const read = await client.request("thread/read", { threadId, includeTurns: true });
-        dispatch({ type: "opened", thread: read.thread });
-      }
+      const live = loader.isLoaded(threadId) || state.threads[threadId]?.thread.status.type === "active";
+      await readThread(client, loader, dispatch, threadId, live, servedModel);
       refreshQueue(threadId);
       client.request("thread/goal/get", { threadId }).then((answer) => dispatch({ type: "goal", threadId, goal: (answer as { goal: ThreadGoal | null }).goal })).catch(() => {});
     } catch (error) {
@@ -2261,18 +2268,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The command menu's entries: the commands above, the threads, the project folders, the settings pages. */
   const menuEntries = (): MenuEntry[] => {
     const entries: MenuEntry[] = effectiveKeymap().filter((action) => commands[action.id] && action.id !== "commandMenu")
-      .map((action) => ({ id: action.id, kind: "command", label: action.label, detail: action.group, shortcut: action.keys[0] ?? null }));
+      .map((action) => {
+        const words = commandText(action, language.locale);
+        return { id: action.id, kind: "command", label: words.label, detail: words.group, shortcut: action.keys[0] ?? null };
+      });
     for (const entry of Object.values(state.threads)) {
       const thread = entry.thread;
       if (thread.ephemeral || thread.parentThreadId) continue;
-      entries.push({ id: thread.id, kind: "thread", label: thread.name || thread.preview || "(new chat)", detail: isAskThread(thread, askRoot) ? "Ask" : thread.cwd, shortcut: null });
+      entries.push({ id: thread.id, kind: "thread", label: thread.name || thread.preview || desktopText("unnamedChat"), detail: isAskThread(thread, askRoot) ? "Ask" : thread.cwd, shortcut: null });
     }
     for (const project of projects(state, askRoot, (thread) => projectFolder(thread, links))) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
     }
     // Every Settings page is in the palette (R17).
     for (const { pages } of settingsNavigation("", bridge.git.available(), language.locale, reviewSettings)) {
-      for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: "Settings", shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
+      for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: desktopText("settings"), shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
     }
     return entries;
   };
@@ -2980,9 +2990,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }
           return togglePlan();
         case "permissions":
-          return setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
-        case "status":
-          return setInfo({ title: "Status", body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""))} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          return setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
+        case "status": {
+          const chosen = choices.find((choice) => choice.id === profile);
+          return setInfo({ title: desktopText("status"), body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""), desktopText)} profile={chosen ? permissionText(chosen, desktopText).label : profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+        }
         case "skills":
           return setExtensions("skills");
         case "apps":
@@ -3068,11 +3080,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           setSettingsPage("hooks");
           return setSettingsOpen(true);
         case "advisor": {
-          if (!args) return setInfo({ title: "Advisor", body: <p>Ask it something: <code>/advisor &lt;question&gt;</code>. Advisor: {advisorLine(advisor, false).text}.</p> });
+          if (!args) return setInfo({ title: desktopText("advisor"), body: <p>{withParts(desktopText("advisorHow"), { command: <code>/advisor &lt;question&gt;</code>, state: advisorLine(advisor, false, desktopText).text })}</p> });
           setAdvising(true);
           try {
             const answer = await bridge.advise(args, composeRoot, threadId);
-            return setInfo({ title: "Advisor", body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
+            return setInfo({ title: desktopText("advisor"), body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
           } finally {
             setAdvising(false);
             bridge.advisorStatus(composeRoot, threadId).then(setAdvisor).catch(() => setAdvisor(null));
@@ -3083,12 +3095,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (words[0] === "default" && (words[1] === "on" || words[1] === "off")) {
             const lines = await bridge.airgappedDefault(words[1]);
             setAirgap(await bridge.airgapped(threadId));
-            return setInfo({ title: "Airgapped", body: <pre className="info-pre">{lines}</pre> });
+            return setInfo({ title: desktopText("airgapped"), body: <pre className="info-pre">{lines}</pre> });
           }
-          if (words.length) return setInfo({ title: "Airgapped", body: <p>In the app a chat's level follows the default; set it with <code>/airgapped default on</code> or <code>off</code>, or inside a <code>ragon</code> session.</p> });
+          if (words.length) return setInfo({ title: desktopText("airgapped"), body: <p>{withParts(desktopText("airgappedHow"), { on: <code>/airgapped default on</code>, off: <code>off</code>, ragon: <code>ragon</code> })}</p> });
           const level = await bridge.airgapped(threadId);
           setAirgap(level);
-          return setInfo({ title: "Airgapped", body: <p>Airgapped is <strong>{level.level}</strong> ({level.source}).</p> });
+          return setInfo({ title: desktopText("airgapped"), body: <p>{withParts(desktopText("airgappedLevel"), { level: <strong>{level.level}</strong>, source: level.source })}</p> });
         }
       }
     } catch (error) {
@@ -3439,6 +3451,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
       return <AdminConnecting failed={adminTransport === null} modes={modes}
+        state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
     }
@@ -3652,10 +3665,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const newTab: NewTabChoices = { terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null };
   const nodeLine = (() => {
     const load = workingCount(state);
-    const slower = slowerModeLabel(slowerMode);
-    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, slower?.text ?? null, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
+    const slower = slowerModeLabel(slowerMode, language.locale && language.locale !== "en" ? desktopText : undefined);
+    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? desktopText(monitor.state === "ok" ? "nodeOk" : monitor.state === "degraded" ? "nodeDegraded" : "nodeDown") : null, servedModel, slower?.text ?? null, load ? desktopText("workingCount").replace("{count}", String(load)) : monitor || servedModel ? desktopText("idle") : null].filter((part): part is string => Boolean(part));
     if (!parts.length) return null;
-    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || "The node this window works with", slower?.detail].filter(Boolean).join("\n") };
+    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || desktopText("nodeOfWindow"), slower?.detail].filter(Boolean).join("\n") };
   })();
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
@@ -3672,9 +3685,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const titleRow = HOST === "electron" && !POPOUT;
   const navButtons = (
     <>
-      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} /></button>}
-      <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
-      <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
+      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} title={`${desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} /></button>}
+      <button className="icon nav-button" aria-label={desktopText("back")} title={`${desktopText("back")} (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
+      <button className="icon nav-button" aria-label={desktopText("forward")} title={`${desktopText("forward")} (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
     </>
   );
 
@@ -3749,7 +3762,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <>
             <div className="nav-line">
               <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
-              {bridge.incognito.available() ? <button className="icon quick-ask" aria-label="Ask without keeping the chat" title={`Ask without keeping the chat (${shortcutLabel("temporaryChat")})`} onClick={commands.temporaryChat}><Icon name="eyeOff" size={16} /></button> : null}
+              {bridge.incognito.available() ? <button className="icon quick-ask" aria-label={desktopText("askNotKept")} title={`${desktopText("askNotKept")} (${shortcutLabel("temporaryChat")})`} onClick={commands.temporaryChat}><Icon name="eyeOff" size={16} /></button> : null}
             </div>
             {!found && pinnedHere.length ? (
               <>
@@ -3774,7 +3787,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <>
             <div className="nav-line">
               <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
-              <button className="icon quick-ask" aria-label="Quick question" title={`Quick question (${shortcutLabel("quickChat")})`} onClick={commands.quickChat}><Icon name="messageSquare" size={16} /></button>
+              <button className="icon quick-ask" aria-label={desktopText("quickQuestion")} title={`${desktopText("quickQuestion")} (${shortcutLabel("quickChat")})`} onClick={commands.quickChat}><Icon name="messageSquare" size={16} /></button>
             </div>
             <DrawerFiles
               host={HOST}
@@ -3822,17 +3835,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             )}
             {!found && prefs.threadOrder === "chronological" ? (
               <section className="project chronological">
-                <h2>By date</h2>
+                <h2>{desktopText("byDate")}</h2>
                 {chronological(workThreads.filter((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id))).map((thread) => threadRow(thread, `${workLabel(thread)} · ${folderName(projectFolder(thread, links))}`))}
               </section>
             ) : null}
             {found ? null : (
               <div className="section-head">
                 {projectsHead}
-                <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
-                  title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
+                <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label={desktopText("chronological")}
+                  title={desktopText(prefs.threadOrder === "chronological" ? "listByProject" : "listByDate")}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
-                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label={desktopText("addProject")} title={desktopText("addProject")} onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
             {readingRows}
@@ -3856,12 +3869,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {found ? null : (
             <section className="project recents">
               <div className="section-head">
-                <h2 title="The most recent chats of every project">
+                <h2 title={desktopText("recentsHint")}>
                   <button className="section-toggle" aria-expanded={prefs.recentsOpen} onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })}>
                     {desktopText("recents")}<Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={14} />
                   </button>
                 </h2>
-                <button className="icon" aria-label="Add a chat" title="Add a chat" onClick={newThread}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label={desktopText("addChat")} title={desktopText("addChat")} onClick={newThread}><Icon name="plus" size={14} /></button>
               </div>
               {prefs.recentsOpen ? recentThreads(workThreads, 5).map((thread) => threadRow(thread, workLabel(thread))) : null}
             </section>
@@ -3881,13 +3894,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <span className="sidebar-spacer" />
         {chatsRead && !POPOUT && !prefs.firstStepsHidden && allThreads.length < 5 ? (
           <FirstSteps onClose={() => updatePrefs({ firstStepsHidden: true })} steps={[
-            { id: "ask", label: "Ask something", done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { showView("ask"); newQuestion(); } },
-            { id: "work", label: "Let Ragon work in a folder", done: workThreads.length > 0, run: () => { showView("work"); newThread(); } },
-            { id: "project", label: "Group chats in a project", done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
+            { id: "ask", label: desktopText("stepAsk"), done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { showView("ask"); newQuestion(); } },
+            { id: "work", label: desktopText("stepWork"), done: workThreads.length > 0, run: () => { showView("work"); newThread(); } },
+            { id: "project", label: desktopText("stepProject"), done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
           ]} />
         ) : null}
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
-        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
+        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? ""), desktopText) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
             nextPrompt: contextCount,
@@ -3953,7 +3966,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               },
             })} />
           ) : null}
-          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`${desktopText("reviewHint")} (${shortcutLabel("reviewTab")})`} aria-label={desktopText("review")} aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
           {!selected && canCompose && !incognitoShown && !showWorkspaceTabs && !POPOUT && !IN_EDITOR ? <NewTabMenu {...newTab} iconSize={16} /> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
@@ -4044,7 +4057,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : null}
           {info ? (
             <section className="info-panel" aria-label={info.title}>
-              <header><strong>{info.title}</strong><button className="icon" aria-label="Close" onClick={() => setInfo(null)}><Icon name="x" size={14} /></button></header>
+              <header><strong>{info.title}</strong><button className="icon" aria-label={desktopText("close")} onClick={() => setInfo(null)}><Icon name="x" size={14} /></button></header>
               {info.body}
             </section>
           ) : null}
@@ -4278,7 +4291,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             }} />
             {view === "ask" ? null : (
               <PermissionPicker choices={choices} value={profile} onChange={setProfile}
-                onLearn={() => setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
+                onLearn={() => setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
             )}
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
@@ -4288,8 +4301,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {canDictate ? (
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
                 disabled={dictation === "transcribing"} aria-pressed={dictation === "recording"}
-                title={dictation === "recording" ? "Stop and write down what you said" : dictation === "transcribing" ? "Writing it down…" : "Dictate (speech-to-text on this machine)"}
-                aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} strokeWidth={2.25} />}</button>
+                title={dictation === "recording" ? desktopText("dictationStop") : dictation === "transcribing" ? desktopText("writingDown") : desktopText("dictateHint")}
+                aria-label={dictation === "recording" ? desktopText("stopDictation") : desktopText("dictate")}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} strokeWidth={2.25} />}</button>
             ) : null}
             </>}
             onVoice={canDictate && dictation === "idle" ? () => void toggleDictation() : null}
@@ -4551,28 +4564,33 @@ function editableFocus(): boolean {
 }
 
 function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>; profile: string; onChoose: (id: string) => void }) {
+  const { text } = useDesktopText();
   return (
     <div className="info-list">
-      {props.choices.map((choice) => (
-        <button key={choice.id} disabled={choice.disabled} className={choice.id === props.profile ? "selected" : ""} title={choice.reason ?? undefined} onClick={() => props.onChoose(choice.id)}>
-          {choice.label}{choice.id === props.profile ? " (in use)" : ""}{choice.reason ? ` — ${choice.reason}` : ""}
-        </button>
-      ))}
+      {props.choices.map((choice) => {
+        const { label, reason } = permissionText(choice, text);
+        return (
+          <button key={choice.id} disabled={choice.disabled} className={choice.id === props.profile ? "selected" : ""} title={reason ?? undefined} onClick={() => props.onChoose(choice.id)}>
+            {label}{choice.id === props.profile ? ` (${text("inUse")})` : ""}{reason ? ` — ${reason}` : ""}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
 function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; advisor: { state: string; text: string }; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+  const { text } = useDesktopText();
   const rows: [string, string][] = [
-    ["Model", props.model ?? "unknown"],
-    ...(props.hasEffort === false ? [] : [["Reasoning effort", props.effort ?? "the model's default"] as [string, string]]),
-    ["Permissions", props.profile],
-    ["Folder", props.cwd ?? "none yet"],
-    ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
-    ["Advisor", props.advisor.text],
-    ["Context", props.usage ? `${props.usage.percent}% (${props.usage.used.toLocaleString()} of ${props.usage.window.toLocaleString()} tokens)` : "no turn yet"],
-    ["Follow-ups", props.followUp === "queue" ? "queue for the next turn" : "steer the running turn"],
-    ["Chat", props.threadId ?? "none yet"],
+    [text("model"), props.model ?? text("unknown")],
+    ...(props.hasEffort === false ? [] : [[text("reasoningEffort"), props.effort ?? text("modelDefault")] as [string, string]]),
+    [text("permissions"), props.profile],
+    [text("folder"), props.cwd ?? text("noneYet")],
+    [text("airgapped"), props.airgap ? `${props.airgap.level} (${props.airgap.source})` : text("unknown")],
+    [text("advisor"), props.advisor.text],
+    [text("contextWindow"), props.usage ? text("contextTokens").replace("{percent}", String(props.usage.percent)).replace("{used}", props.usage.used.toLocaleString()).replace("{window}", props.usage.window.toLocaleString()) : text("noTurnYet")],
+    [text("followUps"), text(props.followUp === "queue" ? "followUpQueue" : "followUpSteer")],
+    [text("chat"), props.threadId ?? text("noneYet")],
   ];
   return <dl className="info-rows">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
@@ -4714,7 +4732,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true">Working</span> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
@@ -4751,6 +4769,11 @@ function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Threa
   if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
   if (mark === "stopped") return <span className="stop-mark" aria-label="stopped" title={pauseLine(view)?.message ?? "Stopped: open it to see why"} />;
   return null;
+}
+
+/** Under a running turn: that it works, or its place in the queue while all seats are taken. */
+export function TurnProgress({ waiting }: { waiting?: string | null }) {
+  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">Working</span>;
 }
 
 /** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */

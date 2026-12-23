@@ -26,6 +26,7 @@ path = "src/main.rs"
 toml_edit = "0.24.0"
 iana-time-zone = "0.1.64"
 ragon-automations = { path = "../automations" }
+ragon-node-locator = { path = "../node-locator" }
 ragon-safegit = { path = "../safegit" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

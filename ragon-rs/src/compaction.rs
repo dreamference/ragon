@@ -22,8 +22,11 @@
 //!    that is not enough. The rule is `ragon_masking::dropping`, which Codex's core calls through
 //!    patch `0026`; [`prepare_drop`] hands it the limit the session uses.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -460,26 +463,45 @@ fn unquote_powershell(quoted: &str) -> String {
 const WINDOWS_HOOK_INVOKE: &str = "$ErrorActionPreference='Stop'; & ";
 const WINDOWS_HOOK_EXIT: &str = "; exit $LASTEXITCODE";
 const WINDOWS_POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
-const WINDOWS_HOOK_PREFIX: &str =
-    r#" -NoProfile -Command ". ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"#;
+const WINDOWS_HOOK_COMMAND: &str = r#" -NoProfile -Command ""#;
+const WINDOWS_HOOK_DECODE: &str =
+    r#". ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"#;
+// Patch 0032 matches the guard command even when PowerShell never starts.
+const WINDOWS_HOOK_GUARD_COMMENT: &str = "<# ragon compat guard #> ";
 const WINDOWS_HOOK_SUFFIX: &str = r#"'))))" ; exit $LASTEXITCODE"#;
+
+type Invocation = (String, Vec<String>);
+
+/// Every line [`windows_hook_command`] made in this process, with its program and arguments.
+static WINDOWS_HOOK_LINES: Mutex<BTreeMap<String, Invocation>> = Mutex::new(BTreeMap::new());
 
 /// Run Ragon directly in the inner shell so it inherits the hook's streams. Arguments are
 /// fixed words or hex supplied by the caller.
 pub(crate) fn windows_hook_command(exe: &Path, args: &str) -> String {
     let program = powershell_literal(&exe.to_string_lossy());
-    windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"))
+    let line = windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"), false);
+    let invocation = (exe.to_string_lossy().into_owned(), args.split_whitespace().map(str::to_string).collect());
+    WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).insert(line.clone(), invocation);
+    line
+}
+
+/// The program and arguments of a hook line this launcher itself writes, for Codex's hook runner
+/// (patch 0060): a start without a shell takes the program's own time, and PowerShell needs up to
+/// two seconds. The whole text has to be equal; any other line, the permission guard's script and
+/// an edited copy of ours included, is None and keeps its shell.
+pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
+    WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).get(command).cloned()
 }
 
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
 /// sees it. In PowerShell, the outer exit forwards the inner exit status through `-Command`. In
 /// cmd, the suffix is passed to the inner PowerShell as more script text, after the script's exit.
-pub(crate) fn windows_hook_script_command(script: &str) -> String {
+pub(crate) fn windows_hook_script_command(script: &str, is_permission_guard: bool) -> String {
     // Resolve the system executable before running in the workspace. In particular, cmd searches
     // the working directory for a bare program name, including for a trusted hook.
     let system_root = std::env::var("SystemRoot").ok().filter(|root| is_windows_root(root));
     let root = system_root.as_deref().unwrap_or(r"C:\Windows");
-    windows_hook_script_command_in(root, script)
+    windows_hook_script_command_in(root, script, is_permission_guard)
 }
 
 /// A folder the launcher takes Windows to be installed in: a drive's absolute path in plain characters.
@@ -490,23 +512,28 @@ fn is_windows_root(root: &str) -> bool {
         && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
 }
 
-fn windows_hook_script_command_in(root: &str, script: &str) -> String {
+fn windows_hook_script_command_in(root: &str, script: &str, is_permission_guard: bool) -> String {
     let root = root.trim_end_matches('\\');
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    format!(r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_PREFIX}{}{WINDOWS_HOOK_SUFFIX}", STANDARD.encode(bytes))
+    let comment = if is_permission_guard { WINDOWS_HOOK_GUARD_COMMENT } else { "" };
+    format!(
+        r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_COMMAND}{comment}{WINDOWS_HOOK_DECODE}{}{WINDOWS_HOOK_SUFFIX}",
+        STANDARD.encode(bytes)
+    )
 }
 
 /// The script in a command of [`windows_hook_script_command`], whichever folder Windows was in then.
 /// The whole command is written again and has to be the same, so one with anything of the user's
 /// before, inside or after it is not the launcher's.
 pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
-    let (program, script) = command.split_once(WINDOWS_HOOK_PREFIX)?;
+    let (program, script) = command.split_once(WINDOWS_HOOK_COMMAND)?;
     let root = program.strip_suffix(WINDOWS_POWERSHELL)?.strip_suffix('\\')?;
     // The writer drops a separator at the end, so a drive's own root is left as `C:`.
     if !is_windows_root(&format!(r"{root}\")) {
         return None;
     }
-    let encoded = script.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
+    let unmarked = script.strip_prefix(WINDOWS_HOOK_GUARD_COMMENT);
+    let encoded = unmarked.unwrap_or(script).strip_prefix(WINDOWS_HOOK_DECODE)?.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
     let bytes = STANDARD.decode(encoded).ok()?;
     let (words, remainder) = bytes.as_chunks::<2>();
     if !remainder.is_empty() {
@@ -514,7 +541,7 @@ pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
     }
     let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
     let script = String::from_utf16(&utf16).ok()?;
-    (windows_hook_script_command_in(root, &script) == command).then_some(script)
+    (windows_hook_script_command_in(root, &script, unmarked.is_some()) == command).then_some(script)
 }
 
 /// The hash Codex compares with `hooks.state.<key>.trusted_hash` before it runs a hook
@@ -1153,7 +1180,7 @@ mod tests {
         ] {
             assert_eq!(registered_program(command, &LEDGER_HOOK, true).as_deref(), program, "{command}");
         }
-        let encoded = |script: &str| windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{script}{WINDOWS_HOOK_EXIT}"));
+        let encoded = |script: &str| windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{script}{WINDOWS_HOOK_EXIT}"), false);
         for (script, program) in [
             (r"'C:\Ragon''s bin\Ragon.EXE' ledger", Some("ragon")),
             (r"'C:\O’’Brien\ragon.exe' ledger", Some("ragon")),
@@ -1472,6 +1499,30 @@ mod tests {
                 let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                 assert_eq!(answer, crate::compat_permissions::guard_failed_answer(), "{shell}");
             }
+        }
+    }
+
+    #[test]
+    fn the_runner_gets_program_and_arguments_of_our_own_windows_lines_only() {
+        for exe in [r"C:\Ragon's bin\ragon.exe", r"C:\Users\Jane Doe (x86)\‘a’‚‛''\ragon.exe", r"\\server\share\ragon.exe"] {
+            for args in ["ledger", "desk look-hook", "compat hook-shim --hex 6c73"] {
+                let words: Vec<String> = args.split(' ').map(str::to_string).collect();
+                assert_eq!(direct_windows_hook(&windows_hook_command(Path::new(exe), args)), Some((exe.to_string(), words)));
+            }
+        }
+        let exe = Path::new(r"C:\bin\ragon.exe");
+        let ours = windows_hook_command(exe, "ledger");
+        for other in [
+            // The guard's script prints the refusal itself.
+            crate::compat_permissions::guard_command_for(exe, &[], true),
+            "powershell.exe -NoProfile -Command ls".to_string(),
+            format!("Add-Content log run; {ours}"),
+            format!("{ours} "),
+            ours.replace("-NoProfile", "-noprofile"),
+            // A line of the same form that this launcher does not write.
+            windows_hook_script_command(r"$ErrorActionPreference='Stop'; & 'C:\old\ragon.exe' ledger; exit $LASTEXITCODE", false),
+        ] {
+            assert_eq!(direct_windows_hook(&other), None, "{other}");
         }
     }
 

@@ -10,7 +10,7 @@
 //! HTTPS trusts only pinned CAs: `<codex_home>/web/primary-ca.pem`, else the CAs pinned when this
 //! computer joined a node (`<codex_home>/nodes/<id>/{ca,web-ca}.pem`). A configured
 //! `http://` LAN primary is moved to HTTPS on the same port when `primary-ca.pem` is there, or
-//! when its certificate verifies against a join pin; `web/primary-https` then remembers it, so it
+//! when its certificate verifies against a join pin; a file in `web/https-primaries` then remembers it, so it
 //! is never spoken to in plaintext again. A LAN primary this computer holds no matching CA for
 //! keeps the plain HTTP it was set up with, and a warning says so.
 
@@ -67,6 +67,9 @@ impl Credential {
 
 type Tls = (Arc<rustls::ClientConfig>, ServerName<'static>);
 
+/// One file for each primary that is configured with plain HTTP and was reached over HTTPS.
+const HTTPS_PRIMARIES: &str = "web/https-primaries";
+
 pub struct ApiClient {
     tls: Option<Tls>,
     authority: String,
@@ -74,6 +77,8 @@ pub struct ApiClient {
     credential: Option<Credential>,
     codex_home: std::path::PathBuf,
     is_loopback_target: bool,
+    /// Configured with plain HTTP: the first verified HTTPS connection is written down.
+    remembers_https: bool,
 }
 
 impl ApiClient {
@@ -95,6 +100,7 @@ impl ApiClient {
             credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target,
+            remembers_https: !endpoint.https,
         }))
     }
 
@@ -111,6 +117,7 @@ impl ApiClient {
             credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
+            remembers_https: false,
         })
     }
 
@@ -217,6 +224,9 @@ impl ApiClient {
             while connection.is_handshaking() {
                 connection.complete_io(&mut stream)
                     .map_err(|err| format!("primary TLS handshake failed: {err}"))?;
+            }
+            if self.remembers_https {
+                remember_https(&self.codex_home, &self.authority)?;
             }
             exchange(&mut rustls::StreamOwned::new(connection, stream), &wire)
         } else {
@@ -359,28 +369,51 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
         }
         return Ok(Some((tls_config(&joined)?, name)));
     }
-    let record = codex_home.join("web/primary-https");
-    let remembered = std::fs::read_to_string(&record).unwrap_or_default();
-    let upgraded = remembered.lines().any(|line| line == endpoint.authority);
+    let upgraded = https_remembered(codex_home, &endpoint.authority);
     if !joined.is_empty() {
         let config = tls_config(&joined)?;
         if answers_tls(&config, &name, addr) {
-            if !upgraded {
-                let lines = format!("{remembered}{}\n", endpoint.authority);
-                create_private_dir(&codex_home.join("web"))
-                    .and_then(|()| write_private_file(&record, lines.as_bytes()))
-                    .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))?;
-            }
+            remember_https(codex_home, &endpoint.authority)?;
             return Ok(Some((config, name)));
         }
     }
     if upgraded {
-        return Err("this primary was reached over HTTPS before and does not verify now; refusing plain HTTP".into());
+        return Err("this primary was reached over HTTPS before, or the record of that in web/https-primaries cannot be read, and it does not verify now; refusing plain HTTP".into());
     }
     eprintln!(
         "warning: the connection to the primary is not encrypted; put its CA in web/primary-ca.pem to use HTTPS"
     );
     Ok(None)
+}
+
+/// The file of one primary. An address has characters that a Windows file name cannot have.
+fn https_file(codex_home: &Path, authority: &str) -> std::path::PathBuf {
+    let digest = Sha256::digest(authority.as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    codex_home.join(HTTPS_PRIMARIES).join(name)
+}
+
+/// Whether `authority` was reached over verified HTTPS before. What cannot be read or is damaged counts as
+/// a yes: a wrong yes refuses plain HTTP, a wrong no sends the cookie over it.
+fn https_remembered(codex_home: &Path, authority: &str) -> bool {
+    let absent = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    // Windows says "not found" of the file as well when the folder is not a folder.
+    let folder = match std::fs::symlink_metadata(codex_home.join(HTTPS_PRIMARIES)) {
+        Ok(found) => found.is_dir(),
+        Err(err) => absent(&err),
+    };
+    !folder || !std::fs::symlink_metadata(https_file(codex_home, authority)).is_err_and(|err| absent(&err))
+}
+
+/// Write down that `authority` was reached over verified HTTPS, so that it is never sent plain HTTP again.
+/// Commands that run at the same time write files of their own and need no lock.
+fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
+    let file = https_file(codex_home, authority);
+    if file.is_file() {
+        return Ok(());
+    }
+    write_private_file(&file, format!("{authority}\n").as_bytes())
+        .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))
 }
 
 /// Whether `addr` completes a TLS handshake that verifies; nothing but the handshake is sent.
@@ -833,6 +866,7 @@ mod tests {
                 credential: Some(Credential::Session("ragon_session=fixture".into())),
                 codex_home: state.path().into(),
                 is_loopback_target,
+                remembers_https: false,
             };
             assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
             assert!(

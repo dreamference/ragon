@@ -1,8 +1,12 @@
 """The release check's env-gated suites fail when unarmed or skipped (fake-tests audit rows 48-49)."""
 
+import gzip
 import hashlib
+import json
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -88,15 +92,15 @@ def test_the_workflow_runs_the_script_on_a_node_and_never_for_a_pull_request() -
     data = yaml.safe_load(text)
     assert "pull_request" not in data[True]
     job = data["jobs"]["suites"]
-    assert "vars.RELEASE_CHECK_NODE_RUNNER" in job["runs-on"]
+    assert "vars.RELEASE_CHECK_SUITES_RUNNER" in job["runs-on"]
     assert any("release_check_suites.py" in s.get("run", "") for s in job["steps"])
     assert not any(s.get("continue-on-error") for s in job["steps"])
     not_armed = data["jobs"]["not-armed"]
     assert not_armed["steps"][0]["run"].rstrip().endswith("exit 1")
     # It must run exactly when the suites job is skipped for lack of a runner; a gate that never
     # starts leaves the called workflow skipped, which release.yml lets publish.
-    assert not_armed["if"] == "${{ vars.RELEASE_CHECK_NODE_RUNNER == '' }}"
-    assert "vars.RELEASE_CHECK_NODE_RUNNER != ''" in job["if"]
+    assert not_armed["if"] == "${{ vars.RELEASE_CHECK_SUITES_RUNNER == '' }}"
+    assert "vars.RELEASE_CHECK_SUITES_RUNNER != ''" in job["if"]
 
 
 def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> None:
@@ -129,6 +133,60 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
     assert rcs.junit_counts(path, sidecars.allowed_skips)[1] == 1
     assert rcs.junit_counts(path)[1] == 2
     assert "RAGON_SIDECAR_LIVE_SEARCH_OK" in sidecars.needs
+
+
+@pytest.mark.parametrize(
+    ("version", "switch", "skip", "failures", "passes"),
+    [
+        ("0.9.11", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, True),
+        ("0.9.11", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 1, False),
+        ("0.9.11", "0", "no such node", 0, False),
+        ("0.9.11", "", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
+        ("0.9.11", "1", "stopped after a refusal: gmx", 0, False),
+        ("0.9.12", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
+    ],
+)
+def test_only_0_9_11_may_leave_its_live_searches_off_and_names_them(  # noqa: PLR0913
+    monkeypatch, capsys, version: str, switch: str, skip: str, failures: int, passes: bool
+) -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    environ = {**dict.fromkeys(sidecars.needs, "1"), "RAGON_CANDIDATE_VERSION": version}
+    environ["RAGON_SIDECAR_LIVE_SEARCH_OK"] = switch
+
+    def pytest_run(cmd, **_):
+        report = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
+        Path(report).write_text(
+            f'<testsuite tests="2" skipped="1" failures="{failures}" errors="0"><testcase name="a"/>'
+            f'<testcase name="live_general"><skipped message="{skip}"/></testcase></testsuite>'
+        )
+        return subprocess.CompletedProcess(cmd, 1 if failures else 0)
+
+    monkeypatch.setattr(rcs.subprocess, "run", pytest_run)
+    assert (rcs.run(sidecars, environ) is None) is passes
+    if passes:
+        assert "NOT RUN, 1 live searches: live_general" in capsys.readouterr().out
+
+
+def test_the_sidecars_suite_is_not_armed_until_the_run_says_it_is_on_the_node() -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    environ = dict.fromkeys(sidecars.needs, "1")
+    assert rcs.unarmed(sidecars, environ) == []
+    environ.pop("RAGON_SIDECAR_ON_NODE", None)
+    assert rcs.unarmed(sidecars, environ) == ["RAGON_SIDECAR_ON_NODE"]
+
+
+def test_the_sidecars_suite_asks_for_the_switches_its_files_read() -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    files = [*sidecars.targets, "tests/sidecar_conformance.py"]
+    source = "".join((ROOT / name).read_text(encoding="utf-8") for name in files)
+    read = set(re.findall(r"""environ(?:\.get\(|\[)\s*["'](RAGON_\w+)""", source))
+    cases = (ROOT / "tests" / "data" / "sidecar_conformance" / "cases.json").read_text("utf-8")
+    read.add(json.loads(cases)["web"]["env"])
+    # Where a run keeps its search pacing, its name, and ports other than the recorded ones: all
+    # have a default.
+    optional = {"RAGON_SIDECAR_PACER_STATE", "RAGON_SIDECAR_RUN_ID", "RAGON_SIDECAR_PORTS"}
+    assert optional < read
+    assert set(sidecars.needs) == read - optional
 
 
 def _fake_binary(tmp_path: Path, printed: str) -> str:
@@ -204,6 +262,12 @@ def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(
     assert code == 1 and "FAIL (1 of 1 tests skipped)" in out
     code, out = _suite_run(tmp_path, monkeypatch, "def test_a():\n    assert False\n", capsys)
     assert code == 1 and "FAIL (1 failed" in out
+
+
+def test_an_expected_failure_is_not_a_pass(tmp_path: Path, monkeypatch, capsys) -> None:
+    body = "import pytest\n\n@pytest.mark.xfail(reason='known')\ndef test_a():\n    assert False\n"
+    code, out = _suite_run(tmp_path, monkeypatch, body, capsys)
+    assert code == 1 and "FAIL (1 of 1 tests skipped)" in out
 
 
 def test_only_refuses_names_that_are_not_suites(capsys) -> None:
@@ -500,6 +564,542 @@ def test_a_suite_does_not_start_without_its_submodule(
     assert "submodule not fetched: codex" in (rcs.run(suite, {}) or "")
     (tmp_path / "codex" / "codex-rs").mkdir()
     assert rcs.run(suite, {}) == "no test files matched"
+
+
+MACHINE = ROOT / ".github" / "scripts" / "release_check_machine.sh"
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="runs a Linux machine's script")
+
+
+def _step(name: str) -> str:
+    return next(s["run"] for s in _workflow_steps() if s.get("name") == name)
+
+
+def test_remote_conform_is_not_armed_without_the_reference_codex_and_a_primary_of_its_own(
+    tmp_path: Path,
+) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "remote-conform")
+    ragon, codex = _fake_binary(tmp_path, "1.2.3"), tmp_path / "codex"
+    codex.write_text("")
+    armed = {"RAGON_CONFORM_RAGON": ragon, "RAGON_CONFORM_CODEX": str(codex)}
+    assert rcs.unarmed(suite, armed) == ["RAGON_CONFORM_HERMETIC_PRIMARY"]
+    armed["RAGON_CONFORM_HERMETIC_PRIMARY"] = "1"
+    assert rcs.unarmed(suite, armed) == []
+    gone = {**armed, "RAGON_CONFORM_CODEX": str(tmp_path / "none")}
+    assert rcs.unarmed(suite, gone) == ["RAGON_CONFORM_CODEX"]
+    # the reference is another program: its version is never compared with the candidate's
+    assert "RAGON_CONFORM_CODEX" not in rcs.CANDIDATE_BINARIES
+    for name in ("RAGON_CONFORM_CODEX", "RAGON_CONFORM_HERMETIC_PRIMARY"):
+        assert name in (rcs.__doc__ or "")
+        assert name in (ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text()
+
+
+def test_the_workflow_checks_the_machine_first_and_everything_before_the_first_suite() -> None:
+    names = [s.get("name", "") for s in _workflow_steps()]
+    order = [
+        "What the machine must bring, all of it named",
+        "Codex submodule",
+        "Unpack the candidate",
+        "Browser test runner for the keycloak-browser suite",
+        "The candidate's node on this machine",
+        "Every switch and tool, before the first suite",
+        "Env-gated suites, switched on",
+        "Check packaged Admin entry on the disposable primaries",
+        "Stop the candidate's node",
+    ]
+    assert [n for n in names if n in order] == order
+    # the pinned Codex and nothing else: the parity suite skips a test without it
+    assert _step("Codex submodule").strip() == "git submodule update --init --depth 1 codex"
+    assert _step(order[0]).strip().endswith("release_check_machine.sh check machine")
+    assert _step(order[5]).strip().endswith("release_check_machine.sh check")
+
+
+def test_the_workflow_fetches_the_packaged_app_of_the_same_run() -> None:
+    downloads = [
+        s["with"]
+        for s in _workflow_steps()
+        if s.get("uses", "").startswith("actions/download-artifact@")
+    ]
+    assert len({d["run-id"] for d in downloads}) == 1
+    assert downloads[1]["name"].startswith("desktop-bundles-")
+    unpack = _step("Unpack the candidate")
+    assert 'dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/app"' in unpack
+    app = 'echo "RAGON_GATE_APP=$RUNNER_TEMP/app/usr/lib/ragon/Ragon"'
+    assert app in _github_env_block(unpack.split("dpkg-deb -x", 1)[1])
+
+
+@linux_only
+def test_every_program_of_the_candidate_is_checked_against_the_builds_own_list(
+    tmp_path: Path,
+) -> None:
+    target = f"{platform.machine()}-unknown-linux-gnu"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "dpkg-deb").write_text("#!/bin/sh\nexit 0\n")
+    (tools / "dpkg-deb").chmod(0o755)
+    download = tmp_path / "candidate-dl"
+    download.mkdir()
+    (tmp_path / "app-dl" / "arm64").mkdir(parents=True)
+    (tmp_path / "app-dl" / "arm64" / "ragon.deb").write_text("")
+    names = [f"{name}-{target}.gz" for name in ("ragon", "ragon-search")]
+
+    def unpack(changed: dict[str, bytes]) -> tuple[int, str]:
+        for path in download.iterdir():
+            path.unlink()
+        for name in names:
+            (download / name).write_bytes(gzip.compress(name.encode()))
+        sums = "".join(
+            f"{hashlib.sha256((download / n).read_bytes()).hexdigest()}  {n}\n" for n in names
+        )
+        (download / f"ragon-{target}.sha256sums").write_text(sums)
+        for name, content in changed.items():
+            (download / name).write_bytes(content)
+        done = subprocess.run(
+            ["bash", "-c", _step("Unpack the candidate")],
+            env={
+                "PATH": f"{tools}:/usr/bin:/bin",
+                "RUNNER_TEMP": str(tmp_path),
+                "GITHUB_ENV": str(tmp_path / "env"),
+                "VERSION": "1.2.3",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        return done.returncode, done.stdout
+
+    assert unpack({})[0] == 0
+    assert (tmp_path / "candidate" / "ragon-search").read_text() == names[1]
+    other = gzip.compress(b"other")
+    # a changed program, one the list does not name, and no usable list at all
+    code, out = unpack({names[1]: other})
+    assert code == 1 and "::error::ragon-binaries does not match" in out
+    code, out = unpack({f"ragon-docs-{target}.gz": other})
+    assert code == 1 and "does not list ragon-docs" in out
+    code, out = unpack({f"ragon-{target}.sha256sums": b""})
+    assert code == 1 and "::error::ragon-binaries does not match" in out
+
+
+@linux_only
+def test_the_machine_check_names_everything_that_is_missing_at_once(tmp_path: Path) -> None:
+    """A bare machine: one run names each tool and each variable, not only the first."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("bash", "env", "readlink", "dirname", "cat", "awk", "sort"):
+        (tools / name).symlink_to(shutil.which(name) or name)
+    (tools / "python3").symlink_to(sys.executable)
+    env = {"PATH": str(tools), "HOME": str(tmp_path)}
+
+    def check(*args: str) -> tuple[int, str]:
+        done = subprocess.run(
+            [str(tools / "bash"), str(MACHINE), "check", *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        return done.returncode, done.stdout
+
+    code, out = check("machine")
+    assert code == 1
+    assert "::error::missing on this machine: /etc/ragon-release-check-machine (" in out
+    for tool in ("docker", "strace", "xvfb-run", "bwrap", "makensis", "certutil"):
+        assert f"::error::missing on this machine: tool {tool}\n" in out
+    owed = {k for s in rcs.SUITES if not s.explicit_only for k in s.needs}
+    made = {
+        "RAGON_CONFORM_RAGON",
+        "RAGON_T9_BINARY",
+        "RAGON_E2E_RAGON",
+        "RAGON_E2E_PLAYWRIGHT_DIR",
+        "RAGON_IMAGE_SECRET",
+        "RAGON_SIDECAR_PIDS",
+        "RAGON_REMOTE_REACHABILITY_BIN_DIR",
+    }
+    assert {k for k in owed if f"variable {k} (" in out} == owed - made
+    code, out = check()
+    assert code == 1
+    owed |= {"RAGON_CANDIDATE_VERSION", "RAGON_GATE_APP", "PLAYWRIGHT_BROWSERS_PATH"}
+    assert {k for k in owed if f"variable {k} (" in out} == owed
+
+
+def _provisioned_machine(tmp_path: Path, marker: str = "/etc/passwd") -> Path:
+    """A copy of the machine script that takes MARKER, a file every Linux box has as root's own, as its marker."""
+    folder = tmp_path / "checkout" / ".github" / "scripts"
+    folder.mkdir(parents=True, exist_ok=True)
+    text = MACHINE.read_text(encoding="utf-8")
+    line = "MARKER=/etc/ragon-release-check-machine\n"
+    assert text.count(line) == 1
+    text = text.replace(line, f"MARKER={marker}\n")
+    # a build host may run the tests in a user namespace, where root's files belong to the overflow user
+    owner = "[[ $owner == 0 ||"
+    assert text.count(owner) == 1
+    text = text.replace(owner, f"[[ $owner == {Path('/etc/passwd').stat().st_uid} ||")
+    copy = folder / MACHINE.name
+    copy.write_text(text, encoding="utf-8")
+    return copy
+
+
+@linux_only
+@pytest.mark.parametrize("command", ["setup", "start", "stop", "admin", "admin-inside"])
+def test_the_machine_script_refuses_a_machine_that_was_not_created_for_it(
+    tmp_path: Path, command: str
+) -> None:
+    """No marker, a plain user's, a link to root's, no plain file: refused, and nothing is touched."""
+    own = tmp_path / "own"
+    own.write_text("made by hand\n")
+    link = tmp_path / "link"
+    link.symlink_to("/etc/passwd")
+    for marker in (tmp_path / "none", own, link, "/dev/null", "/tmp"):
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
+        done = subprocess.run(
+            ["bash", str(_provisioned_machine(tmp_path, str(marker))), command, "company"],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(home), "RUNNER_TEMP": str(home)},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == 1, (marker, done.stdout, done.stderr)
+        assert f"{command} refused: no {marker} of root's" in done.stderr
+        assert list(home.iterdir()) == []
+
+
+@linux_only
+def test_the_marker_is_read_and_never_written_by_the_script() -> None:
+    lines = [n for n in MACHINE.read_text(encoding="utf-8").splitlines() if not n.startswith("#")]
+    text = "\n".join(lines)
+    assert text.count("ragon-release-check-machine") == 1
+    assert not re.search(r">+\s*\"?\$\{?MARKER|(?:tee|touch|install|cp|mv)\b.*MARKER", text)
+    # the refusal comes before the command itself
+    assert text.index('provisioned "$command" ||') < text.index('setup) setup "$@"')
+
+
+STARTED = ["the app tells its version", "the app has started"]
+TO_THE_BUTTON = [*STARTED, "the account state is shown", "the Admin button is there"]
+TO_THE_PRIMARY = [
+    *STARTED,
+    "the person is signed in",
+    "the Admin button is there",
+    "Admin is pressed",
+    "Admin shows the primary",
+]
+NO_TARGET = (
+    "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoHaveValue\x1b[2m(\x1b[22m"
+    "\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m failed\n\n"
+    'Locator:  locator(\'[data-admin-control="target-node"]\')\nExpected: \x1b[32m"node-1"\x1b[39m\n'
+    "Timeout:  30000ms\nError: element(s) not found\n\nCall log:\n  - waiting for locator"
+    "\n\n\n\x1b[0m \x1b[90m 125 |\x1b[39m   }\n> 126 |     await last(); // not closed\n      |     ^\n"
+)
+NO_BUTTON = (
+    "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoBeVisible\x1b[2m(\x1b[22m"
+    "\x1b[2m)\x1b[22m failed\n\nLocator: getByRole('button', { name: 'Admin', exact: true })\n"
+    "Expected: visible\nTimeout: 60000ms\nError: element(s) not found\n\nCall log:\n  - waiting for it"
+)
+TIME_LIMIT = "\x1b[31mTest timeout of 240000ms exceeded.\x1b[39m"
+
+
+def _report(case: str, steps: list[str], *errors: str, status: str = "failed") -> dict:
+    """Playwright's JSON report of one Admin case that stopped in the last of STEPS."""
+    done: list[dict] = [{"title": title, "duration": 900} for title in steps]
+    if NO_TARGET in errors:
+        done[-1]["duration"] = 30_010
+    if NO_BUTTON in errors:
+        done[-1]["duration"] = 60_010
+    if status == "timedOut" and done:
+        done[-1]["duration"] = -1  # what Playwright writes for a step that never ended
+    elif errors and done:
+        done[-1]["error"] = {"message": errors[0]}
+    where = {"file": "e2e/admin-entry.e2e.ts", "line": 122, "column": 9}
+    result = {
+        "status": status,
+        "errors": [{"message": text, "location": where} for text in errors],
+        "steps": done,
+    }
+    test = {
+        "timeout": 240_000,
+        "expectedStatus": "passed",
+        "results": [result],
+        "status": "expected" if status == "passed" else "unexpected",
+    }
+    spec = {
+        "title": f"packaged Admin opens the primary after {case}",
+        "file": "admin-entry.e2e.ts",
+        "tests": [test],
+    }
+    return {"suites": [{"title": "admin-entry.e2e.ts", "specs": [spec]}], "errors": []}
+
+
+def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int) -> tuple:
+    """Run the machine script's `admin CASE` with a stand-in for its namespace that leaves REPORT."""
+    tools = tmp_path / "bin"
+    tools.mkdir(exist_ok=True)
+    made = tmp_path / "made.json"
+    made.write_text(report if isinstance(report, str) else json.dumps(report))
+    target = tmp_path / "release-check" / f"admin-{case}" / "report.json"
+    copy = "" if report is None else f"cp {made} {target}"
+    (tools / "bwrap").write_text(f"#!/bin/sh\n{copy}\nexit {ended}\n")
+    (tools / "bwrap").chmod(0o755)
+    script = _provisioned_machine(tmp_path)
+    shutil.copy(MACHINE.with_name("release_check_admin_verdict.py"), script.parent)
+    done = subprocess.run(
+        ["bash", str(script), "admin", case],
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
+            "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
+            "RAGON_GATE_APP": "/bin/true",
+            "RAGON_GATE_VERSION": "1.2.3",
+            "PLAYWRIGHT_BROWSERS_PATH": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return done.returncode, done.stdout
+
+
+@linux_only
+def test_an_admin_case_fails_only_at_its_last_check_and_names_the_error(tmp_path: Path) -> None:
+    code, out = _admin_case(tmp_path, "company", _report("company", TO_THE_PRIMARY, NO_TARGET), 1)
+    assert code == 10, out
+    assert "FAIL at the step 'Admin shows the primary': admin-entry.e2e.ts:122: " in out
+    assert "target-node" in out and "element(s) not found" in out
+    missing = _report("local", TO_THE_BUTTON, NO_BUTTON)
+    code, out = _admin_case(tmp_path, "local", missing, 1)
+    assert code == 10, out
+    assert "FAIL at the step 'the Admin button is there': admin-entry.e2e.ts:122: " in out
+    assert "name: 'Admin'" in out and "element(s) not found" in out
+    # a pass is a pass of both the test and the run
+    whole = _report("company", TO_THE_PRIMARY, status="passed")
+    assert _admin_case(tmp_path, "company", whole, 0)[0] == 0
+    assert _admin_case(tmp_path, "company", whole, 1)[0] == 3
+
+
+def _closed_while_waiting(note: str, waited: int) -> dict:
+    """Playwright words a window that closes under the last check like a missing element."""
+    report = _report("company", TO_THE_PRIMARY, NO_TARGET + note)
+    result = report["suites"][0]["specs"][0]["tests"][0]["results"][0]
+    result["steps"][-1]["duration"] = waited
+    return report
+
+
+def _skipped() -> dict:
+    report = _report("company", [], status="skipped")
+    report["suites"][0]["specs"][0]["tests"][0].update(expectedStatus="skipped", status="skipped")
+    return report
+
+
+NOT_RUN: dict[str, tuple[str, dict | str | None]] = {
+    "no report": ("company", None),
+    "half a report": ("company", '{"suites": ['),
+    "a report of something else": ("company", "[]"),
+    "no test found": ("company", {"suites": [], "errors": [{"message": "Error: No tests found"}]}),
+    "the file did not load": (
+        "company",
+        {**_report("company", TO_THE_PRIMARY, NO_TARGET), "errors": [{"message": "SyntaxError"}]},
+    ),
+    "another case's report": ("company", _report("restart", TO_THE_PRIMARY, NO_TARGET)),
+    "skipped": ("company", _skipped()),
+    "no credentials file": ("company", _report("company", [], "Error: ENOENT: creds/pass")),
+    "version probe": ("company", _report("company", STARTED[:1], "Error: spawnSync ETIMEDOUT")),
+    "crash before the window": (
+        "company",
+        _report("company", STARTED, "Error: the app named no DevTools endpoint"),
+    ),
+    "crash before the window, local": (
+        "local",
+        _report("local", STARTED, "Error: the app named no DevTools endpoint"),
+    ),
+    "company browser": ("company", _report("company", STARTED, "Error: browserType.launch: x")),
+    "bad credentials": (
+        "company",
+        _report("company", STARTED, "TimeoutError: page.waitForResponse: Timeout 30000ms exceeded"),
+    ),
+    "not signed in": (
+        "company",
+        _report(
+            "company", TO_THE_PRIMARY[:3], "Error: expect(locator).toHaveCount(expected) failed"
+        ),
+    ),
+    "no account state": (
+        "local",
+        _report("local", TO_THE_BUTTON[:3], "Error: expect(received).toEqual(expected)"),
+    ),
+    "time limit at the start": (
+        "local",
+        _report("local", STARTED, TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the account state": (
+        "local",
+        _report("local", TO_THE_BUTTON[:3], TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the click": (
+        "local",
+        _report("local", [*TO_THE_BUTTON, "Admin is pressed"], TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the button": (
+        "local",
+        _report("local", TO_THE_BUTTON, TIME_LIMIT, status="timedOut"),
+    ),
+    "a hidden button": (
+        "local",
+        _report(
+            "local",
+            TO_THE_BUTTON,
+            NO_BUTTON.replace("Error: element(s) not found", "Received: hidden"),
+        ),
+    ),
+    "company with local's error": ("company", _report("company", TO_THE_PRIMARY[:4], NO_BUTTON)),
+    "company without a button": (
+        "company",
+        _report("company", TO_THE_PRIMARY[:4], TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the last check": (
+        "company",
+        _report("company", TO_THE_PRIMARY, TIME_LIMIT, status="timedOut"),
+    ),
+    "two errors": (
+        "company",
+        _report("company", TO_THE_PRIMARY, NO_TARGET, "Error: EBUSY: rmdir"),
+    ),
+    "two errors, local": (
+        "local",
+        _report("local", TO_THE_BUTTON, NO_BUTTON, "Error: EBUSY: rmdir"),
+    ),
+    "the window closed at the last check": (
+        "company",
+        _report(
+            "company", TO_THE_PRIMARY, "Error: Target page, context or browser has been closed"
+        ),
+    ),
+    "the window closed while the last check waited": (
+        "company",
+        _closed_while_waiting("\n  - Target page, context or browser has been closed", 30_010),
+    ),
+    "the last check did not wait its time": ("company", _closed_while_waiting("", 1012)),
+    "the window closed at the button": (
+        "local",
+        _report("local", TO_THE_BUTTON, "Error: locator.waitFor: Target page has been closed"),
+    ),
+    "another node": (
+        "company",
+        _report(
+            "company",
+            TO_THE_PRIMARY,
+            NO_TARGET.replace("Error: element(s) not found", 'Received: "node-2"'),
+        ),
+    ),
+    "local with company's error": ("local", _report("local", TO_THE_PRIMARY, NO_TARGET)),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("name", NOT_RUN)
+def test_an_admin_case_that_stopped_anywhere_else_did_not_run_and_fails_the_step(
+    tmp_path: Path, name: str
+) -> None:
+    """Exit 1 of the run is what the test runner gives for each of these: only the report tells."""
+    case, report = NOT_RUN[name]
+    code, out = _admin_case(tmp_path, case, report, 1)
+    assert code == 3 and "DID NOT RUN" in out, out
+    codes = {"restart": 0, "cli": 0, "company": 10, "local": 10, case: code}
+    failed, lines, _ = _admin_step(tmp_path, "0.9.11", **codes)
+    assert failed == 1 and f"::error::ADMIN_CASE {case}: DID NOT RUN" in lines
+
+
+@linux_only
+@pytest.mark.parametrize("ended", [0, 2, 3, 10, 124, 137, 143])
+def test_the_known_failure_counts_only_when_the_test_runner_ended_by_itself(
+    tmp_path: Path, ended: int
+) -> None:
+    """A complete report of the known failure, but a run ended by a time limit or a kill."""
+    known = {
+        "company": _report("company", TO_THE_PRIMARY, NO_TARGET),
+        "local": _report("local", TO_THE_BUTTON, NO_BUTTON),
+    }
+    for case, report in known.items():
+        code, out = _admin_case(tmp_path, case, report, ended)
+        assert code == 3 and "DID NOT RUN" in out, out
+        codes = {"restart": 0, "cli": 0, "company": 10, "local": 10, case: code}
+        assert _admin_step(tmp_path, "0.9.11", **codes)[0] == 1
+
+
+def test_the_verdict_reads_the_steps_the_case_names() -> None:
+    e2e = ROOT / "desktop" / "electron" / "e2e" / "admin-entry.e2e.ts"
+    named = re.findall(r'test\.step\("([^"]+)"', e2e.read_text(encoding="utf-8"))
+    assert set(named) == {*TO_THE_PRIMARY, *TO_THE_BUTTON} and len(named) == len(set(named))
+    reader = MACHINE.with_name("release_check_admin_verdict.py").read_text(encoding="utf-8")
+    assert all(f'"{name}"' in reader for name in named)
+
+
+def test_the_set_up_script_pins_its_downloads_and_leaves_live_searches_off() -> None:
+    text = MACHINE.read_text(encoding="utf-8")
+    assert len(re.findall(r"^(?:NODE|CODEX)_SHA=[0-9a-f]{64}$", text, re.M)) == 2
+    assert text.count('fetch "https://') == 2 and text.count("curl -fsSL") == 1
+    assert "live=0" in text
+    # packages of the npm registry come by the lockfile's checksums, without their scripts
+    assert "npm ci --ignore-scripts" in text and "npx --yes" not in text
+    assert 'echo "RAGON_SIDECAR_LIVE_SEARCH_OK=$live"' in text and "live=1" in text
+    # it registers no runner
+    assert "config.sh" not in text and "registration" not in text
+
+
+def _admin_step(tmp_path: Path, version: str, **exits: int) -> tuple[int, list[str], list[str]]:
+    """Run the Admin step with a stand-in machine script: its exit, its report lines, the cases run."""
+    folder = tmp_path / ".github" / "scripts"
+    folder.mkdir(parents=True, exist_ok=True)
+    ran = tmp_path / "ran"
+    ran.write_text("")
+    codes = " ".join(f"{name}) exit {code} ;;" for name, code in exits.items())
+    (folder / "release_check_machine.sh").write_text(
+        f'[ "$1" = admin ] || exit 9\necho "$2" >>"{ran}"\ncase "$2" in {codes} esac\n'
+    )
+    done = subprocess.run(
+        ["bash", "-e", "-c", _step("Check packaged Admin entry on the disposable primaries")],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "RAGON_GATE_VERSION": version},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return done.returncode, done.stdout.splitlines(), ran.read_text().split()
+
+
+@linux_only
+def test_the_admin_step_reports_the_two_known_cases_of_0_9_11_and_fails_on_anything_else(
+    tmp_path: Path,
+) -> None:
+    good = {"restart": 0, "cli": 0, "company": 0, "local": 0}
+    known = {**good, "company": 10, "local": 10}
+    code, out, ran = _admin_step(tmp_path, "0.9.11", **known)
+    assert (code, ran) == (0, list(good))
+    assert out == [
+        "ADMIN_CASE restart: PASS",
+        "ADMIN_CASE cli: PASS",
+        "::warning::ADMIN_CASE company: FAIL (known, not passing in 0.9.11)",
+        "::warning::ADMIN_CASE local: FAIL (known, not passing in 0.9.11)",
+    ]
+    code, out, _ = _admin_step(tmp_path, "0.9.11", **good)
+    assert code == 0
+    assert [("unexpected" in line) for line in out] == [False, False, True, True]
+    # a required case fails the step, and the cases after it still run
+    for name in ("restart", "cli"):
+        code, out, ran = _admin_step(tmp_path, "0.9.11", **{**known, name: 10})
+        assert (code, ran) == (1, list(good))
+        assert f"::error::ADMIN_CASE {name}: FAIL" in out
+    # a case that did not run is no known failure, nor is the machine script's own exit 1
+    for name, bad in [(name, bad) for name in good for bad in (1, 3)]:
+        code, out, _ = _admin_step(tmp_path, "0.9.11", **{**known, name: bad})
+        assert code == 1 and f"::error::ADMIN_CASE {name}: DID NOT RUN" in out
+    # any other release requires all four
+    for name in ("company", "local"):
+        assert _admin_step(tmp_path, "0.9.12", **{**good, name: 10})[0] == 1
+    assert _admin_step(tmp_path, "0.9.12", **good)[0] == 0
 
 
 def test_the_forge_suite_runs_the_backup_round_trip() -> None:

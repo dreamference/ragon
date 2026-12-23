@@ -37,11 +37,10 @@ BASELINE = {
 }
 LINK = "](http"
 # The owner's product sentence and headline name other products; they are the one allowed mention
-# outside docs/compare/. The second sentence naming OpenAI is the website headline.
+# outside docs/compare/.
 TAGLINE: Final = (
     "Match Anthropic and OpenAI on hardware you own",
     "Fully compatible with Claude and Codex.",
-    "Fully compatible with Claude and OpenAI.",
 )
 
 

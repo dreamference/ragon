@@ -5,7 +5,7 @@
 
 import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
-import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type { AccountState, AdminSignInAnswer, AdminState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import type {
   CloudCreateInput,
   CloudEnvironment,
@@ -316,6 +316,8 @@ export const contextMenu = (x: number, y: number, editable: boolean, selection: 
   send<void>({ type: "context-menu", x, y, editable, selection });
 /** The application menu's names in the title row (TitleRow.tsx); the main process opens that menu there. */
 export type AppMenuName = "File" | "Edit" | "View" | "Help";
+/** The language of the application menu, which the main process draws; null is English with `desktop_languages` off. */
+export const appLanguage = (locale: string | null) => send<void>({ type: "app/language", locale });
 export const appMenu = (name: AppMenuName, x: number, y: number) => send<void>({ type: "app/menu", name, x, y });
 /** One file in `git status`: index and work-tree letters ("." none, "?" untracked). */
 export interface GitFile {
@@ -976,6 +978,9 @@ export const account = {
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
   /** Trusts the primary that replaced the remembered one; the host then stops the server, which holds the old certificate. */
   trustPrimary: (certificate: string) => send<{ ok: boolean; message: string | null }>({ type: "account/trustPrimary", certificate }),
+  /** What Admin lacks to open (its grant is kept in memory only), and the account's password for it. */
+  adminState: () => send<AdminState>({ type: "account/adminState" }),
+  adminSignIn: (password: string, binding: string) => send<AdminSignInAnswer>({ type: "account/adminSignIn", password, binding }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
   companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),

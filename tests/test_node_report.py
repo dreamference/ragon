@@ -4,6 +4,9 @@ The gate runs as its container runs it: the files `ModelGate.start` copies, isol
 of its own. The certificates come from the real authority and the real pairing. The engine is a
 stand-in, because no engine keeps a journal of dropped histories yet: it holds a few histories,
 drops the one that has been idle longest, and lists each drop with a number.
+
+With RAGON_CLUSTER_NODE (see test_cluster_certificates.py) the tests of the report run a second time
+against the node without Python, whose service holds the same port.
 """
 
 import asyncio
@@ -20,6 +23,7 @@ import pytest
 
 from dreamference import __version__
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.hardware import seat_caps
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
@@ -42,6 +46,7 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     authority,
     nodes,
     primary,
+    pytest_generate_tests,
     pytestmark,
 )
 
@@ -80,6 +85,12 @@ class Engine:
                 self.send_response(200 if answer is not None else 404)
                 self.end_headers()
                 self.wfile.write((answer or "").encode())
+
+            def do_POST(self):
+                asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(f"generated for {asked['model']}".encode())
 
             def log_message(self, *_):
                 pass
@@ -164,6 +175,10 @@ class Rig:
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(self.folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         command += ["--link", f"127.0.0.1:{self.link}", "--cluster-tls", str(self.node.folder)]
+        if self.node.program:
+            ports = [str(port) for port in (self.port, self.link, self.engine.port)]
+            command = [self.node.program, str(self.node.kept), "doors", *ports]
+            command += [__version__, "org/model@abc123"]
         self.process = subprocess.Popen(command, cwd=self.folder)
         self.until(lambda: self.is_open(self.port))
 
@@ -230,6 +245,13 @@ def rig(unpaired):
     return unpaired
 
 
+@pytest.fixture
+def linux(nodes):  # noqa: F811 - the fixture above
+    """For what only the Linux node has: its gate's files and holds, and Python on the node."""
+    if nodes[NODE].program:
+        pytest.skip("the node without Python has none")
+
+
 def _raw(port, request, context=None):
     """What a caller reads from the port, with or without TLS; b"" when it is refused."""
     try:
@@ -262,6 +284,18 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert rig.read().dropped == {KEYS[1]}  # after "all", only what was dropped since
     assert rig.turn(KEYS[3]) == HOME
     assert rig.turn(KEYS[1]) == LEAST_LOADED
+
+
+def test_a_node_offers_no_more_seats_than_its_tier_has(linux, rig, monkeypatch):
+    """The engine here runs 8 at once; its machine's cap, from the one table, counts when lower."""
+    monkeypatch.setattr(model_gate, "GATE_DIR", rig.folder)
+    monkeypatch.setenv("DREAMFERENCE_PLATFORM", "gb10")
+    for cap, seats in ((5, 5), (20, 8)):
+        monkeypatch.setattr(seat_caps, "SEAT_CAPS", {"gb10": cap})
+        ModelGate.write_served("org/model", "abc123")
+        assert rig.read().cap == seats
+    (rig.folder / "served.json").write_text('{"version": "1", "build": "m"}')
+    assert rig.read().cap == 8, "an earlier start named no cap"
 
 
 def test_the_table_loses_the_dropped_session_and_no_other(rig):
@@ -375,7 +409,7 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     primary_context = ClusterTls.primary_client_context()
     assert b"sessions_busy" in _raw(rig.link, REPORT, primary_context)
     assert b" 404 " in _raw(rig.link, REPORT.replace(b"load", b"other"), primary_context)
-    assert _raw(rig.link, REPORT) == b""
+    assert b"HTTP/" not in _raw(rig.link, REPORT)  # at most a TLS alert
     nobody = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     nobody.load_verify_locations(ClusterTls.directory() / "trust.pem")
     assert _raw(rig.link, REPORT, nobody) == b""
@@ -385,6 +419,25 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     public = _raw(rig.port, REPORT.replace(b"\r\n\r\n", b"\r\nconnection: close\r\n\r\n"))
     assert public and b"sessions_busy" not in public
     assert rig.fails(node_id=OTHER) == REFUSED  # this node is not the one that was asked for
+
+
+def test_a_node_that_serves_only_its_primary_still_works_for_it(linux, rig):
+    follows = {"node_id": NODE, "secondary": True, "follows_name": "alpha"}
+    (rig.folder / "node.json").write_text(json.dumps(follows))
+    body = b'{"model": "m", "messages": []}'
+    ask = b"POST /v1/chat/completions HTTP/1.1\r\nhost: node\r\nconnection: close\r\n"
+    ask += b"content-type: application/json\r\ncontent-length: %d\r\n" % len(body)
+    # `x-ragon-peer`: a relay on the node passes on what another machine asked.
+    refused = _raw(rig.port, ask + b"x-ragon-peer: 192.0.2.9\r\n\r\n" + body)
+    assert b" 403 " in refused and b"primary_only" in refused and b"alpha" in refused
+    # A client that sends all before it reads gets the message too, not a reset connection.
+    large = b"x" * (8 << 20)
+    head = b"POST /v1/responses HTTP/1.1\r\nhost: node\r\nx-ragon-peer: 192.0.2.9\r\n"
+    head += b"content-length: %d\r\n\r\n" % len(large)
+    assert b"primary_only" in _raw(rig.port, head + large)
+    answer = _raw(rig.link, ask + b"\r\n" + body, ClusterTls.primary_client_context())
+    assert b" 200 " in answer and b"generated for m" in answer
+    assert b"sessions_busy" in _raw(rig.link, REPORT, ClusterTls.primary_client_context())
 
 
 def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):
@@ -412,7 +465,7 @@ def _detach(node, tmp_path):
     return NodeRemove.remove(node.record["name"], store)
 
 
-def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
+def test_a_detached_node_closes_its_port_and_keeps_it_closed(linux, rig, tmp_path):
     _authorize_the_primary(rig.node)
     detached = _detach(rig.node, tmp_path)
     assert detached["removed"] and detached["unconfirmed"] == [], detached["message"]
@@ -425,21 +478,21 @@ def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
     assert rig.read().state == "ok"
 
 
-def test_only_the_primary_closes_the_port(rig):
+def test_only_the_primary_closes_the_port(linux, rig):
     _authorize_the_primary(rig.node)
     assert rig.node.serve("unpair").returncode == 0  # another machine that had paired with it
     time.sleep(FOLLOW_S + 1)
     assert rig.read().state == "ok"
 
 
-def test_a_node_that_leaves_its_primary_itself_closes_the_port(rig):
+def test_a_node_that_leaves_its_primary_itself_closes_the_port(linux, rig):
     code = "from dreamference.node.node_admin_runtime import NodeAdminRuntime\n"
     code += f"assert NodeAdminRuntime.choose_primary({OTHER!r})"
     subprocess.run([sys.executable, "-c", code], env=rig.node.environment(), check=True)
     rig.until(lambda: not rig.is_open(rig.link))
 
 
-def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(rig, nodes, tmp_path):  # noqa: F811
+def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(linux, rig, nodes, tmp_path):  # noqa: F811
     nodes["offline"].add(NODE)
     detached = _detach(rig.node, tmp_path)
     assert detached["removed"] and detached["unconfirmed"] == ["cluster-secrets"]
@@ -472,7 +525,7 @@ def test_a_loading_and_a_hanging_engine_are_told_apart_from_a_silent_node(rig):
     assert (report.state, report.dropped, report.seen) == ("unhealthy", frozenset(), "")
 
 
-def test_maintenance_and_a_benchmark_hold_the_node(rig):
+def test_maintenance_and_a_benchmark_hold_the_node(linux, rig):
     run = {"run": "r", "heartbeat": time.time(), "networks": ["10.0.0.0/8"], "until": 5}
     (rig.folder / "run.json").write_text(json.dumps(run))
     assert rig.read().hold == {"kind": "bench", "until": 5}

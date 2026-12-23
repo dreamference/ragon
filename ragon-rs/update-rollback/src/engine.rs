@@ -11,8 +11,11 @@ pub const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and
 /// The watchdog may go back until this many seconds after an update, and in the last one still.
 pub const WATCHDOG_WINDOW_S: u64 = 1800;
 
+/// No generation has this name: see `check_id`.
+const STAGE: &str = ".update";
+
 /// Runs updates and rollbacks of one installation.
-pub struct Engine<'a, H: Host> {
+pub struct Engine<'a, H: Host + ?Sized> {
     pub layout: &'a Layout,
     pub host: &'a mut H,
     /// `[features] update_rollback`.
@@ -29,6 +32,22 @@ pub struct Update<'a> {
     /// Files outside the generations that the new version changes.
     pub changes: Vec<Change>,
     pub asked_by: &'a str,
+}
+
+/// A copy of the installed version that an updater may change, and the locks that keep every other
+/// update and rollback out until it is dropped.
+pub struct Stage {
+    /// Holds the parts by their names in [`Layout::old`]. Below the generations, so that a program in
+    /// it is known to belong to this installation.
+    pub folder: PathBuf,
+    installed: Record,
+    _locks: [files::Lock; 2],
+}
+
+impl Stage {
+    pub fn installed(&self) -> &Generation {
+        &self.installed.installed
+    }
 }
 
 /// What a rollback would do.
@@ -57,12 +76,72 @@ pub enum Outcome {
     Unhealthy(String),
 }
 
-impl<H: Host> Engine<'_, H> {
+impl<H: Host + ?Sized> Engine<'_, H> {
+    /// For an updater that replaces single programs: everything that can refuse does so here, before a
+    /// download. Then the updater works in [`Stage::folder`], and [`Engine::install`] takes the result.
+    pub fn stage_update(&mut self) -> Result<Stage> {
+        let locks = self.lock()?;
+        let mut installed = self.stable()?;
+        self.clean_up(&mut installed);
+        files::verify(self.layout, &installed.installed)?;
+        let folder = self.layout.generations.join(STAGE);
+        files::remove_tree(&folder)?;
+        // The new version is not known yet, so it counts as large as this one: once for the stage,
+        // where a release may replace every program, and once for the generation.
+        let bytes = files::tree_bytes(&self.layout.generation(&installed.installed.id))?;
+        self.guard_space(2 * bytes, &[], true)?;
+        self.host.guards()?;
+        if let Err(why) = files::stage(self.layout, &installed.installed, &folder) {
+            let _ = files::remove_tree(&folder);
+            return Err(format!("{why}; nothing was changed"));
+        }
+        Ok(Stage {
+            folder,
+            installed,
+            _locks: locks,
+        })
+    }
+
+    /// Install what an updater made of `stage`. Engine, models and stores stay those of the installed
+    /// version, because such an updater changes programs only.
+    pub fn install(&mut self, stage: Stage, version: &str, asked_by: &str) -> Result<Outcome> {
+        let manifest = files::manifest(self.layout, stage.installed())?;
+        // The same version again, to add a program that was missing.
+        let mut id = version.to_owned();
+        let mut copy = 1;
+        while self.layout.generation(&id).exists() {
+            copy += 1;
+            id = format!("{version}-{copy}");
+        }
+        let update = Update {
+            id: &id,
+            version,
+            source: &stage.folder,
+            launch: manifest.launch,
+            stores: manifest.stores,
+            changes: Vec::new(),
+            asked_by,
+        };
+        let result = self.update_locked(stage.installed.clone(), &update);
+        self.discard(stage);
+        result
+    }
+
+    /// Drop a stage; the installed version stays.
+    pub fn discard(&mut self, stage: Stage) {
+        // What is left behind is removed by the next `stage_update`.
+        let _ = files::remove_tree(&stage.folder);
+    }
+
     /// Install a new version. Without a record the caller runs today's update instead.
     pub fn update(&mut self, update: &Update) -> Result<Outcome> {
         let _locks = self.lock()?;
         let mut record = self.stable()?;
         self.clean_up(&mut record);
+        self.update_locked(record, update)
+    }
+
+    fn update_locked(&mut self, mut record: Record, update: &Update) -> Result<Outcome> {
         check_id(update.id)?;
         if self.layout.generation(update.id).exists() {
             return Err(format!(
@@ -270,6 +349,8 @@ impl<H: Host> Engine<'_, H> {
             State::Stable => {
                 self.host.open();
                 self.clean_up(&mut record);
+                // Last: no service depends on the old paths any more, so an open one is only reported.
+                self.host.fenced(self.layout)?;
                 Ok(Outcome::Nothing)
             }
             State::Adopting => self.finish_adoption(record),

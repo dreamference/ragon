@@ -277,11 +277,18 @@ impl GitHub {
 }
 
 /// This machine, as the skills crate sees it. `None` when there is no home folder to look in.
-pub fn machine(codex_home: &Path, context_window: Option<u64>) -> Option<Machine> {
+/// `takeover` is the directory of a session that takes over Claude Code's files (`[features]
+/// claude_takeover`): the repository's skills are looked for there, and the skills of the
+/// plugins Claude Code has enabled there are offered too.
+pub fn machine(codex_home: &Path, context_window: Option<u64>, takeover: Option<&Path>) -> Option<Machine> {
+    let home = std::env::home_dir()?;
     Some(Machine {
         codex_home: codex_home.to_path_buf(),
-        home: std::env::home_dir()?,
-        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        plugin_skills: takeover
+            .map(|dir| crate::compat_plugins::for_session(dir, &home, codex_home).skill_dirs())
+            .unwrap_or_default(),
+        home,
+        cwd: takeover.map_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")), Path::to_path_buf),
         host: Host::current(),
         context_window,
     })
@@ -297,8 +304,8 @@ fn advertised_window(codex_home: &Path) -> Option<u64> {
 
 /// The start-up pass. Prints what the user should know and returns the prompt block to append:
 /// the tool glossary when a skill written for another agent is offered, otherwise nothing.
-pub fn start(codex_home: &Path, interactive: bool, context_window: u64) -> &'static str {
-    let Some(machine) = machine(codex_home, Some(context_window)) else { return "" };
+pub fn start(codex_home: &Path, interactive: bool, context_window: u64, takeover: Option<&Path>) -> &'static str {
+    let Some(machine) = machine(codex_home, Some(context_window), takeover) else { return "" };
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let started = ragon_skills::start(&machine, interactive, &stamp);
     for line in &started.lines {
@@ -316,7 +323,11 @@ pub async fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let Some(machine) = machine(&codex_home, advertised_window(&codex_home)) else {
+    // The links are made again after a change, so this sees the plugins a session here would see.
+    let takeover = crate::compat::resolve()
+        .is_ok_and(|mode| crate::compat::takeover_enabled(&mode))
+        .then(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let Some(machine) = machine(&codex_home, advertised_window(&codex_home), takeover.as_deref()) else {
         eprintln!("ragon skill: this account has no home folder to look for skills in");
         return 1;
     };
@@ -688,6 +699,7 @@ mod tests {
             cwd: root.join("work"),
             host: Host { os: "linux".to_string(), ..Host::default() },
             context_window: Some(262_144),
+            plugin_skills: Vec::new(),
         }
     }
 

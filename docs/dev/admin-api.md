@@ -95,6 +95,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.balancer.sessions` | read | yes | none |
 | `node.drain` | risky | yes | `name`: `pick:node.list` |
 | `node.undrain` | risky | yes | `name`: `pick:node.list` |
+| `node.upgrade` | change | yes | `name`: `pick:node.list` |
 | `node.service-key.rotate` | danger | no (danger) | none |
 | `node.promote` | danger | no (danger) | `name`: `pick:node.list` |
 | `node.user.list` | read | yes | `sessions`: `bool` |
@@ -248,6 +249,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `fleet.tag.set` | change | yes | `node`: `pick:node.list`; `tag`: `name` |
 | `fleet.tag.remove` | change | yes | `node`: `pick:node.list`; `tag`: `name` |
 | `fleet.run` | read | no (can resolve to danger) | `action`: `action:fleet`; `inputs`: `inputs`; `tag`: `name?`; `nodes`: `list:pick:node.list?` |
+| `fleet.nodes` | read | yes | none |
+| `fleet.cap.set` | change | yes | `node`: `pick:node.list`; `cap`: `int:1..1024?` |
+| `fleet.user-cap.set` | change | yes | `cap`: `int:1..1024?` |
 | `placement.show` | read | yes | none |
 | `placement.set` | change | yes | `node`: `pick:node.list`; `accepts`: `bool`; `reservedGroup`: `pick:node.group.list?`; `reservedUser`: `username?` |
 | `maintenance.on` | risky | yes | `message`: `text`; `countdown`: `duration:1d?` |

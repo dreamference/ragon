@@ -5,12 +5,15 @@ import { StoragePage } from "./pages/storage/StoragePage";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NodePlacement } from "./pages/placement/Placement";
 import { MovePage } from "./pages/nodes/move/MovePage";
+import { AuthorityCard } from "./pages/nodes/authority/AuthorityCard";
 import { adminLocale, adminLocaleAttributes, applyAdminDocument } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
+import type { AdminSignInAnswer, AdminState } from "../account";
 import { canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
+import { NodesTable } from "./pages/nodes/table/NodesTable";
 import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
@@ -19,6 +22,7 @@ import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { DeveloperPage, DeveloperSettings, TypedActionCard } from "./pages/developer/DeveloperPage";
 import { nodeSourceCapability } from "./pages/developer/developer";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
+import { accountsText } from "./pages/accounts/english";
 import { SigninSection } from "./pages/signin/SigninPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
@@ -147,6 +151,49 @@ export function AdminConnection({ failed, retry, lastSuccess }: { failed: boolea
       check={{ phase: failed ? "failed" : "pending", lastSuccess }} retry={retry} /></section>;
 }
 
+/** Admin's own sign-in in the desktop app: its grant is kept in memory only, so a restart asks for the password once. */
+export function AdminPassword({ account, node, signIn, done }: {
+  /** Whose password, and for which node: the names main sends it by, not the ones the window shows elsewhere. */
+  account: string; node: string;
+  signIn(password: string): Promise<AdminSignInAnswer>; done(): void;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // The server checks no password for a moment after a wrong one, the right one included: the button waits it out.
+  const [wait, setWait] = useState(0);
+  useEffect(() => {
+    if (!wait) return;
+    const timer = window.setTimeout(() => setWait(0), wait * 1000);
+    return () => window.clearTimeout(timer);
+  }, [wait]);
+  return <section><h1>{en.admin}</h1>
+    {error && <p role="alert" data-admin-control="admin-password-error">{error}</p>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (busy || wait) return;
+      setBusy(true);
+      setError("");
+      void signIn(password).catch((): AdminSignInAnswer => ({ ok: false, reason: "unreachable" })).then(answer => {
+        setBusy(false);
+        setPassword("");
+        // Another account, node or session is active by now and nothing was sent: Admin asks again, for that one.
+        if (answer.ok || answer.reason === "changed") done();
+        else if (answer.reason === "password") setWait(answer.seconds);
+        if (!answer.ok && answer.reason !== "changed") setError(answer.reason === "password" ? en.idleUnlockFailed : answer.reason === "limited" ? accountsText.lockedFor(Math.ceil(answer.seconds / 60)) : checkText.primaryFailed);
+      });
+    }}>
+      <p><bdi data-admin-field="account">{account}</bdi> · <bdi data-admin-field="node">{node}</bdi></p>
+      <label>{en.accountPassword}
+        <input data-admin-control="admin-password" type="password" autoComplete="current-password" autoFocus
+          disabled={busy} value={password} onChange={event => setPassword(event.target.value)} />
+      </label>
+      <button className="primary" data-admin-control="admin-password-submit" disabled={busy || wait > 0}>
+        {busy ? en.idleUnlocking : en.idleUnlockAction}
+      </button>
+    </form></section>;
+}
+
 export function AdminPage({
   area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
   saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
@@ -155,7 +202,8 @@ export function AdminPage({
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
-  const offered = transport.catalogue(node.id).filter(action => action.area === area);
+  // A node's tags have their own controls on the dashboard's cards.
+  const offered = transport.catalogue(node.id).filter(action => action.area === area && !action.id.startsWith("fleet.tag."));
   // Nodes and Services can mount dedicated pages alongside catalogue operations.
   // Keep the generic operations in their typed renderer on either page.
   const mixedArea = area === "nodes" || area === "services";
@@ -164,7 +212,9 @@ export function AdminPage({
   const night = useMemo(() => transportNight(transport, node.id), [transport, node.id]);
   const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
   const hasPlacement = fleetActions.some(action => action.id === "placement.show");
+  const hasTable = fleetActions.some(action => action.id === "fleet.nodes");
   const canMove = fleetActions.some(action => action.id === "node.primary");
+  const [paired, setPaired] = useState(0);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
@@ -181,6 +231,8 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
+    {area === "nodes" && transport.authority &&
+      <AuthorityCard key={transport.primary} load={transport.authority} save={save} />}
     {area === "dashboard" ? <>
       {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
         <PairingPanel key={JSON.stringify([node.id, session.user])} api={transport.pairing} />}
@@ -199,13 +251,16 @@ export function AdminPage({
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : unavailable)
     : area === "traces" ? (transport.telemetry?.() ? <TracesPage transport={transport} /> : unavailable)
-    : area === "nodes" && (hasPlacement || canMove) ? <>
-        {hasPlacement && <NodePlacement {...{ session, transport }} />}
+    : area === "nodes" && (hasTable || hasPlacement || canMove) ? <>
+        {hasTable && <NodesTable key={paired} {...{ session, transport, openJob }} />}
+        {hasTable && session.accounts && canAdmin(session) && transport.pairing &&
+          <PairingPanel key={JSON.stringify([transport.primary, session.user])} api={transport.pairing} approved={() => setPaired(count => count + 1)} />}
+        {hasPlacement && <NodePlacement {...{ session, transport }} drains={!hasTable} />}
         {canMove && transport.moveJob &&
           <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
             transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
         {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
-          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id)).map(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id)).map(action =>
           <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
       </>
     : node.state === "offline" ? unavailable
@@ -495,6 +550,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     </aside>
     <main ref={main}><AdminPreview.Provider value={transport.preview === true}>{askBox.button}<label>{en.node} <select value={node.id} data-admin-control="target-node" onChange={event => openArea(activeArea, event.target.value)}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
+      {node.publicPage && <p className="public-page-notice" role="note">{en.publicPage(node.publicPage, "ragon-admin web public disable")}</p>}
       {node.publicCertificateWarning && <p className="public-cert-warning" role="alert">{node.publicCertificateWarning}</p>}
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       {firstRunOffer && <FirstRunOffer
@@ -516,10 +572,17 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   </div>;
 }
 /** Admin before its transport is in: already in Admin's language and direction, as the shell will be. */
-export function AdminConnecting({ failed, modes, lastSuccess, retry }: { failed: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void }) {
+export function AdminConnecting({ failed, modes, lastSuccess, retry, state, signIn }: {
+  failed: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void;
+  /** What the desktop app's Admin lacks to open, when a person can say it or should know it. */
+  state?: AdminState | null;
+  signIn?(password: string, binding: string): Promise<AdminSignInAnswer>;
+}) {
   useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
   const { lang, dir } = adminLocaleAttributes(adminLocale());
-  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside><AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} /></main>;
+  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside>{state?.wants === "company" ? <section><h1>{en.admin}</h1><p data-admin-state="company-account">{en.companyAccount}</p></section>
+    : state?.wants === "password" && signIn ? <AdminPassword key={state.binding} account={state.account} node={state.node} signIn={password => signIn(password, state.binding)} done={() => retry?.()} />
+    : <AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} />}</main>;
 }
 
 export function AdminShell(props: Omit<Parameters<typeof AdminLayout>[0], "phone">) {

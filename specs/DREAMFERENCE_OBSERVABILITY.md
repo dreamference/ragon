@@ -148,7 +148,8 @@ error's message are written as `<key>_bytes`, at every level, and an address oth
 `[addr]`. In front of the file, the journal and the container's stream each line is checked again; one that
 could hold text is replaced by `log line refused reason=content bytes=N`. Of the output of another
 program only the size of each line or run is kept: the app-server's in `app-server.log` or the
-supervisor's journal, a sidecar's in its log, an indexer's in `code-index.log`. What a tab shows of
+supervisor's journal, a sidecar's in its log, an indexer's in `code-index.log`, and in `engine.log`
+that of an engine started without a container (macOS, Windows). What a tab shows of
 the app-server's output is not stored and stays. A support bundle takes from a component's log the
 lines that pass the same check and counts the others, so logs from before the switch leak nothing
 through it; it leaves out structured files and files and folders with other names. The shared cases

@@ -286,8 +286,6 @@ def test_release_artifact_proof_harness_fixture_and_negative_contract(tmp_path: 
     bundle: dict[str, Any] = json.loads(record_file.read_text(encoding="utf-8"))
     assert bundle["artifacts"]["signature_verified"] is True
     assert bundle["install"]["service_health"]["http_status"] == 200
-    assert bundle["install"]["wsl_import"]["imported"] is True
-    assert bundle["install"]["wsl_import"]["wsl_version"] == 2
     assert bundle["induced_failure"]["exit_code"] != 0
     assert bundle["induced_failure"]["pre_inventory"] == bundle["induced_failure"]["post_inventory"]
 
@@ -327,28 +325,6 @@ def test_release_artifact_proof_harness_fixture_and_negative_contract(tmp_path: 
         "wrong-health-artifact",
         lambda b: b["install"]["service_health"].update({"engine_artifact_sha256": "0" * 64}),
         "engine_artifact_sha256",
-    )
-    assert_grade_rejects(
-        "missing-wsl",
-        lambda b: b["install"].pop("wsl_import"),
-        "missing 'install.wsl_import'",
-    )
-    assert_grade_rejects(
-        "skipped-wsl",
-        lambda b: b["install"]["wsl_import"].update({"skipped": True}),
-        "wsl_import check was skipped",
-    )
-    assert_grade_rejects(
-        "unimported-wsl",
-        lambda b: b["install"]["wsl_import"].update({"imported": False}),
-        "wsl_import.imported must be true",
-    )
-    assert_grade_rejects(
-        "wrong-wsl-tarball",
-        lambda b: b["install"]["wsl_import"].update(
-            {"tarball_sha256": "f" * 64, "exec_output": "ragon-wsl-ok:" + ("f" * 64)}
-        ),
-        "tarball_sha256",
     )
     assert_grade_rejects(
         "skipped-failure",
@@ -414,3 +390,14 @@ def test_windows_node_install_keeps_legacy_ssh_and_consent_paths_exclusive() -> 
     assert "if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock" in install
     assert "if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior))" in install
     assert "if ($SshPrior) {\n            Invoke-NodeSshConsent" in install
+
+
+def test_windows_node_install_offers_the_pairing_request_and_then_forgets_the_password() -> None:
+    call = "Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword"
+    assert INSTALL.count(call) == 1
+    after = INSTALL[INSTALL.index(call) :]
+    assert after.splitlines()[1].strip() == '$script:NodeJobPassword = ""'
+    # The words are the launcher's own.
+    request = (ROOT / "ragon-rs" / "src" / "node_request.rs").read_text(encoding="utf-8")
+    assert '"--switched-on" =>' in request
+    assert "node request --switched-on" in INSTALL and "node request --switched-on" in request

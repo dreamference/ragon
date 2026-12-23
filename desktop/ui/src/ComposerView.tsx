@@ -5,7 +5,6 @@
 // of follow-ups waiting for the running turn, and the model and effort picker. The logic is in
 // composer.ts; this file is the component (named apart from it, for case-insensitive file systems).
 
-import { useDesktopText } from "./i18n/desktop";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import { ringTooltip, type ContextCount } from "./contextRing";
@@ -20,6 +19,9 @@ import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { Model } from "./protocol/v2/Model";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
+import { useDesktopText } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
+import { FULL_ACCESS_AT_ON, NOT_ALLOWED_HERE } from "./store";
 
 /** An attachment shown above the text: an Ask file still to upload, or a Work image by its path. */
 /** A queued message as its row shows it: the words, other inputs by kind. */
@@ -381,7 +383,7 @@ export function Composer(props: ComposerProps) {
                 title={desktopText(props.followUp === "queue" ? "steerInstead" : "queueInstead")}>{desktopText(props.followUp === "queue" ? "steer" : "queue").toLocaleLowerCase(locale ?? "en")}</button>
             </>
           ) : voice ? (
-            <button className="round primary send" onClick={voice} title="Speak your message (speech-to-text on this machine)" aria-label="Start dictation"><Icon name="audioLines" size={16} /></button>
+            <button className="round primary send" onClick={voice} title={desktopText("speakHint")} aria-label={desktopText("startDictation")}><Icon name="audioLines" size={16} /></button>
           ) : (
             <button className="round primary send" disabled={props.sending} onClick={() => props.onSend(draft, "default")} title={`${send} (${enterHint})`} aria-label={props.sending ? desktopText("sending") : send}><Icon name="arrowUp" size={16} /></button>
           )}
@@ -426,6 +428,7 @@ export function ContextRing({ count }: { count: ContextCount | null }) {
 export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "effort" | "recentModels" | "picker" | "setPicker" | "onPick">) {
   const current = props.models.find((model) => model.id === props.model || model.model === props.model) ?? props.models[0] ?? null;
   const { efforts, preferred } = effortChoices(current);
+  const { text } = useDesktopText();
   const label = modelChipLabel(current, props.model, props.effort);
   const [name, inUse] = modelChipParts(current, props.model, props.effort);
   const entries = modelEntries(props.models);
@@ -444,12 +447,12 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
   );
   return (
     <span className="picker-anchor">
-      <button className="chip model-chip" aria-label={`Model and effort: ${label}`} title={`Model and effort (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
+      <button className="chip model-chip" aria-label={`${text("modelAndEffort")}: ${label}`} title={`${text("modelAndEffort")} (${shortcutLabel("modelPicker")})`} aria-haspopup="menu" aria-expanded={props.picker !== "closed"}
         onClick={() => props.setPicker(props.picker === "closed" ? "open" : "closed")}>
         <span className="chip-label"><span className="model-name">{name}</span>{inUse ? <> <span className="model-effort">{inUse}</span></> : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {props.picker !== "closed" ? (
-        <div className="picker model-menu" role="menu" aria-label="Model and effort" onKeyDown={(event) => event.key === "Escape" && props.setPicker("closed")}>
+        <div className="picker model-menu" role="menu" aria-label={text("modelAndEffort")} onKeyDown={(event) => event.key === "Escape" && props.setPicker("closed")}>
           {props.picker === "recent" && recent.length > 0 ? (
             <>
               <h3>Recent</h3>
@@ -459,7 +462,7 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
               ))}
             </>
           ) : null}
-          <h3>{adapters.length > 0 ? "Base" : "Select model"}</h3>
+          <h3>{adapters.length > 0 ? "Base" : text("selectModel")}</h3>
           {props.models.length === 0 ? <p className="empty small">The model server lists no models.</p> : null}
           {entries.filter((entry) => !entry.adapter).map(row)}
           {adapters.length > 0 ? <h3>Adapters</h3> : null}
@@ -485,16 +488,19 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
  */
 export function AddMenu(props: { onAttach: () => void; onWorkInProject: (() => void) | null; incognito: { on: boolean; toggle: () => void } | null; plan: boolean | null; onTogglePlan: () => void; plugins: { id: string; label: string; onPick: () => void }[] }) {
   const [open, setOpen] = useState(false);
+  const { text, locale } = useDesktopText();
+  /** English spells the state out; elsewhere the check mark and `aria-checked` say it. */
+  const on = (locale ?? "en") === "en" ? " (on)" : "";
   const pick = (action: () => void) => () => { setOpen(false); action(); };
   return (
     <span className="picker-anchor add-anchor">
-      <button className="icon attach add-button" aria-label="Add" title="Add files and more" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="plus" size={18} /></button>
+      <button className="icon attach add-button" aria-label={text("add")} title={text("addFilesAndMore")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="plus" size={18} /></button>
       {open ? (
-        <div className="picker add-menu" role="menu" aria-label="Add" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
-          <button role="menuitem" autoFocus onClick={pick(props.onAttach)}><Icon name="paperclip" />Files and folders</button>
-          {props.onWorkInProject ? <button role="menuitem" onClick={pick(props.onWorkInProject)}><Icon name="folder" />Work in a project</button> : null}
-          {props.plan !== null ? <button role="menuitemcheckbox" aria-checked={props.plan} onClick={pick(props.onTogglePlan)}><Icon name="listChecks" />Plan mode{props.plan ? " (on)" : ""}<PickerCheck on={props.plan} /></button> : null}
-          {props.incognito ? <button role="menuitemcheckbox" aria-checked={props.incognito.on} title="An incognito question is not saved: not in your history, your memories or a later search. When you leave it, it is deleted for good." onClick={pick(props.incognito.toggle)}><Icon name="eyeOff" />Temporary chat{props.incognito.on ? " (on)" : ""}<PickerCheck on={props.incognito.on} /></button> : null}
+        <div className="picker add-menu" role="menu" aria-label={text("add")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
+          <button role="menuitem" autoFocus onClick={pick(props.onAttach)}><Icon name="paperclip" />{text("filesAndFolders")}</button>
+          {props.onWorkInProject ? <button role="menuitem" onClick={pick(props.onWorkInProject)}><Icon name="folder" />{text("workInProject")}</button> : null}
+          {props.plan !== null ? <button role="menuitemcheckbox" aria-checked={props.plan} onClick={pick(props.onTogglePlan)}><Icon name="listChecks" />{text("planMode")}{props.plan ? on : ""}<PickerCheck on={props.plan} /></button> : null}
+          {props.incognito ? <button role="menuitemcheckbox" aria-checked={props.incognito.on} title={text("temporaryChatHint")} onClick={pick(props.incognito.toggle)}><Icon name="eyeOff" />{text("temporaryChat")}{props.incognito.on ? on : ""}<PickerCheck on={props.incognito.on} /></button> : null}
           {props.plugins.length > 0 ? (
             <>
               <h3>Plugins</h3>
@@ -515,28 +521,44 @@ export function PickerCheck({ on }: { on: boolean }) {
 /** One icon per permission row, by the profile it runs under (store.ts permissionChoices). */
 const PERMISSION_ICONS: Record<string, IconName> = { ":workspace": "hand", ":approve-for-me": "shield", ":danger-full-access": "alert", ":read-only": "eye" };
 
+/** Each row's name and line, by the same profile; a row not listed here keeps the words it came with. */
+const PERMISSION_TEXT: Record<string, [DesktopMessage, DesktopMessage]> = {
+  ":workspace": ["askForApproval", "askForApprovalHint"], ":approve-for-me": ["approveForMe", "approveForMeHint"],
+  ":danger-full-access": ["fullAccess", "fullAccessHint"], ":read-only": ["readOnly", "readOnlyHint"],
+};
+
+const REASON_TEXT: Record<string, DesktopMessage> = { [NOT_ALLOWED_HERE]: "refusedByMachine", [FULL_ACCESS_AT_ON]: "refusedAirgapped" };
+
+/** A permission row's name, line and refusal in the chosen language. */
+export function permissionText(choice: { id: string; label: string; detail: string; reason: string | null }, text: (key: DesktopMessage) => string) {
+  const known = PERMISSION_TEXT[choice.id];
+  const reason = choice.reason && REASON_TEXT[choice.reason] ? text(REASON_TEXT[choice.reason]) : choice.reason;
+  return { label: known ? text(known[0]) : choice.label, reason, detail: reason ?? (known ? text(known[1]) : choice.detail) };
+}
+
 /** The permission picker (APP_UI_MATCH R5): a heading, Learn more at its right end, Codex's three names each with a line. */
 export function PermissionPicker(props: { choices: { id: string; label: string; detail: string; disabled: boolean; reason: string | null; warning?: boolean }[]; value: string; onChange: (id: string) => void; onLearn: () => void }) {
   const [open, setOpen] = useState(false);
+  const { text } = useDesktopText();
   const current = props.choices.find((choice) => choice.id === props.value) ?? props.choices[0];
   return (
     <span className="picker-anchor permission-anchor">
-      <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`Change permissions: ${current?.label ?? ""}`} title="Change permissions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current?.label}</span><Icon name="chevronDown" size={12} />
+      <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`${text("changePermissions")}: ${current ? permissionText(current, text).label : ""}`} title={text("changePermissions")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current ? permissionText(current, text).label : null}</span><Icon name="chevronDown" size={12} />
       </button>
       {open ? (
-        <div className="picker permission-menu" role="menu" aria-label="Change permissions" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
+        <div className="picker permission-menu" role="menu" aria-label={text("changePermissions")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
           <div className="permission-head" role="presentation">
-            <h3>What may the agent do?</h3>
-            <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>Learn more</button>
+            <h3>{text("whatMayAgentDo")}</h3>
+            <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>{text("learnMore")}</button>
           </div>
           {props.choices.map((choice) => (
-            <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={choice.reason ?? undefined}
+            <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={permissionText(choice, text).reason ?? undefined}
               className={choice.warning ? "warning" : undefined} onClick={() => { setOpen(false); props.onChange(choice.id); }}>
               <Icon name={PERMISSION_ICONS[choice.id] ?? "shield"} />
               <span className="picker-text">
-                <span className="picker-name">{choice.label}</span>
-                <span className="picker-detail">{choice.reason ?? choice.detail}</span>
+                <span className="picker-name">{permissionText(choice, text).label}</span>
+                <span className="picker-detail">{permissionText(choice, text).detail}</span>
               </span>
               <PickerCheck on={choice.id === props.value} />
             </button>

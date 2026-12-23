@@ -1,10 +1,12 @@
 {
-  "hero.title": "Frontier AI wey dey run for hardware wey you own. E dey fully compatible with Claude and OpenAI.",
+  "hero.title": "Match Anthropic and OpenAI for hardware wey you own.",
   "hero.lede": "Nothing dey leave di machine.",
   "hero.install": "Install am",
   "hero.docs": "Di guide",
   "hero.demo_pill": "Demo wey dey live",
   "hero.requirements": "Check if your computer fit run Ragon",
   "hero.intro": "Ragon dey run AI for your own machine, no cloud account needed.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "Local AI engine wey ready to use sharp-sharp. E dey fully compatible with Claude and Codex.",
+  "hero.platforms": "E dey run from start to finish for your own DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
 }

@@ -497,7 +497,7 @@ pub fn guard_command_for(exe: &Path, extra: &[(Kind, String)], windows: bool) ->
         let refusal = powershell_literal(&refusal);
         // Keep stdin inherited and hold stdout until the child succeeds. A crash or error must
         // leave only the refusal on stdout, even if the child already wrote part of an answer.
-        windows_hook_script_command(&format!(
+        let script = format!(
             "$ErrorActionPreference='Stop'; try {{ \
              $start=New-Object Diagnostics.ProcessStartInfo; $start.FileName={program}; $start.Arguments={args}; \
              $start.UseShellExecute=$false; $start.RedirectStandardOutput=$true; \
@@ -505,7 +505,8 @@ pub fn guard_command_for(exe: &Path, extra: &[(Kind, String)], windows: bool) ->
              $child.StandardOutput.BaseStream.CopyTo($output); $child.WaitForExit(); \
              if ($child.ExitCode -eq 0) {{ $output.WriteTo([Console]::OpenStandardOutput()); exit 0 }} \
              }} catch {{}}; [Console]::WriteLine({refusal}); exit 0"
-        ))
+        );
+        windows_hook_script_command(&script, true)
     } else {
         let program = crate::compat_hooks::shell_word(&exe.display().to_string());
         format!("{program} {args} || printf '%s\\n' '{refusal}'")
@@ -758,6 +759,27 @@ mod tests {
             guard_command_for(Path::new("/opt/ragon"), &[(Kind::Deny, "Bash(rm *)".into())], false),
             format!("/opt/ragon compat guard --deny 'Bash(rm *)' || printf '%s\\n' '{refusal}'")
         );
+    }
+
+    #[test]
+    fn the_fail_closed_patch_recognises_the_guard_command() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hooks/src/events/pre_tool_use.rs");
+        let source = std::fs::read_to_string(path).unwrap();
+        let (_, gate) = source.split_once("// Ragon: the compat guard fails closed.").unwrap();
+        let (_, check) = gate.split_once(r#".contains(""#).unwrap();
+        let (marker, _) = check.split_once('"').unwrap();
+
+        let exe = Path::new("ragon");
+        let rules = [(Kind::Deny, "Bash(example *)".to_string())];
+        for windows in [false, true] {
+            for rules in [&[][..], &rules[..]] {
+                assert!(
+                    guard_command_for(exe, rules, windows).contains(marker),
+                    "the fail-closed marker is missing (windows={windows})"
+                );
+            }
+            assert!(!crate::compat_hooks::shim_command_for(exe, "example", windows).contains(marker));
+        }
     }
 
     #[test]

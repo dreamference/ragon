@@ -1,10 +1,12 @@
 {
-  "hero.title": "Kendi donanımınızda en ileri yapay zekâ. Claude ve OpenAI ile tam uyumlu.",
+  "hero.title": "Kendi donanımınızda Anthropic ve OpenAI ile aynı seviyede.",
   "hero.lede": "Hiçbir şey makineden çıkmaz.",
   "hero.install": "Kur",
   "hero.docs": "Belgeler",
   "hero.demo_pill": "Canlı demo",
   "hero.requirements": "Bilgisayarınızın Ragon’u çalıştırıp çalıştıramayacağını kontrol edin",
   "hero.intro": "Ragon, yapay zekâyı kendi makinenizde, bulut hesabı olmadan çalıştırır.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "Hemen kullanıma hazır, yerel bir yapay zekâ motoru. Claude ve Codex ile tam uyumlu.",
+  "hero.platforms": "Tamamen kendi DGX Spark’ınızda, Apple silicon Mac’inizde veya AMD Ryzen AI Max PC’nizde çalışır."
 }

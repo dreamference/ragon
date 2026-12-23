@@ -261,8 +261,13 @@ def test_t4_the_front_door_carries_the_session_script_as_codex_does(tmp_path, qu
     assert all("error" not in step[1] for step in gated[0] if step[0] != "no/such/method")
     assert first_difference(gated[0], direct[0]) is None, first_difference(gated[0], direct[0])
     # The app-server sends `thread/status/changed` from a watcher of its own: where it falls among the
-    # other notifications, and how many of them a run gets, differs between two runs of one server.
-    # Both streams must carry it; the rest is compared in order.
-    assert "thread/status/changed" in gated[1] and "thread/status/changed" in direct[1]
+    # other notifications differs between two runs of one server. Only that place is free: each thread
+    # must go through the same statuses in both streams, and a busy thread must become idle, or a
+    # remote client would show it as working for ever. The rest is compared in order.
+    assert gated[2] == direct[2], first_difference(gated[2], direct[2])
+    kinds = [status["type"] for status in gated[2]["thread/start"]]
+    assert "active" in kinds, kinds
+    for index, kind in enumerate(kinds):
+        assert kind != "active" or "idle" in kinds[index + 1 :], ("busy, never idle", kinds)
     got, want = ([n for n in run if n != "thread/status/changed"] for run in (gated[1], direct[1]))
     assert got == want, first_difference(gated[1], direct[1])

@@ -447,6 +447,12 @@ pub(crate) async fn run(argv: &[String], environment: Environment) -> i32 {
     })
 }
 
+/// `/folder` as a path that is absolute on this system: Windows wants a drive before it.
+#[cfg(test)]
+pub(crate) fn absolute(word: &str) -> String {
+    if cfg!(windows) && word.starts_with('/') { format!("C:{word}") } else { word.to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,6 +541,42 @@ mod tests {
         tokio::select! {
             () = monitor(&args, &peer, heartbeat, &status) => panic!("monitor stopped"),
             () = check => (),
+        }
+    }
+
+    /// The other half of the rule: a homeserver that answered and then stopped is reported at once,
+    /// although its start grace is still running.
+    #[tokio::test]
+    async fn a_homeserver_lost_inside_its_start_grace_is_reported_at_once() {
+        let address = Ipv4Addr::LOCALHOST;
+        let homeserver = TcpListener::bind((address, 0)).await.unwrap();
+        let port = homeserver.local_addr().unwrap().port();
+        let args = Args {
+            service: Service::Homeserver("server".into()),
+            health: port,
+            data: PathBuf::new(),
+            state: PathBuf::new(),
+        };
+        let peer = Peer {
+            ip: address,
+            name: "matrix.invalid".into(),
+            client_port: port,
+        };
+        let (_tx, heartbeat) = watch::channel(None);
+        let (status, mut reports) = watch::channel(Status::up("waiting"));
+        let check = async {
+            reports
+                .wait_for(|report| report.detail == "private homeserver on NetBird")
+                .await
+                .unwrap();
+            drop(homeserver);
+            reports.changed().await.unwrap();
+            let report = *reports.borrow();
+            assert!(!report.healthy, "still {}", report.detail);
+        };
+        tokio::select! {
+            () = monitor(&args, &peer, heartbeat, &status) => panic!("monitor stopped"),
+            done = tokio::time::timeout(Duration::from_secs(60), check) => done.expect("no report within the start grace"),
         }
     }
 
@@ -849,7 +891,7 @@ mod tests {
     }
 
     fn words(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+        list.iter().map(|word| absolute(word)).collect()
     }
 
     #[test]
@@ -865,10 +907,10 @@ mod tests {
     #[test]
     fn the_node_arguments_name_a_service_a_port_and_absolute_folders() {
         let ok = Args::parse(&words(&["serve", "--matrix-node", "bridge", "8448", "/d", "/s"])).unwrap();
-        assert_eq!((ok.health, ok.data.clone(), ok.state.clone()), (8448, PathBuf::from("/d"), PathBuf::from("/s/sidecars-state.json")));
+        assert_eq!((ok.health, ok.data.clone(), ok.state.clone()), (8448, absolute("/d").into(), absolute("/s/sidecars-state.json").into()));
         let home = Args::parse(&words(&["serve", "--matrix-node", "homeserver", "1", "/d", "/s", "/bin/hs"])).unwrap();
         assert_eq!(home.health, 1);
-        assert!(matches!(home.service, Service::Homeserver(ref p) if p == Path::new("/bin/hs")));
+        assert!(matches!(home.service, Service::Homeserver(ref p) if *p == PathBuf::from(absolute("/bin/hs"))));
         let err = |list: &[&str]| Args::parse(&words(list)).err();
         assert_eq!(err(&["serve", "--matrix-node", "bridge", "8448", "/d"]), Some("Missing Matrix node arguments"));
         assert_eq!(err(&[]), Some("Missing Matrix node arguments"));
@@ -955,6 +997,9 @@ mod tests {
         assert_eq!(running_port(&json!({"m": {}}), "m", "http"), None, "a map is not a card list");
     }
 
+    // Unix only: the stand-in homeserver is a shell script that logs each start. What it checks, the
+    // handling of a missed probe, has no platform part.
+    #[cfg(unix)]
     #[tokio::test]
     async fn one_failed_enrollment_probe_does_not_restart_the_running_homeserver() {
         use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicUsize, Ordering}};

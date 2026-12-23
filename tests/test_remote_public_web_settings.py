@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.remote import remote_public_web_settings
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_settings import MAX_BYTES, PublicWebSettings
 
@@ -31,6 +32,18 @@ def _plain(path: Path, text: str, mode: int = 0o600) -> None:
 
 def test_no_file_means_the_page_is_off(tmp_path):
     assert _settings(tmp_path).read() is None
+
+
+def test_a_platform_that_cannot_serve_the_page_refuses_before_any_file_exists(
+    tmp_path, monkeypatch
+):
+    """Bug #1381: Windows has no `fcntl`, and no `os.fchmod` before Python 3.13."""
+    monkeypatch.setattr(remote_public_web_settings, "fcntl", None)
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    settings = _settings(tmp_path)
+    with pytest.raises(PublicRouteError, match="only a node that runs Linux or macOS"):
+        settings.write(NAME, staging=True)
+    assert not settings.path.parent.exists()
 
 
 @REQUIRES_RESTART_PERMIT
