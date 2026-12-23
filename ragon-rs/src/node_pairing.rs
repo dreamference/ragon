@@ -168,17 +168,22 @@ pub fn unauthorize(path: &Path, tag: &str) -> std::io::Result<bool> {
 }
 
 fn report_unpair(path: &Path, tag: &str) -> i32 {
+    answer_unpair(path, tag, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+/// Unpairs and answers as node_serve.py does; a failed write is never taken for a missing key.
+pub(crate) fn answer_unpair(path: &Path, tag: &str, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
     match unauthorize(path, tag) {
         Ok(true) => {
-            println!("unpaired");
+            let _ = writeln!(out, "unpaired");
             0
         }
         Ok(false) => {
-            println!("no such key");
+            let _ = writeln!(out, "no such key");
             1
         }
         Err(_) => {
-            eprintln!("Could not update authorized_keys; retry unpair.");
+            let _ = writeln!(err, "Could not update authorized_keys; retry unpair.");
             1
         }
     }

@@ -2093,3 +2093,155 @@ async fn automation_update_handles_utf8_until_partial_cron_thread_and_strict_pho
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().0, json!(604));
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], true);
 }
+
+#[tokio::test]
+async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
+    use ragon_chat::bindings::{Binding, Bindings};
+
+    let dir = scratch("node-pair-message");
+    std::fs::create_dir_all(&dir).unwrap();
+    let chat = "telegram:701";
+    let mut bindings = Bindings::default();
+    bindings.bind("telegram", "701", Binding {
+        username: "fixture-admin".into(), key: "fixture-key".into(), chat: chat.into(),
+    });
+    bindings.save(&dir).unwrap();
+    let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switch = enabled.clone();
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = decisions.clone();
+    let first_attempt = std::sync::atomic::AtomicBool::new(true);
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |key, body| {
+            assert_eq!(key, "fixture-key");
+            assert_eq!(body["kind"], "telegram");
+            assert_eq!(body["identity"], "701");
+            let result = if !switch.load(std::sync::atomic::Ordering::Relaxed) {
+                Err("HTTP 404".to_string())
+            } else if body.get("id").is_some() {
+                recorded.lock().unwrap().push(body["id"].clone());
+                if body["id"] == "request-a" && first_attempt.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    Err("HTTP 502".to_string())
+                } else {
+                    Ok(json!({ "status": "approved" }))
+                }
+            } else {
+                Ok(json!({ "requests": [
+                    {"id": "request-a", "node_id": "node-a", "code": "123 456"},
+                    {"id": "request-b", "node_id": "node-b", "code": "654 321"}
+                ] }))
+            };
+            Box::pin(async move { result })
+        }));
+    let (output, mut notices) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", output);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    enabled.store(true, std::sync::atomic::Ordering::Relaxed);
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { chat: recipient, identity, id: first, text } =
+        notices.try_recv().expect("comparison prompt")
+    else { panic!("expected comparison prompt") };
+    assert_eq!(recipient, chat);
+    assert_eq!(identity, "701");
+    assert!(text.contains("node-a") && text.contains("123 456"));
+    let Outbound::NodePairApproval { id: second, text, .. } = notices.try_recv().unwrap()
+    else { panic!("expected second comparison prompt") };
+    assert!(text.contains("node-b") && text.contains("654 321"));
+    assert_ne!(first, second);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    let action = |room: &str, sender: &str, id: &str| Inbound::NodePairAnswer {
+        chat: room.to_string(), identity: sender.to_string(), approval: id.to_string(), choice: 0,
+    };
+    hub.on_inbound(action(chat, "702", &second)).await;
+    hub.on_inbound(action("telegram:702", "701", &second)).await;
+    hub.on_inbound(action(chat, "701", "unknown")).await;
+    hub.on_inbound(Inbound::Answer { chat: chat.into(), approval: second.clone(), choice: 0 }).await;
+    assert!(decisions.lock().unwrap().is_empty());
+    hub.on_inbound(action(chat, "701", &second)).await;
+    hub.on_inbound(action(chat, "701", &second)).await;
+    assert_eq!(*decisions.lock().unwrap(), vec![json!("request-b")]);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        Outbound::ApprovalClosed { chat: chat.into(), id: second, outcome: "Node pairing approved.".into() },
+    );
+    assert!(notices.try_recv().is_err());
+    hub.on_inbound(action(chat, "701", &first)).await;
+    assert!(matches!(notices.try_recv().unwrap(), Outbound::ApprovalClosed { id, outcome, .. }
+        if id == first && outcome.contains("could not be approved")));
+    hub.on_inbound(action(chat, "701", &first)).await;
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { id: retry, text, .. } = notices.try_recv().unwrap()
+    else { panic!("expected a fresh prompt for the failed approval") };
+    assert_ne!(retry, first);
+    assert!(text.contains("123 456"));
+    hub.on_inbound(action(chat, "701", &retry)).await;
+    assert!(matches!(notices.try_recv().unwrap(), Outbound::ApprovalClosed { id, outcome, .. }
+        if id == retry && outcome == "Node pairing approved."));
+    assert_eq!(*decisions.lock().unwrap(), vec![json!("request-b"), json!("request-a"), json!("request-a")]);
+    assert!(notices.try_recv().is_err());
+    drop(hub);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn node_pairing_needs_a_private_chat_an_approval_and_the_binding_it_was_shown_to() {
+    use ragon_chat::bindings::{Binding, Bindings};
+
+    let dir = scratch("node-pair-binding");
+    std::fs::create_dir_all(&dir).unwrap();
+    let binding = |key: &str, chat: &str| Binding {
+        username: "fixture-admin".into(), key: key.into(), chat: chat.into(),
+    };
+    let bound = |entries: &[(&str, &str, &str)]| {
+        let mut bindings = Bindings::default();
+        for (identity, key, chat) in entries {
+            bindings.bind("discord", identity, binding(key, chat));
+        }
+        bindings.save(&dir).unwrap();
+    };
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = decisions.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |key, body| {
+            let result = if body.get("id").is_some() {
+                recorded.lock().unwrap().push(key);
+                json!({ "status": "approved" })
+            } else {
+                json!({ "requests": [{"id": "request-a", "node_id": "node-a", "code": "123 456"}] })
+            };
+            Box::pin(async move { Ok(result) })
+        }));
+    let (output, mut notices) = mpsc::unbounded_channel();
+    hub.add_adapter("discord", output);
+
+    // Two people bound in one room: neither is asked there.
+    bound(&[("701", "key-1", "discord:room"), ("702", "key-2", "discord:room")]);
+    hub.push_node_pairs().await;
+    assert!(notices.try_recv().is_err());
+
+    bound(&[("701", "key-1", "discord:room")]);
+    hub.push_node_pairs().await;
+    let Outbound::NodePairApproval { id: nonce, .. } = notices.try_recv().expect("comparison prompt")
+    else { panic!("expected comparison prompt") };
+    let answer = |choice: usize| Inbound::NodePairAnswer {
+        chat: "discord:room".into(), identity: "701".into(), approval: nonce.clone(), choice,
+    };
+    hub.on_inbound(answer(1)).await;
+    assert!(decisions.lock().unwrap().is_empty(), "only the approval button approves");
+
+    // Unbound, or bound again with another key, after the prompt was shown.
+    bound(&[]);
+    hub.on_inbound(answer(0)).await;
+    bound(&[("701", "key-3", "discord:room")]);
+    hub.on_inbound(answer(0)).await;
+    assert!(decisions.lock().unwrap().is_empty(), "the prompt belongs to the earlier binding");
+
+    bound(&[("701", "key-1", "discord:room")]);
+    hub.on_inbound(answer(0)).await;
+    assert_eq!(*decisions.lock().unwrap(), vec!["key-1".to_string()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

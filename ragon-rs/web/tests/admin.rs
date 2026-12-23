@@ -4468,9 +4468,10 @@ async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_re
     assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
 }
 
+/// One token a minute: a slow machine must not refill a bucket while a test empties it.
 fn x13_small() -> ragon_web_server::admin::ratelimit::Limits {
     use ragon_web_server::admin::ratelimit::{Bucket, Limits};
-    Limits { reads: Bucket { per_minute: 60, burst: 3 }, writes: Bucket { per_minute: 6, burst: 1 } }
+    Limits { reads: Bucket { per_minute: 1, burst: 3 }, writes: Bucket { per_minute: 1, burst: 1 } }
 }
 
 #[tokio::test]
@@ -4520,6 +4521,7 @@ async fn x13_a_scoped_key_reading_or_cancelling_operations_is_rate_limited() {
     env.server.admin.set_rate_limits(x13_small());
     let mut codes = Vec::new();
     for _ in 0..6 {
+        env.server.admin.clock.advance(1); // as on a loaded machine
         let mut list = Spec::get(&format!("v1/nodes/{N1}/operations")).as_token(operate);
         list.origin = None;
         codes.push(send(&env, &list).await.0);

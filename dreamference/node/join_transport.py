@@ -14,6 +14,7 @@ PAIRING_APPROVED: Final[str] = "approved"
 PAIRING_COMPLETED: Final[str] = "completed"
 # The node's certificate request in its completion; the answer then carries what was signed.
 CERTIFICATE_REQUEST: Final[str] = "certificate_request"
+PAIRING_MESSENGER_PATH: Final[str] = PAIRING_PATH + "/messenger"
 
 CODE_GROUPS: Final[int] = 4
 GROUP_LEN: Final[int] = 4
