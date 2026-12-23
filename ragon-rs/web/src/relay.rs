@@ -28,6 +28,7 @@ use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_automations_sched::TurnOwner;
 use ragon_log::telemetry::TraceContext;
 use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
@@ -120,8 +121,8 @@ pub struct Shared {
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
-    /// Runner-owned turn IDs by thread, seen on this connection.
-    pub heartbeat_turns: Mutex<HashMap<String, String>>,
+    /// The turn of each `automation_update` request kept back until it is known whose turn it is.
+    pub held: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Shared {
@@ -154,7 +155,7 @@ impl Shared {
             running_turns: Mutex::new(HashMap::new()),
             traces: Mutex::new(None),
             bridge: false,
-            heartbeat_turns: Mutex::new(HashMap::new()),
+            held: Mutex::new(HashMap::new()),
         }
     }
 
@@ -171,51 +172,76 @@ impl Shared {
     }
 }
 
-/// Withholds only the runner's turn, even when the thread also has interactive callers.
-fn is_heartbeat_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
-    if method != "item/tool/call" {
-        return false;
-    }
-    let namespace = value.pointer("/params/namespace").and_then(Value::as_str);
-    let Some(tool) = value.pointer("/params/tool").and_then(Value::as_str) else { return false };
-    if !crate::automation_tool::is_automation_tool(namespace, tool) {
-        return false;
-    }
-    let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
-    let Some(turn) = value.pointer("/params/turnId").and_then(Value::as_str) else { return false };
-    is_heartbeat_turn(server, shared, thread, turn)
+/// How long a request waits for a heartbeat run to say which turn is its own.
+const OWNER_WAIT: Duration = Duration::from_secs(5);
+
+/// The thread and turn of an `automation_update` request: the automation runner answers its own
+/// turn's, and a tab everybody else's.
+fn automation_request_turn(method: &str, value: &Value) -> Option<(String, String)> {
+    let text = |path: &str| value.pointer(path).and_then(Value::as_str);
+    let ours = method == "item/tool/call"
+        && crate::automation_tool::is_automation_tool(text("/params/namespace"), text("/params/tool")?);
+    ours.then(|| Some((text("/params/threadId")?.to_owned(), text("/params/turnId")?.to_owned()))).flatten()
 }
 
-/// Whether the automation runner started this turn: seen by its reserved message ID, or named by
-/// the run's record when the tab joined too late to see it.
-fn is_heartbeat_turn(server: &Server, shared: &Shared, thread: &str, turn: &str) -> bool {
-    let observed = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner())
-        .get(thread).is_some_and(|id| id == turn);
-    observed || ragon_automations_sched::heartbeat_run_owns_turn(&server.config.codex_home, thread, turn)
+fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
+    ragon_automations_sched::turn_owner(&server.config.codex_home, thread, turn)
 }
 
-/// Uses the app-server's structured client message ID, which the UI policy reserves for the runner.
-fn note_heartbeat_turn(shared: &Shared, method: &str, params: Option<&Value>) {
-    use ragon_automations_sched::ragon_automations::HEARTBEAT_CLIENT_ID_PREFIX;
+/// Whether the turn is a heartbeat's, once its run says so. A run that does not say it in time leaves
+/// the turn to the person.
+async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + OWNER_WAIT;
+    loop {
+        match turn_owner(server, thread, turn) {
+            TurnOwner::Heartbeat => return true,
+            TurnOwner::Person => return false,
+            TurnOwner::Undecided if tokio::time::Instant::now() >= deadline => return false,
+            TurnOwner::Undecided => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
 
+/// [`deliver`]s a message, but keeps an `automation_update` request back while a heartbeat run has not
+/// said yet whether the turn is its own: only one of the two may answer.
+pub fn receive(
+    server: &Arc<Server>,
+    shared: &Arc<Shared>,
+    out: &mpsc::UnboundedSender<Value>,
+    tab: u64,
+    text: &str,
+    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+) {
+    let request = text.contains("item/tool/call").then(|| serde_json::from_str::<Value>(text).ok()).flatten();
+    let undecided = request.as_ref().and_then(|value| {
+        let (thread, turn) = automation_request_turn(value["method"].as_str()?, value)?;
+        (turn_owner(server, &thread, &turn) == TurnOwner::Undecided).then(|| (value["id"].to_string(), thread, turn))
+    });
+    let Some((key, thread, turn)) = undecided else {
+        return deliver(server, shared, out, tab, text, upstream_tx);
+    };
+    shared.held.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), turn.clone());
+    let (server, shared, text) = (server.clone(), shared.clone(), text.to_owned());
+    // The tab may close meanwhile; a kept request does not hold its connection open.
+    let (out, upstream_tx) = (out.downgrade(), upstream_tx.downgrade());
+    tokio::spawn(async move {
+        let heartbeats = is_heartbeat_turn(&server, &thread, &turn).await;
+        let waiting = shared.held.lock().unwrap_or_else(|p| p.into_inner()).remove(&key).is_some();
+        if let (true, false, Some(out), Some(upstream_tx)) = (waiting, heartbeats, out.upgrade(), upstream_tx.upgrade()) {
+            deliver(&server, &shared, &out, tab, &text, &upstream_tx);
+        }
+    });
+}
+
+/// Forgets the kept requests that somebody answered or whose turn ended.
+fn forget_held(shared: &Shared, method: &str, params: Option<&Value>) {
     let Some(params) = params else { return };
-    let Some(thread) = params.get("threadId").and_then(Value::as_str) else { return };
-    let mut turns = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner());
+    let mut held = shared.held.lock().unwrap_or_else(|p| p.into_inner());
     match method {
-        "item/started" | "item/completed"
-            if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage")
-                && params.pointer("/item/clientId").and_then(Value::as_str)
-                    .is_some_and(|id| id.starts_with(HEARTBEAT_CLIENT_ID_PREFIX)) =>
-        {
-            if let Some(turn) = params.get("turnId").and_then(Value::as_str) {
-                turns.insert(thread.to_owned(), turn.to_owned());
-            }
+        "serverRequest/resolved" => {
+            held.remove(&params["requestId"].to_string());
         }
-        "turn/completed"
-            if turns.get(thread).map(String::as_str) == params.pointer("/turn/id").and_then(Value::as_str) =>
-        {
-            turns.remove(thread);
-        }
+        "turn/completed" => held.retain(|_, turn| params.pointer("/turn/id").and_then(Value::as_str) != Some(turn)),
         _ => {}
     }
 }
@@ -551,6 +577,7 @@ impl Tab {
                 receive(&server, &shared, &out, tab, &text, &tx_deliver);
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.held.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -717,8 +744,9 @@ impl Tab {
     /// answers, so the requests are written before the connection closes.
     async fn interrupt_running_turns(&self) {
         let Some(tx) = &self.upstream_tx else { return };
-        let mut running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
-        running.retain(|(thread, turn)| !is_heartbeat_turn(&self.server, &self.shared, thread, turn));
+        let running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
+        let scheduled = futures::future::join_all(running.iter().map(|(thread, turn)| is_heartbeat_turn(&self.server, thread, turn))).await;
+        let running: Vec<_> = running.into_iter().zip(scheduled).filter_map(|(turn, scheduled)| (!scheduled).then_some(turn)).collect();
         if running.is_empty() {
             return;
         }
@@ -1103,18 +1131,6 @@ pub fn handle_notification_repo_limits(
     }
 }
 
-/// [`deliver`]s a message of the app-server.
-pub fn receive(
-    server: &Arc<Server>,
-    shared: &Arc<Shared>,
-    out: &mpsc::UnboundedSender<Value>,
-    tab: u64,
-    text: &str,
-    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
-) {
-    deliver(server, shared, out, tab, text, upstream_tx);
-}
-
 /// One message from the app-server, on its way to the page.
 pub fn deliver(
     server: &Server,
@@ -1171,8 +1187,10 @@ pub fn deliver(
             if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
                 return;
             }
-            // While a heartbeat turn runs on the thread, its run's connection alone answers.
-            if is_heartbeat_automation_request(server, shared, &method, &value) {
+            // What a heartbeat's own turn asks, its run's connection alone answers.
+            if automation_request_turn(&method, &value)
+                .is_some_and(|(thread, turn)| turn_owner(server, &thread, &turn) == TurnOwner::Heartbeat)
+            {
                 return;
             }
             // So with what the browser asks in a phone's thread (phone_browser.rs).
@@ -1209,7 +1227,7 @@ pub fn deliver(
                 shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
             }
             shared.trace(|traces| traces.notification(&method, value.get("params")));
-            note_heartbeat_turn(shared, &method, value.get("params"));
+            forget_held(shared, &method, value.get("params"));
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }

@@ -15,30 +15,47 @@ pub use api::{Api, ApiResponse};
 pub use engine::{Control, Machine, Scheduler, Settings, TickReport};
 pub use ragon_automations;
 
-/// Whether a runner owns this exact turn. A relay that joins mid-turn can miss the
-/// user-message notification (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
-pub fn heartbeat_run_owns_turn(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) -> bool {
+/// Whose turn it is in a chat that a heartbeat may be answering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnOwner {
+    /// A person's: no heartbeat runs in the chat, or it runs a turn of its own or was skipped.
+    Person,
+    /// The heartbeat's: its run's record names this turn.
+    Heartbeat,
+    /// A run has started, and its record does not say yet which turn is its own.
+    Undecided,
+}
+
+/// Who owns this exact turn, from the run records alone: only the runner can tell whether its message
+/// opened a turn or joined one (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+pub fn turn_owner(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) -> TurnOwner {
+    use ragon_automations::RunState;
+
     if thread_id.is_empty() || turn_id.is_empty() {
-        return false;
+        return TurnOwner::Person;
     }
     let store = ragon_automations::AutomationStore::new(codex_home);
-    let Ok(items) = store.list() else { return false };
-    items.iter().any(|item| {
-        let Some(file) = item.file.as_ref() else { return false };
-        file.kind == ragon_automations::AutomationKind::Heartbeat
-            && file.target_thread_id.as_deref() == Some(thread_id)
-            && store.list_runs(Some(&item.id), None).is_ok_and(|runs| {
-                runs.iter().any(|r| {
-                    r.thread_id.as_deref() == Some(thread_id)
-                        && r.turn_id.as_deref() == Some(turn_id)
-                        && matches!(
-                            r.state,
-                            ragon_automations::RunState::Running
-                                | ragon_automations::RunState::NeedsApproval
-                        )
-                })
-            })
-    })
+    let mut owner = TurnOwner::Person;
+    for item in store.list().unwrap_or_default() {
+        if !item.file.as_ref().is_some_and(|file| {
+            file.kind == ragon_automations::AutomationKind::Heartbeat && file.target_thread_id.as_deref() == Some(thread_id)
+        }) {
+            continue;
+        }
+        for run in store.list_runs(Some(&item.id), None).unwrap_or_default() {
+            if !matches!(run.state, RunState::Starting | RunState::Running | RunState::NeedsApproval)
+                || run.thread_id.as_deref().is_some_and(|t| t != thread_id)
+            {
+                continue;
+            }
+            match run.turn_id.as_deref() {
+                Some(turn) if turn == turn_id => return TurnOwner::Heartbeat,
+                Some(_) => {}
+                None => owner = TurnOwner::Undecided,
+            }
+        }
+    }
+    owner
 }
 
 /// Pauses every active local heartbeat automation bound to `thread_id` while keeping its file on
