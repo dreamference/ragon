@@ -9,6 +9,9 @@ the lane it started on, because the prefix cache is per server.
 A paired node is left out, with the reason in the run's notes, when it does not answer over the
 pairing, when its own night or benchmark run holds its runner lock, when its model server does not
 answer, or when it serves another model: a run measures one configuration.
+
+None of this holds where this machine's gate forwards requests to its nodes itself (the FrontDoor,
+specs/DREAMFERENCE_FRONTDOOR.md §2.8): the gate is then the one lane, and places every request.
 """
 
 import json
@@ -16,6 +19,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.lane_probes import LaneProbes
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
@@ -23,6 +27,11 @@ from dreamference.node.node_pairing import NodePairing
 # What `[night] nodes` / `[swe_bench] nodes` may say besides a list of names.
 NODES_PAIRED: Final[str] = "paired"
 NODES_NONE: Final[tuple] = ("none", "off", "false", "")
+
+# The report's line where the gate forwards to the nodes.
+THROUGH_THE_PRIMARY: Final[str] = (
+    "The other nodes answer through this machine, the primary: no node is called directly."
+)
 
 # Only an IPv6 address carries a colon in its own text.
 IPV6_MARK: Final[str] = ":"
@@ -123,6 +132,8 @@ class NodeLanes:
         wanted = cls.wanted(setting)
         if wanted == []:
             return lanes, []
+        if DoorNodeList.in_use():
+            return lanes, [THROUGH_THE_PRIMARY]
         notes: list[str] = []
         paired = NodePairing.paired()
         if wanted is not None:

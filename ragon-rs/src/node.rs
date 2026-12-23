@@ -1007,6 +1007,19 @@ async fn resolve_host_with<B: Browser>(inputs: &Inputs, browser: &B, own_server:
     Ok(host)
 }
 
+/// [`resolve_host`] for a run that nobody watches: the configured host, else the primary this
+/// client remembers, else loopback, which on the primary is its own gate. It never browses.
+pub(crate) async fn known_host() -> anyhow::Result<String> {
+    if crate::configured_vllm_host().is_some() {
+        return resolve_host(false).await;
+    }
+    // It asks NetBird's client and tries the LAN address, both blocking.
+    match tokio::task::spawn_blocking(locator::remote_node).await? {
+        Some(node) => secured(node.model_url(), &node).await,
+        None => Ok(crate::DEFAULT_VLLM_HOST.to_string()),
+    }
+}
+
 /// Whether a configured host is this node's plain model address, as `Node::model_url` writes it.
 fn names_node(host: &str, node: &Node) -> bool {
     host.trim().trim_end_matches('/').eq_ignore_ascii_case(&node.model_url())
