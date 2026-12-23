@@ -305,6 +305,71 @@ echo "test result: ok. ${n:-0} passed; 0 failed; 0 ignored; 0 measured; 9 filter
 """
 
 
+# Two engine lines, the newer one listed first: the script takes the newest by version, not by order.
+NIGHTLY_GIT = """#!/bin/sh
+case "$*" in
+  *ls-remote*) printf 'a1\\trefs/heads/next/0.9.12\\nb2\\trefs/heads/next/0.9.9\\n' ;;
+  *) echo "$*" >> "$HOME/git-calls"; echo 12345678 ;;
+esac
+"""
+# Homebrew's answer for an installed library; NO_LIBRARY is not installed.
+NIGHTLY_BREW = """#!/bin/sh
+for name; do :; done
+[ "$name" = "$NO_LIBRARY" ] && exit 1
+echo "/prefix/$name"
+"""
+# CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
+NIGHTLY_CMAKE = """#!/bin/sh
+if [ "$1" = --build ]; then
+  case "$*" in *" -- -k 0") ;; *) exit 9 ;; esac
+  [ "$ENGINE" = red ] && echo "$MAC_NIGHTLY_DIR/engine/tests/link_tests.cpp:1163:44: error: no SOCK_CLOEXEC" && exit 1
+  [ -e "$2/no-link" ] || { echo > "$2/ragon-link-tests"; chmod +x "$2/ragon-link-tests"; }
+  exit 0
+fi
+case "$*" in *-DRAGON_BACKEND=metal*/prefix/openssl@3*) ;; *) exit 9 ;; esac
+mkdir -p "$4"
+[ "$ENGINE" = dropped ] && echo > "$4/no-link"
+[ "$ENGINE" = no-openssl ] || exit 0
+case "$*" in *REQUIRE_FIND_PACKAGE_OpenSSL=ON*) echo "  Could NOT find OpenSSL (missing: SSL)"; exit 1 ;; esac
+echo > "$4/no-link"
+"""
+
+
+def _nightly(
+    tmp_path: Path, proof: str = "ok", old_script: bool = False, **engine: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the whole nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
+    state, tree, bin_dir = tmp_path / "state", tmp_path / "tree", tmp_path / "bin"
+    qa, home = state / "clone" / "scripts" / "qa", tmp_path / "home"
+    for folder in (state / "clone" / ".git", qa, state / "venv" / "bin", tree, bin_dir, home):
+        folder.mkdir(parents=True)
+    (state / "engine" / ".git").mkdir(parents=True)
+    for name in ("macos_qa.sh", "box_proofs.py"):
+        shutil.copy(ROOT / "scripts" / "qa" / name, qa / name)
+    if old_script:
+        (qa / "macos_qa.sh").write_text("echo 'QA-RESULT {}'\n")
+    for path, text in (
+        (bin_dir / "git", NIGHTLY_GIT),
+        (bin_dir / "cargo", NIGHTLY_CARGO),
+        (bin_dir / "brew", NIGHTLY_BREW),
+        (bin_dir / "cmake", NIGHTLY_CMAKE),
+        (bin_dir / "ninja", "#!/bin/sh\n"),
+        (bin_dir / "pkg-config", "#!/bin/sh\n"),
+        (
+            state / "venv" / "bin" / "python",
+            f"#!/bin/sh\ncat > /dev/null\necho 'export RAGON_EXPORT={tree}' > \"$2\"\n",
+        ),
+    ):
+        path.write_text(text)
+        path.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home)}
+    env |= {"MAC_NIGHTLY_DIR": str(state), "MAC_HOLD_BIN": str(tmp_path / "none"), "PROOF": proof}
+    script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
+    return subprocess.run(
+        ["bash", str(script)], env=env | engine, capture_output=True, text=True, timeout=60
+    )
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
 @pytest.mark.parametrize(
     "proof, old_script, status",
@@ -314,32 +379,42 @@ echo "test result: ok. ${n:-0} passed; 0 failed; 0 ignored; 0 measured; 9 filter
 def test_the_nightly_mac_run_passes_only_when_the_box_proofs_ran(
     tmp_path, proof, old_script, status
 ):
-    """The whole nightly script, with stand-ins for git, the builder's Python and cargo."""
-    state, tree, bin_dir = tmp_path / "state", tmp_path / "tree", tmp_path / "bin"
-    qa = state / "clone" / "scripts" / "qa"
-    for folder in (state / "clone" / ".git", qa, state / "venv" / "bin", tree, bin_dir):
-        folder.mkdir(parents=True)
-    for name in ("macos_qa.sh", "box_proofs.py"):
-        shutil.copy(ROOT / "scripts" / "qa" / name, qa / name)
-    if old_script:
-        (qa / "macos_qa.sh").write_text("echo 'QA-RESULT {}'\n")
-    for path, text in (
-        (bin_dir / "git", "#!/bin/sh\necho 12345678\n"),
-        (bin_dir / "cargo", NIGHTLY_CARGO),
-        (
-            state / "venv" / "bin" / "python",
-            f"#!/bin/sh\ncat > /dev/null\necho 'export RAGON_EXPORT={tree}' > \"$2\"\n",
-        ),
-    ):
-        path.write_text(text)
-        path.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path / "home")}
-    env |= {"MAC_NIGHTLY_DIR": str(state), "MAC_HOLD_BIN": str(tmp_path / "none"), "PROOF": proof}
-    script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
-    done = subprocess.run(
-        ["bash", str(script)], env=env, capture_output=True, text=True, timeout=60
-    )
+    """The launcher's half of the nightly run."""
+    done = _nightly(tmp_path, proof, old_script)
     assert f"MAC-NIGHTLY-RESULT status={status} " in done.stdout, done.stdout + done.stderr
     assert done.returncode == (0 if status == "pass" else 1)
     if status == "fail":
         assert "box proof" in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_the_nightly_mac_run_builds_the_newest_engine_line(tmp_path):
+    """A green run names the engine line and commit it built, and leaves no build tree."""
+    done = _nightly(tmp_path)
+    assert "status=pass" in done.stdout, done.stdout + done.stderr
+    assert "6 tests passed, engine next/0.9.12 12345678, 1 programs built" in done.stdout
+    assert "-C engine fetch -q origin next/0.9.12" in (tmp_path / "home" / "git-calls").read_text()
+    assert not (tmp_path / "state" / "engine-build").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize(
+    "engine, said",
+    [
+        ({"ENGINE": "red"}, "tests/link_tests.cpp:1163:44: error: no SOCK_CLOEXEC"),
+        ({"NO_LIBRARY": "openssl@3"}, "the library openssl@3 is not installed"),
+        ({"ENGINE": "no-openssl"}, "Could NOT find OpenSSL (missing: SSL)"),
+        ({"ENGINE": "dropped"}, "the build left out ragon-link-tests"),
+    ],
+    ids=["compile error", "library missing", "CMake finds no OpenSSL", "target left out"],
+)
+@pytest.mark.parametrize("proof", ["ok", "missing"])
+def test_the_nightly_mac_run_is_red_when_an_engine_target_is_not_built(
+    tmp_path, engine, said, proof
+):
+    """The engine's fault is in the result line, also beside a fault of the launcher."""
+    done = _nightly(tmp_path, proof, **engine)
+    last = done.stdout.strip().splitlines()[-1]
+    assert done.returncode == 1 and "status=fail" in last, done.stdout + done.stderr
+    assert "engine failed: next/0.9.12 12345678: " in last and said in last
+    assert ("box proof" in last) == (proof == "missing")

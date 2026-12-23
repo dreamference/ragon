@@ -6,7 +6,9 @@
 # What it does: updates a clean clone to origin/main, makes the Codex export (the builder's
 # prepare_source and the prebuilt V8, as launcher-macos.yml does), then runs the workflow's own
 # command, `cargo test --release -p ragon-launcher -p ragon-supervisor`, and the launcher's ignored
-# Mac tests (`macos_qa.sh --box-proofs`), under a time limit.
+# Mac tests (`macos_qa.sh --box-proofs`), under a time limit. Then it builds every target of the newest
+# engine line (`next/*` of ragon-engine) with Metal: no other automatic run compiles the engine's test
+# targets on a Mac. A missing library is a failure with its name: CMake would leave its targets out.
 #
 # It skips itself (rc 3) when another run is going, or when mac-hold refuses a shared hold because a
 # timing hold lives (a speed measurement owns the CPU). The hold is shared: it lets other shared work
@@ -16,6 +18,7 @@
 #   MAC_NIGHTLY_MINUTES  time limit for the whole run (default 180)
 #   MAC_NIGHTLY_JOBS     cargo jobs (default 6; the Mac has memory for it, the load stays moderate)
 #   MAC_NIGHTLY_REPO     clone URL (default the public repository)
+#   MAC_NIGHTLY_ENGINE_REPO  the engine's clone URL (default the public repository)
 #
 # The last line on standard output is always
 #   MAC-NIGHTLY-RESULT status=pass|fail|skip commit=<sha8> seconds=<n> log=<path> detail=<text>
@@ -26,6 +29,7 @@ DIR="${MAC_NIGHTLY_DIR:-$HOME/work/mac-nightly}"
 MINUTES="${MAC_NIGHTLY_MINUTES:-180}"
 JOBS="${MAC_NIGHTLY_JOBS:-6}"
 REPO="${MAC_NIGHTLY_REPO:-https://github.com/dreamference/ragon.git}"
+ENGINE_REPO="${MAC_NIGHTLY_ENGINE_REPO:-https://github.com/dreamference/ragon-engine.git}"
 HOLD="${MAC_HOLD_BIN:-$HOME/bin/mac-hold}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export TZ=UTC
@@ -83,12 +87,58 @@ PY
     return "$tests"
 }
 
+# Every target of the newest engine line. Its last line is "engine ok: ..." or "engine failed: ...".
+engine() {
+    local line="next/*" build="$DIR/engine-build" out="$DIR/logs/engine-$STAMP.log" prefixes="" name path targets
+    bad() { echo "engine failed: $line: $1"; return 1; }
+    cd "$DIR" || return 1
+    PATH="$PATH:/opt/homebrew/bin"
+    line="$(git ls-remote --heads "$ENGINE_REPO" 'refs/heads/next/*' | sed 's#.*refs/heads/##' | sort -V | tail -1)"
+    [ -n "$line" ] || { line="next/*"; bad "no such branch could be read"; return 1; }
+    [ -d engine/.git ] || git clone -q --no-checkout "$ENGINE_REPO" engine || { bad "git clone failed"; return 1; }
+    git -C engine fetch -q origin "$line" && git -C engine checkout -q --force --detach FETCH_HEAD \
+        && git -C engine clean -fdqx || { bad "git fetch failed"; return 1; }
+    line="$line $(git -C engine rev-parse --short=8 HEAD)"
+    for name in cmake ninja pkg-config; do
+        command -v "$name" >/dev/null || { bad "$name is not installed"; return 1; }
+    done
+    for name in openssl@3 nlohmann-json pcre2 icu4c; do
+        path="$(brew --prefix --installed "$name" 2>/dev/null)" || { bad "the library $name is not installed"; return 1; }
+        prefixes="$prefixes;$path"
+    done
+    # REQUIRE_FIND_PACKAGE: the engine asks for these two quietly and drops the link's targets without them.
+    rm -rf "$build"
+    if ! cmake -S engine -B "$build" -G Ninja -DRAGON_BACKEND=metal -DCMAKE_BUILD_TYPE=Release \
+        "-DCMAKE_PREFIX_PATH=${prefixes#;}" "-DPython3_EXECUTABLE=$DIR/venv/bin/python" \
+        -DCMAKE_REQUIRE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON >"$out" 2>&1; then
+        tail -n 40 "$out"
+        bad "$(grep -m1 -E 'Could NOT find|no XGrammar' "$out" | cut -c1-160 | grep . || echo "cmake could not configure it")"
+        return 1
+    fi
+    # -k 0: every target that does not build is listed, not only the first.
+    if ! nice -n 10 cmake --build "$build" -j "$JOBS" -- -k 0 >>"$out" 2>&1; then
+        grep -E '^FAILED|error:|ld: symbol|Undefined' "$out" | head -n 60
+        bad "$(grep -m1 -E 'error:' "$out" | sed "s#$DIR/engine/##" | cut -c1-160 | grep . || echo "the build failed, see $out")"
+        return 1
+    fi
+    [ -x "$build/ragon-link-tests" ] || { bad "the build left out ragon-link-tests"; return 1; }
+    targets="$(find "$build" -maxdepth 1 -type f -perm -100 | wc -l | tr -d ' ')"
+    rm -rf "$build"
+    echo "engine ok: $line, $targets programs built"
+}
+
 case "${1:-}" in
     --inner)
         inner
         irc=$?
+        # The engine's build runs after a red launcher too: neither hides the other.
+        engine
         echo "INNER-RC=$irc" >>"$LOG"
         exit 0
+        ;;
+    --engine)   # by hand: the engine's half alone, on standard output
+        engine
+        exit
         ;;
 esac
 
@@ -131,10 +181,16 @@ irc="$(grep -a -m1 '^INNER-RC=' "$LOG" | cut -d= -f2)"
 # runs the old Mac's daily checks instead and exits 0.
 proved=1
 grep -a -q '^box proofs (mac): all passed$' "$LOG" || proved=0
+engine="$(grep -a -E '^engine (ok|failed): ' "$LOG" | tail -1)"
+[ -n "$engine" ] || engine="engine failed: its build did not run"
 if [ "${irc:-}" = "0" ] && [ "$proved" = 1 ] && ! grep -a -q '^test result: FAILED' "$LOG" && grep -a -q '^test result: ok' "$LOG"; then
     passed=$(grep -a '^test result: ok' "$LOG" | sed -E 's/.* ([0-9]+) passed.*/\1/' | paste -sd+ - | bc)
-    result pass "$passed tests passed"
-    exit 0
+    if [ "${engine#engine ok: }" != "$engine" ]; then
+        result pass "$passed tests passed, engine ${engine#engine ok: }"
+        exit 0
+    fi
+    result fail "$engine"
+    exit 1
 fi
 # The first thing that failed: a test, else a compile error, else the step that stopped.
 first="$(grep -a -m1 -E '^test .* \.\.\. FAILED' "$LOG" | sed -E 's/^test (.*) \.\.\. FAILED/\1/')"
@@ -143,5 +199,6 @@ first="$(grep -a -m1 -E '^test .* \.\.\. FAILED' "$LOG" | sed -E 's/^test (.*) \
 [ -z "$first" ] && first="$(grep -a -m1 -E 'git .* failed|export failed|V8 failed|submodule failed' "$LOG" | cut -c1-120)"
 [ -z "$first" ] && [ "${irc:-}" = "0" ] && [ "$proved" = 0 ] && first="the box proofs did not run"
 [ -z "$first" ] && first="rc ${irc:-?}, see the log"
+[ "${engine#engine failed: }" != "$engine" ] && first="$first; $engine"
 result fail "$first"
 exit 1
