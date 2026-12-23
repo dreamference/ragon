@@ -30,11 +30,11 @@ class AppServerSessionTest {
 
     private fun java() = File(System.getProperty("java.home"), "bin/java").path
 
-    private fun open(mode: String = "normal", vararg extra: String, restart: RestartPolicy? = null): AppServerSession {
+    private fun open(mode: String = "normal", vararg extra: String, restart: RestartPolicy? = null, requestTimeoutMs: Long = 30_000): AppServerSession {
         val command = listOf(java(), "-cp", System.getProperty("java.class.path"), "ai.dreamference.ragon.ide.StandInServer", mode) + extra
         return AppServerSession(
             Found(command.first(), FoundVia.SETTING), ClientInfo(version = "0.0.1"), listener,
-            restart = restart, command = command,
+            restart = restart, command = command, requestTimeoutMs = requestTimeoutMs,
         ).also { session = it; it.start() }
     }
 
@@ -56,6 +56,13 @@ class AppServerSessionTest {
         awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
         assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
         awaitUntil("the initialized notification") { messages.any { it["method"] == "stand-in/initialized-seen" } }
+    }
+
+    @Test fun aPrimaryThatIsAwayLongerThanARequestMayTakeDoesNotFailTheStart() {
+        open("waits", requestTimeoutMs = 200)
+        awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
+        assertEquals(1, diagnostics.size, diagnostics.toString())
+        assertTrue("Waiting for the primary" in diagnostics.single())
     }
 
     @Test fun aBridgeWithoutAFeatureFrameLeavesApprovalsOff() {

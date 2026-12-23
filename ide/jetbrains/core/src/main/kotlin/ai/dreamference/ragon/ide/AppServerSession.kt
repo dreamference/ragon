@@ -42,6 +42,7 @@ class AppServerSession(
     private val env: Map<String, String>? = null,
     restart: RestartPolicy? = DEFAULT_RESTART,
     private val command: List<String> = bridgeCommand(found, cwd),
+    private val requestTimeoutMs: Long = 30_000,
 ) {
     private val waiting = ConcurrentHashMap<String, CompletableFuture<Map<String, Any?>>>()
     private val ids = AtomicLong(0)
@@ -142,7 +143,11 @@ class AppServerSession(
         if (!child.write(message, expectedGeneration)) refusal(Messages.text("notRunning")) else null
 
     /** A request whose answer arrives as the future's value; a refusal completes it with the refusal. */
-    fun request(method: String, params: Map<String, Any?>, expectedGeneration: Int? = null): CompletableFuture<Map<String, Any?>> {
+    fun request(method: String, params: Map<String, Any?>, expectedGeneration: Int? = null): CompletableFuture<Map<String, Any?>> =
+        ask(method, params, expectedGeneration).orTimeout(requestTimeoutMs, TimeUnit.MILLISECONDS)
+
+    /** [request] without a time limit: the child's exit ends it. */
+    private fun ask(method: String, params: Map<String, Any?>, expectedGeneration: Int?): CompletableFuture<Map<String, Any?>> {
         val id = INTERNAL_ID_PREFIX + ids.incrementAndGet()
         val future = CompletableFuture<Map<String, Any?>>()
         val key = Json.stringify(id)
@@ -150,19 +155,22 @@ class AppServerSession(
             if (waiting.size >= 256) return CompletableFuture.completedFuture(refusal(Messages.text("tooManyRequests")))
             waiting[key] = future
         }
-        future.orTimeout(30, TimeUnit.SECONDS).whenComplete { _, _ -> waiting.remove(key, future) }
+        future.whenComplete { _, _ -> waiting.remove(key, future) }
         val refused = write(linkedMapOf("id" to id, "method" to method, "params" to params), expectedGeneration)
         if (refused != null) future.complete(refused)
         return future
     }
 
-    /** The start-up every client does: `initialize` with `clientInfo`, then the `initialized` notification. */
-    private fun handshake(generation: Int, timeoutSeconds: Long = 30): Map<String, Any?> {
-        val answer = request(
+    /**
+     * The start-up every client does: `initialize` with `clientInfo`, then the `initialized` notification. The
+     * answer comes once the primary is there, however long that takes; meanwhile the child says what it waits for.
+     */
+    private fun handshake(generation: Int): Map<String, Any?> {
+        val answer = ask(
             "initialize",
             linkedMapOf("clientInfo" to linkedMapOf("name" to client.name, "title" to client.title, "version" to client.version)),
             generation,
-        ).get(timeoutSeconds, TimeUnit.SECONDS)
+        ).get()
         if (!isRefusal(answer) && answer["error"] == null) {
             write(linkedMapOf("method" to "initialized"), generation)
         }

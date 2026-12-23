@@ -107,6 +107,8 @@ pub struct Holder {
     pub follows: Option<String>,
     /// Whether it says that it is the primary of its own accounts.
     pub own_primary: bool,
+    /// Whether it has accounts ([`Info::accounts`]).
+    pub accounts: bool,
 }
 
 /// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
@@ -133,7 +135,7 @@ pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
             && let Some(info) = parse_info(&text)
         {
             let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
-            return Some(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary });
+            return Some(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary, accounts: info.accounts });
         }
     }
     None
