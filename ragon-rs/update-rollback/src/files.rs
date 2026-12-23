@@ -450,7 +450,6 @@ pub(crate) fn lock(path: &Path) -> Result<Lock> {
 
 /// Allocate `bytes` on disk, so that they can be given back when the disk is full.
 pub(crate) fn preallocate(path: &Path, bytes: u64) -> Result<()> {
-    use std::os::fd::AsRawFd;
     let work = || -> io::Result<()> {
         let file = OpenOptions::new()
             .create(true)
@@ -458,14 +457,46 @@ pub(crate) fn preallocate(path: &Path, bytes: u64) -> Result<()> {
             .write(true)
             .mode(0o600)
             .open(path)?;
-        let length = libc::off_t::try_from(bytes).map_err(io::Error::other)?;
-        // SAFETY: `file` owns a live descriptor.
-        match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, length) } {
-            0 => file.sync_all(),
-            code => Err(io::Error::from_raw_os_error(code)),
-        }
+        allocate(
+            &file,
+            libc::off_t::try_from(bytes).map_err(io::Error::other)?,
+        )?;
+        file.sync_all()
     };
     work().map_err(|error| at(path, error))
+}
+
+/// Give the empty `file` `length` bytes that have blocks on disk, or fail.
+#[cfg(not(target_os = "macos"))]
+fn allocate(file: &File, length: libc::off_t) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `file` owns a live descriptor.
+    match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, length) } {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code)),
+    }
+}
+
+/// Give the empty `file` `length` bytes that have blocks on disk, or fail. macOS has no
+/// `posix_fallocate`: `F_PREALLOCATE` takes the blocks (all or none) and leaves the size at zero.
+#[cfg(target_os = "macos")]
+fn allocate(file: &File, length: libc::off_t) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut store = libc::fstore_t {
+        fst_flags: libc::F_ALLOCATEALL,
+        fst_posmode: libc::F_PEOFPOSMODE,
+        fst_offset: 0,
+        fst_length: length,
+        fst_bytesalloc: 0,
+    };
+    // SAFETY: `file` owns a live descriptor and `store` lives through the call.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &raw mut store) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if store.fst_bytesalloc < length {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    file.set_len(length.unsigned_abs())
 }
 
 /// Run `write`; on a full disk give the preallocated part back and run it once more.
@@ -492,6 +523,7 @@ mod tests {
         let reserve = folder.path().join("reserve");
         preallocate(&reserve, 8192).unwrap();
         assert!(fs::metadata(&reserve).unwrap().blocks() * 512 >= 8192);
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 8192);
         let written = with_room(&reserve, || {
             if reserve.exists() {
                 Err(io::ErrorKind::StorageFull.into())
@@ -513,6 +545,16 @@ mod tests {
         })
         .unwrap_err();
         assert!(reserve.exists());
+    }
+
+    /// Only on macOS, where the call takes all blocks or none: a Linux file system may fill up first.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_reserve_the_disk_cannot_hold_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let reserve = folder.path().join("reserve");
+        preallocate(&reserve, 1 << 60).unwrap_err();
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 0);
     }
 
     #[test]
