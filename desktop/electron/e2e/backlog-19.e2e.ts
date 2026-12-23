@@ -99,8 +99,9 @@ test("#871 opens connection panes and previews an SSH alias without granting acc
     for (const [command, subcommand] of connectionCommands) {
       expect(["node list", "web devices"]).toContain(`${command} ${subcommand}`);
     }
+    // The Devices pane reads whether remote control is on (#872); a read grants nothing.
     const writes = received(home).slice(firstRequest).filter(({ method }) =>
-      /^(remoteControl|environment|command|process)\/|^config\/(value|batchWrite)/.test(method ?? ""),
+      method !== "remoteControl/status/read" && /^(remoteControl|environment|command|process)\/|^config\/(value|batchWrite)/.test(method ?? ""),
     );
     expect(writes).toEqual([]);
   } finally {
