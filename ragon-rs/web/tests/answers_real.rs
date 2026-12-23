@@ -165,7 +165,10 @@ async fn an_answers_only_link_searches_and_answers_on_the_built_app_server() {
     }
     auth::private_dir(&runtime).unwrap();
     // The server runs the search program beside the ragon it was started with.
-    std::os::unix::fs::symlink(&ragon, bin.join("ragon")).unwrap();
+    // Codex's own tests run with this variable set, under which the launcher leaves the model's address alone.
+    let start = format!("#!/bin/sh\nunset RAGON_UPSTREAM_TESTS\nexec '{}' \"$@\"\n", ragon.display());
+    std::fs::write(bin.join("ragon"), start).unwrap();
+    std::fs::set_permissions(bin.join("ragon"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let search = bin.join("ragon-search");
     std::fs::write(&search, "#!/bin/sh\n[ \"$5\" = 'fixture question' ] && printf '%s' '{\"results\":[{\"title\":\"SEARCH_ROW\"}]}'\n").unwrap();
     std::fs::set_permissions(&search, std::fs::Permissions::from_mode(0o700)).unwrap();
