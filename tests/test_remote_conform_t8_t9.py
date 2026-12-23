@@ -285,6 +285,7 @@ async def pipe_stdin(attach, home, _model):
         for direction, message in peer.log
         if direction == "in"
     ), peer.log
+    return refused["error"], exited
 
 
 async def stdin_without_opt_in(attach, home, _model):
@@ -304,7 +305,9 @@ async def stdin_without_opt_in(attach, home, _model):
 
 
 def test_t9_remote_stdin_is_echoed_and_connection_scoped(tmp_path, quiet, signed_in):  # noqa: F811
-    asyncio.run(gated(binary("ragon"), tmp_path, pipe_stdin))
+    want = asyncio.run(direct(server_binary(), tmp_path, pipe_stdin))
+    got = asyncio.run(gated(binary("ragon"), tmp_path, pipe_stdin))
+    assert got == want, (want, got)
 
 
 def test_t9_remote_stdin_requires_opt_in(tmp_path, quiet, signed_in):  # noqa: F811
