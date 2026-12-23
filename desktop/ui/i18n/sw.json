@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {faili #} other {faili #}}",
   "app.projectText.tooLarge": "{name} ni kubwa kuliko MB {limit} na haikuongezwa.",
   "app.projectText.tooMany": "Unaweza kuongeza faili {max} tu kwa wakati mmoja.",
-  "app.projectText.notAdded": "Mradi umeundwa, lakini {count, plural, one {faili # haikuongezwa} other {faili # hazikuongezwa}}."
+  "app.projectText.notAdded": "Mradi umeundwa, lakini {count, plural, one {faili # haikuongezwa} other {faili # hazikuongezwa}}.",
+  "admin.shell.en.serverResidentSessions": "Vipindi vilivyo kwenye kumbukumbu",
+  "admin.shell.en.serverActiveRequests": "Maombi yanayoendelea"
 }

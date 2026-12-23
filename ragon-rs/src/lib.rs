@@ -177,7 +177,7 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec", "ide",
+    "ide-bridge", "relay-forward", "admin-exec", "ide", "exec-server",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
@@ -3880,6 +3880,12 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn ragon_node_never_waits_for_a_model() {
         let args = vec!["node".to_string(), "list".to_string()];
+        assert!(!needs_model(&codex_like(), &args, Some(0)));
+    }
+
+    #[test]
+    fn a_standalone_executor_never_waits_for_a_model() {
+        let args = vec!["exec-server".to_string(), "--remote".to_string(), "https://primary".to_string()];
         assert!(!needs_model(&codex_like(), &args, Some(0)));
     }
 

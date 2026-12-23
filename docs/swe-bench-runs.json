@@ -260,5 +260,5 @@
       ]
     }
   ],
-  "method": "Each row is one run of a task subset from SWE-bench Verified on a DGX Spark. The harness grades each task in its own container. See [Run the benchmarks yourself](../run-benchmarks.md) for reproduction steps."
+  "method": "Each row is one run of a task subset from SWE-bench Verified on a DGX Spark. The harness grades each task in its own container. A timeout is a task that reached its time limit. A starved timeout is one that never received its first reply, and is counted apart. See [Run the benchmarks yourself](../run-benchmarks.md) for reproduction steps."
 }

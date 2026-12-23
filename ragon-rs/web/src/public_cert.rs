@@ -37,7 +37,7 @@ use rustls::sign::CertifiedKey;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::public::{ClientAddr, is_route_source, read_proxy_header};
+use crate::public::{ClientAddr, RouteSecret, is_route_source, read_proxy_header};
 
 /// The file the node's client writes: the private key, then the chain.
 pub const SERVING: &str = "serving.pem";
@@ -259,8 +259,11 @@ impl PlainListener {
 
     /// As `new`, with the set of source addresses the route may connect from.
     pub fn with_sources(listener: TcpListener, secret: Vec<u8>, source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>) -> io::Result<Self> {
-        if !crate::public::valid_secret(&secret) { return Err(invalid("invalid tunnel credential")); }
-        let secret: Arc<[u8]> = secret.into();
+        Self::with_credential(listener, RouteSecret::new(secret)?, source_ok)
+    }
+
+    /// As `with_sources`, with a credential the caller can renew while the listener runs.
+    pub fn with_credential(listener: TcpListener, secret: RouteSecret, source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>) -> io::Result<Self> {
         let local = listener.local_addr()?;
         if !local.ip().is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the port-80 listener binds loopback only"));
@@ -280,7 +283,7 @@ impl PlainListener {
                     continue;
                 }
                 let Ok(permit) = setup.clone().try_acquire_owned() else { continue };
-                let (sorted, secret) = (sorted.clone(), secret.clone());
+                let (sorted, secret) = (sorted.clone(), secret.current());
                 tokio::spawn(async move {
                     let Some(client) = read_proxy_header(&mut stream, &secret).await else { return };
                     let _ = sorted.try_send((stream, client));

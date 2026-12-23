@@ -1949,5 +1949,7 @@
   "app.projectText.files": "{count, plural, one {# file} other {# files}}",
   "app.projectText.tooLarge": "{name} is larger than {limit} MB and was left out.",
   "app.projectText.tooMany": "At most {max} files can be added at once.",
-  "app.projectText.notAdded": "The project was made, but {count, plural, one {# file was} other {# files were}} not added."
+  "app.projectText.notAdded": "The project was made, but {count, plural, one {# file was} other {# files were}} not added.",
+  "admin.shell.en.serverResidentSessions": "Resident sessions",
+  "admin.shell.en.serverActiveRequests": "Active requests"
 }

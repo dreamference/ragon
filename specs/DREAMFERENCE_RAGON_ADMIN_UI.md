@@ -343,7 +343,7 @@ The primary enforces step-up (§3.5) before starting a job or running an inline 
 
 ### 6.4 What stays a manual step by design
 
-Answers 15, 23 and 33 turned three first-draft manual steps into wizards: adding a node uses a one-time code typed or scanned on the new box (RQ-15.1), remote setup runs its root part through the helper's new `overlay-client` verb (RQ-23.1), and `init` becomes the first-run wizard (RQ-33.1). What is left:
+Answers 15, 23 and 33 turned three first-draft manual steps into wizards: adding a node is a push from the primary or a request that an admin approves (RQ-15.1), remote setup runs its root part through the helper's new `overlay-client` verb (RQ-23.1), and `init` becomes the first-run wizard (RQ-33.1). What is left:
 
 | Step | Why |
 |---|---|
@@ -875,7 +875,7 @@ Each answer of the owner is one or more requirements, numbered RQ-<answer>.<n>. 
 
 | Id | Requirement | Rows |
 |---|---|---|
-| RQ-15.1 | Add node is a wizard: the new box shows or scans a one-time code, and the wizard pairs it, sets its primary, syncs the model and checks it. | A11, A29 |
+| RQ-15.1 | Add node: the primary deploys and pairs the new box over SSH, or the new box asks and an admin approves after comparing the code shown on both. Then its primary is set, the model synced and the node checked. | A29 |
 | RQ-40.1 | The same pages for GB10, Windows and Mac nodes; the member hop works on all three. | A60 |
 | RQ-40.2 | An action a platform cannot do yet is greyed with the reason, never hidden. | A18, A29 |
 | RQ-44.1 | Remove node offers "detach" (keeps its model, becomes a single node) or "detach and wipe Ragon data". | A12, A29 |
@@ -1111,7 +1111,7 @@ Sizes are agent-days. **Tier** is the cheapest model expected to land the row: *
 | A8 | Invites: link, QR and short code with role and expiry, single use; the person sets the password; reset by link to the person's own bound chat, the hand-over link of open question 8, audit and notice | `dreamference/accounts/invites.py` (new), `ragon-rs/web/src/web_login.rs`, `ragon-rs/web/src/qr.rs` | — | — | 1.75 | mid | senior | T21 green | RQ-27.1, RQ-27.2 | yes |
 | A9 | Usage counters: per user devices, sessions, tokens per day, API keys, per group totals; any period; CSV; counts only | `dreamference/accounts/usage.py` (new), `ragon-rs/web/src/usage.rs` (new) | — | — | 1 | cheap | normal | counter unit tests; T12-style check that no message text reaches the store | RQ-12.1, RQ-12.2 | yes |
 | A10 | Groups and per-user limits: named groups, sessions at once, tokens per day, fleet default, the message at the limit | `dreamference/accounts/groups.py` (new), `ragon-rs/web/src/limits.rs` (new) | A9 | — | 1.5 | mid | senior | T30 green | RQ-29.1, RQ-29.2, RQ-60.1 |  |
-| A11 | Node join by one-time code: code minted on the primary, typed or scanned on the new box, pairing, primary set, model sync, check | `dreamference/node/join_code.py` (new) | — | — | 1.5 | mid | senior | join tests with a mocked second node: code single use, expiry, wrong code refused | RQ-15.1 | yes |
+| A11 | Withdrawn (owner, 2026-12-21): no code is minted on the primary. A node is added by a push from the primary or by a request that an admin approves (`[features] node_pairing_v2`) | — | — | — | — | — | — | — | RQ-15.1 |  |
 | A12 | Node remove with detach or detach-and-wipe; keys and certificates revoked in both | `dreamference/node/` (the `node remove` handler) | — | — | 0.75 | mid | senior | remove tests: both modes revoke; wipe leaves no Ragon data in the mocked home | RQ-44.1, RQ-44.2 | yes |
 | A13 | Account lifecycle: disable and revoke at once, 30-day keep, restore, export link for the person, purge; stop a device, key or session with the user's message | `dreamference/accounts/lifecycle.py` (new), `ragon-rs/web/src/account.rs` | — | — | 1.5 | mid | senior | T31 green | RQ-27.2, RQ-52.1, RQ-52.2, RQ-52.3, RQ-53.1, RQ-53.2 | yes |
 | A14 | Admin routes: `/api/admin/*`, the 404 rule, live role check, refused credentials (Ragon's tools included), Origin, nonces, accounts-off rule, the resolved risk and the overlay rule from the arrival interface (§3.5), the `stepUp required` answer, the change lock and presence, audit calls | `ragon-rs/web/src/admin/` (new), `ragon-rs/web/src/server.rs` | A1, A5 | — | 2.25 | mid | senior | T5, T6, T8, T22, T39 green, the T7 overlay-detection cases | RQ-2.1, RQ-14.1, RQ-24.1, RQ-24.2, RQ-28.1, RQ-43.3, RQ-7.2 |  |
@@ -1242,7 +1242,7 @@ The six-lane plan (row and its start day):
 **Not in 0.9.10, by design or by another release:**
 
 1. **The full update of a node from the page.** It is a `node provision` re-run, which needs the target's root password for package and system steps. The rolling update and roll back of the binary release are in (A38); the full update stays one manual step (open question 9).
-2. **Adding or provisioning a brand-new machine over SSH.** It needs that machine's own password once; answer 9 forbids sending it. The join-by-code wizard (A11, A29) covers every machine that already runs Ragon; `node provision` stays a manual step.
+2. **Adding or provisioning a brand-new machine over SSH.** It needs that machine's own password once; answer 9 forbids sending it. The add-node wizard (A29) covers every machine that already runs Ragon; `node push` stays a terminal step.
 3. **The root steps on a box that has no helper yet.** One command at the node (§6.4, open question 7).
 4. **The mail-account sign-in (`google.start`) from a phone or another machine.** The sign-in finishes in a browser on the node itself.
 5. **Starting arbitrary node jobs (`node run`).** A free command line; answer 4 rules it out. Saved, named job templates belong to a later release.

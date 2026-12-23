@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {ملف واحد} two {ملفان} few {# ملفات} many {# ملفًا} other {# ملف}}",
   "app.projectText.tooLarge": "حجم {name} أكبر من {limit} ميغابايت، ولم تتم إضافته.",
   "app.projectText.tooMany": "يمكن إضافة {max} ملف على الأكثر في المرة الواحدة.",
-  "app.projectText.notAdded": "تم إنشاء المشروع، لكن {count, plural, one {ملفًا واحدًا لم تتم إضافته} two {ملفين لم تتم إضافتهما} few {# ملفات لم تتم إضافتها} many {# ملفًا لم تتم إضافتها} other {# ملف لم تتم إضافتها}}."
+  "app.projectText.notAdded": "تم إنشاء المشروع، لكن {count, plural, one {ملفًا واحدًا لم تتم إضافته} two {ملفين لم تتم إضافتهما} few {# ملفات لم تتم إضافتها} many {# ملفًا لم تتم إضافتها} other {# ملف لم تتم إضافتها}}.",
+  "admin.shell.en.serverResidentSessions": "الجلسات في الذاكرة",
+  "admin.shell.en.serverActiveRequests": "الطلبات النشطة"
 }

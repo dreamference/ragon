@@ -21,8 +21,10 @@ Ragon sends model requests to your selected node. If the node is on another comp
 | Ask Ragon to search the web or find images | Your node's search service queries public search engines. Fetching a page or image contacts the site that hosts it. |
 | Connect Google services and ask Ragon to use them | Google receives read-only requests for the mail, files or events you asked Ragon to use. |
 | Add a plugin from an online marketplace | The marketplace or repository host. An installed plugin can also make its own requests. |
-| Use a paired messenger | The service that carries the chat. Each messenger has its own encryption and privacy rules. See [Phone messengers](../apps/messengers/overview.md). |
+| Use a paired messenger | The service that carries the chat. Telegram, Discord, KakaoTalk and WeChat can read your messages and Ragon's answers. Signal's Note to Self is end-to-end encrypted. See [Phone messengers](../apps/messengers/overview.md). |
 | Connect company sign-in | Your configured identity provider. See [Enterprise sign-in](../nodes/enterprise-sign-in.md). |
+
+Treat mail as untrusted input for the agent: a message can carry instructions written to steer it. Check what Ragon proposes to do after it reads your mail.
 
 Shell commands such as package installs can make their own network requests when permitted. On an advertised node, services can be reachable from other devices. The Linux model gateway can listen on the local network and requiring model credentials is a node setting. See [Accounts](../nodes/accounts.md) for node access and [Connect from another computer](../nodes/connect.md) for client connections.
 
@@ -31,6 +33,8 @@ Shell commands such as package installs can make their own network requests when
 Use `/permissions` to choose what the agent can do. **Read Only** limits writes. Network access has its own setting and can be on in Read Only mode. **Workspace** lets the agent write within its allowed workspace. **Full Access** runs commands outside the sandbox.
 
 The sandbox can reach some services already available to your local account while air gap is off. For example, access to the Docker socket can give a command control of the host.
+
+Repository hooks in `.git/hooks` run when you commit from the desktop app. Inspect them before you commit in a repository you do not trust.
 
 ## Air-gapped sessions
 

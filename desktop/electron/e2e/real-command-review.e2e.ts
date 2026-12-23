@@ -1,6 +1,6 @@
 // Set RAGON_REVIEW_E2E_APP to the packaged executable with its real ragon bundled.
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { mode } from "./apps";
+import { stopApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 
 const executable = process.env.RAGON_REVIEW_E2E_APP;
@@ -42,26 +43,11 @@ async function launch(home: string, modelUrl: string) {
       DREAMFERENCE_VLLM_HOST: modelUrl, RAGON_HIDDEN: "1", LANG: "en_US.UTF-8", LANGUAGE: "en" },
     stdio: "ignore",
   });
-  const exited = once(child, "exit");
   let browser: Browser | undefined;
+  // The process first: while the app runs, closing the CDP connection can wait for it without end.
   const close = async () => {
-    if (browser?.isConnected()) {
-      await browser.newBrowserCDPSession().then((session) => session.send("Browser.close")).catch(() => undefined);
-      await browser.close().catch(() => undefined);
-    }
-    const timer = setTimeout(() => {
-      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-      if (process.platform === "win32") {
-        execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-      } else {
-        child.kill("SIGKILL");
-      }
-    }, 5_000);
-    try {
-      await exited;
-    } finally {
-      clearTimeout(timer);
-    }
+    await stopApp(child);
+    await browser?.close().catch(() => undefined);
   };
   try {
     let endpoint = "";
@@ -93,7 +79,7 @@ async function settings(page: Page) {
   return navigation.getByRole("button", { name: "Command review", exact: true });
 }
 
-async function startTask(page: Page, expectedPolicy: string) {
+async function startTask(page: Page, expected: { approvalPolicy: string; approvalsReviewer: string }) {
   // Observe the real app-server reply through the ordinary preload event. The UI starts the thread.
   const replies: unknown[] = [];
   await page.exposeFunction("recordReviewSettings", (result: unknown) => replies.push(result));
@@ -105,14 +91,10 @@ async function startTask(page: Page, expectedPolicy: string) {
       }
     });
   });
-  await page.getByRole("button", { name: "Back to the app" }).click();
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Start a synthetic Work task");
   await composer.press("Enter");
-  await expect.poll(() => replies[0], { timeout: 20_000 }).toMatchObject({
-    approvalPolicy: expectedPolicy,
-    approvalsReviewer: "user",
-  });
+  await expect.poll(() => replies[0], { timeout: 20_000 }).toMatchObject(expected);
 }
 
 for (const enabled of [true, false]) {
@@ -124,7 +106,8 @@ for (const enabled of [true, false]) {
     fs.mkdirSync(configHome, { recursive: true });
     fs.mkdirSync(profile, { recursive: true });
     fs.writeFileSync(path.join(configHome, "config.toml"),
-      `approval_policy = "never"\n${enabled ? "[features]\ndesktop_review_settings = true\n" : ""}`);
+      // Neither value is the app-server's own default nor the saved choice: a lost override shows.
+      `approval_policy = "never"\napprovals_reviewer = "auto_review"\n${enabled ? "[features]\ndesktop_review_settings = true\n" : ""}`);
     const prefsFile = path.join(profile, "prefs.json");
     fs.writeFileSync(prefsFile, JSON.stringify(enabled ? { welcomed: true } : {
       welcomed: true, commandReviewer: "user", commandApprovalPolicy: "on-request",
@@ -148,10 +131,16 @@ for (const enabled of [true, false]) {
         await (await settings(app.page)).click();
         await expect(app.page.getByRole("combobox", { name: "Reviewer" })).toHaveValue("user");
         await expect(app.page.getByRole("combobox", { name: "When to ask" })).toHaveValue("on-request");
+        // The first task after a start, sent without opening Settings.
+        await app.close();
+        app = undefined;
+        app = await launch(home, modelUrl);
+        await startTask(app.page, { approvalPolicy: "on-request", approvalsReviewer: "user" });
       } else {
         await expect(review).toHaveCount(0);
+        await app.page.getByRole("button", { name: "Back to the app" }).click();
+        await startTask(app.page, { approvalPolicy: "never", approvalsReviewer: "auto_review" });
       }
-      await startTask(app.page, enabled ? "on-request" : "never");
     } finally {
       await app?.close();
       server.closeAllConnections();
