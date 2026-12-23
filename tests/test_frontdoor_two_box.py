@@ -1,0 +1,341 @@
+"""The FrontDoor's two-box suite (scripts/frontdoor_two_box.py), run whole against a cluster here.
+
+The primary's door, its gate, two nodes' gates, their certificates and the accounts service are the
+real ones, each gate and the door in a process of its own; "killing a box" is SIGKILL to its gate.
+The engines are stand-ins that read a prompt and write an answer at a given speed. So this shows that
+the suite works and is red when the product is not right. It is no two-box run: that needs machines.
+"""
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.node.cluster_name import ClusterName
+from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.node_certificate import NodeCertificate
+from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
+from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
+    NODE,
+    OTHER,
+    authority,
+    nodes,
+    primary,
+    pytestmark,
+)
+from tests.test_cluster_door import DOOR, HOST
+from tests.test_front_door_gate import PRIMARY, USAGE, Engine, Machine, listed
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "scripts" / "frontdoor_two_box.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import frontdoor_two_box as suite  # noqa: E402
+
+USER_CAP, SEATS_EACH = 2, 2
+USERS = ("t-anna", "t-ben", "t-carla", "t-dora")
+CONTROL = "import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=30).read()"
+
+
+class PacedEngine(Engine):
+    """An engine that reads 40 kB of prompt a second and writes 50 tokens a second."""
+
+    READS, WRITES = 40_000, 50
+    ROOM = 200_000
+
+    def answer(self, call, body):
+        asked = json.loads(body)
+        tokens = 3 if "yes" in asked["input"] else asked["max_output_tokens"]
+        call.send_response(200)
+        call.send_header("Content-Type", "text/event-stream")
+        call.end_headers()
+        try:
+            self.say(call, {"type": "response.created", "response": {"model": self.model}})
+            time.sleep(len(body) / self.READS)
+            for _ in range(tokens):
+                self.say(call, {"type": "response.output_text.delta", "delta": "1 "})
+                time.sleep(1 / self.WRITES)
+            self.say(call, {"type": "response.completed", "response": {"usage": USAGE}})
+        except OSError:
+            self.left += 1
+
+    @staticmethod
+    def say(call, event):
+        call.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+
+class Control:
+    """What the operator's stop and start commands reach."""
+
+    def __init__(self, boxes):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                _, order, node_id = self.path.split("/")
+                box = boxes[node_id]
+                if order == "stop":
+                    box.process.kill()
+                    box.process.wait(10)
+                else:
+                    box.start()
+                    box.until(lambda: box.is_open(box.link))
+                self.send_response(200)
+                self.end_headers()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def command(self, order, node_id):
+        url = f"http://127.0.0.1:{self.server.server_port}/{order}/{node_id}"
+        return [sys.executable, "-c", CONTROL, url]
+
+
+class Rig:
+    """The cluster and its cluster file."""
+
+    def __init__(self, front, boxes, door_port, folder):
+        self.front, self.boxes, self.folder = front, boxes, folder
+        self.control = Control(boxes)
+        self.data = {
+            "door": f"https://{HOST}",
+            "connect": f"127.0.0.1:{door_port}",
+            "ca": str(ClusterTls.directory() / "trust.pem"),
+            "keys": [str(folder / f"{user}.key") for user in USERS],
+            "user_cap": USER_CAP,
+            "seats": SEATS_EACH * 3,
+            "routing_log": ["cat", str(front.folder / "runtime" / "routing.jsonl")],
+            "nodes": {
+                node_id: {
+                    "stop": self.control.command("stop", node_id),
+                    "start": self.control.command("start", node_id),
+                    "direct": f"http://127.0.0.1:{box.port}",
+                }
+                for node_id, box in boxes.items()
+            },
+            "slow_prompt_words": 20_000,
+            "limit_s": 15,
+        }
+
+    def run(self, *scenarios):
+        """The suite as an operator starts it: its exit code, its results and what it printed."""
+        cluster, out = self.folder / "cluster.json", self.folder / "report.json"
+        cluster.write_text(json.dumps(self.data))
+        command = [sys.executable, "-I", "-S", str(SCRIPT), str(cluster), "--out", str(out)]
+        if scenarios:
+            command += ["--only", ",".join(scenarios)]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=300)
+        said = done.stdout + done.stderr
+        assert out.exists(), said
+        return done.returncode, json.loads(out.read_text())["scenarios"], said
+
+    def change(self, name, before, after):
+        """Break the primary's gate: its own copy of a file, and a new start."""
+        (path,) = self.front.folder.rglob(name)
+        text = path.read_text()
+        assert text.count(before) == 1
+        path.write_text(text.replace(before, after))
+        self.front.stop()
+        self.front.start()
+
+
+@pytest.fixture
+def rig(nodes, tmp_path):  # noqa: F811 - the fixture above
+    for node_id in (NODE, OTHER):
+        assert nodes[node_id].certify() == ""
+    NodeCertificate.ensure_primary(ClusterName.names())
+    # Short: a Unix socket's path has room for about 100 characters.
+    folder = Path(subprocess.check_output(["mktemp", "-d", "/tmp/fd2XXXXXX"], text=True).strip())
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    for user in USERS:
+        store.create_user(user, "correct horse battery")
+        (tmp_path / f"{user}.key").write_text(store.mint_key(user, "work") + "\n")
+    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+
+    (folder / "g/runtime").mkdir(parents=True)
+    front = Machine(folder / "g", PRIMARY, PacedEngine("m", SEATS_EACH), ClusterTls.directory())
+    boxes = {
+        node_id: Machine(
+            tmp_path / name, node_id, PacedEngine(name, SEATS_EACH), nodes[node_id].folder
+        )
+        for node_id, name in ((NODE, "a"), (OTHER, "b"))
+    }
+    for box in boxes.values():
+        box.until(lambda box=box: box.is_open(box.link))
+    front.stop()
+    front.accounts = accounts.server_address[1]
+    settings = {"version": 1, "user_cap": USER_CAP, "nodes": {}}
+    (front.folder / SETTINGS_FILE).write_text(json.dumps(settings))
+    listed(front, *boxes.values())
+    front.start()
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    with (folder / "door.log").open("w") as log:
+        door = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                DOOR,
+                str(listener.fileno()),
+                str(front.port),
+                str(folder / "g"),
+            ],
+            pass_fds=[listener.fileno()],
+            env={**os.environ, "PYTHONPATH": str(REPO)},
+            stderr=log,
+        )
+    made = Rig(front, boxes, listener.getsockname()[1], tmp_path)
+    yield made
+    made.control.server.shutdown()
+    door.terminate()
+    door.wait(20)
+    listener.close()
+    for machine in (front, *boxes.values()):
+        machine.close()
+    accounts.shutdown()
+    accounts.server_close()
+    shutil.rmtree(folder)
+
+
+# Each part has a cluster of its own, so that they can run side by side.
+PARTS = {
+    "a node dies": ("node-dies-before-the-first-token", "node-dies-in-the-answer"),
+    "seats": ("queue-when-all-seats-are-taken", "queue-position"),
+    "users and ports": ("user-cap", "node-takes-the-primary-only"),
+}
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_the_suite_passes_and_names_what_has_not_landed(rig, part):
+    """A scenario whose issue has landed is red here: take it out of `OPEN_ISSUES`."""
+    code, results, said = rig.run(*PARTS[part])
+    expected = {name: suite.OPEN_ISSUES.get(name) for name in PARTS[part]}
+    assert {row["scenario"]: row.get("issue") for row in results} == expected
+    for row in results:
+        assert row["result"] == ("expected-fail" if "issue" in row else "pass"), said
+    assert code == suite.GOOD
+    for path in rig.data["keys"]:
+        assert Path(path).read_text().strip() not in said
+    assert "127.0.0.1" not in said and not re.search(f"{NODE}|{OTHER}", said)
+
+
+def test_every_scenario_is_run_here_and_by_a_run_without_only(monkeypatch, tmp_path):
+    assert sorted(name for part in PARTS.values() for name in part) == sorted(suite.SCENARIOS)
+    ran = []
+    monkeypatch.setattr(suite, "Suite", lambda _: None)
+    monkeypatch.setattr(suite, "Cluster", lambda _: None)
+    monkeypatch.setattr(
+        suite, "run_scenario", lambda _, name: ran.append(name) or {"result": "pass", "seconds": 0}
+    )
+    assert suite.main([str(tmp_path / "cluster.json")]) == suite.GOOD
+    assert ran == list(suite.SCENARIOS)
+
+
+BROKEN = {
+    "no retry": (
+        "node-dies-before-the-first-token",
+        ("forward.py", "RETRIES: Final[int] = 1", "RETRIES: Final[int] = 0"),
+        "the client noticed that the node died: status 502",
+    ),
+    "no user cap": (
+        "user-cap",
+        ("front_door.py", 'found.get("user_cap") or DEFAULT_USER_SESSIONS', "1000"),
+        "a request ran although its user was at the cap",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", BROKEN)
+def test_a_scenario_is_red_when_the_primary_is_wrong(rig, name):
+    scenario, change, why = BROKEN[name]
+    rig.change(*change)
+    code, (row,), said = rig.run(scenario)
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert why in row["detail"], said
+
+
+def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(rig):
+    for box in rig.boxes.values():
+        box.engine.cap = SEATS_EACH + 1
+    code, (row,), said = rig.run("queue-when-all-seats-are-taken")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "a request ran although all seats were taken" in row["detail"], said
+
+
+# -- the marks and the input ----------------------------------------------------------------------------
+
+
+class NoCluster:
+    """What `run_scenario` needs of a suite."""
+
+    model = "m"
+
+    def leave_all(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("name", "raised", "result"),
+    [
+        ("queue-position", suite.MissingError("no route"), "expected-fail"),
+        ("queue-position", suite.NotAsAskedError("position 7"), "fail"),
+        ("queue-position", ConnectionResetError(), "fail"),
+        ("queue-position", None, "unexpected-pass"),
+        ("user-cap", suite.MissingError("gone"), "fail"),
+        ("user-cap", None, "pass"),
+    ],
+)
+def test_only_a_missing_feature_with_an_issue_fails_as_expected(monkeypatch, name, raised, result):
+    def scenario(_):
+        if raised:
+            raise raised
+
+    monkeypatch.setitem(suite.SCENARIOS, name, scenario)
+    assert suite.run_scenario(NoCluster(), name)["result"] == result
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"door": "http://ragon.local"}, "https"),
+        ({"nodes": {}}, "at least one node"),
+        ({"seats": 8}, "need 5 keys"),
+        ({"seats": 2}, "more than `user_cap`"),
+        ({"routing_log": "cat routing.jsonl"}, "ValueError"),
+        ({"keys": ["same.key"] * 4}, "another user"),
+    ],
+)
+def test_a_cluster_file_that_would_prove_nothing_is_refused(
+    primary,  # noqa: F811
+    tmp_path,
+    capsys,
+    change,
+    why,
+):
+    NodeCertificate.ensure_primary()
+    names = [str(tmp_path / f"{number}.key") for number in range(4)]
+    for name in names:
+        Path(name).write_text(name)
+    (tmp_path / "same.key").write_text("same")
+    change = {k: [str(tmp_path / n) for n in v] if k == "keys" else v for k, v in change.items()}
+    node = {"stop": ["true"], "start": ["true"]}
+    data = {
+        "door": f"https://{HOST}",
+        "ca": str(ClusterTls.directory() / "trust.pem"),
+        "keys": names,
+    }
+    data |= {"user_cap": 2, "seats": 6, "routing_log": ["true"], "nodes": {"n": node}, **change}
+    (tmp_path / "cluster.json").write_text(json.dumps(data))
+    assert suite.main([str(tmp_path / "cluster.json")]) == suite.BAD_INPUT
+    assert why in capsys.readouterr().err
