@@ -991,9 +991,9 @@ jobs:
       - name: Test the automations CLI against the real implementation
         run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
       # Tracker #159: Telegram and Signal answer a real app-server's command approvals;
-      # #1201: a web link that may only ask gets its answer from one. Where no ragon was built
-      # these three tests return ok having run nothing; the release gate turns that into a failure, and
-      # a filter that matches no test (cargo exits 0) fails on the count.
+      # #1201, #614: a web link that may only ask, and the Signal bridge on it, get answers from one.
+      # Where no ragon was built these four tests return ok having run nothing; the release gate turns
+      # that into a failure, and a filter that matches no test (cargo exits 0) fails on the count.
       - name: Bridge approval tests against the built ragon
         run: |
           set -o pipefail
@@ -1009,6 +1009,7 @@ jobs:
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
           run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
+          run_one -p ragon-web-server --test answers_real the_signal_bridge_answers_a_stranger_through_the_built_app_server
       # #1286: Exercise the phone's browser through the built app-server with sandboxed Chromium.
       - name: Phone browser approvals against the built ragon
         env:
