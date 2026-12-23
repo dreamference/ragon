@@ -12,19 +12,23 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.admin.runner import AdminRunner
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -300,6 +304,77 @@ def test_the_gate_counts_the_sessions_of_a_user(machines):
             b.engine.free.set()
             answer = b"".join(iter(lambda: waits.recv(65536), b""))
             assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
+
+
+@pytest.fixture
+def admin(machines, monkeypatch):
+    """Runs an Admin action on the primary; its settings folder is the one its gate reads."""
+    folder = Path.home() / GATE_DIR_REL  # a folder of the test
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.symlink_to(machines[0].folder)
+    monkeypatch.setattr(model_gate, "GATE_DIR", folder)
+    paired = [{"node": NODE, "name": "a"}, {"node": OTHER, "name": "b"}]
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda _cls: paired))
+
+    def run(action, **inputs):
+        done = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux")
+        assert done["ok"], done
+        return done["fields"]
+
+    return run
+
+
+def test_the_gate_uses_a_cap_and_a_drain_that_admin_saves(machines, admin):
+    """The first look at the nodes is no request: an idle cluster has states too."""
+    front, a, b = machines
+    body = {"model": "m", "input": "hi", "stream": True}
+
+    def rows():
+        return {row["id"]: row for row in admin("fleet.nodes")["nodes"]}
+
+    front.until(lambda: rows()[NODE]["state"] == rows()[OTHER]["state"] == "ready")
+    admin("node.drain", name=OTHER)
+    front.until(lambda: rows()[OTHER]["state"] == "draining")
+    assert (rows()[OTHER]["reason"], rows()[OTHER]["drained"]) == ("admin", True)
+    admin("fleet.cap.set", node=NODE, cap=1)
+    a.engine.free.clear()
+    with front.send(body, "thread-id: t1", "session-id: g1"):
+        front.until(lambda: a.engine.running == 1)
+        assert front.turn("t2") == "m", "the node has two seats; Admin lowered it to one"
+        front.until(lambda: rows()[NODE]["sessions"] == 1)
+        assert (rows()[NODE]["seats"], rows()[NODE]["cap"]) == (2, 1)
+        assert b.engine.bodies == []
+        admin("fleet.cap.set", node=NODE)
+        with front.send(body, "thread-id: t3", "session-id: g3"):
+            front.until(lambda: a.engine.running == 2)
+    a.engine.free.set()
+    front.until(lambda: a.engine.running == 0)
+    admin("node.undrain", name=OTHER)
+    front.until(lambda: rows()[OTHER]["state"] == "ready")
+    a.engine.free.clear()
+    with front.send(body, "thread-id: t1", "session-id: g1"):
+        front.until(lambda: a.engine.running == 1)
+        assert front.turn("t4") == "b", "it takes requests again"
+
+
+def test_the_cap_on_a_user_that_admin_saves_counts_at_once(machines, admin):
+    front, a, b = machines
+    front.turn()
+    a.engine.free.clear()
+    b.engine.free.clear()
+    body = {"model": "m", "input": "hi", "stream": True}
+    assert admin("fleet.user-cap.set", cap=1) == {"userCap": 1, "changed": True}
+    assert admin("fleet.nodes")["userCap"] == 1
+    with front.send(body, "session-id: g1", "thread-id: t1"):
+        front.until(lambda: a.engine.running + b.engine.running == 1)
+        with front.send(body, "session-id: g2", "thread-id: t2") as waits:
+            time.sleep(0.3)
+            assert a.engine.running + b.engine.running == 1
+            assert admin("fleet.user-cap.set")["userCap"] == 4
+            front.until(lambda: a.engine.running + b.engine.running == 2)
+            a.engine.free.set()
+            b.engine.free.set()
+            assert b"Hello" in b"".join(iter(lambda: waits.recv(65536), b""))
 
 
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
@@ -594,10 +669,10 @@ def messages(machines, tmp_path):
     front.accounts = accounts.server_address[1]
     settings = json.loads((front.folder / "node.json").read_text())
     (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
-    for machine in machines:
-        machine.start()
     for machine in others:
+        machine.start()
         machine.until(lambda machine=machine: machine.is_open(machine.link))
+    front.start()  # last: a gate looks at its nodes as soon as it runs
     yield machines
     accounts.shutdown()
     accounts.server_close()

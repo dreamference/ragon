@@ -397,6 +397,11 @@ class Placement:
             del self._sessions[request.user]
         return request, node_id
 
+    def sessions_on(self, node_id: str) -> int:
+        """Return how many sessions hold a seat on a node, counted as for the user cap."""
+        running = [request for request, node in self._running.values() if node == node_id]
+        return len({(request.user, _session_slot(request)) for request in running})
+
     def _running_sessions(self) -> set[tuple[str, str | None]]:
         return {(r.user, r.session) for r, _ in self._running.values()}
 
