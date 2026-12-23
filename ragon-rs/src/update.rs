@@ -124,7 +124,7 @@ pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
 pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 
 /// The program of the update rollback (`ragon-rs/update-rollback/`); `ragon update --set-up-rollback`
-/// copies it to its fixed path. In the Mac and Windows releases only.
+/// copies it to its fixed path.
 pub const RESCUE_COMMAND: &str = "ragon-rescue";
 
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
@@ -1366,7 +1366,6 @@ where
                 | AUTOMATIONS_RUNNER_COMMAND
                 | AUTOMATIONS_CLI_COMMAND
         ) && !cfg!(target_os = "linux")
-            || name == RESCUE_COMMAND && cfg!(target_os = "linux")
         {
             continue;
         }

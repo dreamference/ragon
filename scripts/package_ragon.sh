@@ -3,10 +3,9 @@
 #
 #   scripts/package_ragon.sh <target> <bin dir> <out dir>
 #
-# Writes <name>-<target>.gz for ragon, codex-code-mode-host, ragon-search, ragon-fetch and
-# ragon-code, and for ragon-docs, ragon-signal, ragon-delegate, ragon-node-monitor, ragon-automation-run-one and
-# ragon-automations where they were built (Linux only), ragon-rescue for a Mac, and
-# ragon-<target>.sha256sums
+# Writes <name>-<target>.gz for ragon, codex-code-mode-host, ragon-search, ragon-fetch,
+# ragon-code and ragon-rescue, and for ragon-docs, ragon-signal, ragon-delegate, ragon-node-monitor, ragon-automation-run-one and
+# ragon-automations where they were built (Linux only), and ragon-<target>.sha256sums
 # covering them: the names and the checksum file that
 # install.sh and `ragon update` (ragon-rs/src/update.rs) look for. Portable between Linux and
 # macOS (sha256sum or shasum).
@@ -17,9 +16,8 @@ bin="${2:?bin directory}"
 out="${3:?output directory}"
 
 mkdir -p "$out"
-names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code)
-# The update rollback cannot be set up without it.
-[[ "$target" == *-apple-darwin ]] && names+=(ragon-rescue)
+# The update rollback cannot be set up without ragon-rescue.
+names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-rescue)
 files=()
 for name in "${names[@]}"; do
     [ -x "$bin/$name" ] || { echo "missing $bin/$name" >&2; exit 1; }
