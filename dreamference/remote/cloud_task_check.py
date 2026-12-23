@@ -1,10 +1,12 @@
 """What a Linux primary still lacks to run cloud tasks (tracker #1337).
 
-`ragon-admin cloud on` asks before it turns them on, and `cloud status` shows the answer. It is a trial,
-not a list of settings: the container a task gets is started once, as this user, and removed.
+`ragon-admin cloud on` asks before it turns them on, and `cloud status` shows the answer while they are
+on. It is a trial, not a list of settings: the container a task gets is started once, as this user,
+and removed. Before a task is claimed only the runtime and the image are asked for (`before_claim`).
 """
 
 import contextlib
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +16,7 @@ from typing import Final
 from dreamference.remote.cloud_task_rules import IMAGE, TASK_HOME
 from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, TASK_ENDPOINT, Sandbox
 from dreamference.remote.cloud_task_space import Space
+from dreamference.remote.cloud_task_storage import Storage
 from dreamference.remote.cloud_task_worker import (
     NO_ROUTE,
     PODMAN,
@@ -27,7 +30,7 @@ from dreamference.remote.cloud_task_worker import (
 
 USERNS_RULE: Final[Path] = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 RULE_ON: Final[str] = "1"
-CHECK_NAME: Final[str] = "ragon-task-check"
+CHECK_NAME: Final[str] = "ragon-task-check-"  # and a part of its own: two checks can overlap
 CHECK_TIMEOUT_S: Final[float] = 60.0
 SAID_LIMIT: Final[int] = 300
 BUILD_HINT: Final[str] = "Build it with `ragon-admin cloud image`."
@@ -87,14 +90,27 @@ def image_problem(runtime: str) -> str | None:
     return f"The task image is not built. {BUILD_HINT}"
 
 
-def container_problem(worker: TaskWorker, folder: Path) -> str | None:
-    """Start the image as a task's container is started."""
-    space = Space("check", folder, folder / "work", folder / "home", CHECK_NAME)
+def before_claim() -> tuple[str, str | None]:
+    """The runtime a task would run in now, and why a task cannot start; no container is started."""
+    runtime, said = find_runtime()
+    if runtime is None:
+        return "", runtime_problem(said)
+    return runtime, image_problem(runtime)
+
+
+def storage_problem(what: str, error: OSError, folder: Path) -> str:
+    """What could not be written for the trial; a full disk is called that."""
+    if Storage.full_error(error):
+        return f"The disk that holds {folder} is full. Make room on it."
+    return f"{what}: {error.strerror or type(error).__name__}."
+
+
+def container_problem(worker: TaskWorker, folder: Path, name: str) -> str | None:
+    """Start the image as a task's container is started, under a name of its own."""
+    space = Space(name, folder, folder / "work", folder / "home", name)
     sandbox = Sandbox(model_env={MODEL_ENDPOINT: TASK_ENDPOINT}, worker=worker)
     runtime = worker.runtime
     try:
-        space.work.mkdir(mode=0o700)
-        space.home.mkdir(mode=0o700)
         done = subprocess.run(
             sandbox.wrap(space, ["bash", "-c", TRIAL]),
             env=client_environment(),
@@ -134,12 +150,27 @@ def problems(state_dir: Path | None = None) -> list[str]:
     absent = image_problem(runtime)
     if absent is not None:
         return [absent]
-    with tempfile.TemporaryDirectory(prefix=".ragon-check-", dir=place) as name:
-        worker = TaskWorker(("127.0.0.1", RELAY_PORT), Path(name))
-        try:
-            if not worker.start():
-                return ["The model relay could not be opened."]
-            wrong = container_problem(worker, Path(name))
-        finally:
-            worker.stop(CHECK_NAME)
+    try:
+        with tempfile.TemporaryDirectory(prefix=".ragon-check-", dir=place) as folder:
+            wrong = trial_problem(Path(folder))
+    except OSError as error:
+        where = place or Path(tempfile.gettempdir())
+        wrong = storage_problem("The trial's folder could not be made", error, where)
     return [] if wrong is None else [wrong]
+
+
+def trial_problem(folder: Path) -> str | None:
+    """Run one trial in a folder of its own, with a container of its own."""
+    for own in ("work", "home"):
+        (folder / own).mkdir(mode=0o700)
+    name = CHECK_NAME + secrets.token_hex(8)
+    worker = TaskWorker(("127.0.0.1", RELAY_PORT), folder)
+    try:
+        if worker.start():
+            return container_problem(worker, folder, name)
+        if worker.error is not None:
+            shut = "The model relay could not be opened"
+            return storage_problem(shut, worker.error, folder.parent)
+        return "The model relay could not be opened."
+    finally:
+        worker.stop(name)

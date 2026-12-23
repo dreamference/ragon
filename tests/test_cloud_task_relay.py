@@ -7,6 +7,7 @@ import time
 import pytest
 
 from dreamference.remote.cloud_task_relay import BODY_LIMIT, CONNECTIONS, HEAD_LIMIT, ModelRelay
+from dreamference.remote.cloud_task_rules import PLACEHOLDER
 
 TOKEN = "ragon-task-" + "a" * 43
 OTHER = "ragon-task-" + "b" * 43
@@ -73,7 +74,7 @@ def request(first="POST /v1/responses HTTP/1.1", *headers, body=b"{}"):
     return "\r\n".join(lines).encode() + b"\r\n\r\n" + body
 
 
-@pytest.mark.parametrize("sent", [(), (f"Authorization: Bearer {TOKEN}",)])
+@pytest.mark.parametrize("sent", [(), (f"Authorization: Bearer {PLACEHOLDER}",)])
 def test_a_model_call_goes_on_with_the_tasks_token_and_its_body(rig, sent):
     gate, relay = rig
     answer = send(relay, request("POST /v1/responses HTTP/1.1", *sent, body=b"x" * 200_000))

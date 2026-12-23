@@ -6,6 +6,7 @@ the spool, the consumer and the job unit's own entry point are real; podman and 
 
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import signal
@@ -24,13 +25,20 @@ from test_cloud_task_worker import program, started, tools
 from dreamference.admin import cloud_actions
 from dreamference.admin.runner import AdminRunner
 from dreamference.remote import cloud_job_consumer as cjc
+from dreamference.remote import cloud_task_check, cloud_task_step
 from dreamference.remote import cloud_task_worker as worker
+from dreamference.remote.cloud_task_claim import Claim
+from dreamference.remote.cloud_task_claims import CLAIMS_DIR, TaskClaims
+from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.remote.cloud_task_space import Space
+from dreamference.remote.cloud_task_storage import DISK_FULL, Storage
 from dreamference.vllm_server import model_gate_cloud as mgc
 
 __all__ = ["started", "tools"]  # the fixtures
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the worker runs on Linux")
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the worker runs on Linux"
+)
 ROOT = Path(__file__).resolve().parents[1]
 MIB = 1 << 20
 # A podman that keeps a file per container. Its `run` answers the steps of a task, and hangs in the
@@ -38,6 +46,7 @@ MIB = 1 << 20
 PODMAN = """
 here={here}
 echo "$*" >> $here/said
+[ -e $here/down ] && exit 1
 case $1 in
 image) [ ! -e $here/no-image ]; exit;;
 ps) case "$*" in *label=*) want=${{*##*label=}}; grep -lx -- "$want" $here/containers/* 2>/dev/null \
@@ -158,6 +167,60 @@ def test_a_killed_workers_task_is_cleared_and_settled_by_the_next_pass(primary):
     assert [n for n in primary.files() if task_id in n and not n.endswith(mgc.SEEN)] == []
 
 
+def test_a_unit_that_has_not_started_yet_is_not_taken_for_dead(primary):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    primary.consumer.tick()  # the unit still waits for its turn
+    assert len(TaskClaims(primary.state).all()) == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 0
+    ended = primary.record(task_id)
+    assert (ended["status"], ended["diff"]) == ("completed", DIFF)
+
+
+def test_a_container_that_cannot_be_ended_yet_keeps_the_claim_and_the_folders(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    # The unit ended without a word, as after a power cut, and the runtime does not answer.
+    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
+    (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}")
+    (primary.folder / "down").touch()
+    primary.consumer.tick()
+    assert primary.record(task_id)["status"] == "failed"  # the user does not wait for it
+    assert (primary.spaces / task_id).is_dir() and len(TaskClaims(primary.state).all()) == 1
+    (primary.folder / "down").unlink()
+    primary.consumer.tick()
+    assert primary.containers() == [] and not (primary.spaces / task_id).exists()
+    assert TaskClaims(primary.state).all() == []
+
+
+def test_a_dead_workers_finished_report_is_not_replaced(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    (claim,) = TaskClaims(primary.state).all()
+    report = {"status": "completed", "turns": [], "diff": DIFF, "error": None}
+    assert cjc.persist_report(primary.state, task_id, claim.secret, report)
+    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    primary.consumer.tick()
+    ended = primary.record(task_id)
+    assert (ended["status"], ended["diff"]) == ("completed", DIFF)
+    assert TaskClaims(primary.state).all() == []
+
+
+def test_a_claim_is_private_without_the_token_and_a_broken_one_is_dropped(tmp_path):
+    claims = TaskClaims(tmp_path)
+    claims.write(Claim("task_a", "0" * 16, "s" * 32, "podman"))
+    path = tmp_path / CLAIMS_DIR / "task_a.json"
+    assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
+    assert set(json.loads(path.read_text())) == {"task_id", "job_id", "secret", "runtime"}
+    for name, text in (("task_b", "{"), ("task_c", path.read_text()), ("task_d", '{"a": 1}')):
+        (path.parent / f"{name}.json").write_text(text)
+    assert [claim.task_id for claim in claims.all()] == ["task_a"]
+    assert [p.name for p in path.parent.iterdir()] == ["task_a.json"]
+    claims.drop("task_a")
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
 # -- 2: the token --------------------------------------------------------------------------------
 
 
@@ -219,6 +282,91 @@ def test_a_finished_diff_is_kept_until_its_report_is_stored(primary, monkeypatch
     assert not (primary.spaces / task_id).exists()
 
 
+def no_room(monkeypatch):
+    """A disk on which no file can be made any more, in the folders of the gate."""
+    real = os.open
+
+    def refuse(path, flags, *given, **named):
+        if flags & os.O_CREAT and "dir_fd" in named and "lock" not in str(path):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real(path, flags, *given, **named)
+
+    monkeypatch.setattr(os, "open", refuse)
+
+
+def test_a_result_goes_into_the_room_its_claim_kept_when_the_disk_is_full(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    with monkeypatch.context() as patch:
+        no_room(patch)
+        assert AdminRunner.execute_job(primary.units.pop()) == 0
+    held = primary.state / cjc.REPORTS_DIR / f"{task_id}.json"
+    assert json.loads(held.read_text())["report"]["diff"] == DIFF
+    assert not (primary.spaces / task_id).exists()
+    primary.consumer.tick()
+    assert primary.record(task_id)["diff"] == DIFF
+
+
+def test_a_result_that_waits_for_room_is_taken_after_the_tasks_time(primary):
+    task_id = primary.send()
+    (primary.state / cjc.REPORTS_DIR).mkdir(mode=0o700)
+    path = primary.state / cjc.REPORTS_DIR / f"{task_id}.json"
+    path.write_text("{}")
+    primary.tasks.clock = lambda: time.time() + 2 * mgc.JOB_LIMIT_S
+    state = primary.tasks.load()
+    primary.tasks.expire(state)
+    assert state["tasks"][task_id]["status"] == "in_progress"
+    path.unlink()
+    primary.tasks.expire(state)
+    assert state["tasks"][task_id]["status"] == "failed"
+
+
+def test_a_result_nobody_could_store_ends_the_unit_as_failed_and_keeps_the_checkout(
+    primary, monkeypatch
+):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    monkeypatch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+    monkeypatch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    assert (primary.spaces / task_id / "work").is_dir() and primary.containers() == []
+    assert len(TaskClaims(primary.state).all()) == 1  # a later pass clears it
+
+
+def test_a_task_is_refused_in_plain_words_when_there_is_no_room_to_claim_it(primary, monkeypatch):
+    task_id = primary.send()
+
+    def full(*_given):
+        raise OSError(errno.ENOSPC, "x")
+
+    monkeypatch.setattr(os, "posix_fallocate", full)
+    assert primary.consumer.tick()["started"] == 0
+    assert primary.record(task_id)["error"] == DISK_FULL
+    assert primary.units == [] and TaskClaims(primary.state).all() == []
+
+
+@pytest.mark.parametrize("step", ["clone", "setup"])
+def test_a_disk_that_fills_during_the_task_is_named(primary, tools, monkeypatch, step):
+    if step == "clone":
+        program(tools, "git", "echo 'fatal: write error: No space left on device' >&2; exit 128")
+    else:
+        monkeypatch.setattr(Storage, "full_at", staticmethod(lambda _folder: True))
+        program(tools, "podman", f"case $1 in run) exit 1;; esac; exit 0 # {primary.folder}")
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    assert primary.record(task_id)["error"] == DISK_FULL
+
+
+def test_the_check_says_that_the_disk_is_full_instead_of_failing(primary, monkeypatch):
+    def full(*_given, **_named):
+        raise OSError(errno.ENOSPC, "x")
+
+    monkeypatch.setattr(cloud_task_check.tempfile, "mkdtemp", full)
+    (said,) = cloud_task_check.problems(primary.state)
+    assert said == f"The disk that holds {primary.state} is full. Make room on it."
+
+
 # -- 4: the switch is off; two checks at once ----------------------------------------------------
 
 
@@ -255,6 +403,19 @@ def test_a_step_that_floods_a_stream_is_ended_while_it_is_read(tmp_path, stream)
     assert len(done.out) + len(done.err) < 32 * MIB and time.monotonic() - began < 15
 
 
+def test_a_step_gets_its_input_while_it_writes_and_its_bytes_are_not_changed(tmp_path):
+    def step(script, stdin=""):
+        return cjc.subprocess_step(
+            ["sh", "-c", script], cwd=tmp_path, env=dict(os.environ), stdin=stdin, timeout=20.0
+        )
+
+    text = "a line\r\n" * (MIB // 4)
+    assert step("cat; cat /dev/null >&2", text).out == text
+    assert step("exit 3", text).code == 3  # it did not read its input
+    assert step("printf '\\377'").code != 0  # no text: never a diff with other bytes in it
+    assert cloud_task_step.OUTPUT_LIMIT >= mgc.DIFF_LIMIT
+
+
 # -- 6: before the claim; a step that takes too long ---------------------------------------------
 
 
@@ -267,6 +428,15 @@ def test_a_missing_image_is_said_before_the_task_is_claimed(primary):
     assert ended["status"] == "failed"
     assert "The task image is not built." in ended["error"]
     assert "ragon-admin cloud image" in ended["error"]
+
+
+def test_an_image_that_goes_after_the_claim_is_not_put_down_to_the_checkout(primary, tools):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    said = "Error: localhost/ragon-task-base: image not known"
+    program(tools, "podman", f"[ $1 = run ] || exit 0; echo '{said}' >&2; exit 125")
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    assert primary.record(task_id)["error"].startswith("The task's container did not start.")
 
 
 @pytest.mark.parametrize(

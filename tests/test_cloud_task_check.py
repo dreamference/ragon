@@ -77,7 +77,7 @@ case $1 in image) exit {inspect};; run) {run};; esac"""
     assert check.problems() == ["The task image is not built. " + check.BUILD_HINT]
     answers("exit 0")
     assert check.problems() == []
-    assert "rm --force --volumes ragon-task-check" in log.read_text().splitlines()[-1]
+    assert "rm --force --volumes " + check.CHECK_NAME in log.read_text().splitlines()[-1]
     answers('echo "GLIBC_2.39 not found" >&2; exit 41')
     (said,) = check.problems()
     assert "GLIBC_2.39 not found" in said and check.BUILD_HINT in said

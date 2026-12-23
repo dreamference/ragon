@@ -944,15 +944,24 @@ class CloudTasks:
             return True
         return False
 
+    def _result_waits(self, identifier: str) -> bool:
+        """Whether this machine's runner has left a result that the store could not take yet."""
+        name = f"{identifier}.json"
+        folders = {self.store_dir(), self.state_dir}
+        return any((folder / LOCAL_REPORTS_DIR / name).is_file() for folder in folders)
+
     def expire(self, state: dict[str, Any]) -> None:
-        """End every unpaused task that has run past its limit as an error (saved on change)."""
+        """End every unpaused task that has run past its limit as an error (saved on change).
+
+        One that finished in time and whose result waits, as on a full disk, is not ended.
+        """
         now = self.clock()
         changed = False
-        for task in state["tasks"].values():
+        for identifier, task in state["tasks"].items():
             if task["status"] not in (PENDING, RUNNING) or task.get("paused_at") is not None:
                 continue
             elapsed = now - float(task["created_at"]) - float(task.get("paused_s", 0.0))
-            if elapsed >= JOB_LIMIT_S:
+            if elapsed >= JOB_LIMIT_S and not self._result_waits(identifier):
                 task.update(
                     status=FAILED,
                     error="The node job did not finish in time.",

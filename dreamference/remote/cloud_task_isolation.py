@@ -7,9 +7,13 @@ import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
 from dreamference.remote.cloud_task_space import Space
+from dreamference.remote.cloud_task_worker import TaskWorker
+
+CONTAINER: Final[str] = "ragon-task-"  # and the task's id
 
 
 class Isolation:
@@ -33,6 +37,7 @@ class Isolation:
         self.make_namespace = make_namespace
         self.drop_namespace = drop_namespace
         self.live: dict[str, tuple[Space, os.stat_result]] = {}
+        self.ended: set[str] = set()
 
     def prepare_root(self) -> bool:
         """Make the root when missing and check it is a real folder this user owns, not shared."""
@@ -70,7 +75,7 @@ class Isolation:
         except OSError:
             self.remove_owned_folder(folder, identity)
             return None
-        space = Space(task_id, folder, work, home, "ragon-task-" + task_id, seatbelt_roots)
+        space = Space(task_id, folder, work, home, CONTAINER + task_id, seatbelt_roots)
         if not self.make_namespace(space.netns):
             self.remove_owned_folder(folder, identity)
             return None
@@ -112,12 +117,43 @@ class Isolation:
                 if not inner.is_symlink():
                     inner.chmod(stat.S_IRWXU)
 
+    def end(self, space: Space) -> None:
+        """End the space's isolation, with its container, and keep its folders."""
+        record = self.live.get(space.task_id)
+        if record is None or record[0] is not space or space.task_id in self.ended:
+            return
+        self.ended.add(space.task_id)
+        self.drop_namespace(space.netns)
+
+    def clear(self, task_id: str) -> bool:
+        """Remove the folders a worker that is gone left of a task; True when none is left.
+
+        Only after its container has ended, which could write in them.
+        """
+        if not ID_RE.fullmatch(task_id):
+            return False
+        if not self.root.exists():
+            return True
+        if not self.prepare_root():
+            return False
+        relays = self.root.glob(TaskWorker.relay_prefix(CONTAINER + task_id) + "*")
+        try:
+            for folder in (self.root / task_id, *relays):
+                with contextlib.suppress(FileNotFoundError):
+                    self.remove_owned_folder(folder, folder.lstat())
+        except OSError:
+            return False
+        return True
+
     def release(self, space: Space) -> None:
         """End the space's isolation and remove its folders."""
         record = self.live.get(space.task_id)
         if record is None or record[0] is not space:
             return
-        del self.live[space.task_id]
-        self.drop_namespace(space.netns)
+        try:
+            self.end(space)
+        finally:
+            del self.live[space.task_id]
+            self.ended.discard(space.task_id)
         folder = self.root / space.task_id
         self.remove_owned_folder(folder, record[1])

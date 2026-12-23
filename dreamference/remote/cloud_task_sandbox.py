@@ -8,7 +8,14 @@ from collections.abc import Callable
 from typing import Final
 
 from dreamference.remote import cloud_task_platform as plat
-from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, TASK_HOME, WINDOWS
+from dreamference.remote.cloud_task_rules import (
+    IMAGE,
+    KEPT_ENV,
+    PLACEHOLDER,
+    TASK_HOME,
+    TASK_LABEL,
+    WINDOWS,
+)
 from dreamference.remote.cloud_task_space import Space
 from dreamference.remote.cloud_task_worker import (
     ENTRY,
@@ -89,7 +96,10 @@ class Sandbox:
         return False
 
     def prepare(self, space: Space, token: str | None) -> None:
-        """Give the task its sign-in, as a file in its own home.
+        """Give the relay the task's token, and the task a placeholder for it in its own home.
+
+        `ragon` asks for a sign-in when it has none. What it gets is worth nothing: everything in the
+        task's folders can be read by the task and end up in its diff.
 
         Raises:
             OSError: When the file cannot be written.
@@ -101,7 +111,7 @@ class Sandbox:
         folder.mkdir(mode=0o700)
         path = folder / "auth.json"  # new, never a file or link that was there
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-            json.dump({"OPENAI_API_KEY": token}, handle)
+            json.dump({"OPENAI_API_KEY": PLACEHOLDER}, handle)
         if self.worker is not None:
             self.worker.sign_in(token)
 
@@ -161,7 +171,7 @@ class Sandbox:
         env_flags = [f"--env={name}={self.model_env[name]}" for name in sorted(self.model_env)]
         return [
             program, "run", "--rm", "--interactive", "--pull=never",
-            "--name", space.netns,
+            "--name", space.netns, "--label", f"{TASK_LABEL}={space.task_id}",
             "--network=none",
             "--cap-drop=all", "--security-opt=no-new-privileges", "--read-only", "--tmpfs=/tmp",
             *LIMITS, "--log-driver=none",

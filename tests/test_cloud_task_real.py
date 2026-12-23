@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_worker import RUNTIMES
 
 PROBE = Path(__file__).with_name("cloud_task_real_probe.py")
@@ -77,7 +78,7 @@ def test_the_task_reaches_the_gates_model_calls_and_nothing_else(real_task):
     assert found["limits"].split() == ["8589934592", "0", "800000", "100000", "512"]
     assert (found["dns"], found["runtime"]) == ("0", "0")
     assert (found["node"], found["files"]) == ("0", "0")
-    assert found["token"] == '{"OPENAI_API_KEY": "[removed]"}'  # its own; the report hides it
+    assert found["token"] == json.dumps({"OPENAI_API_KEY": PLACEHOLDER})  # the relay has its own
     assert found["links"].split() == ["lo"]  # its own, and no network
     assert found["relay"] == "open"
     ways = ("relay-ssh", "node-lan", "node-gate", "loopback-gate", "metadata", "internet")

@@ -17,7 +17,7 @@ from dreamference.remote import cloud_job_consumer as consumer
 from dreamference.remote import cloud_task_image as image
 from dreamference.remote import cloud_task_worker as worker
 from dreamference.remote.cloud_task_isolation import Isolation
-from dreamference.remote.cloud_task_outcome import Outcome
+from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_sandbox import (
     MODEL_ENDPOINT,
     TASK_ENDPOINT,
@@ -66,7 +66,7 @@ def started(tools, tmp_path):
 # -- the sign-in ---------------------------------------------------------------------------------
 
 
-def test_the_token_is_a_file_only_the_task_reads_and_in_no_argument_or_environment(
+def test_the_sign_in_is_a_placeholder_in_a_private_file_and_no_argument_has_the_token(
     space, started, monkeypatch
 ):
     monkeypatch.setenv("RAGON_NODE_TOKEN", "node-secret")
@@ -74,7 +74,7 @@ def test_the_token_is_a_file_only_the_task_reads_and_in_no_argument_or_environme
     sandbox = Sandbox("linux", given, worker=started)
     sandbox.prepare(space, TOKEN)
     path = space.home / ".ragon" / "auth.json"
-    assert json.loads(path.read_text()) == {"OPENAI_API_KEY": TOKEN}
+    assert json.loads(path.read_text()) == {"OPENAI_API_KEY": PLACEHOLDER}
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     assert started.relay.token == TOKEN
@@ -108,12 +108,6 @@ def test_a_container_gets_no_network_no_rights_and_the_tasks_own_folders(space, 
     } <= set(argv)  # fmt: skip
     assert ("--userns=keep-id" in argv) is (runtime == "podman")
     assert not {"--privileged", "--cap-add", "--device", "--pid=host", "--ipc=host"} & set(argv)
-
-
-def test_the_report_never_carries_the_token():
-    said = Outcome("failed", [{"role": "assistant", "text": f"it is {TOKEN}"}], f"+{TOKEN}", TOKEN)
-    clean = said.without(TOKEN).document()
-    assert TOKEN not in json.dumps(clean) and clean["diff"] == "+[removed]"
 
 
 # -- the runtime ---------------------------------------------------------------------------------

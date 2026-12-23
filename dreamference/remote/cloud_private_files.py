@@ -1,0 +1,70 @@
+"""Small JSON files in an owner-only folder, reached without following a link (S24, S25)."""
+
+import contextlib
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+from dreamference.remote.cloud_task_rules import WINDOWS
+
+
+def open_private_dir(folder: Path, *, create: bool) -> int | None:
+    """Open an owner-only real directory as a descriptor without following symlinks."""
+    if create:
+        with contextlib.suppress(OSError):
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            folder.mkdir(mode=0o700, exist_ok=True)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dfd = os.open(folder, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(dfd)
+        owned = not hasattr(os, "geteuid") or info.st_uid == os.geteuid()
+        private = sys.platform == WINDOWS or not (info.st_mode & (stat.S_IRWXG | stat.S_IRWXO))
+        if stat.S_ISDIR(info.st_mode) and owned and private:
+            return dfd
+    except OSError:
+        os.close(dfd)
+        return None
+    os.close(dfd)
+    return None
+
+
+def read_json_at(dfd: int, name: str, limit: int) -> Any | None:  # noqa: ANN401
+    """Read one bounded regular JSON file inside `dfd` without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=dfd)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            raw = stream.read(limit + 1)
+    except OSError:
+        return None
+    if len(raw) > limit:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+
+
+def dir_names(dfd: int) -> list[str]:
+    """List sorted entry names from an open directory descriptor (`os.scandir`)."""
+    with os.scandir(dfd) as entries:
+        return sorted(entry.name for entry in entries)
+
+
+def unlink_at(dfd: int, name: str) -> None:
+    """Remove `name` inside `dfd`, ignoring missing-file or permission errors."""
+    with contextlib.suppress(OSError):
+        os.unlink(name, dir_fd=dfd)

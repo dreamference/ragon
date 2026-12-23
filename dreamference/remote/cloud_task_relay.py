@@ -7,12 +7,12 @@ neither reach another route of the gate nor hide a second request behind the fir
 task would call the gate from the machine's own address, which the gate treats as a caller on the
 node (it may create the first account).
 
-A model call carries the task's own token (`model_gate_cloud`). A call with another credential is
-refused; one with none gets the task's, so it still counts for the sender and ends with the task.
+A model call goes on with the task's own token (`model_gate_cloud`), which only this relay has: the
+container holds a placeholder for it. A call with any other credential is refused; one with none gets
+the token too, so it still counts for the sender and ends with the task.
 """
 
 import contextlib
-import hmac
 import re
 import socket
 import threading
@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from typing import Final
 
 from dreamference.remote.cloud_task_refused_call_error import RefusedCallError
+from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.vllm_server.model_gate_cloud import MODEL_CALLS
 
 HEAD_LIMIT: Final[int] = 64 * 1024
@@ -213,8 +214,7 @@ class ModelRelay:
             return []
         if self.token is None:
             raise RefusedCallError("401 Unauthorized")
-        own = f"Bearer {self.token}"
         given = [value for name, value in headers if name in (AUTHORIZATION, "api-key")]
-        if any(not hmac.compare_digest(value.encode("latin-1"), own.encode()) for value in given):
+        if any(value != f"Bearer {PLACEHOLDER}" for value in given):
             raise RefusedCallError("401 Unauthorized")
-        return [f"{AUTHORIZATION}: {own}"]
+        return [f"{AUTHORIZATION}: Bearer {self.token}"]

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.remote.cloud_task_relay import CONNECTIONS, ModelRelay
-from dreamference.remote.cloud_task_rules import STEP_TIMEOUT_S
+from dreamference.remote.cloud_task_rules import STEP_TIMEOUT_S, TASK_LABEL
 
 PODMAN: Final[str] = "podman"
 DOCKER: Final[str] = "docker"
@@ -43,9 +43,10 @@ OWN_SETTINGS: Final[dict[str, str]] = {
     "CONTAINERS_CONF": os.devnull,
 }
 NO_ROUTE: Final[int] = 43
+INNER_TIMEOUT_S: Final[float] = STEP_TIMEOUT_S + 60.0
 # The first process of every container of a task: it joins the loopback port `ragon` is told to the
 # socket, then runs the command. The time limit is for a worker that was killed: docker's containers
-# do not end with the program that started them.
+# do not end with the program that started them. It is later than the worker's own, which says why.
 ENTRY: Final[str] = f"""
 socat TCP-LISTEN:{RELAY_PORT},bind=127.0.0.1,fork,max-children={CONNECTIONS} \
 UNIX-CONNECT:{RELAY_DIR}/{SOCKET_NAME} < /dev/null > /dev/null 2>&1 &
@@ -55,7 +56,7 @@ until grep -q ' 0100007F:{RELAY_PORT:04X} 00000000:0000 0A ' /proc/net/tcp; do
   if [ "$tries" -gt 100 ]; then echo "no way to the model" >&2; exit {NO_ROUTE}; fi
   sleep 0.05
 done
-exec timeout --kill-after=10 {STEP_TIMEOUT_S:.0f} "$@"
+exec timeout --kill-after=10 {INNER_TIMEOUT_S:.0f} "$@"
 """
 
 
@@ -65,24 +66,49 @@ def client_environment() -> dict[str, str]:
     return {**kept, **OWN_SETTINGS}
 
 
-def ask(command: list[str]) -> tuple[int, str]:
-    """Run one short command of a runtime: its exit code and what it said on stderr."""
+def run_short(command: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run one short command of a runtime; one that does not start or end has the code 1."""
     try:
-        done = subprocess.run(
+        return subprocess.run(
             command,
             env=client_environment(),
             cwd="/",
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             errors="replace",
             timeout=ASK_TIMEOUT_S,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return 1, type(error).__name__
+        return subprocess.CompletedProcess(command, 1, "", type(error).__name__)
+
+
+def ask(command: list[str]) -> tuple[int, str]:
+    """Run one short command of a runtime: its exit code and what it said on stderr."""
+    done = run_short(command)
     return done.returncode, " ".join(done.stderr.split())[-ERROR_LIMIT:]
+
+
+def clear_containers(task_id: str, runtime: str) -> bool:
+    """End the containers of a task whose worker is gone, by the task's label.
+
+    Args:
+        task_id: The task.
+        runtime: The one it was claimed with: only when that one has answered is nothing left.
+
+    Returns:
+        bool: True when no container of the task is left.
+    """
+    cleared = True
+    for program in filter(shutil.which, RUNTIMES):
+        wanted = f"label={TASK_LABEL}={task_id}"
+        listed = run_short([program, "ps", "--all", "--quiet", "--filter", wanted])
+        if listed.returncode:
+            cleared = cleared and program != runtime
+        for name in listed.stdout.split() if listed.returncode == 0 else ():
+            cleared = ask([program, "rm", "--force", "--volumes", name])[0] == 0 and cleared
+    return cleared
 
 
 def find_runtime(
@@ -120,21 +146,32 @@ class TaskWorker:
         self.runtime: str | None = None
         self.relay: ModelRelay | None = None
         self.relay_folder: Path | None = None
+        self.error: OSError | None = None  # why the relay did not open
 
-    def start(self) -> bool:
-        """Find the runtime and open the relay; False when a task cannot be isolated here."""
+    @staticmethod
+    def relay_prefix(name: str) -> str:
+        """How the relay's folder of a container starts; no task's id has a dot in it."""
+        return f".relay-{name}."
+
+    def start(self, name: str = "") -> bool:
+        """Find the runtime and open the relay; False when a task cannot be isolated here.
+
+        Args:
+            name: The task's container, by which the relay's folder is found if this worker dies.
+        """
         self.runtime, _ = find_runtime()
         if self.runtime is None:
             return False
         try:
-            self._listen()
-        except OSError:
+            self._listen(name)
+        except OSError as error:
+            self.error = error
             self._close()
             return False
         return True
 
-    def _listen(self) -> None:
-        self.relay_folder = Path(tempfile.mkdtemp(prefix=".relay-", dir=self.folder))
+    def _listen(self, name: str) -> None:
+        self.relay_folder = Path(tempfile.mkdtemp(prefix=self.relay_prefix(name), dir=self.folder))
         (self.relay_folder / NO_DNS).touch(mode=0o444)
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         handle = os.open(self.relay_folder, os.O_RDONLY | os.O_DIRECTORY)
@@ -151,7 +188,7 @@ class TaskWorker:
         self.relay.start()
 
     def sign_in(self, token: str) -> None:
-        """Let the task's model calls through, with its own token.
+        """Let the task's model calls through, with its own token, which only the relay has.
 
         Raises:
             ValueError: When the worker has not started.
