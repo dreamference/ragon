@@ -9,6 +9,9 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -198,6 +201,25 @@ pub fn airgap_pause(adapter: &str) -> String {
     format!("The air gap is on, so {name} is paused: it would carry this conversation off your machine. Use Matrix, or turn the air gap off on the machine.")
 }
 
+/// The one line an off-node messenger gets when the air gap comes on while an answer is written.
+pub fn airgap_withheld(adapter: &str) -> String {
+    let name = messenger_name(adapter);
+    format!("The air gap was turned on, so the rest of this answer is not sent to {name}. It stays in its thread in Ragon, on your machine.")
+}
+
+/// One thread's level as `ragon web` answers it: `on` is true. `None` without an answer naming it.
+async fn level_on(agent: &AgentHandle, thread: &str) -> Option<bool> {
+    let answer = agent.web(&format!("/api/airgapped?thread={thread}"), None).await.ok()?;
+    if answer.get("thread").and_then(Value::as_str) != Some(thread) {
+        return None;
+    }
+    match answer.get("level").and_then(Value::as_str)? {
+        "off" => Some(false),
+        "on" => Some(true),
+        _ => None,
+    }
+}
+
 /// A Telegram topic's id in a chat key (`telegram:<chat id>/<topic id>`, MOONSHOT §3.1): each topic
 /// is its own conversation, with its own thread. Other keys have none.
 pub fn topic_of(chat: &str) -> Option<&str> {
@@ -259,6 +281,8 @@ pub struct HubConfig {
     pub messenger_groups: bool,
     /// How often the air-gap level is read (and the chat settings, when `reload_settings`).
     pub airgap_interval: Duration,
+    /// How often a running answer's own thread is asked for its level (an off-node messenger only).
+    pub thread_airgap_interval: Duration,
     /// The `[chat]` settings of the user's configuration (`ragon_web_server::chat_settings`).
     pub settings: ChatSettings,
     /// The user's configuration, read again for the settings with the air gap; None in tests.
@@ -294,6 +318,7 @@ impl HubConfig {
             max_threads: 10,
             messenger_groups: false,
             airgap_interval: Duration::from_secs(60),
+            thread_airgap_interval: Duration::from_secs(2),
             settings: ChatSettings::default(),
             settings_file: None,
             report_interval: Duration::from_secs(300),
@@ -324,6 +349,12 @@ struct Turn {
     watch: Watch,
     /// Why the bridge interrupted it, when it did.
     limit_reason: Option<String>,
+    /// The air gap came on while it ran: nothing more of it goes to its messenger, also when the
+    /// air gap goes off again before it ends.
+    withheld: bool,
+    /// Its thread's own level was read as `on`; `level_asked` is when it was last asked for.
+    sealed: Arc<AtomicBool>,
+    level_asked: Instant,
     /// When it started (milliseconds since the epoch): files changed since are the agent's.
     started_ms: u64,
     /// The role of the person who sent the message that started it; `None` in a one-to-one chat.
@@ -1801,14 +1832,98 @@ impl Hub {
     /// strictest as `ragon web` resolves them. `None` when `ragon web` gave no answer naming this
     /// thread, as an older one gives only the user's level.
     async fn thread_sealed(&mut self, thread: &str) -> Option<bool> {
-        let answer = self.agent_for_thread(thread).web(&format!("/api/airgapped?thread={thread}"), None).await.ok()?;
-        if answer.get("thread").and_then(Value::as_str) != Some(thread) {
-            return None;
+        level_on(&self.agent_for_thread(thread), thread).await
+    }
+
+    /// Nothing more of `thread`'s running answer goes to its messenger, which is told so once.
+    fn withhold(&mut self, thread: &str) {
+        let Some(turn) = self.turns.get_mut(thread).filter(|turn| !turn.withheld) else { return };
+        turn.withheld = true;
+        let chat = turn.chat.clone();
+        self.send(Outbound::TurnEnded { chat: chat.clone() });
+        self.notice(&chat, airgap_withheld(adapter_of(&chat)));
+    }
+
+    /// At every tick with an off-node answer running: the user's level, and every
+    /// `thread_airgap_interval` its thread's own, asked beside the loop so that no answer waits.
+    fn withhold_sealed(&mut self) {
+        let running: Vec<String> = self.turns.iter().filter(|(_, turn)| !turn.withheld && off_node(adapter_of(&turn.chat))).map(|(thread, _)| thread.clone()).collect();
+        if running.is_empty() {
+            return;
         }
-        match answer.get("level").and_then(Value::as_str)? {
-            "off" => Some(false),
-            "on" => Some(true),
-            _ => None,
+        self.airgapped = (self.airgap)();
+        for thread in running {
+            let Some(turn) = self.turns.get_mut(&thread) else { continue };
+            if self.airgapped || turn.sealed.load(Ordering::SeqCst) {
+                self.withhold(&thread);
+                continue;
+            }
+            // The count says whether the last question is still open.
+            if turn.level_asked.elapsed() < self.config.thread_airgap_interval || Arc::strong_count(&turn.sealed) > 1 {
+                continue;
+            }
+            turn.level_asked = Instant::now();
+            let sealed = turn.sealed.clone();
+            let agent = self.agent_for_thread(&thread);
+            tokio::spawn(async move {
+                if level_on(&agent, &thread).await == Some(true) {
+                    sealed.store(true, Ordering::SeqCst);
+                }
+            });
+        }
+    }
+
+    /// Whether the end of `thread`'s turn stays on this machine: the levels are read now, not as they
+    /// were when it began. Without an answer about the thread nothing is sent (SIGNAL §11, fail closed).
+    async fn ends_withheld(&mut self, thread: &str) -> bool {
+        let Some(turn) = self.turns.get(thread).filter(|turn| off_node(adapter_of(&turn.chat))) else { return false };
+        if turn.withheld {
+            return true;
+        }
+        let chat = turn.chat.clone();
+        self.airgapped = (self.airgap)();
+        let level = if self.airgapped { Some(true) } else { self.thread_sealed(thread).await };
+        match level {
+            Some(false) => return false,
+            Some(true) => self.withhold(thread),
+            None => {
+                self.send(Outbound::TurnEnded { chat: chat.clone() });
+                let name = messenger_name(adapter_of(&chat));
+                self.notice(&chat, format!("Ragon's web server did not say whether this thread is air-gapped, so its answer was not sent to {name}. It is in the thread in Ragon, on your machine."));
+            }
+        }
+        true
+    }
+
+    /// Whether a message that waited for `thread` may start a turn now. The air gap and the thread's
+    /// own level are read again, not as they were when it waited: an off-node messenger starts
+    /// nothing at `/airgapped on`, and nothing when the web server does not say (SIGNAL §11, fail
+    /// closed). The chat is told when it may not.
+    async fn waiting_may_start(&mut self, chat: &str, thread: &str) -> bool {
+        let adapter = adapter_of(chat);
+        if !off_node(adapter) {
+            return true;
+        }
+        self.airgapped = (self.airgap)();
+        if self.airgapped {
+            self.notice(chat, airgap_pause(adapter));
+            return false;
+        }
+        match self.thread_sealed(thread).await {
+            Some(false) => true,
+            Some(true) => {
+                if let Some(entry) = self.threads.chats.get_mut(chat).filter(|entry| entry.current.as_deref() == Some(thread)) {
+                    entry.current = None;
+                }
+                self.save_threads(Some(chat));
+                let name = messenger_name(adapter);
+                self.notice(chat, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
+                false
+            }
+            None => {
+                self.notice(chat, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
+                false
+            }
         }
     }
 
@@ -1981,8 +2096,9 @@ impl Hub {
     /// Steers the running turn with `input`, queues it if it cannot, or starts a turn with it.
     async fn deliver(&mut self, chat: &str, thread: &str, input: Value) {
         if let Some(turn) = self.turns.get(thread) {
-            // The final turn after a time-out is not added to: the message waits for the next one.
-            let expected = turn.id.clone().filter(|_| !turn.watch.final_turn);
+            // The final turn after a time-out is not added to, nor one whose answer is withheld: the
+            // message waits for the next one.
+            let expected = turn.id.clone().filter(|_| !turn.watch.final_turn && !turn.withheld);
             let steered = match expected {
                 Some(turn_id) => self
                     .agent_for(chat)
@@ -2041,6 +2157,9 @@ impl Hub {
                 last_draft: Instant::now(),
                 watch: Watch::new(now_ms()),
                 limit_reason: None,
+                withheld: false,
+                sealed: Arc::default(),
+                level_asked: Instant::now(),
                 started_ms: now_ms(),
                 role: None,
                 sender: None,
@@ -2150,6 +2269,7 @@ impl Hub {
     }
 
     async fn finish(&mut self, thread: &str, turn_value: &Value) {
+        let withheld = self.ends_withheld(thread).await;
         let Some(mut turn) = self.turns.remove(thread) else { return };
         self.unmark_browser(thread);
         // A turn read back after a reconnection carries its items itself.
@@ -2161,6 +2281,10 @@ impl Hub {
         let chat = turn.chat.clone();
         self.threads.chats.entry(chat.clone()).or_default().last_ms = Some(now_ms());
         self.save_threads(Some(&chat));
+        if withheld {
+            self.after_turn(&chat, thread).await;
+            return;
+        }
         let answer = turn.answer();
         // A group's answer goes in the history beside the message that asked (GR-14).
         if let (Some(role), Some(sender), false) = (turn.role, turn.sender.as_deref(), answer.is_empty()) {
@@ -2246,6 +2370,9 @@ impl Hub {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
+        if (self.airgap)() {
+            return;
+        }
         let uploaded = self.uploaded.get(thread).cloned().unwrap_or_default();
         let limit = file_limit(adapter);
         let mut offered = 0;
@@ -3028,7 +3155,7 @@ impl Hub {
                 Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), thread.clone(), turn_id, Some(text), None)),
                 Some(Verdict::Interrupt(reason)) => {
                     turn.limit_reason = Some(reason.clone());
-                    let notice = (!turn.watch.final_turn).then(|| limits::interrupted_notice(&reason));
+                    let notice = (!turn.watch.final_turn && !turn.withheld).then(|| limits::interrupted_notice(&reason));
                     actions.push((turn.chat.clone(), thread.clone(), turn_id, None, notice));
                 }
                 None => {}
@@ -3079,32 +3206,8 @@ impl Hub {
                 self.notice(&group, "This group's folder changed, so a waiting message was not sent. Send it again.");
                 continue;
             }
-            // The air gap and the thread's own level are read again now, not when the message
-            // waited: an off-node messenger starts nothing at `/airgapped on`, and nothing
-            // when the web server does not say (SIGNAL §11, fail closed).
-            if off_node(adapter_of(&group)) {
-                if (self.airgap)() {
-                    self.airgapped = true;
-                    self.notice(&group, airgap_pause(adapter_of(&group)));
-                    continue;
-                }
-                self.airgapped = false;
-                match self.thread_sealed(thread).await {
-                    Some(false) => {}
-                    Some(true) => {
-                        if let Some(entry) = self.threads.chats.get_mut(&group) {
-                            entry.current = None;
-                        }
-                        self.save_threads(Some(&group));
-                        let name = messenger_name(adapter_of(&group));
-                        self.notice(&group, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
-                        continue;
-                    }
-                    None => {
-                        self.notice(&group, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
-                        continue;
-                    }
-                }
+            if !self.waiting_may_start(&group, thread).await {
+                continue;
             }
             self.start_group_turn(&group, thread, role, &sender, input).await;
             if self.turns.contains_key(thread) {
@@ -3113,6 +3216,7 @@ impl Hub {
         }
         if let Some(queued) = self.queued.remove(thread)
             && !queued.is_empty()
+            && self.waiting_may_start(&chat, thread).await
         {
             self.start_turn(&chat, thread, merged(queued)).await;
         }
@@ -3193,6 +3297,28 @@ impl Hub {
         }
         // Request ids are counted per link, so the answer belongs on the link the turn runs on.
         let Some(agent) = self.turns.get(&thread).and_then(|turn| turn.link.handle()) else { return };
+        // What it asks (a command, files, a question) is part of the answer: with the air gap on it is
+        // not shown in the messenger, and nobody there could answer it.
+        if off_node(adapter_of(&chat)) {
+            self.airgapped = (self.airgap)();
+            if self.airgapped {
+                self.withhold(&thread);
+            }
+            if self.turns.get(&thread).is_some_and(|turn| turn.withheld) {
+                let refusal = match method {
+                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => json!({ "decision": "decline" }),
+                    "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
+                    "item/tool/requestUserInput" => json!({ "answers": {} }),
+                    "item/tool/call" => ragon_web_server::automation_tool::tool_reply(false, "Ragon is air-gapped."),
+                    "mcpServer/elicitation/request" if self.asks_only_mcp.contains(&thread) || ragon_web_server::phone_browser::is_question(method, &json!({ "params": &params })) => {
+                        json!({ "action": "decline" })
+                    }
+                    _ => return,
+                };
+                agent.respond(id, refusal);
+                return;
+            }
+        }
         // An unguessable id: a callback naming one the hub never issued is ignored (MOONSHOT §3.2).
         let approval = ragon_web_server::auth::random_hex(8);
         // A group is not shown where the folder is on the node.
@@ -3281,14 +3407,6 @@ impl Hub {
                 }
             }
             "item/tool/call" => {
-                self.airgapped = (self.airgap)();
-                if off_node(adapter_of(&chat)) && self.airgapped {
-                    agent.respond(
-                        id,
-                        ragon_web_server::automation_tool::tool_reply(false, "Ragon is air-gapped."),
-                    );
-                    return;
-                }
                 let ns = params.get("namespace").and_then(Value::as_str);
                 let tool = params.get("tool").and_then(Value::as_str).unwrap_or_default();
                 if !ragon_web_server::automation_tool::is_automation_tool(ns, tool) {
@@ -3742,8 +3860,9 @@ impl Hub {
                 self.config.settings = ChatSettings::load_from(Some(file));
             }
         }
+        self.withhold_sealed();
         let mut drafts = Vec::new();
-        for turn in self.turns.values_mut() {
+        for turn in self.turns.values_mut().filter(|turn| !turn.withheld) {
             let since = now.duration_since(turn.last_draft);
             if (turn.dirty && since >= self.config.draft_interval) || since >= self.config.draft_refresh {
                 turn.dirty = false;
@@ -3799,6 +3918,9 @@ mod tests {
             last_draft: Instant::now(),
             watch: Watch::new(0),
             limit_reason: None,
+            withheld: false,
+            sealed: Arc::default(),
+            level_asked: Instant::now(),
             started_ms: 0,
             role: None,
             sender: None,
