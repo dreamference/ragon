@@ -215,33 +215,9 @@ pub fn load_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Ref
     if Host::current().ok() == Some(host) {
         pin_path_ok(host, &ca_path.to_string_lossy())?;
     }
-    const MAX_PIN: u64 = 64 << 10;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    let file = match options.open(&ca_path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Refusal::NotPinned(node_id.to_string())),
-        Err(error) => return Err(Refusal::PinUnreadable(error.kind().to_string())),
-    };
-    let unreadable = |error: std::io::Error| Refusal::PinUnreadable(error.kind().to_string());
-    if !file.metadata().map_err(unreadable)?.is_file() {
-        return Err(Refusal::PinUnreadable("not a regular file".into()));
-    }
-    let mut text = Vec::new();
-    file.take(MAX_PIN + 1).read_to_end(&mut text).map_err(unreadable)?;
-    if text.len() as u64 > MAX_PIN {
-        return Err(Refusal::PinUnreadable("the pin exceeds the size limit".into()));
-    }
+    let text = crate::auth::pin::read_file(&ca_path)
+        .map_err(Refusal::PinUnreadable)?
+        .ok_or_else(|| Refusal::NotPinned(node_id.to_string()))?;
     let pem = crate::remote_join::one_certificate(&text).map_err(|_| Refusal::PinNotOneCertificate)?;
     let fingerprint = fingerprint(&pem)?;
     Ok(Pin { ca_path, fingerprint, pem })

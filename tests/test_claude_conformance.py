@@ -5,7 +5,9 @@ suite is red when the table, the rules and the node disagree. The vendor's SDKs 
 (`test_gate_vendor_sdks.py`), the OpenAI rows theirs (`test_model_gate_openai.py`).
 """
 
+import hashlib
 import json
+import math
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -52,6 +54,8 @@ def suite(tmp_path, monkeypatch):
     monkeypatch.setattr(route, "PING_S", 0.05)
     monkeypatch.setattr(ModelGateService, "log", classmethod(lambda cls, line: None))
     gate = Gate(tmp_path / "gate")
+    wrong = hashlib.sha256(conformance.WRONG_KEY.encode()).hexdigest()
+    gate.service.auth.cache[wrong] = (math.inf, None)  # the accounts service refused it
     yield conformance.Conformance(gate)
     gate.stop()
 

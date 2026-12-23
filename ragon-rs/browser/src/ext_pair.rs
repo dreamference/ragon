@@ -300,6 +300,7 @@ impl ExtensionRoute {
             screen,
             airgapped: false,
             unattended: false,
+            phone: false,
             setting,
         });
         self

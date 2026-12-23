@@ -6,9 +6,12 @@ The gate is the real one; only the engine behind it is recorded (`fixtures/recor
 import asyncio
 import base64
 import csv
+import hashlib
 import http.client
 import io
 import json
+import math
+import re
 import shutil
 import socket
 import subprocess
@@ -20,14 +23,17 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
-from recorded_engine import MODEL, REPLY, WINDOW, RecordedEngine, completion
+from recorded_engine import MODEL, REPLY, WINDOW, RecordedEngine, completion, with_accounts
 
+from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_claude import ModelGateClaude as Claude
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
-OLD = {"anthropic-version": "2023-06-01"}
-NEW = {"anthropic-version": "2026-10-21"}
+KEY = "sk-ragon-test"
+OLD = {"anthropic-version": "2023-06-01", "x-api-key": KEY}
+SIGNED = f"x-api-key: {KEY}\r\n".encode()
+NEW = {"anthropic-version": "2026-10-21", "x-api-key": KEY}
 ASK = {"model": MODEL, "max_tokens": 64, "messages": [{"role": "user", "content": "ping"}]}
 CASES = Path(__file__).parent / "fixtures" / "gate_ca0"
 
@@ -44,6 +50,9 @@ class Gate:
         self.service = ModelGateService(
             ("127.0.0.1", 0), ("127.0.0.1", self.engine.port), str(state)
         )
+        # The key is known without an accounts service: its answer is kept, and never too old.
+        user = {"name": "t-test", "sub": "u-test", "claims": None}
+        self.service.auth.cache[hashlib.sha256(KEY.encode()).hexdigest()] = (math.inf, user)
         self.port = self.loop.run_until_complete(self.service.start())
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
@@ -653,7 +662,7 @@ def test_routes_the_node_does_not_serve(gate):
     assert "/v1/messages/batches" in body["error"]["message"]
     status, _, body = gate.call("GET", "/v1/messages", headers=OLD)
     assert (status, body["error"]["type"]) == (405, "invalid_request_error")
-    status, _, body = gate.ask({"anthropic-version": "2020-01-01"})
+    status, _, body = gate.ask({**OLD, "anthropic-version": "2020-01-01"})
     assert (status, body["error"]["type"]) == (400, "invalid_request_error")
     # The two prefixes are whole path parts: another route is not taken for a Claude one.
     assert gate.call("POST", "/v1/messagesx", {}, OLD)[2] == {"error": {"message": "no route"}}
@@ -731,17 +740,20 @@ def test_a_benchmark_run_is_told_at_once(gate):
 
 
 def test_sign_in_is_the_gates_own(gate):
-    (gate.state / "auth.json").write_text('{"enforce": true}')
-    status, _, body = gate.ask()
-    assert (status, body["type"], body["error"]["type"]) == (401, "error", "authentication_error")
-    assert gate.engine.generated == []
-    assert gate.call("GET", "/v1/models", headers=OLD)[0] == 200  # the list stays open
+    version = {"anthropic-version": "2023-06-01"}
+    for _ in range(2):
+        status, _, body = gate.ask(version)
+        assert (status, body["type"]) == (401, "error")
+        assert body["error"]["type"] == "authentication_error"
+        assert gate.engine.generated == []
+        assert gate.call("GET", "/v1/models", headers=version)[0] == 200  # the list stays open
+        (gate.state / "auth.json").write_text('{"enforce": true}')  # which changes nothing here
 
 
 def test_a_body_over_the_api_limit(gate):
     with socket.create_connection(("127.0.0.1", gate.port), timeout=10) as client:
         client.sendall(
-            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\n" + SIGNED + b"Expect: 100-continue\r\n"
             b"Content-Length: 33554433\r\n\r\n"
         )
         answer = client.makefile("rb").read()
@@ -753,7 +765,7 @@ def test_a_client_that_waits_for_100_continue_is_told_to_send(gate):
     body = json.dumps(ASK).encode()
     with socket.create_connection(("127.0.0.1", gate.port), timeout=10) as client:
         client.sendall(
-            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\n" + SIGNED + b"Expect: 100-continue\r\n"
             b"Content-Length: %d\r\n\r\n" % len(body)
         )
         assert client.recv(64) == b"HTTP/1.1 100 Continue\r\n\r\n"
@@ -766,7 +778,7 @@ def test_a_client_that_leaves_ends_the_engines_request(gate):
     body = json.dumps(ASK).encode()
     client = socket.create_connection(("127.0.0.1", gate.port), timeout=10)
     client.sendall(
-        b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(body)
+        b"POST /v1/messages HTTP/1.1\r\n%bContent-Length: %d\r\n\r\n" % (SIGNED, len(body))
     )
     client.sendall(body)
     deadline = time.time() + 10
@@ -779,13 +791,15 @@ def test_a_client_that_leaves_ends_the_engines_request(gate):
 def test_the_job_and_the_callers_cache_scope_reach_the_engine(gate):
     gate.ask({**OLD, "x-ragon-job": "job-7", "x-ragon-share-scope": "repo", "x-other": "1"})
     headers = {name.lower(): value for name, value in gate.engine.seen[-1][1].items()}
-    assert (headers["x-ragon-job"], headers["x-ragon-share-scope"]) == ("job-7", "repo")
+    assert headers["x-ragon-job"] == "job-7"
+    assert re.fullmatch("[0-9a-f]{32}", headers["x-ragon-share-scope"])  # of this user and "repo"
+    assert "x-api-key" not in headers and KEY not in str(headers)
     assert "x-other" not in headers and "anthropic-version" not in headers
     deadline = time.time() + 5
     while not any(line.startswith("usage ") for line in gate.lines) and time.time() < deadline:
         time.sleep(0.01)
     (line,) = [line for line in gate.lines if line.startswith("usage ")]
-    assert line.endswith('"generated":3,"prompt":12,"cached":8}') and '"user"' not in line
+    assert line.endswith('"generated":3,"prompt":12,"cached":8}') and '"user":"t-test"' in line
 
 
 # -- the case table (CA0) and the container --------------------------------------------------------
@@ -840,7 +854,14 @@ def test_the_copied_files_serve_the_routes_as_the_container_runs_them(tmp_path, 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    command = [sys.executable, "-I", str(folder / "model_gate_service.py")]
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    user = store.create_user("t-alice", "correct horse battery")
+    key = store.mint_key("t-alice", "work")
+    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    # As its file run on its own does, but with these accounts and never this machine's.
+    code = with_accounts(folder, accounts.server_address[1])
+    command = [sys.executable, "-I", "-S", "-c", code]
     command += ["--listen", f"127.0.0.1:{port}", "--upstream", f"127.0.0.1:{engine.port}"]
     process = subprocess.Popen([*command, "--state", str(folder)], cwd=tmp_path)
     try:
@@ -848,7 +869,7 @@ def test_the_copied_files_serve_the_routes_as_the_container_runs_them(tmp_path, 
         while True:
             try:
                 client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-                client.request("POST", "/v1/messages", json.dumps(ASK), OLD)
+                client.request("POST", "/v1/messages", json.dumps(ASK), {"x-api-key": key})
                 answer = client.getresponse()
                 break
             except ConnectionError:
@@ -856,9 +877,16 @@ def test_the_copied_files_serve_the_routes_as_the_container_runs_them(tmp_path, 
                 time.sleep(0.05)
         assert answer.status == 200
         assert json.loads(answer.read())["content"][0]["text"] == REPLY
+        used = folder / "runtime" / "key-usage.json"
+        while not used.is_file():
+            assert time.time() < deadline
+            time.sleep(0.05)
+        assert store.key_references(user["user_id"])["work"] in used.read_text()
     finally:
         process.terminate()
         process.wait(10)
+        accounts.shutdown()
+        accounts.server_close()
         engine.stop()
 
 

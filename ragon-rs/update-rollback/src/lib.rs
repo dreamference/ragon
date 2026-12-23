@@ -6,21 +6,23 @@
 //! command line of `ragon-rescue`. Everything that touches services, images or stores goes through
 //! [`Host`].
 //!
-//! [`Engine::adopt`] creates the first record. No installed program calls it: the switch stays off until
-//! #219 has proven the set-up on real machines (§8 of the spec). Without a record an update works as it
-//! did before and a rollback is refused.
+//! The launcher reads the record: `ragon update --rollback` answers from it, and `ragon update` asks
+//! [`before_update`] first. [`Engine::adopt`] creates the first record, and no installed program calls it
+//! yet. Without a record an update works as it did before and a rollback is refused.
 
 mod adopt;
 pub mod cli;
 mod engine;
 mod files;
 mod os;
+mod outside;
 mod platform;
 mod record;
 
 pub use adopt::Adopt;
-pub use engine::{Engine, Outcome, Plan, Update, WATCHDOG_WINDOW_S};
+pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
+pub use outside::{UpdateLock, before_update};
 pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,

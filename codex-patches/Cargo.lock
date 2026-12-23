@@ -13141,6 +13141,7 @@ dependencies = [
  "ragon-sync",
  "ragon-test-home-macros",
  "ragon-tools",
+ "ragon-update-rollback",
  "ragon-web-server",
  "rand 0.9.3",
  "ratatui",
@@ -13351,6 +13352,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ragon-update-rollback"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -846,6 +846,15 @@ class AccountsStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def key_references(self, user_id: str) -> dict[str, str]:
+        """The reference of each of the user's live API keys, by the key's name."""
+        rows = self.db.execute(
+            "SELECT k.key_name, r.key_ref FROM keys k JOIN key_references r USING (key_hash)"
+            " WHERE k.user_id = ? AND k.revoked IS NULL",
+            (user_id,),
+        ).fetchall()
+        return {row["key_name"]: row["key_ref"] for row in rows}
+
     def regular_key_inventory(self) -> list[dict[str, Any]]:
         """Returns live regular-key metadata across the authoritative primary's accounts.
 
@@ -1024,12 +1033,13 @@ class AccountsStore:
         """Returns the key's user when the key is live and its user exists, else None.
 
         The user carries `key_name`, the key's own name, so a caller can tell a bridge's
-        binding key (`bridge-…`, §14.1) from a person's own key. Only Admin identity checks
-        opt into scoped keys.
+        binding key (`bridge-…`, §14.1) from a person's own key, and `key_ref`, its reference.
+        Only Admin identity checks opt into scoped keys.
         """
         row = self.db.execute(
-            "SELECT u.*, k.key_name, a.expires AS admin_expiry FROM keys k"
+            "SELECT u.*, k.key_name, r.key_ref, a.expires AS admin_expiry FROM keys k"
             " JOIN users u USING (user_id) LEFT JOIN admin_key_expiry a USING (key_hash)"
+            " LEFT JOIN key_references r USING (key_hash)"
             " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
             " AND u.user_id NOT IN (SELECT user_id FROM provider_suspensions)"
             " AND (a.expires IS NULL OR (? AND a.expires > ? AND u.role = ? AND u.service = 0))",
@@ -1044,6 +1054,7 @@ class AccountsStore:
         return {
             **self._public(row),
             "key_name": row["key_name"],
+            "key_ref": row["key_ref"],
             "admin_key": row["admin_expiry"] is not None,
         }
 

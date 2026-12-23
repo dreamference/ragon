@@ -106,6 +106,7 @@ pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+mod relay_cmd;
 pub mod relay_forward;
 pub mod release_signature;
 pub mod remote_attach;
@@ -183,14 +184,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec", "ide", "exec-server",
+    "ide-bridge", "relay", "relay-forward", "admin-exec", "ide", "exec-server",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
+    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -511,13 +512,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
-        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+        && let Some(code) = update_rollback::run(&user_args[index + 1..])
     {
-        eprintln!("{reason}");
-        std::process::exit(1);
+        std::process::exit(code);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand
@@ -763,6 +763,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
     }
+    if let Some(index) = subcommand
+        && user_args[index] == "relay"
+    {
+        std::process::exit(relay_cmd::run_cli(&user_args[index + 1..]).await);
+    }
     // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
     // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
     if let Some(index) = subcommand
@@ -985,6 +990,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         if let Some(line) = slower {
             notice::say(&line);
         }
+    }
+    if subcommand.is_some_and(|index| user_args[index] == "app-server")
+        && let Ok(installed) = std::env::var("RAGON_DESKTOP_UPDATE_NOTICE_VERSION")
+    {
+        // Beside the start, not before it: a node without a version route is looked for on the network.
+        let host = host.clone();
+        tokio::spawn(async move {
+            if let Some(version) = update::newer_desktop_version(&host, &installed, node::advertised_version).await {
+                eprintln!("ragon-desktop-update: {version}");
+            }
+        });
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).

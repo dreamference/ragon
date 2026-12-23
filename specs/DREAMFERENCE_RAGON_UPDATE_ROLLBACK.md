@@ -1,6 +1,6 @@
 # Update rollback: back to the previous version
 
-**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`, that no installed program uses yet; its guards, fence and restart are stand-ins. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has designs for R1 and R3 that are not reviewed yet; R2 is open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
+**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`; its guards, fence and restart are stand-ins. On Mac and Windows `ragon update` and `ragon update --rollback` read the record with it. No installed program creates a record yet, so every rollback is still refused. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has designs for R1 and R3 that are not reviewed yet; R2 is open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
 
 A rollback returns an installation to the version it ran before the last update, without a network. It covers Spark, Mac, Windows and AMD Linux.
 
@@ -15,7 +15,7 @@ A rollback returns an installation to the version it ran before the last update,
 | `ragon-rescue --resume` | finishes or reverses an interrupted update or rollback |
 | `ragon-rescue --release` | removes a fleet reservation at the node, when the primary is lost |
 
-**Switch:** `[features] update_rollback`, off by default. While it has never been on, updates work as today, including the legacy Linux Admin backup and the automatic return of a failed Mac or Windows node update. No previous generation is kept, and `--rollback` is refused with one clear line. See §5 for the Admin action. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished.
+**Switch:** `[features] update_rollback`, off by default. While it has never been on, updates work as today, including the legacy Linux Admin backup and the automatic return of a failed Mac or Windows node update. No previous generation is kept, and `--rollback` is refused with one clear line. See §5 for the Admin action. One thing applies even when off: every updater and installer from 0.9.12 on takes the shared update lock and stops if an update or rollback is unfinished. `ragon update` on Mac and Windows does so before its first download, and also stops on a machine that is set up, because it cannot update through the record yet. Where nobody has made the folder of the record, there is no lock to take; a user who may not open the lock goes on if there is no record.
 
 **Turned off after it was on:** the generations and entries stay, and updates still go through the record of §7. The older generation is deleted after each commit, and `--rollback` is refused. The legacy Admin backup and restore remain retired (§5).
 
