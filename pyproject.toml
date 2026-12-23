@@ -70,6 +70,7 @@ convention = "google"
 "dreamference/remote/remote_public_web_accounts.py" = ["T201"]
 "dreamference/remote/remote_public_web_enable.py" = ["T201"]
 "dreamference/remote/remote_public_web_first_notice.py" = ["T201"]
+"dreamference/remote/remote_public_web_name.py" = ["T201"]
 "dreamference/remote/remote_public_web_switch.py" = ["T201"]
 # §3.9: `ragon-admin forge`'s commands are console-facing, like the CLI that calls them.
 "dreamference/forge/**" = ["T201"]

@@ -394,6 +394,17 @@ class NodeSettings:
         return NightShiftSettings.read_table(path, section="features").get("public_web") is True
 
     @classmethod
+    def public_names(cls) -> bool:
+        """Whether a name under the project's domain can be claimed (`[features] public_names`, false).
+
+        Read from the user-level `config.toml` each time a name command runs.
+        """
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        return NightShiftSettings.read_table(path, section="features").get("public_names") is True
+
+    @classmethod
     def accounts_enabled(cls) -> bool:
         """Whether the node advertises accounts (`DREAMFERENCE_ACCOUNTS_ENABLED`, `[accounts] enabled`).
 
