@@ -167,7 +167,8 @@ def test_the_bridge_sends_only_methods_the_pinned_codex_has():
 
 def test_the_agent_is_spawned_as_the_codex_app_spawns_its_own():
     server = (SRC / "server.ts").read_text(encoding="utf-8")
-    assert '["-c", "features.code_mode_host=true", "app-server"]' in server
+    assert 'const flags = ["-c", "features.code_mode_host=true"];' in server
+    assert 'args: [...flags, "app-server"]' in server
     assert 'LOG_FORMAT: "json"' in server and 'RUST_LOG: process.env.RUST_LOG ?? "warn"' in server
     bridge = (SRC / "bridge.ts").read_text(encoding="utf-8")
     assert "app.asar.unpacked" in bridge and "RAGON_BIN" in bridge
