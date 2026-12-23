@@ -58,6 +58,12 @@ pub fn is_set_up(layout: &Layout) -> Result<bool> {
     Ok(Record::read(layout)?.is_some_and(|record| settled(record).is_ok()))
 }
 
+/// What the boot job found open at the last boot, for whoever can be told: nobody reads its output.
+/// Ask [`ignored`] first.
+pub fn open_paths(_layout: &Layout) -> Option<String> {
+    None
+}
+
 fn never_set_up(layout: &Layout) -> Result<()> {
     match Record::read(layout)? {
         None => Ok(()),
