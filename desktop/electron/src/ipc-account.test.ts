@@ -21,7 +21,7 @@ function setup() {
   const opened: string[] = [];
   const signIn = vi.fn(async () => ({ ok: true as const, username: "ada", role: "user", mustChangePassword: false }));
   const clear = vi.fn();
-  const state = vi.fn(async () => ({ wants: "password" as const, binding: "asked-1" }));
+  const state = vi.fn(async () => ({ wants: "password" as const, binding: "asked-1", account: "ada", node: "box" }));
   const adminSignIn = vi.fn(async () => ({ ok: true as const }));
   const ipc: AccountIpc = {
     server,
@@ -56,7 +56,7 @@ describe("the account router", () => {
 
   it("asks Admin's session about the password and hands it that password with what it was asked for", async () => {
     const { calls, adminSignIn, ipc } = setup();
-    await expect(accountMessage({ type: "account/adminState" }, ipc)).resolves.toEqual({ wants: "password", binding: "asked-1" });
+    await expect(accountMessage({ type: "account/adminState" }, ipc)).resolves.toEqual({ wants: "password", binding: "asked-1", account: "ada", node: "box" });
     await expect(accountMessage({ type: "account/adminSignIn", password: "pw", binding: "asked-1" }, ipc)).resolves.toEqual({ ok: true });
     expect(adminSignIn).toHaveBeenCalledWith("pw", "asked-1");
     await expect(accountMessage({ type: "account/adminSignIn", password: "pw" }, ipc)).rejects.toThrow();

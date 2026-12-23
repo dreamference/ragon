@@ -513,8 +513,12 @@ describe("the session and the trust root", () => {
     return { sent, transport };
   }
   const granted = { status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }) };
+  const bindingOf = async (session: AdminSession) => {
+    const state = await session.state();
+    return state.wants ? state.binding : "";
+  };
   /** The password typed at once for what Admin asked about. */
-  const answer = async (session: AdminSession) => session.adminSignIn("fixture-password", (await session.state()).binding ?? "");
+  const answer = async (session: AdminSession) => session.adminSignIn("fixture-password", await bindingOf(session));
 
   it("asks for the password once when the app holds the account but no Admin grant, and keeps the grant in memory only", async () => {
     const { home, auth } = accountFixture();
@@ -523,7 +527,7 @@ describe("the session and the trust root", () => {
       const files = () => fs.readdirSync(home, { recursive: true }).sort();
       const before = files();
       const session = new AdminSession(() => home, home, transport);
-      expect(await session.state()).toEqual({ wants: "password", binding: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      expect(await session.state()).toEqual({ wants: "password", binding: expect.stringMatching(/^[0-9a-f]{64}$/), account: username, node: "primary.example" });
       expect(await answer(session)).toEqual({ ok: true });
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({
@@ -531,7 +535,7 @@ describe("the session and the trust root", () => {
         headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
       });
       expect(await session.target()).toEqual({ ...TARGET, token: jwt("ragon-web") });
-      expect(await session.state()).toEqual({ wants: null, binding: null });
+      expect(await session.state()).toEqual({ wants: null });
       expect(files()).toEqual(before);
       expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
       session.clear();
@@ -590,17 +594,51 @@ describe("the session and the trust root", () => {
     try {
       const { sent, transport } = node(granted);
       const session = new AdminSession(() => fixture.home, fixture.home, transport);
-      const asked = await session.state();
+      const asked = await bindingOf(session);
       change(fixture);
-      expect(await session.adminSignIn("fixture-password", asked.binding ?? "")).toEqual({ ok: false, reason: "changed" });
+      expect(await session.adminSignIn("fixture-password", asked)).toEqual({ ok: false, reason: "changed" });
       expect(sent).toEqual([]);
       expect(await session.target()).toBeNull();
       // Asked again, for the one active now, the password goes there.
-      const now = await session.state();
-      expect(now).toMatchObject({ wants: "password" });
-      expect(now.binding).not.toBe(asked.binding);
+      expect(await session.state()).toMatchObject({ wants: "password" });
+      expect(await bindingOf(session)).not.toBe(asked);
       await answer(session);
       expect(sent).toHaveLength(1);
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it("names the account and node its binding is about, as the launcher's files have them now", async () => {
+    const fixture = accountFixture();
+    try {
+      const session = new AdminSession(() => fixture.home, fixture.home, node(granted).transport);
+      expect(await session.state()).toMatchObject({ account: username, node: "primary.example" });
+      setToken(fixture, changed({ sub: "second-user", preferred_username: "second-admin", "https://ragon.dev/auth": { org: NODE, sid: 2, primary_name: "studio" } }));
+      expect(await session.state()).toMatchObject({ wants: "password", account: "second-admin", node: "studio" });
+    } finally {
+      fs.rmSync(fixture.home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["another account", { sub: "second-user", preferred_username: "second-admin" }],
+    ["a new session", { "https://ragon.dev/auth": { org: NODE, sid: 2 } }],
+    ["a new token of the same session", { iat: 1 }],
+  ])("does not know the sign-in method when the store got %s while the node answered", async (_case, fields) => {
+    const fixture = accountFixture();
+    try {
+      const bearers: (string | undefined)[] = [];
+      let replace = true;
+      const session = new AdminSession(() => fixture.home, fixture.home, async (request) => {
+        bearers.push(request.headers.Authorization);
+        if (replace) setToken(fixture, changed(fields));
+        replace = false;
+        return { status: 200, body: JSON.stringify(METHODS) };
+      });
+      expect(await session.state()).toMatchObject({ wants: "unknown", account: username });
+      expect(await session.state()).toMatchObject({ wants: "password" });
+      expect(bearers).toEqual([`Bearer ${jwt("ragon")}`, `Bearer ${changed(fields)}`]);
     } finally {
       fs.rmSync(fixture.home, { recursive: true, force: true });
     }
@@ -610,9 +648,9 @@ describe("the session and the trust root", () => {
     const { home } = accountFixture();
     try {
       const { sent, transport } = node(granted);
-      const earlier = await new AdminSession(() => home, home, transport).state();
+      const earlier = await bindingOf(new AdminSession(() => home, home, transport));
       const session = new AdminSession(() => home, home, transport);
-      for (const binding of [earlier.binding ?? "", ""]) {
+      for (const binding of [earlier, ""]) {
         expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "changed" });
       }
       expect(sent).toEqual([]);
@@ -627,16 +665,16 @@ describe("the session and the trust root", () => {
     try {
       const { sent, transport } = node(granted);
       const session = new AdminSession(() => home, home, transport);
-      const { binding } = await session.state();
-      const nothing = { wants: null, binding: null };
+      const binding = await bindingOf(session);
+      const nothing = { wants: null };
       setToken(fixture, changed({ "https://api.openai.com/auth": { chatgpt_plan_type: "user" } }));
       expect(await session.state()).toEqual(nothing);
-      expect(await session.adminSignIn("fixture-password", binding ?? "")).toEqual({ ok: false, reason: "unreachable" });
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
       setToken(fixture, jwt("ragon"));
-      expect(await session.state()).toEqual({ wants: "password", binding });
+      expect(await session.state()).toMatchObject({ wants: "password", binding });
       fs.rmSync(pinnedCaPath(home, NODE));
       expect(await session.state()).toEqual(nothing);
-      expect(await session.adminSignIn("fixture-password", binding ?? "")).toEqual({ ok: false, reason: "unreachable" });
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
       expect(sent).toEqual([]);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
@@ -680,11 +718,11 @@ describe("the session and the trust root", () => {
       let next = token(Date.now() / 1000 + 600);
       const session = new AdminSession(() => home, home, async (request) =>
         ({ status: 200, body: JSON.stringify(request.method === "GET" ? METHODS : { access_token: next }) }));
-      const { binding } = await session.state();
-      await session.adminSignIn("fixture-password", binding ?? "");
+      const binding = await bindingOf(session);
+      await session.adminSignIn("fixture-password", binding);
       expect(await session.target()).not.toBeNull();
       next = token(Date.now() / 1000 - 1);
-      await session.adminSignIn("fixture-password", binding ?? "");
+      await session.adminSignIn("fixture-password", binding);
       expect(await session.target()).toBeNull();
       expect(await session.state()).toMatchObject({ wants: "password" });
     } finally {
