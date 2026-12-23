@@ -214,6 +214,18 @@ def test_uninstall_removes_the_firewall_rules_also_after_the_supervisors_own_uni
         assert f'"Ragon-Node-$NodeServiceName-{rule}"' in call
 
 
+def test_uninstall_removes_the_job_service_also_after_the_supervisors_own_uninstall() -> None:
+    """#1509: the ragon.exe of a rolled back node succeeds and leaves the service it does not know."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    fallback = body[body.index("    if (-not $Done) {") :]
+    fallback, after = fallback.split("\n    }\n", 1)
+    assert "JobService" not in fallback
+    removal = after[: after.index('$Removed += "service"')]
+    assert "Test-NodeJobService $NodeServiceName $Ragon" in removal
+    assert '@("delete", "$NodeServiceName-jobs")' in removal
+
+
 def test_the_phone_hint_names_a_real_command_on_the_nodes_own_copy() -> None:
     # `ragon web --lan` is not a command (the web CLI wants start or serve), and the ragon on the
     # installer shell's PATH is the client copy, which the program-scoped TCP 3100 rule does not

@@ -19,6 +19,7 @@ pub mod footprint;
 pub mod job_cli;
 pub mod job_exec;
 pub mod job_runner;
+pub mod job_service;
 #[cfg(unix)]
 pub mod job_socket;
 pub mod jobs;

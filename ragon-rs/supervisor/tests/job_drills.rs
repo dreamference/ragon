@@ -1,5 +1,6 @@
 //! The job drills against the real binaries, on Linux and on the Windows node:
-//! - a job sent through a process that exits (the SSH session) is run by the detached supervisor;
+//! - a job sent through a process that exits (the SSH session) is run by the detached supervisor, or
+//!   on Windows refused by it: only the installed service runs jobs there (drills.rs, `registered`);
 //! - a job runs in a worktree, its test runs, what it changed is committed on `job/<id>`;
 //! - lanes: one job per lane, the next in a lane only after the first;
 //! - the time limit and the memory cap: the stop file first (the job's process ends its command
@@ -153,6 +154,40 @@ fn drive(runner: &mut Runner<ProcessSpawner>, secs: u64, what: &str, mut done: i
     }
 }
 
+/// Tracker #1390: on Windows a supervisor that is not the installed service runs as the account that
+/// holds the node's keys, so it runs no job, detached or in the foreground, and says why.
+#[cfg(windows)]
+#[test]
+fn a_supervisor_outside_the_service_refuses_jobs() {
+    for start in ["start", "run"] {
+        let (jobs, commit) = jobs_dir(&format!("refused-{start}"));
+        let root = jobs.parent().unwrap().to_path_buf();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+        let name = format!("drill-refused-{}-{port}", std::process::id());
+        let server = |word: &str| {
+            let mut command = Command::new(SUPERVISOR);
+            command.args(["server", word, "--name", &name, "--port", &port, "--state-dir"]).arg(root.join("state"));
+            command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        };
+        let mut command = server(start);
+        command.arg("--jobs-dir").arg(&jobs).args(["--", ENGINE, "--port", &port]);
+        let mut supervisor = command.spawn().unwrap();
+        let id = submit(&jobs, &request(&commit, &[STANDIN, "print", "it ran"], &[]));
+        let rec = final_record(&jobs, &id, 60);
+        let said = std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
+        wait_until(30, "the supervisor's status", || root.join("state").join("status.txt").is_file());
+        let stopped = server("stop").status().unwrap();
+        supervisor.wait().unwrap();
+        assert_eq!(text(&rec, "status"), "refused", "{start}: {}", rec.to_json());
+        assert!(text(&rec, "note").contains("`ragon server install` from an elevated shell"), "{start}: {}", rec.to_json());
+        assert!(!said.contains("it ran"), "{start}: {said}");
+        assert!(stopped.success(), "{start}: stop");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(not(windows))]
 #[test]
 fn a_job_outlives_the_session_that_sent_it() {
     let (jobs, commit) = jobs_dir("detached");

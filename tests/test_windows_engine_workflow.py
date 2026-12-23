@@ -155,7 +155,7 @@ def test_the_supervisor_drills_run_as_an_administrator_and_exist():
     assert drills["runs-on"] == "windows-latest" and "if" not in drills
     run = drills["steps"][-1]["run"]
     named = re.findall(r"\b(?:registered::)?(a_\w+)", run)
-    assert len(named) == 3
+    assert len(named) == 5
     source = (ROOT / "ragon-rs" / "supervisor" / "tests" / "drills.rs").read_text(encoding="utf-8")
     for name in named:
         assert f"fn {name}()" in source

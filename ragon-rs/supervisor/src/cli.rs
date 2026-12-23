@@ -20,7 +20,8 @@
 //! output goes to `engine.log` there, or the sizes of its lines while telemetry is on.
 //!
 //! - `run --jobs-dir D` (and `start`/`install` with it) also runs the node's job queue in D as a
-//!   thread of the supervisor (src/job_runner.rs): jobs outlive the SSH session that sent them.
+//!   thread of the supervisor (src/job_runner.rs): jobs outlive the SSH session that sent them. On
+//!   Windows only the installed service runs jobs, in a second service (src/job_service.rs).
 //! - `job <verb> ...` is the node's job commands (src/job_cli.rs).
 //! - With `--jobs-dir` the supervisor also takes in the model copies the forced command stages in
 //!   D's inbox (src/model_inbox.rs): a thread copies each into `models` beside the state directory
@@ -409,7 +410,7 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     // The job runner stops with the supervisor: the service's stop control or the stop file.
     let runner_stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let runner = crate::job_cli::spawn_runner_thread(scope, jobs_dir, &runner_stop);
+        let runner = spawn_jobs(scope, opts, jobs_dir, &runner_stop);
         // Set on every way out, a panic too: the scope joins the runner before it lets a panic go
         // on, and a runner never told to stop kept a dead loop's process alive (W16, 12-18).
         let threads_stop = StopOnDrop([&runner_stop, &*adopter_stop]);
@@ -424,6 +425,33 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
         }
         code
     })
+}
+
+/// The job queue: a thread of this process. On Windows a job never runs as the account that holds the
+/// node's keys (src/job_service.rs): the installed service keeps a second one with an account of its
+/// own running, and a supervisor in the foreground, detached or in a scheduled task refuses every job.
+fn spawn_jobs<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    opts: &'scope Options,
+    jobs_dir: PathBuf,
+    stop: &'scope AtomicBool,
+) -> Option<std::thread::ScopedJoinHandle<'scope, ()>> {
+    #[cfg(windows)]
+    {
+        Some(scope.spawn(move || {
+            let log = |line: &str| append_log(&opts.state_dir.join(SUPERVISOR_LOG), line);
+            if opts.service {
+                crate::job_service::hold(&opts.name, &jobs_dir, stop, &log);
+            } else {
+                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(), stop, &log);
+            }
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opts;
+        crate::job_cli::spawn_runner_thread(scope, jobs_dir, stop)
+    }
 }
 
 /// The line `supervise_with` logs at its start, so a restart of the supervisor can be told from a
@@ -988,6 +1016,14 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
 
 fn start(opts: &Options) -> i32 {
     if service_installed(opts) {
+        // A node from before the job service gets it here: an update ends with this start, elevated
+        // and from the new program. The model is served without it too; no job runs then.
+        #[cfg(windows)]
+        match crate::job_service::ensure(&opts.name) {
+            Ok(made) => made.iter().for_each(|line| println!("{line}")),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("server start: this node runs no jobs: {e}"),
+            Err(e) => eprintln!("server start: {}: {e}", crate::job_service::missing(&opts.name)),
+        }
         #[cfg(windows)]
         if let Err(e) = start_service(&opts.name, crate::firewall::apply_doors, |n| crate::windows_service::start(n).map_err(|e| e.to_string())) {
             eprintln!("server start: {e}");
@@ -1132,6 +1168,17 @@ fn install(opts: &Options) -> i32 {
             }
             println!("performance counters: {account} is a member of Performance Monitor Users (the engine's memory check reads the GPU's)");
         }
+        match crate::job_service::ensure(&opts.name) {
+            Ok(made) => made.iter().for_each(|line| println!("{line}")),
+            Err(e) => {
+                eprintln!("server install: the job service: {e}; the service is removed again");
+                if virtual_account {
+                    let _ = crate::counters::revoke(&opts.name);
+                }
+                let _ = crate::windows_service::uninstall(&opts.name);
+                return 1;
+            }
+        }
         // An advertising node is reached from the LAN: the model server's port, the web UI's and
         // mDNS, for their own programs, on Private and Domain networks only (WINDOWS_NODE §7).
         if opts.advertise.is_some() {
@@ -1141,6 +1188,7 @@ fn install(opts: &Options) -> i32 {
                 if virtual_account {
                     let _ = crate::counters::revoke(&opts.name);
                 }
+                let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
@@ -1172,6 +1220,7 @@ fn install(opts: &Options) -> i32 {
                     if virtual_account {
                         let _ = crate::counters::revoke(&opts.name);
                     }
+                    let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
                     let _ = crate::windows_service::uninstall(&opts.name);
                     return 1;
                 }
@@ -1190,6 +1239,7 @@ fn install(opts: &Options) -> i32 {
                     if virtual_account {
                         let _ = crate::counters::revoke(&opts.name);
                     }
+                    let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
                     let _ = crate::windows_service::uninstall(&opts.name);
                     return 1;
                 }
@@ -1223,8 +1273,11 @@ fn uninstall(opts: &Options) -> i32 {
         if let Err(e) = &counters {
             eprintln!("server uninstall: {e}");
         }
-        match crate::windows_service::uninstall(&opts.name) {
-            Ok(()) => {
+        // The job service second: the node's service starts it again while it runs.
+        let program = crate::job_service::program(&opts.name);
+        match crate::windows_service::uninstall(&opts.name).and_then(|()| crate::job_service::remove(&opts.name, &program)) {
+            Ok(left) => {
+                left.iter().for_each(|line| println!("{line}"));
                 println!("removed service {}, its firewall rules and its Performance Monitor Users membership", opts.name);
                 if rules.is_ok() && counters.is_ok() { 0 } else { 1 }
             }
