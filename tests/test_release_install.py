@@ -31,7 +31,12 @@ import pytest
 from dreamference import release_signature
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.chat.desktop_runner import DesktopRunner
-from dreamference.node import fleet_bundle, node_provisioner, node_push_session
+from dreamference.node import (
+    fleet_bundle,
+    node_provisioner,
+    node_push_session,
+    secondary_pairing,
+)
 from dreamference.node.fleet_bundle import FleetBundle
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.runner import codex_branded_builder
@@ -373,6 +378,14 @@ echo "\$*" >> "\$HOME/admin.log"
 case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 failed"; exit 1;; esac
 [ "\$1 \$2" = "\${FAKE_ADMIN_HANGUP:-}" ] && kill -HUP \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
+if [ "\$1 \$2" = "node features" ]; then
+    if grep -q '^node_pairing_v2 = true' "\$HOME/.config/dreamference/config.toml" 2>/dev/null; then
+        echo '{"node_pairing_v2": true}'
+    else
+        echo '{"node_pairing_v2": false}'
+    fi
+fi
+[ "\$1 \$2" = "node request" ] && exit "\${FAKE_REQUEST:-0}"
 [ -t 0 ] && echo "ragon-admin had a terminal on its standard input" >> "\$HOME/admin.log"
 exit 0
 ADMIN
@@ -429,8 +442,8 @@ def stand_in_terminal(typed):
         os.close(controller)
 
 
-def run_on_terminal(command, typed, *, env=None, limit=120):
-    """Runs a command with a stand-in terminal as its standard input.
+def run_on_terminal(command, typed, *, env=None, limit=120, screen=False):
+    """Runs a command with a stand-in terminal as its standard input, and as its output for `screen`.
 
     Returns its result and what it printed on the terminal. A command that is not done after `limit`
     seconds is ended with everything it started, and the test fails with the output so far.
@@ -440,7 +453,7 @@ def run_on_terminal(command, typed, *, env=None, limit=120):
             command,
             env=env,
             stdin=terminal,
-            stdout=subprocess.PIPE,
+            stdout=terminal if screen else subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
@@ -454,6 +467,7 @@ def run_on_terminal(command, typed, *, env=None, limit=120):
             os.killpg(child.pid, signal.SIGKILL)
             stdout, stderr = child.communicate()
     shown = printed.decode(errors="replace")
+    stdout = shown if screen else stdout
     if late:
         pytest.fail(
             f"{command[0]} was not done after {limit} s. Its output so far:\n{stdout}{stderr}\n"
@@ -503,6 +517,7 @@ def run_install(
     env_extra=None,
     terminal_input=None,
     capture_terminal=False,
+    screen=False,
     piped=False,
     installer=None,
 ):
@@ -512,7 +527,8 @@ def run_install(
     whatever runs the tests (on a GB10 the real bus has the GB10's GPU on it), the
     stand-in root tools above, and no controlling terminal (its own session), unless
     `terminal_input` is given: then standard input is a pseudo-terminal that is fed that text.
-    Set capture_terminal to include prompts written directly to the PTY in stdout.
+    Set capture_terminal to include prompts written directly to the PTY in stdout, and screen to
+    make the terminal the output too, for a command that asks only when it has both.
     """
     if sys.platform == "win32":
         pytest.skip(
@@ -580,7 +596,7 @@ def run_install(
             start_new_session=True,
         )
     result, printed = run_on_terminal(
-        ["bash", str(KEYS["installer"]), *args], terminal_input, env=env
+        ["bash", str(KEYS["installer"]), *args], terminal_input, env=env, screen=screen
     )
     if capture_terminal:
         result.stdout += printed
@@ -1270,9 +1286,9 @@ def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, re
     server = release_server(node_release())
     asked = tmp_path / "asked"
     asked.mkdir()
-    # The first answer is the updates' question's, if there is one; a taken name is asked again.
+    # First machine, then two names: a taken one is asked for again.
     result = run_install(
-        asked, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="ragon\noffice\n"
+        asked, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="1\nragon\noffice\n"
     )
     doors = [line for line in logged(asked, "admin.log").splitlines() if "node door" in line]
     assert doors == [
@@ -1280,7 +1296,7 @@ def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, re
         "node door --install --yes --name ragon",
         "node door --install --yes --name office",
     ], result.stdout + result.stderr
-    assert "✅ the cluster's door on port 443" in result.stdout
+    assert "✅ the web page, sign-in and the models on one address, port 443" in result.stdout
     alone = tmp_path / "alone"
     alone.mkdir()
     result = run_install(alone, server, gpu="NVIDIA GB10", env_extra=env)
@@ -1293,6 +1309,9 @@ def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, re
     result = run_install(left, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="\n\n\n")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "\u26aa the cluster's name: the machine this one joins has it" in result.stdout
+    # It is no first machine then: it is paired, and gets its model from its primary.
+    assert "node request --installer" in logged(left, "admin.log")
+    assert "model download" not in logged(left, "admin.log")
 
 
 @pytest.mark.parametrize("terminal", [None, "\n"])
@@ -1322,6 +1341,200 @@ def test_a_machine_that_node_push_adds_leaves_the_name_to_its_primary(
     assert doors == ["node door --install --yes"]
     assert "Another name for this cluster" not in result.stdout
     assert "the machine this one joins has it" in result.stdout
+
+
+WORDS = json.loads(
+    (Path(__file__).resolve().parents[1] / "contracts/install-question.json").read_text("utf-8")
+)
+DOCKER_USER = {"FAKE_GROUPS": "tester docker"}
+
+
+def admin_calls(home):
+    """The `ragon-admin` commands of an install, without the look at the pairing switch."""
+    rows = logged(home, "admin.log").splitlines()
+    return [row for row in rows if row != "node features" and "had a terminal" not in row]
+
+
+def test_the_question_has_the_words_every_installer_shows():
+    script = KEYS["installer"].read_text(encoding="utf-8")
+    shown = {
+        "ASK_QUESTION": "question",
+        "ASK_FIRST": "first",
+        "ASK_FIRST_NOTE": "first_note",
+        "ASK_JOIN": "join",
+        "ASK_JOIN_NOTE": "join_note",
+        "ASK_CHOOSE": "choose",
+        "GROW_NOTE": "grow_note",
+    }
+    for name, key in shown.items():
+        assert f'\n{name}="{WORDS[key]}"\n' in script
+    assert WORDS["found"] == secondary_pairing.FOUND
+    assert WORDS["none_found"] == secondary_pairing.NONE_FOUND
+    assert WORDS["offer_first"] == secondary_pairing.OFFER_FIRST
+    assert all(text.isascii() for text in WORDS.values()), "install.ps1 is ASCII"
+
+
+@pytest.mark.parametrize("answer", ["1\n", "\n", "what\n1\n"])
+def test_a_first_machine_shows_nothing_of_a_cluster_but_the_quiet_line(
+    tmp_path, release_server, answer
+):
+    """FRONTDOOR R2, R3: today's install, one question, and one line at the end."""
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path, server, gpu="NVIDIA GB10", env_extra=DOCKER_USER, terminal_input=answer
+    )
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    assert admin_calls(tmp_path) == [
+        "host setup --yes",
+        "node id",
+        "node door --install --yes",
+        "node enable --yes",
+        "model download",
+        "server start",
+    ]
+    assert out.count(WORDS["question"]) == 1
+    assert out.rstrip().endswith(WORDS["grow_note"])
+    _, _, rest = out.partition(WORDS["choose"])
+    # The hint about the certificate for an unmodified Codex is older than the cluster, and stays.
+    rest = "\n".join(line for line in rest.splitlines() if "trust-ca" not in line).lower()
+    for word in ("cluster", "primary", "frontdoor", "pairing"):
+        assert word not in rest, word
+    assert not (tmp_path / ".config/dreamference/config.toml").exists()
+
+
+@pytest.mark.parametrize("request_code, paired", [("0", True), ("1", False), ("130", False)])
+def test_add_to_my_cluster_requests_pairing_and_serves_nothing(
+    tmp_path, release_server, request_code, paired
+):
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path,
+        server,
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_REQUEST": request_code},
+        terminal_input="2\n",
+    )
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    # No door, no model and no server: the primary sends its model once the machine is paired.
+    assert admin_calls(tmp_path) == [
+        "host setup --yes",
+        "node id",
+        "node wait",
+        "node enable --yes",
+        "node request --installer",
+    ]
+    assert ("✅ added to the cluster" in out) is paired
+    assert ("👉 not paired yet: run `ragon-admin node request`" in out) is not paired
+    assert WORDS["grow_note"] not in out
+    config = tmp_path / ".config/dreamference/config.toml"
+    assert config.read_text(encoding="utf-8").strip() == "[features]\nnode_pairing_v2 = true"
+
+
+def test_add_to_my_cluster_with_no_primary_becomes_the_first_machine(tmp_path, release_server):
+    """The installer with the real `node request` and `node features`, and no node on the network."""
+    server = release_server(node_release())
+    package = Path(__file__).resolve().parents[1]
+    real = f"PYTHONPATH={shlex.quote(str(package))} exec {shlex.quote(sys.executable)} -P -c"
+    script = f"""#!/bin/sh
+echo "$*" >> "$HOME/admin.log"
+case "$1 $2" in "node features"|"node request")
+    {real} 'from dreamference.cli import main; main()' "$@";;
+"node id") mkdir -p "$HOME/.config/dreamference"
+    echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$HOME/.config/dreamference/node-id";;
+esac"""
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    (fake_bin / "avahi-browse").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "avahi-browse").chmod(0o755)
+    result = run_install(
+        tmp_path,
+        server,
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": script},
+        terminal_input="2\ny\n",
+        screen=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # Python writes the prompt of `input` to standard error.
+    shown = result.stdout + result.stderr
+    assert WORDS["none_found"] in shown and WORDS["offer_first"] in shown
+    calls = admin_calls(tmp_path)
+    assert calls[calls.index("node request --installer") + 1 :] == [
+        "node door --install --yes",
+        "model download",
+        "server start",
+    ], result.stdout
+    assert result.stdout.rstrip().endswith(WORDS["grow_note"])
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_a_machine_that_was_set_up_before_is_not_asked(tmp_path, release_server, waiting):
+    """An update keeps what the machine is: a node that waits for its primary goes on waiting."""
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True)
+    (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
+    if waiting:
+        (folder / "node-advertise.json").write_text('{\n  "unpaired": true\n}\n', encoding="utf-8")
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["question"] not in result.stdout and WORDS["grow_note"] not in result.stdout
+    calls = admin_calls(tmp_path)
+    assert ("server start" in calls) is not waiting
+    assert ("node door --install --yes" in calls) is not waiting
+    assert "node request --installer" not in calls
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (
+            "[features]\nother = 1\n[night]\n",
+            "[features]\nnode_pairing_v2 = true\nother = 1\n[night]\n",
+        ),
+        ("model = 'x'\n", "model = 'x'\n\n[features]\nnode_pairing_v2 = true\n"),
+        ("[features]\nnode_pairing_v2 = false\n", None),
+    ],
+)
+def test_the_pairing_switch_keeps_the_rest_of_the_settings(tmp_path, release_server, before, after):
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text(before, encoding="utf-8")
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra=DOCKER_USER,
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (folder / "config.toml").read_text(encoding="utf-8") == (after or before)
+    assert ("node request --installer" in admin_calls(tmp_path)) is (after is not None)
+    if after is None:
+        assert "set `node_pairing_v2 = true` under [features]" in result.stdout
+
+
+def test_a_client_install_asks_nothing_and_serves_nothing(tmp_path, release_server):
+    """FRONTDOOR R1: also on a machine that could be a node."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--role",
+        "client",
+        gpu="NVIDIA GB10",
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["question"] not in result.stdout
+    assert logged(tmp_path, "admin.log") == "" and logged(tmp_path, "sudo.log") == ""
+    assert not (tmp_path / ".local/share/dreamference/venv").exists()
+    assert not (tmp_path / ".config/dreamference/node-id").exists()
 
 
 def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path, release_server):
@@ -1411,7 +1624,7 @@ def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, releas
         server,
         gpu="NVIDIA GB10",
         env_extra={"FAKE_SUDO": "password"},
-        terminal_input="wrong\n",
+        terminal_input="1\nwrong\n",
     )
     assert result.returncode == 1
     assert "sudo did not accept the password; nothing was changed." in result.stderr
@@ -1430,7 +1643,7 @@ def test_at_a_terminal_the_password_and_the_updates_are_asked_once_at_the_start(
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=env,
-        terminal_input="secret\ny\n",
+        terminal_input="1\nsecret\ny\n",
     )
     out = result.stdout
     assert result.returncode == 0, out + result.stderr
@@ -1467,7 +1680,7 @@ def test_the_reboot_is_asked_for_only_when_an_update_went_in(
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=env,
-        terminal_input="secret\ny\n",
+        terminal_input="1\nsecret\ny\n",
     )
     out = result.stdout
     assert result.returncode == 1, out + result.stderr
@@ -1483,7 +1696,7 @@ def test_the_update_question_defaults_to_no(tmp_path, release_server):
         release_server(node_release()),
         gpu="NVIDIA GB10",
         env_extra=env,
-        terminal_input="secret\n\n",
+        terminal_input="1\nsecret\n\n",
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "-y full-upgrade" not in logged(tmp_path, "sudo.log")

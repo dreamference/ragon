@@ -24,9 +24,10 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 What happens next:
 
-1. The installer may ask for your sudo password once, before anything is downloaded.
-2. It downloads the model, about 22 GB of weights, and starts serving it.
-3. Then run this in a project: `cd ~/project && ragon`
+1. The installer asks one question: **First machine** or **Add to my cluster**. Press Enter for the first; the second is for [one more machine](../nodes/connect.md#install-one-more).
+2. It may ask for your sudo password once, before anything is downloaded.
+3. It downloads the model, about 22 GB of weights, and starts serving it.
+4. Then run this in a project: `cd ~/project && ragon`
 
 ### Linux: the client and desktop app {#install-linux}
 

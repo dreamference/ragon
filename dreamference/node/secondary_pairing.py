@@ -76,6 +76,12 @@ NO_SSH_SERVER: Final = (
     "host key. Install one (`sudo apt install openssh-server`), then try again.\n"
 )
 RUN_AGAIN: Final = "run `ragon-admin node request` again to finish it."
+# What `node request --installer` answers when this is to be the first machine after all (FRONTDOOR R2).
+FIRST_MACHINE: Final = 4
+# The words of contracts/install-question.json, which every installer shows (a test compares them).
+FOUND: Final = "Primaries on this network:"
+NONE_FOUND: Final = "No primary was found on this network."
+OFFER_FIRST: Final = "Make this the first machine instead? [Y/n] "
 Choice = tuple[str, int, str | None]
 Opened = tuple[PrimaryLink, Choice, dict[str, str], str]
 
@@ -85,13 +91,17 @@ class SecondaryPairing:
 
     @classmethod
     def run(cls, installer: bool = False) -> int:
-        """Runs the request prompt, returning zero once this node is a member or on a skip."""
+        """Runs the request prompt, returning zero only once this node is a member.
+
+        Args:
+            installer: The installer runs it, after the answer "Add to my cluster". With no primary
+                found it offers to make this the first machine, and returns `FIRST_MACHINE` for yes.
+        """
         node_id = NodeIdentity.read()
         record = SecondaryPairingRecord.read(node_id)
         if problem := cls._unavailable(node_id, record):
-            if not installer:
-                sys.stdout.write(problem + "\n")
-            return int(not installer)
+            sys.stdout.write(problem + "\n")
+            return 1
         assert node_id is not None
 
         if record is not None and (finished := cls._resume(record)) is not None:
@@ -111,17 +121,19 @@ class SecondaryPairing:
     @classmethod
     def _open(cls, node_id: str, installer: bool) -> int | Opened:
         """Asks for the primary and checks both ends; an exit code when there is nothing to send."""
-        if installer and input(
-            "Request pairing with an existing primary? [y/N] "
-        ).strip().lower() not in ("y", "yes"):
-            return 0
+        primaries = NodeAdvertiser.pairing_primaries()
+        if installer and not primaries:
+            sys.stdout.write(NONE_FOUND + "\n")
+            if input(OFFER_FIRST).strip().lower() in ("", "y", "yes"):
+                NodeSettings.write_value("unpaired", None)
+                return FIRST_MACHINE
         host_key = cls._host_key()
         if host_key is None:
             sys.stdout.write(NO_SSH_SERVER)
             return 1
-        choice = cls._choose(NodeAdvertiser.pairing_primaries())
+        choice = cls._choose(primaries)
         if choice is None:
-            return 0
+            return int(installer)
         link = cls._connect(*choice)
         public_key = NodePairing.ensure_key()
         if not public_key:
@@ -172,6 +184,8 @@ class SecondaryPairing:
 
     @classmethod
     def _choose(cls, primaries: list[dict[str, str]]) -> Choice | None:
+        if primaries:
+            sys.stdout.write(FOUND + "\n")
         for index, advert in enumerate(primaries, 1):
             # Service names are network data. Do not allow terminal control characters.
             label = "".join(char for char in NodeBrowser.title(advert) if char.isprintable())
