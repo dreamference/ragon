@@ -450,15 +450,7 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
-            if sys.platform == "win32" and kwargs.get("env") is not None:
-                kwargs["env"] = _windows_child_env(kwargs["env"])
-            here = _WINDOWS_PROGRAMS.get(program) if sys.platform == "win32" else None
-            if here and isinstance(argv, (list, tuple)):
-                argv = [here, *argv[1:]]
-                if args:
-                    args = (argv, *args[1:])
-                else:
-                    kwargs["args"] = argv
+            args, kwargs = _windows_call(program, args, kwargs)
             _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
             _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
@@ -3333,10 +3325,23 @@ def _windows_child_env(env: Mapping[str, str]) -> dict[str, str]:
         if _PYTHON3_FOLDER and _PYTHON3_FOLDER not in folders.split(os.pathsep):
             folders += os.pathsep + _PYTHON3_FOLDER
         made["PATH"] = folders
-    if made.get("HOME") and made["HOME"] != os.environ.get("HOME"):
-        if made.get("USERPROFILE") in (None, os.environ.get("USERPROFILE")):
-            made["USERPROFILE"] = made["HOME"]
+    own_home = made.get("HOME") not in (None, "", os.environ.get("HOME"))
+    if own_home and made.get("USERPROFILE") in (None, os.environ.get("USERPROFILE")):
+        made["USERPROFILE"] = made["HOME"]
     return made
+
+
+def _windows_call(program: str, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    """A subprocess call's arguments; on Windows with the program's own path and a whole `env`."""
+    if sys.platform != "win32":
+        return args, kwargs
+    if kwargs.get("env") is not None:
+        kwargs = {**kwargs, "env": _windows_child_env(kwargs["env"])}
+    argv = args[0] if args else kwargs.get("args")
+    if program in _WINDOWS_PROGRAMS and isinstance(argv, (list, tuple)):
+        argv = [_WINDOWS_PROGRAMS[program], *argv[1:]]
+        args, kwargs = ((argv, *args[1:]), kwargs) if args else (args, {**kwargs, "args": argv})
+    return args, kwargs
 
 
 def _bash_and_python3_on_path() -> None:
