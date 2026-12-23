@@ -3062,6 +3062,46 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     assert outcomes["turn off Wi-Fi power saving"] == "manual"
 
 
+@pytest.mark.xfail(strict=True, reason="bug #1401: the log of a finished host fix is empty")
+def test_the_log_of_a_host_setup_job_shows_what_was_done(monkeypatch):
+    import subprocess
+
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(HostSafetySetup, "steps", classmethod(lambda cls: []))
+
+    def fix(cls):
+        cls._run_as_root(["echo", "Setting up sysstat"], "root")
+        return {"ok": True, "steps": [{"name": "install sysstat", "outcome": "done"}]}
+
+    monkeypatch.setattr(HostSafetySetup, "setup_admin", classmethod(fix))
+    monkeypatch.setattr(
+        AdminJobs,
+        "systemctl",
+        classmethod(lambda cls, args: subprocess.CompletedProcess(list(args), 0, "active\n", "")),
+    )
+    started = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NodeIdentity.ensure(),
+            "action": "host.setup",
+            "inputs": {},
+            "admin": {"id": "u-host", "username": "ana"},
+            "requestKey": "e" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    if not started["ok"]:
+        pytest.fail(str(started))
+    if AdminRunner.execute_job(started["job"]) != 0:
+        pytest.fail(str(AdminJobs.read(started["job"])))
+    assert "Setting up sysstat" in AdminJobs.read_log_tail(started["job"], 4096)
+
+
 def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, monkeypatch):
     """T17 after the switch: `airgap.set` writes config, reads back fail-closed, and blocks Net."""
     from dreamference.config.config_path_resolver import ConfigPathResolver
