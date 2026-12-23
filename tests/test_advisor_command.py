@@ -1547,14 +1547,14 @@ def test_a_stage_that_replaced_the_stopped_one_is_not_deregistered(
 
     def replaced(stage):
         ran = stop(stage)
-        if not stopped:
-            stopped.append(1)
+        stopped.append(1)
+        if len(stopped) == 2:  # once before the node is asked, once before the deletion
             _replace(env, windows_setup, tmp_path / "Second Profile")
         return ran
 
     monkeypatch.setattr(OwnStage, "stop", replaced)
     assert NodePairing.forget(windows_pair, ask_node=False) == ""
-    assert stopped and windows_scm.running
+    assert len(stopped) == 2 and windows_scm.running
     env.root = tmp_path / "Second Profile"
     assert run(env, "status") == 0
 
