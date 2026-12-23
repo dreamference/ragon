@@ -103,6 +103,34 @@ mod unix {
         fs::set_permissions(path, Permissions::from_mode(0o644))
     }
 
+    /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all.
+    pub(crate) fn lock_belongs_to(
+        path: &Path,
+        account: Option<&str>,
+        anybody: bool,
+    ) -> io::Result<()> {
+        if anybody {
+            return publish(path);
+        }
+        if let Some(account) = account {
+            let name = std::ffi::CString::new(account)?;
+            // SAFETY: `name` ends with a zero; the result is read before the next call.
+            let user = unsafe { libc::getpwnam(name.as_ptr()).as_ref() };
+            let user = user.ok_or_else(|| io::Error::other(format!("no account {account}")))?;
+            std::os::unix::fs::chown(path, Some(user.pw_uid), None)?;
+        }
+        fs::set_permissions(path, Permissions::from_mode(0o600))
+    }
+
+    /// Hand an open file, and the lock on it, to the program that this process becomes.
+    pub(crate) fn keep_over_exec(file: &File) -> io::Result<()> {
+        // SAFETY: the descriptor is open for as long as `file` lives.
+        match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+
     /// Readable and executable by everybody, for a file that is new.
     pub(crate) fn publish_program(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, Permissions::from_mode(0o755))

@@ -13,6 +13,8 @@
 mod adopt;
 pub mod cli;
 mod engine;
+#[cfg(unix)]
+mod entries;
 mod files;
 pub mod machine;
 mod os;
@@ -80,11 +82,6 @@ impl Layout {
 
     pub fn record(&self) -> PathBuf {
         self.state.join(RECORD)
-    }
-
-    /// Whether this folder is the [`Layout::state`] of an installation that was set up.
-    pub(crate) fn has_record(state: &Path) -> bool {
-        std::fs::symlink_metadata(state.join(RECORD)).is_ok()
     }
 
     fn lock(&self) -> PathBuf {

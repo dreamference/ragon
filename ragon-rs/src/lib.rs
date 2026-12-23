@@ -375,6 +375,8 @@ pub fn require_runner_ready_for_client_scheduler(
 /// `T::parse()`; taking `T` lets the launcher read Codex's own option definitions (see
 /// [`first_positional`]) instead of keeping a copy of them.
 pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
+    // Before anything is read or written: this may be the program of another version (update_rollback.rs).
+    update_rollback::hand_over_at_start();
     let mut command = T::command();
     command.build();
     let args = prepare_args(&command, std::env::args_os().collect()).await?;

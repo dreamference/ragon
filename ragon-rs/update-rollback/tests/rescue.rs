@@ -126,6 +126,22 @@ fn the_set_up_leaves_the_program_at_one_path_and_says_where_the_installation_is(
 }
 
 #[test]
+fn a_program_of_a_generation_finds_its_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let own = layout.generation(N1).join("client/ragon");
+    assert_eq!(Place::of_generation(&folders, &own).unwrap(), Some(place));
+    // It is the installed version, so it starts nothing else; the program at the old path does.
+    assert_eq!(hand_over(&layout, &own).unwrap(), None);
+    let old = root.path().join("501/bin/ragon");
+    assert_eq!(hand_over(&layout, &old).unwrap(), Some(own));
+    let other = root.path().join("generations/502/x/client/ragon");
+    assert_eq!(Place::of_generation(&folders, &other).unwrap(), None);
+}
+
+#[test]
 fn it_answers_for_an_installation_whose_ragon_cannot_start() {
     let root = tempfile::tempdir().unwrap();
     set_up(root.path(), &client(root.path(), "501"), State::Stable);

@@ -126,15 +126,55 @@ fn here() -> anyhow::Result<Option<Here>> {
     }
     let exe = std::env::current_exe()?.canonicalize()?;
     let client = exe.parent().context("the running ragon has no folder")?;
+    let folders = Folders::here().map_err(anyhow::Error::msg)?;
+    if exe.starts_with(&folders.generations) {
+        let place = Place::of_generation(&folders, &exe).map_err(anyhow::Error::msg)?;
+        return Ok(place.map(|place| {
+            let layout = place.layout(&folders);
+            Here { folders, place, layout }
+        }));
+    }
     let node = if cfg!(windows) {
         crate::node_update::installed().map(|node| node.root)
     } else {
         crate::mac_node_update::installed().map(|node| node.prefix)
     };
-    let folders = Folders::here().map_err(anyhow::Error::msg)?;
     let place = Place::new(installed(client, node)?, ragon_airgapped::user_config_file());
     let layout = place.layout(&folders);
     Ok(Some(Here { folders, place, layout }))
+}
+
+/// The first thing `ragon` does on a Mac and on Windows: where rollback is set up, the programs at the
+/// old paths are not the installed version. This starts the installed one in its place, or nothing.
+pub fn hand_over_at_start() {
+    let set_up = Folders::here().is_ok_and(|folders| folders.state.exists());
+    let Ok(Some(here)) = (if set_up { here() } else { Ok(None) }) else {
+        return;
+    };
+    let own = std::env::current_exe().and_then(|exe| exe.canonicalize());
+    let Ok(own) = own else { return };
+    let why = match ragon_update_rollback::hand_over(&here.layout, &own) {
+        Ok(None) => return,
+        Ok(Some(program)) => format!("{}: {}", program.display(), become_program(&program)),
+        Err(why) => why,
+    };
+    eprintln!("❌ ragon was not started: {why}. `ragon-rescue --status` says more.");
+    std::process::exit(1);
+}
+
+/// Returns only if `program` could not be started.
+fn become_program(program: &Path) -> io::Error {
+    let mut command = std::process::Command::new(program);
+    command.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        std::os::unix::process::CommandExt::exec(&mut command)
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
 }
 
 fn installed(client: &Path, node: Option<PathBuf>) -> anyhow::Result<Installed> {

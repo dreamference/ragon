@@ -2,14 +2,14 @@
 
 use crate::cli::{self, Io, say};
 use crate::engine::{Engine, NOT_SET_UP};
-use crate::files::at;
 use crate::machine::{Machine, PLACE, Place};
-use crate::{Folders, Layout, RECORD, Result, os};
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::{Folders, RECORD, Result, os};
+use std::path::Path;
 
 /// One client-only installation of several.
 const USER: &str = "--user=";
+#[cfg(unix)]
+const START: &str = "--start=";
 
 /// Run `ragon-rescue <args>` on this Mac or Windows machine and return its exit code.
 pub fn run(args: &[&str], io: &mut Io) -> i32 {
@@ -30,13 +30,21 @@ pub fn run_in(
     args: &[&str],
     io: &mut Io,
 ) -> i32 {
+    #[cfg(unix)]
+    if let [first, "--", command @ ..] = args
+        && let Some(service) = first.strip_prefix(START)
+    {
+        let why = start(folders, trusted, service, command).unwrap_or_else(|why| why);
+        say(io, &why);
+        return 1;
+    }
     let user = args.iter().find_map(|arg| arg.strip_prefix(USER));
     let args: Vec<&str> = args
         .iter()
         .copied()
         .filter(|arg| !arg.starts_with(USER))
         .collect();
-    let mut found = match installations(folders) {
+    let mut found = match folders.installations(RECORD) {
         Ok(found) => found,
         Err(why) => {
             say(io, &why);
@@ -109,24 +117,27 @@ fn one(
     cli::run(args, &mut engine, "ragon-rescue", io)
 }
 
-/// The folders with a record: the machine's own, or one for each user with a client alone.
-fn installations(folders: &Folders) -> Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
-    if Layout::has_record(&folders.state) {
-        found.push(folders.state.clone());
-    }
-    match fs::read_dir(&folders.state) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(at(&folders.state, error)),
-        Ok(items) => {
-            for item in items {
-                let path = item.map_err(|error| at(&folders.state, error))?.path();
-                if path.is_dir() && Layout::has_record(&path) {
-                    found.push(path);
-                }
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
+/// `--start=<service> -- <command line>`: what a guarded launchd definition runs, in the account of its
+/// service. Returns only if nothing was started.
+#[cfg(unix)]
+fn start(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    service: &str,
+    args: &[&str],
+) -> Result<String> {
+    let lock = format!("services/{service}.lock");
+    let found = folders.installations(&lock)?;
+    let state = found
+        .first()
+        .ok_or_else(|| format!("{service} was not started: {NOT_SET_UP}"))?;
+    [
+        state.clone(),
+        state.join(PLACE),
+        folders.generations.clone(),
+    ]
+    .iter()
+    .try_for_each(|path| trusted(path))?;
+    let layout = Place::read(state)?.layout(folders);
+    Ok(crate::entries::start(&layout, service, args))
 }
