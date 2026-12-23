@@ -5,6 +5,7 @@ import { StoragePage } from "./pages/storage/StoragePage";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NodePlacement } from "./pages/placement/Placement";
 import { MovePage } from "./pages/nodes/move/MovePage";
+import { AuthorityCard } from "./pages/nodes/authority/AuthorityCard";
 import { adminLocale, adminLocaleAttributes, applyAdminDocument } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
@@ -181,6 +182,8 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
+    {area === "nodes" && transport.authority &&
+      <AuthorityCard key={transport.primary} load={transport.authority} save={save} />}
     {area === "dashboard" ? <>
       {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
         <PairingPanel key={JSON.stringify([node.id, session.user])} api={transport.pairing} />}
