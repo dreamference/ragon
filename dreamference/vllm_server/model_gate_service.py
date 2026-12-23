@@ -141,6 +141,10 @@ RESPONSES_PATH: Final[str] = "/v1/responses"
 OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
     "openai_plan", default=None
 )
+# The reference of the API key a connection's request came with, for its usage (CL-47).
+CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+    "caller_key", default=None
+)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
@@ -391,6 +395,7 @@ class ModelGateService:
         self.cloud.note_restart()
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
         self.claude: Any = None  # the Claude routes, loaded on their first request
+        self.key_usage: Any = None  # what each API key used, loaded with the first count
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
@@ -1102,8 +1107,8 @@ class ModelGateService:
         """
         if self.tls_context is None or writer.get_extra_info("ssl_object") is not None:
             return False
-        if self.is_loopback(peer_address):
-            return False
+        if self.is_loopback(peer_address) or self.is_claude(request):
+            return False  # The Claude routes apply the rule themselves, in the API's shape.
         method, path, headers = request
         if not self.needs_https(path, headers):
             self.count_plain(peer_address)
@@ -1281,7 +1286,7 @@ class ModelGateService:
                     await self.copy_body(reader, framing, upstream_writer)
                 await self.watch_client(reader)
 
-            tap = self.usage_tap(method, path, headers)
+            tap = self.answer_tap(method, path, headers)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
@@ -1309,7 +1314,7 @@ class ModelGateService:
             pass
         finally:
             await self.close_connection(tasks, (upstream_writer, writer))
-            self.log_usage(tap)
+            self.end_tap(tap)
 
     # -- the remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6) -------
 
@@ -1453,17 +1458,67 @@ class ModelGateService:
         Returns:
             bool: True when the request was answered here.
         """
-        method, path, headers = request
-        if not path.startswith(CLAUDE_PATHS) or method == METHOD_OPTIONS:
-            return False
-        if (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get("claude_api") is not True:
-            return False
-        if self.claude is None:
-            self.claude = self.load_claude().ModelGateClaudeRoute(self)
-        if not self.claude.applies(method, path, headers):
+        if not self.is_claude(request):
             return False
         await self.claude.answer(reader, writer, request, context)
         return True
+
+    def claude_api(self) -> bool:
+        """Whether `[features] claude_api` is on, read anew each time."""
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return node.get("claude_api") is True
+
+    def is_claude(self, request: tuple[str, str, list[tuple[bytes, bytes]]]) -> bool:
+        """Whether a request (method, path, headers) is one for the Claude routes, now loaded."""
+        method, path, headers = request
+        if not path.startswith(CLAUDE_PATHS) or method == METHOD_OPTIONS or not self.claude_api():
+            return False
+        if self.claude is None:
+            self.claude = self.load_claude().ModelGateClaudeRoute(self)
+        return bool(self.claude.applies(method, path, headers))
+
+    def answer_tap(
+        self, method: str, path: str, headers: list[tuple[bytes, bytes]]
+    ) -> dict[str, Any] | None:
+        """What reads the usage of an answer: for a request that names its job or came with a key.
+
+        Args:
+            method: The request's method.
+            path: Its path.
+            headers: Its headers, names lowercased.
+
+        Returns:
+            dict | None: The tap for `feed_usage` and `end_tap`; None when nothing is counted.
+        """
+        tap = self.usage_tap(method, path, headers)
+        key = CALLER_KEY.get()
+        if (
+            key is None
+            or method != POST
+            or path not in gate_adapters.GENERATION_PATHS
+            or not self.claude_api()
+        ):
+            return tap
+        return {"carry": b"", "usage": None, **(tap or {}), "key": key, "requests": 1}
+
+    def end_tap(self, tap: dict[str, Any] | None) -> None:
+        """Logs a tagged request's usage and counts a key's, once its connection is closed."""
+        if tap is None:
+            return
+        if tap.get("job"):
+            self.log_usage(tap)
+        if tap.get("key"):
+            if self.key_usage is None:
+                self.key_usage = self.load_key_usage().ModelGateKeyUsage(self.state_dir)
+            self.key_usage.add(tap["key"], tap["usage"], tap["requests"])
+
+    @classmethod
+    def load_key_usage(cls) -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
+        """The usage counts' module, imported on first use so a gate without it still starts."""
+        try:
+            return importlib.import_module("dreamference.vllm_server.model_gate_key_usage")
+        except ImportError:
+            return importlib.import_module("model_gate_key_usage")
 
     @classmethod
     def load_claude(cls) -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
@@ -2375,6 +2430,8 @@ class ModelGateService:
             )
         else:
             self.log(f"request user={user} kind={kind} {method} {path}")
+            key = outcome.get("key")
+            CALLER_KEY.set(key if isinstance(key, str) else None)
         return str(user), outcome["sub"] if credentialed else None
 
     async def divert(

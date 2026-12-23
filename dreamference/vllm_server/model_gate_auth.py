@@ -356,7 +356,7 @@ class ModelGateAuth:
 
     @classmethod
     def user_of(cls, body: dict[str, Any], claims: dict[str, Any] | None) -> dict[str, Any] | None:
-        """The user a userinfo answer names, with the placement group it was asked for, or None."""
+        """The user a userinfo answer names, with an API key's reference as `key`, or None."""
         subject = body.get("sub")
         if not (isinstance(subject, str) and subject.strip() and subject.isprintable()):
             return None
@@ -365,6 +365,8 @@ class ModelGateAuth:
         group = body.get("placement_group")
         if isinstance(group, str):
             user["placement_group"] = group
+        if body.get("key_ref"):
+            user["key"] = body["key_ref"]
         return user
 
     async def lookup(self, bearer: str, *, placement_group: bool = False) -> dict[str, Any] | None:
@@ -425,7 +427,7 @@ class ModelGateAuth:
 
         Returns:
             dict[str, Any]: `verdict` (`serve` or `refuse`), `user` (a name, `-` for none), and
-            `sub` for a validated credential, or `body` and `status` for a refusal.
+            `sub` for a validated credential (with `key`, an API key's reference), or `body` and `status` for a refusal.
         """
         if not self.gated(method, path):
             return {"verdict": SERVE, "user": None, "credentialed": False}
@@ -456,6 +458,8 @@ class ModelGateAuth:
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
         answer = {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
+        if user.get("key"):
+            answer["key"] = user["key"]
         if placement_group:
             answer["placement_group"] = user.get("placement_group")
         return answer

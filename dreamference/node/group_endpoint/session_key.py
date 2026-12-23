@@ -10,6 +10,7 @@ from typing import Final
 
 LEADING_BYTES: Final[int] = 8192  # about 2,048 tokens of leading messages
 USER_ROLE: Final[str] = "user"
+CLAUDE_SESSION: Final[str] = "x-claude-code-session-id"
 
 
 def _text(content: object) -> str:
@@ -27,9 +28,12 @@ def _text(content: object) -> str:
     return ""
 
 
-def _leading(body: Mapping[str, object]) -> bytes:
+def _leading(body: Mapping[str, object], messages_api: bool) -> bytes:
     """Bytes of the system prompt and the first user message."""
     out: list[str] = []
+    system = _text(body.get("system")) if messages_api else ""
+    if system:
+        out.append("system:" + system)
     instructions = body.get("instructions")
     if isinstance(instructions, str):
         out.append("system:" + instructions)
@@ -58,6 +62,8 @@ def session_key(
     body: Mapping[str, object],
     user: str,
     response_keys: Mapping[str, str] | None = None,
+    *,
+    messages_api: bool = False,
 ) -> str:
     """Derive the session key of a request.
 
@@ -67,6 +73,8 @@ def session_key(
         user: The user id the key is scoped by.
         response_keys: Optional response id to session key table (the primary's
             24 h memory); a ``previous_response_id`` found there yields that key.
+        messages_api: Whether the request is one of Claude's Messages API (RAGON_CLAUDE_API
+            §8, CL-33): its client's session header, else ``metadata.user_id``, names the session.
 
     Returns:
         A hex digest, stable for requests sharing a cached prefix.
@@ -81,9 +89,15 @@ def session_key(
         value = body.get(name)
         return value.strip() if isinstance(value, str) else ""
 
+    metadata = body.get("metadata")
+    client = metadata.get("user_id") if isinstance(metadata, Mapping) else None
     previous = field("previous_response_id")
     known = (response_keys or {}).get(previous, "") if previous else ""
-    if header("session_id"):
+    if messages_api and header(CLAUDE_SESSION):
+        source = "claude_session:" + header(CLAUDE_SESSION)
+    elif messages_api and isinstance(client, str) and client.strip():
+        source = "metadata.user_id:" + client.strip()
+    elif header("session_id"):
         source = "session_id:" + header("session_id")
     elif field("prompt_cache_key"):
         source = "prompt_cache_key:" + field("prompt_cache_key")
@@ -92,6 +106,6 @@ def session_key(
     elif header("x-ragon-session"):
         source = "x-ragon-session:" + header("x-ragon-session")
     else:
-        source = "leading:" + _leading(body).decode("utf-8", "replace")
+        source = "leading:" + _leading(body, messages_api).decode("utf-8", "replace")
     material = f"{user}\x00{source}".encode()
     return hashlib.sha256(material).hexdigest()

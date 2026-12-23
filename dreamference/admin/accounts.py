@@ -34,6 +34,7 @@ from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server.model_gate_key_usage import ModelGateKeyUsage
 
 ACCOUNTS_PREFIXES: Final[tuple[str, str]] = ("node.user.", "node.group.")
 ACCOUNTS_ACTIONS: Final[frozenset[str]] = frozenset(
@@ -471,6 +472,7 @@ class AdminAccounts:
             raise AccountsError(KEY_STORE_UNAVAILABLE) from None
 
         out: list[dict[str, Any]] = []
+        counted = ModelGateKeyUsage.of_node()  # empty but on a node that counts (CL-47)
         revoked_seq = 0
         for row in rows:
             uid = row["user_id"]
@@ -501,6 +503,7 @@ class AdminAccounts:
                         "revokedAt": None,
                         "status": KEY_STATUS_ACTIVE,
                         "revocable": True,
+                        **({"usage": counted[raw_ref]} if raw_ref in counted else {}),
                     }
                 )
             else:
