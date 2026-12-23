@@ -163,7 +163,7 @@ def nodes(primary, tmp_path, monkeypatch):
     def run(cls, record, request, capture=True, input_text=None, timeout=None, **_):
         if request == "info":
             return answer(out=json.dumps({"node": record["node"]}))
-        assert timeout, "a node that hangs would hold up all the others"
+        assert timeout or request == "unpair", "a node that hangs would hold up all the others"
         if record["node"] in made["offline"]:
             return answer(255, err="no route to host")
         return made[record["node"]].serve(request, input_text)

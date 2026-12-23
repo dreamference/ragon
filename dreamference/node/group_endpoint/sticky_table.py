@@ -1,19 +1,26 @@
 """The session table of the FrontDoor: which node holds a session's history.
 
 Soft state in the primary's memory (specs/DREAMFERENCE_FRONTDOOR.md §2.4.4): empty after a restart
-(R68), one entry per user and session id, so two users never share one (R70). An entry has no age
-and no limit of its own: it goes when its node reports that it dropped the history, or when the
-node is removed (R66).
+(R68), one entry per user and session id, so two users never share one (R70). An entry has no age:
+it goes when its node reports that it dropped the history, or when the node is removed (R66). The
+table has a size, because not every engine reports what it dropped: a new entry in a full table
+takes the place of the one that has been idle longest.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Container
+from typing import Final
+
+# Far more histories than the nodes of a cluster hold at once.
+MAX_ENTRIES: Final[int] = 10_000
 
 
 class StickyTable:
     """An in-memory table of (user, session id) to home node."""
 
-    def __init__(self) -> None:
-        """Create an empty table."""
+    def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
+        """Create an empty table; more entries than ``max_entries`` stay only while all run."""
+        self._max_entries = max_entries
+        # In the order of their last use, the longest idle first.
         self._homes: dict[tuple[str, str], tuple[str, int]] = {}
 
     def __len__(self) -> int:
@@ -25,9 +32,30 @@ class StickyTable:
         entry = self._homes.get((user, session))
         return None if entry is None else entry[0]
 
-    def put(self, user: str, session: str, node: str, sent: int = 0) -> None:
-        """Record that request number ``sent`` of the session went to the node; it moves this way."""
+    def put(
+        self,
+        user: str,
+        session: str,
+        node: str,
+        sent: int = 0,
+        running: Container[tuple[str, str | None]] = (),
+    ) -> None:
+        """Record that request number ``sent`` of the session went to the node; it moves this way.
+
+        When the table is full, the longest idle session that is not in ``running`` leaves it.
+        """
+        self._homes.pop((user, session), None)
+        if len(self._homes) >= self._max_entries:
+            idle = next((slot for slot in self._homes if slot not in running), None)
+            if idle is not None:
+                del self._homes[idle]
         self._homes[user, session] = (node, sent)
+
+    def touch(self, user: str, session: str) -> None:
+        """Record that a request of the session ended: it is idle from now on."""
+        entry = self._homes.pop((user, session), None)
+        if entry is not None:
+            self._homes[user, session] = entry
 
     def drop(self, user: str, session: str, node: str) -> bool:
         """Forget a history the node reports as dropped.

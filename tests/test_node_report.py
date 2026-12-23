@@ -19,6 +19,7 @@ import time
 import pytest
 
 from dreamference import __version__
+from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
@@ -29,8 +30,11 @@ from dreamference.node.group_endpoint.node_report_error import (
 from dreamference.node.group_endpoint.placement import HOME, LEAST_LOADED, Placement
 from dreamference.node.group_endpoint.report_reader import ReportReader
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
+from dreamference.node.node_remove import NodeRemove
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_report import FOLLOW_S
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
     OTHER,
@@ -50,6 +54,8 @@ class Engine:
 
     def __init__(self, journal=True):
         self.journal, self.loading, self.hang = journal, False, False
+        self.metrics = "told"
+        self.meanwhile = None  # runs once, while the primary's question is on its way
         self.owner = "ragon-engine"
         self.server = None
         self.port = 0
@@ -100,7 +106,11 @@ class Engine:
         if path == "/v1/models":
             adapter = {**model, "id": "m+a", "parent": "m"}
             return json.dumps({"data": [] if self.loading else [model, adapter]})
+        if path == "/metrics" and self.metrics == "refused":
+            return None
         if path == "/metrics":
+            if self.metrics == "late":
+                time.sleep(3)
             gauges = {"sglang:num_running_reqs": 1, "sglang:num_queue_reqs": 3}
             gauges |= {"ragon:sessions": 12, "ragon:batch": 8}
             return "".join(
@@ -108,6 +118,9 @@ class Engine:
                 for name, value in gauges.items()
             )
         if path == "/histories" and self.journal:
+            if self.meanwhile is not None:
+                meanwhile, self.meanwhile = self.meanwhile, None
+                meanwhile()
             record = {"boot": self.boot, "first": self.first, "last": self.last}
             return json.dumps({**record, "dropped": self.dropped})
         return None
@@ -232,7 +245,7 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert report.dropped is None  # the first report the primary reads says nothing of before
 
     assert rig.turn(KEYS[3]) == LEAST_LOADED
-    assert rig.read().dropped == {KEYS[1]}
+    assert rig.read().dropped == {KEYS[0], KEYS[1]}  # after "all", the latest drops by name too
     assert rig.turn(KEYS[3]) == HOME
     assert rig.turn(KEYS[1]) == LEAST_LOADED
 
@@ -276,7 +289,8 @@ def test_a_restarted_engine_has_dropped_everything_and_a_restarted_gate_nothing(
         rig.engine.use(key)
     assert rig.read().dropped is None
     assert rig.turn(KEYS[2]) == LEAST_LOADED
-    assert rig.read().dropped == {KEYS[4]}
+    assert rig.read().dropped == {KEYS[3], KEYS[4]}
+    assert rig.read().dropped == frozenset()
 
 
 def test_drops_that_are_not_listed_any_more_count_as_all(rig):
@@ -285,7 +299,31 @@ def test_drops_that_are_not_listed_any_more_count_as_all(rig):
         rig.turn(key)
     rig.engine.first, rig.engine.dropped = 3, rig.engine.dropped[2:]
     assert rig.read().dropped is None
+    assert rig.read().dropped == {KEYS[2]}
     assert rig.read().dropped == frozenset()
+
+
+@pytest.mark.parametrize("first_question", [True, False])
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_history_that_came_and_went_during_the_question_is_not_lost(
+    rig, first_question, comes_back
+):
+    if not first_question:
+        rig.read()
+        rig.read()
+    # All three are sent after the primary asked, and the first is evicted before the node answers.
+    rig.engine.meanwhile = lambda: [rig.turn(key) for key in KEYS[:3]]
+    assert rig.read().dropped == (None if first_question else {KEYS[0]})
+    if comes_back:
+        assert rig.turn(KEYS[0]) == HOME  # the engine holds it again, and drops the second
+        assert rig.read().dropped == {KEYS[1]}
+        assert rig.turn(KEYS[0]) == HOME
+        assert rig.turn(KEYS[1]) == LEAST_LOADED
+    else:
+        assert rig.read().dropped == {KEYS[0]}
+        assert rig.read().dropped == frozenset()
+        assert rig.turn(KEYS[2]) == HOME
+        assert rig.turn(KEYS[0]) == LEAST_LOADED
 
 
 def test_an_engine_without_a_journal_names_nothing_but_its_restart_is_seen(rig):
@@ -334,6 +372,66 @@ def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):
     assert unpaired.fails() == UNREACHABLE
     unpaired.pair()
     assert unpaired.read().state == "ok"
+
+
+def _authorize_the_primary(node):
+    keys = node.home / ".ssh/authorized_keys"
+    keys.parent.mkdir(exist_ok=True)
+    tag = "a" * 16  # the key `Node.serve` connects with
+    keys.write_text(f'command="ragon-admin node serve-job --key {tag}" ssh-x AAAA {KEY_COMMENT}\n')
+
+
+def _detach(node, tmp_path):
+    NodePairing._save(node.record)
+    store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=lambda _line: None)
+    return NodeRemove.remove(node.record["name"], store)
+
+
+def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
+    _authorize_the_primary(rig.node)
+    detached = _detach(rig.node, tmp_path)
+    assert detached["removed"] and detached["unconfirmed"] == [], detached["message"]
+    rig.until(lambda: not rig.is_open(rig.link))
+    assert NodeCertificate.renew_all() == []  # the daily run
+    time.sleep(FOLLOW_S + 1)
+    assert not rig.is_open(rig.link) and rig.fails() == UNREACHABLE
+    rig.pair()
+    assert rig.read().state == "ok"
+
+
+def test_only_the_primary_closes_the_port(rig):
+    _authorize_the_primary(rig.node)
+    assert rig.node.serve("unpair").returncode == 0  # another machine that had paired with it
+    time.sleep(FOLLOW_S + 1)
+    assert rig.read().state == "ok"
+
+
+def test_a_node_that_leaves_its_primary_itself_closes_the_port(rig):
+    code = "from dreamference.node.node_admin_runtime import NodeAdminRuntime\n"
+    code += f"assert NodeAdminRuntime.choose_primary({OTHER!r})"
+    subprocess.run([sys.executable, "-c", code], env=rig.node.environment(), check=True)
+    rig.until(lambda: not rig.is_open(rig.link))
+
+
+def test_a_node_that_is_off_when_it_is_detached_is_named(rig, nodes, tmp_path):  # noqa: F811
+    nodes["offline"].add(NODE)
+    detached = _detach(rig.node, tmp_path)
+    assert detached["removed"] and "report port" in detached["message"]
+
+
+@pytest.mark.parametrize("metrics", ["late", "refused"])
+def test_a_load_that_is_not_told_is_unknown_and_never_zero(rig, metrics):
+    rig.read()
+    rig.read()
+    for key in KEYS[:3]:
+        rig.turn(key)
+    rig.engine.metrics = metrics
+    report = rig.read()
+    assert (report.state, report.running, report.queued) == ("unhealthy", None, None)
+    assert report.dropped == {KEYS[0]}
+    rig.engine.metrics = "told"
+    report = rig.read()
+    assert (report.state, report.running, report.queued) == ("ok", 1, 3)
 
 
 def test_a_loading_and_a_hanging_engine_are_told_apart_from_a_silent_node(rig):

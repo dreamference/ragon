@@ -178,6 +178,7 @@
    "node.reboot": "no-cli",
    "node.remove": [
     "wipe",
+    "certificate-install",
     "unpair"
    ],
    "node.run": [
@@ -387,10 +388,11 @@
     "node add",
     "node push",
     "node provision",
-    "node certificates"
+    "node certificates",
+    "node remove"
    ],
    "actions": [],
-   "note": "Primary-signed, on standard input. Stays on the pairing's SSH, so an expired certificate can be replaced.",
+   "note": "Primary-signed, on standard input; empty, it deletes the certificate of a node that is detached. Stays on the pairing's SSH, so an expired certificate can be replaced.",
    "served_by": [
     "python"
    ]

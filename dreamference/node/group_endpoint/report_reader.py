@@ -45,7 +45,8 @@ class ReportReader:
         """Ask one node, and drop the sessions whose history it dropped from the session table.
 
         What was read is acknowledged with the next question to the node, so a report that got
-        lost is told again. One question to a node at a time.
+        lost is told again, and so is one with a drop that a crossing request held up. One question
+        to a node at a time.
 
         Args:
             node_id: The node; its certificate must carry the name made from it.
@@ -62,8 +63,8 @@ class ReportReader:
         """
         asked_at = self._placement.sent
         report = NodeReport.parse(await self._ask(node_id, host, port, limit_s))
-        step = self._placement.histories_dropped(node_id, report.dropped, asked_at)
-        if report.seen:
+        step, kept = self._placement.histories_dropped(node_id, report.dropped, asked_at)
+        if report.seen and not kept:
             self._seen[node_id] = report.seen
         return report, step
 

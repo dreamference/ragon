@@ -9,19 +9,24 @@ from dreamference.node.group_endpoint.node_report_error import NOT_A_REPORT, Nod
 READY: Final[str] = "ok"
 
 
+def _count(value: Any) -> int | None:  # noqa: ANN401 - a field of the node's JSON
+    return None if value is None else int(value)
+
+
 @dataclass(frozen=True)
 class NodeReport:
     """One report. A None means that the node does not know.
 
     Attributes:
-        state: ``ok``, ``loading`` (never served since its gate started) or ``unhealthy``.
+        state: ``ok``, ``loading`` (never served since its gate started) or ``unhealthy`` (it
+            does not answer, or does not tell its load).
         hold: What keeps the node from taking requests: ``{"kind", "until"}``, or None. The kinds
             are ``operator`` (maintenance), ``bench``, ``night`` and ``gpu-lock``.
         node_id: The node's id.
         version: The version of Ragon that runs there.
         build: The model it serves: repository and revision.
-        running: Requests its engine runs now, of every client.
-        queued: Requests that wait in its engine.
+        running: Requests its engine runs now, of every client; None when it did not say, never 0.
+        queued: Requests that wait in its engine; None as for ``running``.
         cap: How many it runs at once.
         max_length: The longest request in tokens.
         marks_every_s: The longest its engine lets a streamed answer be silent, from the request to
@@ -37,8 +42,8 @@ class NodeReport:
     node_id: str | None
     version: str | None
     build: str | None
-    running: int
-    queued: int
+    running: int | None
+    queued: int | None
     cap: int | None
     max_length: int | None
     marks_every_s: float | None
@@ -67,8 +72,8 @@ class NodeReport:
                 node_id=found["node_id"],
                 version=found["version"],
                 build=found["build"],
-                running=int(found["sessions_busy"]),
-                queued=int(found["queue"]),
+                running=_count(found["sessions_busy"]),
+                queued=_count(found["queue"]),
                 cap=found["sessions_total"],
                 max_length=found["max_context"],
                 marks_every_s=found["marks_every_s"],
