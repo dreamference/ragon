@@ -495,7 +495,7 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// terminal, the desktop app and the editor extension each turn into their one question. Returns the pin.
 pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
     let host = node_label(gate);
-    let former = pin::trusted_at(codex_home, &host).filter(|id| *id != info.node_id);
+    let former = pin::trusted_at(codex_home, &host)?.filter(|id| *id != info.node_id);
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
         pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
         pin::Outcome::Pinned(path) => {

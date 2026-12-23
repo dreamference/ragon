@@ -32,12 +32,14 @@ pub fn path(codex_home: &Path, node_id: &str) -> PathBuf {
     codex_home.join("nodes").join(safe.trim_matches('.')).join("ca.pem")
 }
 
+/// The largest file the pin store holds, written or read (a CA is under 4 KiB).
+const MAX_PIN: usize = 64 << 10;
+
 /// The bytes of a pin file, `None` when there is none, else why it is not read. The one reader of
-/// the pin store's files: a regular file of at most 64 KiB (a CA is under 4 KiB). A link, a pipe or
+/// the pin store's files: a regular file of at most [`MAX_PIN`]. A link, a pipe or
 /// a file that grew cannot hold a command up or fill its memory.
 pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
-    const MAX_PIN: u64 = 64 << 10;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -60,8 +62,8 @@ pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("not a regular file".into());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_PIN + 1).read_to_end(&mut bytes).map_err(unreadable)?;
-    if bytes.len() as u64 > MAX_PIN {
+    file.take(MAX_PIN as u64 + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    if bytes.len() > MAX_PIN {
         return Err("the pin exceeds the size limit".into());
     }
     Ok(Some(bytes))
@@ -77,11 +79,24 @@ fn canonical(pem: &str) -> String {
     pem.split_whitespace().collect()
 }
 
+/// Refuses what the store would not give back, before anything of it is stored: a certificate
+/// above [`read_file`]'s limit, and a blank id, whose record [`trusted_at`] calls damaged.
+fn storable(node_id: &str, pem: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(!node_id.trim().is_empty(), "The node gives no id. Nothing was stored.");
+    anyhow::ensure!(
+        pem.len() <= MAX_PIN,
+        "The certificate of {node_id} is larger than the {} KiB this computer can remember. Nothing was stored.",
+        MAX_PIN >> 10
+    );
+    Ok(())
+}
+
 /// Pins `presented` for `node_id` when none is stored; otherwise compares.
 ///
 /// # Errors
-/// The store cannot be written.
+/// The store cannot be written, or the certificate is too large for it.
 pub fn check_or_pin(codex_home: &Path, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
+    storable(node_id, presented)?;
     let target = path(codex_home, node_id);
     let _lock = lock_pins(&target)?;
     match held_matches(&target, presented)? {
@@ -156,8 +171,9 @@ impl Replaced {
     /// Remembers the presented certificate in place of the old one. Returns the pin.
     ///
     /// # Errors
-    /// The store cannot be written.
+    /// The store cannot be written, or the certificate is too large for it.
     pub fn trust(&self, codex_home: &Path) -> anyhow::Result<PathBuf> {
+        storable(&self.node_id, &self.presented)?;
         let record = name_file(codex_home, &self.host);
         let _names = lock_pins(&record)?;
         let target = path(codex_home, &self.node_id);
@@ -192,16 +208,23 @@ fn name_file(codex_home: &Path, host: &str) -> PathBuf {
     codex_home.join("nodes").join(".names").join(format!("{safe}.id"))
 }
 
-/// The id last trusted at `host`, if any.
-pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
-    name_record(codex_home, host).ok().flatten()
-}
-
-/// [`trusted_at`], or why the record is not read.
-fn name_record(codex_home: &Path, host: &str) -> std::io::Result<Option<String>> {
+/// The id last trusted at `host`; `None` only when no record of the name exists.
+///
+/// # Errors
+/// The record cannot be read, or holds no id. That is no first contact: the question about a
+/// replaced primary would be skipped.
+pub fn trusted_at(codex_home: &Path, host: &str) -> std::io::Result<Option<String>> {
     let file = name_file(codex_home, host);
-    let bytes = read_file(&file).map_err(|why| std::io::Error::other(format!("{}: {why}", file.display())))?;
-    Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok()).map(|id| id.trim().to_string()).filter(|id| !id.is_empty()))
+    let Some(bytes) = read_file(&file).map_err(|why| std::io::Error::other(format!("{}: {why}", file.display())))? else {
+        return Ok(None);
+    };
+    match std::str::from_utf8(&bytes).map(str::trim) {
+        Ok(id) if !id.is_empty() => Ok(Some(id.to_string())),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{}: the record of the node trusted at {host} is damaged. Delete this file to meet {host} as a new node.", file.display()),
+        )),
+    }
 }
 
 /// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
@@ -212,19 +235,20 @@ fn name_record(codex_home: &Path, host: &str) -> std::io::Result<Option<String>>
 /// between two clusters of the same name asks at most once.
 ///
 /// # Errors
-/// The store cannot be read or written.
+/// The store cannot be read or written, the certificate is too large for it, or the node gives no id.
 pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
+    storable(node_id, presented)?;
     let record = name_file(codex_home, host);
     let _names = lock_pins(&record)?;
-    let former = name_record(codex_home, host)?.filter(|former| former != node_id);
+    let trusted = trusted_at(codex_home, host)?;
     if held_matches(&path(codex_home, node_id), presented)?.is_none()
-        && let Some(former) = &former
+        && let Some(former) = trusted.as_deref().filter(|former| *former != node_id)
         && held_matches(&path(codex_home, former), presented)? == Some(false)
     {
         return Ok(Outcome::Changed);
     }
     let outcome = check_or_pin(codex_home, node_id, presented)?;
-    if outcome != Outcome::Changed && trusted_at(codex_home, host).as_deref() != Some(node_id) {
+    if outcome != Outcome::Changed && trusted.as_deref() != Some(node_id) {
         write_private(&record, node_id.as_bytes())?;
     }
     Ok(outcome)
@@ -234,6 +258,8 @@ pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> an
 /// the missing ones before releasing it. A bundle that claims an id this computer holds under
 /// another certificate is refused, naming the node that holds it.
 fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool) -> anyhow::Result<()> {
+    storable(id, gate)?;
+    storable(id, web)?;
     let target = path(home, id);
     let _lock = lock_pins(&target)?;
     let pairs = [(&target, gate), (&target.with_file_name("web-ca.pem"), web)];
@@ -359,17 +385,15 @@ pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
     home.join(".local").join("share").join("ca-certificates").join(format!("ragon-{name}.crt"))
 }
 
-/// Adds the pinned CA to the user's trust store, best effort: a missing tool or a refusal only
-/// means a browser warns, so nothing here stops a start.
+/// Adds the pinned CA to the user's trust store, best effort: a missing tool, a refusal or a pin
+/// that is not read only means a browser warns, so nothing here stops a start.
 pub fn import_into_trust_store(pem: &Path, node_id: &str) {
     let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return };
+    let Ok(Some(held)) = read_file(pem) else { return };
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     if cfg!(target_os = "linux") {
         let copy = user_certificate_copy(&home, &name);
-        if let Some(dir) = copy.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::copy(pem, &copy);
-        }
+        let _ = write_private(&copy, &held);
     }
     for command in trust_commands(std::env::consts::OS, &home, pem, &name) {
         let Some((program, args)) = command.split_first() else { continue };
@@ -398,7 +422,7 @@ mod name_tests {
         // Asked again, not remembered by the asking.
         assert_eq!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Changed);
         assert!(!path(home, "new").exists());
-        assert_eq!(trusted_at(home, "ragon.local").as_deref(), Some("old"));
+        assert_eq!(trusted_at(home, "ragon.local").unwrap().as_deref(), Some("old"));
         replaced("ragon.local", "new", Some("old")).trust(home).unwrap();
         assert!(matches!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Known(_)));
         // Two clusters of one name, both trusted: no question on the way back either.
@@ -496,11 +520,75 @@ mod bundle_tests {
     fn a_name_record_larger_than_the_limit_is_no_first_contact() {
         let home = tempfile::tempdir().unwrap();
         meet(home.path(), "mill.local", "id", "A").unwrap();
-        assert_eq!(trusted_at(home.path(), "mill.local").as_deref(), Some("id"));
+        assert_eq!(trusted_at(home.path(), "mill.local").unwrap().as_deref(), Some("id"));
         std::fs::write(name_file(home.path(), "mill.local"), format!("id{}", " ".repeat(64 << 10))).unwrap();
         let error = meet(home.path(), "mill.local", "other", "B").unwrap_err().to_string();
         assert!(error.contains("size limit"), "{error}");
         assert!(!path(home.path(), "other").exists());
+    }
+
+    /// Only a missing record is a first contact. A damaged one stops, names its file and changes
+    /// nothing, for the node it was and for another one.
+    #[test]
+    fn a_damaged_name_record_is_no_first_contact() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert_eq!(trusted_at(home, "mill.local").unwrap(), None);
+        meet(home, "mill.local", "id", "A").unwrap();
+        assert_eq!(trusted_at(home, "mill.local").unwrap().as_deref(), Some("id"));
+        let record = name_file(home, "mill.local");
+        for damaged in [&b""[..], b" \n", b"\xff\xfe", b"id\xff"] {
+            std::fs::write(&record, damaged).unwrap();
+            assert_eq!(trusted_at(home, "mill.local").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            for (id, pem) in [("other", "B"), ("id", "A")] {
+                let error = meet(home, "mill.local", id, pem).unwrap_err().to_string();
+                assert!(error.contains(&record.display().to_string()) && error.contains("damaged"), "{error}");
+            }
+            assert!(!path(home, "other").exists());
+            assert_eq!(std::fs::read(&record).unwrap(), damaged);
+        }
+        // What the message says to do works, and the pin itself was never touched.
+        std::fs::remove_file(&record).unwrap();
+        assert!(matches!(meet(home, "mill.local", "id", "A").unwrap(), Outcome::Known(_)));
+        assert_eq!(trusted_at(home, "mill.local").unwrap().as_deref(), Some("id"));
+        // A node without an id would leave such a record behind.
+        assert!(meet(home, "new.local", " ", "A").is_err());
+        let blank = Replaced { host: "new.local".into(), node_id: " ".into(), node_name: "box".into(), former: None, presented: "A".into() };
+        assert!(blank.trust(home).is_err());
+        assert_eq!(trusted_at(home, "new.local").unwrap(), None);
+    }
+
+    /// Every way into the store takes what the store can give back, and refuses the next byte
+    /// before anything is written.
+    #[test]
+    fn a_certificate_is_stored_only_when_it_can_be_read_again() {
+        let fits = "A".repeat(MAX_PIN);
+        let large = "A".repeat(MAX_PIN + 1);
+        let trust = |home: &Path, pem: &str| {
+            Replaced { host: "mill.local".into(), node_id: "id".into(), node_name: "box".into(), former: None, presented: pem.into() }.trust(home).map(drop)
+        };
+        type Entry<'a> = &'a dyn Fn(&Path, &str) -> anyhow::Result<()>;
+        let entries: [(&str, Entry, &str); 5] = [
+            ("pin", &|home, pem| check_or_pin(home, "id", pem).map(drop), "ca.pem"),
+            ("meet", &|home, pem| meet(home, "mill.local", "id", pem).map(drop), "ca.pem"),
+            ("trust", &trust, "ca.pem"),
+            ("gate", &|home, pem| bundle_pins(home, "id", pem, "B"), "ca.pem"),
+            ("web", &|home, pem| bundle_pins(home, "id", "B", pem), "web-ca.pem"),
+        ];
+        for (name, store, file) in entries {
+            let home = tempfile::tempdir().unwrap();
+            let error = store(home.path(), &large).unwrap_err().to_string();
+            assert!(error.contains("64 KiB"), "{name}: {error}");
+            assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "{name}: something was written");
+            store(home.path(), &fits).unwrap();
+            let held = read_file(&path(home.path(), "id").with_file_name(file));
+            assert_eq!(held, Ok(Some(fits.clone().into_bytes())), "{name}");
+            store(home.path(), &fits).unwrap();
+        }
+        // A join checks before it changes the network, so the refusal comes there too.
+        let home = tempfile::tempdir().unwrap();
+        assert!(check_bundle_pins(home.path(), "id", &large, "").is_err());
+        assert!(check_bundle_pins(home.path(), "id", "", &large).is_err());
     }
 
     #[cfg(unix)]
