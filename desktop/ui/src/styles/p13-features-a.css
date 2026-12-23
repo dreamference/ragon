@@ -87,7 +87,7 @@ html.pet-page body { margin: 0; }
 /* Suggested prompts (Phase 3 item 7): chips above the composer. */
 
 /* Skills and tools › Import (Phase 3 item 8). */
-.import-items { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.import-items { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .import-items li + li { border-top: 1px solid var(--line); }
 .import-panel .buttons { display: flex; gap: 8px; margin-bottom: 8px; }
 .import-panel .buttons .primary { border-color: var(--text); background: var(--text); color: var(--canvas); }
