@@ -4914,6 +4914,25 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
 }
 
+#[tokio::test]
+async fn an_admin_is_told_of_the_internet_page_only_while_it_is_on() {
+    let env = env("public-page-notice", true, &[]).await;
+    let nodes = || async {
+        let (status, body) = send(&env, &Spec::get("nodes")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(nodes().await.get("publicPage"), None, "off: the page was never started");
+    let (closed, flag) = tokio::sync::watch::channel(false);
+    env.server.public_page.set(("page.example".to_string(), flag)).unwrap();
+    assert_eq!(nodes().await["publicPage"], "page.example");
+    let (status, body) = send(&env, &Spec::get("nodes").as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a user who is no admin");
+    assert!(!body.contains("page.example"), "{body}");
+    closed.send(true).unwrap();
+    assert_eq!(nodes().await.get("publicPage"), None, "closed without a restart");
+}
+
 /// `OneRunning`, except that stopping a job never answers: the caller gives up first.
 struct HangingCancel(OneRunning);
 
