@@ -1,19 +1,21 @@
 //! Own the browser turn sockets at Codex's actual lifecycle boundary.
 
 use codex_analytics::TurnAnalyticsMetadata;
-use codex_config::McpServerTransportConfig;
+use codex_config::{McpServerConfig, McpServerTransportConfig};
 use codex_core::config::Config;
 use codex_extension_api::{
     ExtensionFuture, ExtensionRegistryBuilder, McpServerContribution, McpServerContributionContext,
     McpServerContributor, ThreadLifecycleContributor, ThreadStartInput, TurnAbortInput,
     TurnLifecycleContributor, TurnStartInput, TurnStopInput,
 };
+use ragon_browser::config::{BrowserConfig, system_requirements_file};
+use ragon_browser::phone::PHONE_ENV;
 use ragon_browser::turn::{CHANNEL_ENV, CHECK, INTERRUPT, SOCKET_TIMEOUT, WATCH, socket_path};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener as StdListener;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
@@ -28,6 +30,38 @@ pub(crate) fn install(registry: &mut ExtensionRegistryBuilder<Config>) {
     registry.mcp_server_contributor(Arc::new(BrowserTurns));
     registry.thread_lifecycle_contributor(Arc::new(BrowserTurns));
     registry.turn_lifecycle_contributor(Arc::new(BrowserTurns));
+}
+
+/// The turn channel of this app-server's phone threads, whose browser servers the launcher adds
+/// itself: their threads are named after the process started (web/src/phone_browser.rs).
+static PHONE_CHANNEL: OnceLock<String> = OnceLock::new();
+
+fn phone_channel(config: &Config) -> &'static str {
+    PHONE_CHANNEL.get_or_init(|| {
+        let nonce: [u8; 12] = rand::random();
+        let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        config.codex_home.join("browser/turns").join(nonce).display().to_string()
+    })
+}
+
+/// Whether `ragon web` named this thread as a phone bridge's and phone browsing is on (BR-8).
+fn phone_thread(config: &Config) -> bool {
+    let named = config.config_layer_stack.effective_config().get(ragon_airgapped::PHONE_BROWSER_CONFIG)
+        == Some(&toml::Value::Boolean(true));
+    named
+        && BrowserConfig::load(&config.codex_home, &system_requirements_file())
+            .is_ok_and(|browser| browser.remote_browser_approvals())
+}
+
+/// The browser server of a phone's thread: this binary, on the phone's terms (browser/src/phone.rs).
+fn phone_server(config: &Config) -> Option<McpServerConfig> {
+    let server = serde_json::json!({
+        "command": std::env::current_exe().ok()?.to_str()?,
+        "args": ["browser", "serve"],
+        "env_vars": crate::BROWSER_FORWARDED_ENV,
+        "env": { CHANNEL_ENV: phone_channel(config), PHONE_ENV: "1" },
+    });
+    serde_json::from_value(server).ok()
 }
 
 fn channel(config: &Config) -> Option<&str> {
@@ -60,9 +94,18 @@ impl McpServerContributor<Config> for BrowserTurns {
             if context
                 .session_source()
                 .is_some_and(|source| !source.is_non_root_agent())
-                && channel(context.config()).is_some()
             {
-                return Vec::new();
+                if channel(context.config()).is_some() {
+                    return Vec::new();
+                }
+                if phone_thread(context.config())
+                    && let Some(server) = phone_server(context.config())
+                {
+                    return vec![McpServerContribution::Set {
+                        name: SERVER.into(),
+                        config: Box::new(server),
+                    }];
+                }
             }
             vec![McpServerContribution::Remove {
                 name: SERVER.into(),
@@ -77,10 +120,13 @@ impl ThreadLifecycleContributor<Config> for BrowserTurns {
         input: ThreadStartInput<'a, Config>,
     ) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
-            if !input.session_source.is_non_root_agent()
-                && let Some(channel) = channel(input.config)
-            {
+            if input.session_source.is_non_root_agent() {
+                return;
+            }
+            if let Some(channel) = channel(input.config) {
                 input.thread_store.insert(Channel(channel.into()));
+            } else if phone_thread(input.config) {
+                input.thread_store.insert(Channel(phone_channel(input.config).into()));
             }
         })
     }
