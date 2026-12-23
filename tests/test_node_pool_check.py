@@ -15,6 +15,7 @@ import pytest
 
 from dreamference import __version__
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.node import node_pool_check, node_self_test, node_verdict
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
@@ -647,6 +648,8 @@ def new_node(cluster, monkeypatch):
         "model_probe_addresses",
         classmethod(lambda cls, ids: {each: ["127.0.0.1:1"] for each in ids}),
     )
+    # Its models endpoint does not answer.
+    monkeypatch.setattr(NightShiftHost, "served_model", classmethod(lambda cls, *_, **__: None))
     cluster.pair(NODE)
     NodePoolCheck.paired(NODE)
     return asked
