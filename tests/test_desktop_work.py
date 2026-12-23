@@ -52,9 +52,9 @@ def test_ask_is_a_view_of_the_app_windows_not_a_window_on_ragon_web():
         assert not (SRC / retired).exists(), retired
     # desktop/shared holds the modules the editor extension's host loads too (the policy filter).
     for source in [*SRC.glob("*.ts"), *(Path(ELECTRON_DIR).parent / "shared").glob("*.ts")]:
-        if source.name.endswith(
-            ".test.ts"
-        ):  # not in the app; a test may name what must be absent from it
+        # One names what must be absent from the bundles; the other, a run with the real programs,
+        # starts another machine's `ragon web` for the app to find.
+        if source.name in ("credentials.test.ts", "nodes.discovery.real.test.ts"):
             continue
         text = source.read_text(encoding="utf-8")
         assert '"web", "serve"' not in text and "--print-url" not in text, source.name
