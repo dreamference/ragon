@@ -136,6 +136,7 @@ _ARG_INSTALL: Final[str] = "install"
 _ARG_KWARGS: Final[str] = "kwargs"
 _ARG_LIST: Final[str] = "list"
 _ARG_LOGS: Final[str] = "logs"
+_ARG_DIAG: Final[str] = "diag"
 _ARG_MAIN_MODEL: Final[str] = "main-model"
 _ARG_MCP: Final[str] = "mcp"
 _ARG_MODEL: Final[str] = "model"
@@ -290,6 +291,48 @@ class DreamferenceCLIController:
         from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
         return str(pathlib.Path(INSTALL_DIR, "bin", PROFILE_BINARY_NAME))
+
+    @classmethod
+    def run_diag(cls, out: str | None, content_records: list[str]) -> int:
+        """Writes a support bundle for the user to look at and send by hand.
+
+        Args:
+            out (str | None): The file to write, which must not exist; the default is in the state folder.
+            content_records (list[str]): Records of `ragon content-debug` the user named.
+
+        Returns:
+            int: 0, or 1 with a message when no bundle was written.
+        """
+        import datetime
+
+        from dreamference.hardware.support_bundle import SupportBundle
+        from dreamference.hardware.support_bundle_error import SupportBundleError
+        from dreamference.node import NodeIdentity
+
+        folder = pathlib.Path.home() / ".local" / "state" / "dreamference" / _ARG_DIAG
+        stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+        path = pathlib.Path(out).expanduser() if out else folder / f"ragon-diag-{stamp}.tar.gz"
+        if path.exists() or path.is_symlink():
+            print(f"❌ {path} is already there. Name a new file with --out.")
+            return 1
+        try:
+            meta = SupportBundle.build_for_job(
+                path.absolute(),
+                expected_node=NodeIdentity.ensure(),
+                exclude_dir=folder,
+                content_records=content_records,
+            )
+        except (SupportBundleError, OSError, ValueError) as exc:
+            print(f"❌ No bundle was written: {exc}")
+            return 1
+        print(f"✅ Wrote {path} ({meta['byteSize']} bytes, {meta['entryCount']} files).")
+        if content_records:
+            print(
+                "⚠️  It has the text of the records you named: what you asked and the answers. A long "
+                "record has only its last 256 KiB."
+            )
+        print("Nothing was sent. Look through it before you share it.")
+        return 0
 
     @classmethod
     def run_profile(cls, forwarded: list[str]) -> int:
@@ -2355,6 +2398,25 @@ class DreamferenceCLIController:
             type=int,
             default=DEFAULT_MODEL_PORT,
             help="Port of the server to tail logs for",
+        )
+
+        # Command: ragon-admin diag
+        diag_parser = subparsers.add_parser(
+            _ARG_DIAG,
+            help="Write a support bundle on this machine: versions, host checks, settings and logs, "
+            "with secrets removed. Nothing is sent",
+        )
+        diag_parser.add_argument(
+            "--out",
+            help="File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz)",
+        )
+        diag_parser.add_argument(
+            "--content-record",
+            action="append",
+            default=[],
+            metavar="ID",
+            help="Also add this record of `ragon content-debug`: what you asked and the answers, as "
+            "text. Give it once for each record. Without it the bundle has none",
         )
 
         # Command: ragon-admin codex
@@ -6111,6 +6173,9 @@ class DreamferenceCLIController:
                 vllm_mgr.show_request_logs(port=args.port)
             except KeyboardInterrupt:
                 print("\nStopped tailing logs.")
+
+        elif args.command == _ARG_DIAG:
+            sys.exit(cls.run_diag(args.out, args.content_record))
 
         elif args.command == _ARG_PROFILE:
             sys.exit(cls.run_profile(args.profile_args))
