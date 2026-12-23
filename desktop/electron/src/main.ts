@@ -50,6 +50,7 @@ import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
 import { isControllerAction, RemoteSessions } from "./remote-sessions";
+import { followRemoteSwitch } from "./remote-switch";
 import { AppServer } from "./server";
 import { programOnPath } from "./platform";
 import { SshProject, sshProjectsEnabled, sshProjectTarget } from "./ssh-project";
@@ -143,7 +144,7 @@ export async function main(options: MainOptions): Promise<void> {
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
   const prefs = new Prefs(app.getPath("userData"));
-  const remoteAwake = new RemoteAwake(options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
+  const remoteAwake = new RemoteAwake(() => options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
   remoteAwake.setPreference(prefs.read().keepRemoteAwake === true);
   const sshConnections = new SshConnections(app.getPath("home"), prefs);
   // The theme (theme.ts): the preference is nativeTheme's source before any window opens, so the
@@ -641,6 +642,9 @@ export async function main(options: MainOptions): Promise<void> {
     },
     options.audit === null,
   );
+  followRemoteSwitch({
+    enabled: () => remoteSessionsEnabled(codexHome()), awake: remoteAwake, sessions: remoteSessions, sshProjects, closeSshProject, server,
+  });
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),

@@ -58,8 +58,14 @@ const read = (name: string): string => fs.readFileSync(path.join(home, "creds", 
 const thisComputer = (page: Page) => page.getByRole("group", { name: "Control this computer" });
 const otherDevices = (page: Page) => page.getByRole("group", { name: "Control other devices" });
 const access = (page: Page) => page.getByRole("checkbox", { name: "Allow remote control" });
-const setSwitch = (appHome: string, on: boolean) =>
-  fs.writeFileSync(path.join(appHome, ".ragon", "config.toml"), `[features]\nremote_sessions = ${on}\n`);
+/** The one line, as a person edits it: the launcher keeps the model's settings in the same file. */
+function setSwitch(appHome: string, on: boolean): void {
+  const file = path.join(appHome, ".ragon", "config.toml");
+  const line = `remote_sessions = ${on}`;
+  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "[features]\nremote_sessions = false\n";
+  expect(text).toMatch(/^remote_sessions = \w+$/m);
+  fs.writeFileSync(file, text.replace(/^remote_sessions = \w+$/m, line));
+}
 
 /** The packaged app on a home of its own, signed in through its own form to the account both computers share. */
 async function signedIn(on: boolean): Promise<DrivenApp> {
@@ -116,6 +122,15 @@ async function allow(host: Page): Promise<void> {
   await expect(thisComputer(host).getByRole("status")).toHaveText("Connected", { timeout: 60_000 });
   await expect(access(host)).toBeChecked();
 }
+
+/** What the app itself answers to these questions, asked after the page's own; then the page may draw. */
+const asked = (page: Page, actions: string[]) => page.evaluate(async (names) => {
+  const { electronBridge } = window as unknown as { electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> } };
+  const said = [];
+  for (const action of names) said.push(await electronBridge.sendMessageFromView({ type: "remote-sessions", action }).catch(String));
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return said;
+}, actions);
 
 test("a second signed-in computer controls this one until it is revoked, access is disabled or the app restarts", async () => {
   test.setTimeout(240_000);
@@ -181,13 +196,7 @@ test("with the switch off a computer that was paired is unreachable, shows no re
   await expect(otherDevices(client).getByText(CLOSED)).toBeVisible({ timeout: 30_000 });
   await connections(host);
   // The cards appear only once the app has answered: ask it the same two questions after the page did, and let it draw.
-  const answers = await host.evaluate(async () => {
-    const { electronBridge } = window as unknown as { electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> } };
-    const said = [];
-    for (const action of ["status", "controller-status"]) said.push(await electronBridge.sendMessageFromView({ type: "remote-sessions", action }));
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return said;
-  });
+  const answers = await asked(host, ["status", "controller-status"]);
   expect(answers).toEqual([null, false]);
   await expect(thisComputer(host)).toHaveCount(0);
   await expect(otherDevices(host)).toHaveCount(0);
@@ -195,4 +204,37 @@ test("with the switch off a computer that was paired is unreachable, shows no re
   await ask(host, "an ordinary question with the switch off");
   await otherDevices(client).getByRole("button", { name: "Show paired devices" }).click();
   await expect(otherDevices(client).getByText("No paired devices are online.")).toBeVisible({ timeout: 30_000 });
+});
+
+test("the switch going off while both apps stay open ends the access, on either computer", async () => {
+  test.setTimeout(240_000);
+  const [first, second] = await Promise.all([signedIn(true), signedIn(true)]);
+  const host = first.page;
+  const client = second.page;
+  await Promise.all([connections(host), connections(client)]);
+  await allow(host);
+  await pair(host, client);
+  await connect(client);
+
+  // Off on the first computer: the attached one is cut, no new pairing starts, and the first one works on.
+  setSwitch(first.home, false);
+  await expect(otherDevices(client).getByText(CLOSED)).toBeVisible({ timeout: 30_000 });
+  expect(await asked(host, ["status", "pair"])).toEqual([null, expect.stringContaining("switched off")]);
+  await otherDevices(client).getByRole("button", { name: "Show paired devices" }).click();
+  await expect(otherDevices(client).getByText("No paired devices are online.")).toBeVisible({ timeout: 30_000 });
+  await host.keyboard.press("Escape");
+  await ask(host, "an ordinary question after the switch went off");
+
+  // On again: the access that was allowed is back, with the same pairing.
+  setSwitch(first.home, true);
+  await expect(async () => {
+    await otherDevices(client).getByRole("button", { name: "Show paired devices" }).click();
+    await expect(otherDevices(client).locator("p > button")).toHaveCount(1, { timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+  await connect(client);
+
+  // Off on the second computer: its own connection ends, and it may open no other.
+  setSwitch(second.home, false);
+  await expect(otherDevices(client).getByText(CLOSED)).toBeVisible({ timeout: 30_000 });
+  expect(await asked(client, ["controller-status", "devices"])).toEqual([false, expect.stringContaining("switched off")]);
 });
