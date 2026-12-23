@@ -1,0 +1,148 @@
+//! Setting rollback up on a machine, and undoing that (R1, §7 of the spec).
+//!
+//! Set-up only adds. It copies the installed version into the first generation, makes every start ask
+//! the record, and closes the old paths to old updaters. It never writes, moves or restores a file at
+//! an old path, so at every point there is one version to start, whole. Closing a path does not stop a
+//! writer that already runs; the restart does. So the first generation becomes the installed one only
+//! after a restart, and only if the old paths still hold what was copied.
+
+use crate::engine::{Engine, OFF, Outcome, seconds};
+use crate::files;
+use crate::record::{FORMAT, Generation, Record, State, check_id};
+use crate::{Host, Launch, Result};
+use std::collections::BTreeMap;
+
+/// The installed version, for [`Engine::adopt`].
+pub struct Adopt<'a> {
+    pub id: &'a str,
+    pub version: &'a str,
+    pub launch: Launch,
+    pub stores: BTreeMap<String, Vec<String>>,
+    pub asked_by: &'a str,
+}
+
+impl<H: Host> Engine<'_, H> {
+    /// Set rollback up for the version at the old paths. Ends in [`Outcome::Restart`]; the boot job
+    /// finishes it with [`Engine::resume`]. An error leaves the machine as it was.
+    pub fn adopt(&mut self, adopt: &Adopt) -> Result<Outcome> {
+        if !self.enabled {
+            return Err(OFF.into());
+        }
+        check_id(adopt.id)?;
+        files::create_folders([&self.layout.state, &self.layout.generations])?;
+        let _locks = self.locks()?;
+        if Record::read(self.layout)?.is_some() {
+            return Err("update rollback is set up already; nothing was changed".into());
+        }
+        if self.layout.old.is_empty() {
+            return Err("no installed version was found; nothing was changed".into());
+        }
+        let mut bytes = 0;
+        for old in &self.layout.old {
+            bytes += files::tree_bytes(&old.path)?;
+        }
+        self.guard_space(bytes, &[], true)?;
+
+        let mut record = Record {
+            format: FORMAT,
+            state: State::Adopting,
+            installed: Generation {
+                id: adopt.id.into(),
+                version: adopt.version.into(),
+                manifest: String::new(),
+            },
+            previous: None,
+            activated: 0,
+            operation: None,
+            target: None,
+            operation_id: String::new(),
+            asked_by: adopt.asked_by.into(),
+            was_healthy: true,
+            returning: false,
+            retries: 0,
+            result: String::new(),
+            leftovers: Vec::new(),
+            boot: None,
+        };
+        // Before the first guard: a guard that finds no record starts nothing.
+        self.write(&record)?;
+        match self.prepare_adoption(&mut record, adopt) {
+            Ok(()) => Ok(Outcome::Restart),
+            Err(why) => Err(match self.leave(record, &why) {
+                Ok(_) => format!("{why}. Update rollback was not set up."),
+                Err(error) => error,
+            }),
+        }
+    }
+
+    fn prepare_adoption(&mut self, record: &mut Record, adopt: &Adopt) -> Result<()> {
+        files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)?;
+        record.installed = files::build_from_old(
+            self.layout,
+            adopt.id,
+            adopt.version,
+            &adopt.launch,
+            &adopt.stores,
+        )?;
+        self.write(record)?;
+        self.host.guard_starts(true)?;
+        self.host.guards()?;
+        self.host.fence(self.layout, true)?;
+        self.host.fenced(self.layout)?;
+        record.boot = Some(self.host.boot()?);
+        self.write(record)
+    }
+
+    /// The boot job's part.
+    pub(crate) fn finish_adoption(&mut self, mut record: Record) -> Result<Outcome> {
+        let checked = match &record.boot {
+            None => Err("the set-up was interrupted".into()),
+            Some(_) if !self.enabled => Err("the switch was turned off".into()),
+            Some(boot) => match self.host.boot() {
+                Ok(now) if now == *boot => return Ok(Outcome::Restart),
+                Ok(_) => self.check_adoption(&record),
+                Err(why) => Err(why),
+            },
+        };
+        if let Err(why) = checked {
+            return self.leave(record, &why);
+        }
+        record.state = State::Stable;
+        record.boot = None;
+        record.activated = seconds();
+        record.result = "set up".into();
+        self.write(&record)?;
+        self.clean_up(&mut record);
+        Ok(Outcome::Adopted)
+    }
+
+    /// No writer from before the restart is left, and none can start: now the comparison counts.
+    fn check_adoption(&self, record: &Record) -> Result<()> {
+        self.host.fenced(self.layout)?;
+        self.host.guards()?;
+        files::verify(self.layout, &record.installed)?;
+        files::compare_old(self.layout, &record.installed)
+    }
+
+    /// Undo the set-up. Every step can be repeated, and the record goes last, so an interrupted undo
+    /// is finished by the next [`Engine::resume`].
+    pub(crate) fn leave(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        record.state = State::Leaving;
+        record.result = why.into();
+        let undone = self.write(&record).and_then(|()| {
+            self.host.guard_starts(false)?;
+            self.host.fence(self.layout, false)?;
+            files::remove_tree(&self.layout.generation(&record.installed.id))?;
+            files::forget(&self.layout.reserve())?;
+            files::forget(&self.layout.record())
+        });
+        if let Err(error) = undone {
+            let message = format!(
+                "{why}; then the set-up of update rollback could not be undone: {error}. The installed version keeps running; ragon-rescue --resume tries again"
+            );
+            self.host.alert(&message);
+            return Err(message);
+        }
+        Ok(Outcome::Returned(why.into()))
+    }
+}
