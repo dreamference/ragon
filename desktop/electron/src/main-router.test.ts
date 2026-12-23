@@ -71,6 +71,8 @@ vi.mock("electron", () => ({
   WebContentsView: class {
     webContents = {
       id: 2,
+      // The fixture's air gap is off: the preview's guard only asks whether it has to let go.
+      ipc: { on() {} }, debugger: { isAttached: () => false },
       on() {}, setWebRTCIPHandlingPolicy() {}, setWindowOpenHandler() {}, focus() {},
       isDestroyed: () => false,
       loadURL: desktop.loadUrl,
@@ -254,6 +256,9 @@ function stubRagon(home: string, ...replies: Reply[]): string {
   return stubCli(home, "RAGON_BIN", replies);
 }
 
+/** How `ragon advise` runs for a chat: in its folder, with its thread named. */
+const ofChat = (cwd: string) => ({ cwd, env: expect.objectContaining({ CODEX_THREAD_ID: thread }) });
+
 function switchOn(agent: string, feature: string) {
   fs.writeFileSync(path.join(agent, "config.toml"), `[features]\n${feature} = true\n`);
 }
@@ -411,7 +416,7 @@ async function seedInstalledBundle(f: Fixture) {
 }
 
 async function openPreview(f: Fixture) {
-  await f.handle({ type: "preview/open", id: relative, url: site, thread }, f.own);
+  await f.handle({ type: "preview/open", id: relative, url: site, thread, cwd: null }, f.own);
 }
 
 function spawnFixture() {
@@ -467,13 +472,15 @@ const cases = {
     return [{ thread }, value(answer)];
   },
   "work/advisor-status": ({ home }) => {
-    stubRagon(home, [["advise", "--status"], "advisor node: fixture-node\nlevel: auto\n"]);
-    return [{}, value({ state: "on", node: "fixture-node", level: "auto" })];
+    const executable = stubRagon(home, [["advise", "--status"], "advisor node: fixture-node\nlevel: auto\n"]);
+    return [{ cwd: home, thread }, value({ state: "on", node: "fixture-node", level: "auto" }, () => {
+      expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "--status"], expect.objectContaining(ofChat(home)), expect.any(Function));
+    })];
   },
   "work/advise": ({ home }) => {
     const executable = stubRagon(home, [["advise", "fixture"], "fixture answer\n"]);
-    return [{ question: "fixture", cwd: home }, value({ ok: true, text: "fixture answer" }, () => {
-      expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "fixture"], expect.objectContaining({ cwd: home }), expect.any(Function));
+    return [{ question: "fixture", cwd: home, thread }, value({ ok: true, text: "fixture answer" }, () => {
+      expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "fixture"], expect.objectContaining(ofChat(home)), expect.any(Function));
     })];
   },
   "work/airgapped-default": ({ home }) => {
@@ -886,11 +893,11 @@ const cases = {
     return [{}, value([expect.objectContaining({ name: bundleName })])];
   },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
-  "preview/open": ({ window }) => [{ id: relative, url: site, thread }, value(null, () => {
+  "preview/open": ({ window }) => [{ id: relative, url: site, thread, cwd: null }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
     expect(desktop.loadUrl).toHaveBeenCalledWith(site);
   })],
-  "preview/navigate": () => [{ id: relative, url: site, thread }, value(null)],
+  "preview/navigate": () => [{ id: relative, url: site, thread, cwd: null }, value(null)],
   "preview/go": () => [{ id: relative, step: "back" }, value(null)],
   "preview/reload": async (f) => {
     await openPreview(f);
@@ -1088,9 +1095,9 @@ it("writes a vetted approval reply and updates the pet", async () => {
 
 it("keeps the opened preview wired to navigation, placement, selection and close", async () => {
   const { handle, own, window } = fixture();
-  await handle({ type: "preview/open", id: relative, url: site, thread }, own);
+  await handle({ type: "preview/open", id: relative, url: site, thread, cwd: null }, own);
   const next = new URL("next", site).href;
-  await handle({ type: "preview/navigate", id: relative, url: next, thread }, own);
+  await handle({ type: "preview/navigate", id: relative, url: next, thread, cwd: null }, own);
   expect(desktop.loadUrl).toHaveBeenLastCalledWith(next);
   await handle({ type: "preview/go", id: relative, step: "back" }, own);
   expect(desktop.back).toHaveBeenCalledOnce();
