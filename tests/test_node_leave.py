@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -333,6 +334,12 @@ def test_an_older_node_lets_go_of_the_key_and_the_rest_is_named(
     assert asked == ["cluster-leave", "certificate-install", "unpair"]
     said = capsys.readouterr().out
     assert ("service-key" in said) is left
+    # Where the service of an installed Mac node keeps them (`kept_in` of node_link.rs).
+    launchd = (Path(__file__).parents[1] / "ragon-rs/supervisor/src/macos_launchd.rs").read_text(
+        encoding="utf-8"
+    )
+    folder = re.search(r'STATE_DIR: &str = "([^"]+)"', launchd)[1]
+    assert (f"{folder}/.local/share/dreamference/cluster-tls" in said) is left
     assert ("secrets are still on it" in said) is not left
     assert (RemovedNodes.all() == []) is left
 
