@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -30,6 +31,7 @@ from dreamference.node.pairing_proof import PairingProof
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
+LOG: Final[logging.Logger] = logging.getLogger(__name__)
 MAX_PENDING: Final[int] = 5
 PENDING_TTL_S: Final[int] = 600
 GRANT_TTL_S: Final[int] = 600
@@ -70,11 +72,17 @@ class PairingRequests:
                 "DELETE FROM pairing_requests WHERE approved_at IS NULL AND expires <= ?",
                 (current,),
             )
-            db.execute(
-                "UPDATE pairing_requests SET receipt_hash = NULL"
+            expired = db.execute(
+                "SELECT * FROM pairing_requests"
                 " WHERE receipt_hash IS NOT NULL AND approved_at IS NOT NULL AND expires <= ?",
                 (current,),
-            )
+            ).fetchall()
+            for row in expired:
+                # A member whose node never got the reply finishes with this receipt, also later.
+                if not self._committed(row):
+                    db.execute(
+                        "UPDATE pairing_requests SET receipt_hash = NULL WHERE id = ?", (row["id"],)
+                    )
             yield current
 
     @staticmethod
@@ -206,10 +214,9 @@ class PairingRequests:
         if receipt_hash is None:
             return None
         row = self.store.db.execute(
-            "SELECT * FROM pairing_requests WHERE receipt_hash = ? AND expires > ?",
-            (receipt_hash, self.now()),
+            "SELECT * FROM pairing_requests WHERE receipt_hash = ?", (receipt_hash,)
         ).fetchone()
-        return self._status_view(row) if row is not None else None
+        return self._status_view(row) if self._usable(row, self.now()) else None
 
     def cancel(self, receipt: object) -> bool:
         """Withdraws a pending request using the secret receipt that submitted it."""
@@ -233,6 +240,7 @@ class PairingRequests:
         Returns:
             The queue view, or an empty mapping when authorization fails.
         """
+        self.record_approvals()
         with self._transaction():
             if authorize is not None and not authorize():
                 return {}
@@ -297,14 +305,44 @@ class PairingRequests:
             ).fetchone()
             if result is None:
                 return HTTPStatus.NOT_FOUND
+            self.store.db.execute("INSERT INTO pairing_audit_due VALUES (?)", (request_id,))
             self._clear_overflow()
-        self.store.audit(
-            "node_pairing_approved",
-            admin_name,
-            "node-pairing",
-            f"request:{request_id},node:{result['node_id']},time:{current}",
-        )
+        self.record_approvals()
         return HTTPStatus.OK
+
+    def record_approvals(self) -> None:
+        """Writes the audit lines of approvals that have none yet, oldest first.
+
+        The approval commits together with the note that its line is due, and the note goes only
+        once the journal has taken the line. A stop between the two can repeat a line, never lose
+        one. The service calls this at its start and whenever an admin reads the queue.
+        """
+        db = self.store.db
+        try:
+            if db.execute("SELECT 1 FROM pairing_audit_due").fetchone() is None:
+                return
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                self._send_due_approvals()
+        except sqlite3.OperationalError as error:
+            LOG.warning(f"The audit line of a node approval is still due: {error}")
+
+    def _send_due_approvals(self) -> None:
+        db = self.store.db
+        due = db.execute(
+            "SELECT id, node_id, admin_name, approved_at FROM pairing_requests"
+            " JOIN pairing_audit_due USING (id) ORDER BY approved_at, id"
+        ).fetchall()
+        for row in due:
+            if not self.store.audit_kept(
+                "node_pairing_approved",
+                row["admin_name"],
+                "node-pairing",
+                f"request:{row['id']},node:{row['node_id']},time:{row['approved_at']}",
+            ):
+                LOG.warning("The journal did not take the audit line of a node approval.")
+                return
+            db.execute("DELETE FROM pairing_audit_due WHERE id = ?", (row["id"],))
 
     def take_grant(self, receipt: object, node_id: str, public_key: str) -> bool:
         """Consumes one authorization for the exact node and key at the trusted pairing step."""
@@ -338,14 +376,38 @@ class PairingRequests:
             or node_id == primary
         ):
             return None
-        return self.store.db.execute(
+        row = self.store.db.execute(
             "SELECT * FROM pairing_requests WHERE id = ? AND receipt_hash = ?"
-            " AND node_id = ? AND public_key = ? AND expires > ? AND approved_at IS NOT NULL",
-            (request_id, receipt_hash, node_id, canonical, current),
+            " AND node_id = ? AND public_key = ? AND approved_at IS NOT NULL",
+            (request_id, receipt_hash, node_id, canonical),
         ).fetchone()
+        return row if self._usable(row, current) else None
 
-    @staticmethod
-    def _existing(row: sqlite3.Row, host_key: str | None = None) -> HTTPStatus | None:
+    def _usable(self, row: sqlite3.Row | None, current: float) -> bool:
+        """Whether a request is open, or its membership is committed and only the reply is due."""
+        return row is not None and (row["expires"] > current or self._committed(row))
+
+    def _committed(self, row: sqlite3.Row) -> bool:
+        return row["approved_at"] is not None and self._existing(row) == HTTPStatus.OK
+
+    def _replaces(self, row: sqlite3.Row, record: dict[str, Any], host_key: str | None) -> bool:
+        """Whether an unused approval is a later one for the very machine that the record names.
+
+        A node that lost its half of a pairing asks again. Its node key and its host key are those
+        of the member, so the new approval may take the place of the old one.
+        """
+        if row["used_at"] is not None or (
+            host_key is not None and record.get(PAIRING_HOST_KEY) != host_key
+        ):
+            return False
+        earlier = self.store.db.execute(
+            "SELECT 1 FROM pairing_requests WHERE id = ? AND node_id = ? AND public_key = ?"
+            " AND approved_at < ?",
+            (record.get(PAIRING_REQUEST), row["node_id"], row["public_key"], row["approved_at"]),
+        ).fetchone()
+        return earlier is not None
+
+    def _existing(self, row: sqlite3.Row, host_key: str | None = None) -> HTTPStatus | None:
         # The atomic membership record also marks a write that survived an interrupted DB commit.
         try:
             record = json.loads(NodePairing.record_path(row["node_id"]).read_text())
@@ -353,13 +415,12 @@ class PairingRequests:
             return HTTPStatus.NOT_FOUND if row["used_at"] is not None else None
         except ValueError:
             return HTTPStatus.CONFLICT
-        if (
-            isinstance(record, dict)
-            and record.get(PAIRING_REQUEST) == row["id"]
-            and (host_key is None or record.get(PAIRING_HOST_KEY) == host_key)
-        ):
-            return HTTPStatus.OK
-        return HTTPStatus.CONFLICT
+        if not isinstance(record, dict):
+            return HTTPStatus.CONFLICT
+        if record.get(PAIRING_REQUEST) == row["id"]:
+            same_host = host_key is None or record.get(PAIRING_HOST_KEY) == host_key
+            return HTTPStatus.OK if same_host else HTTPStatus.CONFLICT
+        return None if self._replaces(row, record, host_key) else HTTPStatus.CONFLICT
 
     def prepare_completion(
         self, fields: Mapping[str, object]
