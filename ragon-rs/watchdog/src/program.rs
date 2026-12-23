@@ -31,6 +31,11 @@ ragon-primary-watchdog: alerts and a status page on the primary, with no other R
                       the first setup needs both, and the home folder of the node's account
   run                 watch, repair on Linux, send the alerts and serve http://127.0.0.1:3197/
                       (the service runs this)
+  install             on Linux, as root, after `setup`: copy this program to /usr/local/lib/ragon and
+                      start its service; only on the primary with the switch primary_watchdog on.
+                      Run it again after an update of Ragon
+  uninstall [--purge] on Linux, as root: remove the service and that copy; --purge removes the key,
+                      the recipient list and the record of repairs too
   test-alert          ask the running watchdog for one test alert
   --help, --version
 ";
@@ -123,6 +128,9 @@ pub fn main() -> ExitCode {
         Some(["setup"]) => setup(&folder, None),
         Some(["setup", "--home", home]) => setup(&folder, Some(Path::new(home))),
         Some(["run"]) => run(&folder),
+        Some(["install"]) => install(),
+        Some(["uninstall"]) => uninstall(false),
+        Some(["uninstall", "--purge"]) => uninstall(true),
         Some(["test-alert"]) => folder
             .install()
             .and_then(|_| write_private(&folder.request(), b"")),
@@ -146,6 +154,41 @@ pub fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The folder is the service's, never one that the environment names.
+#[cfg(target_os = "linux")]
+fn install() -> io::Result<()> {
+    let home = Folder(FOLDER.into()).install()?.home;
+    crate::install::install(settings(&home), role(&home))?;
+    println!("The watchdog is installed and runs. Its page is http://127.0.0.1:3197/");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn uninstall(purge: bool) -> io::Result<()> {
+    crate::install::uninstall(purge.then_some(Path::new(FOLDER)))?;
+    if purge || !Path::new(FOLDER).exists() {
+        println!("The watchdog is removed.");
+    } else {
+        println!(
+            "The watchdog is removed. Its key and records stay in {FOLDER}; `uninstall --purge` removes them."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Ragon cannot install the watchdog's service on this system yet",
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn uninstall(_purge: bool) -> io::Result<()> {
+    install()
 }
 
 /// Setting up again replaces the key, the recipients or both. It never makes a new ledger: a lost
