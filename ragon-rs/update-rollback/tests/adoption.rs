@@ -348,6 +348,26 @@ fn c5_old_paths_that_are_open_after_the_restart_undo_the_set_up() {
     assert_untouched(&machine);
 }
 
+/// After the set-up nothing depends on the old paths, so the boot job names what is open and starts
+/// everything as before.
+#[test]
+fn c5_old_paths_that_are_open_at_a_later_boot_are_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = mac_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.restart();
+    assert_eq!(machine.resume(), Ok(Outcome::Adopted));
+    let set_up = machine.record();
+    assert_eq!(machine.resume(), Ok(Outcome::Nothing));
+    machine.closed = false;
+    machine.restart();
+    machine.log.clear();
+    assert_eq!(machine.resume(), Err("the old paths are open".into()));
+    assert_eq!(machine.log, ["open"]);
+    assert_eq!(machine.record(), set_up);
+    assert!(!machine.closed, "it reports, and repairs nothing");
+}
+
 #[test]
 fn c5_a_step_that_fails_is_undone() {
     for (kind, prepare) in KINDS {

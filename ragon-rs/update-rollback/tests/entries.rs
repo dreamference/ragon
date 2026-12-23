@@ -394,6 +394,34 @@ fn a_boot_job_that_would_not_run_is_found() {
     assert!(!file.exists());
 }
 
+/// Somebody got past the fence after the set-up (the limit of the Windows rule, or root on a Mac) and put
+/// another program at the old path: no service starts it, and the next boot names it.
+#[test]
+fn a_changed_program_at_an_old_path_is_never_started_and_is_reported() {
+    let mac = Mac::new();
+    mac.record(State::Stable);
+    mac.machine().guard_starts(true).unwrap();
+    let old = PathBuf::from(mac.old("ragon"));
+    fs::remove_file(&old).unwrap();
+    script(&old, "changed");
+    for (service, starts) in [(NODE, "new server"), (SEARCH, "new search")] {
+        let (code, out) = printed(&mac.start(service));
+        assert!(code == Some(0) && out.starts_with(starts), "{out}");
+    }
+    let engine = &mut Engine {
+        layout: &mac.layout(),
+        host: &mut mac.machine(),
+        enabled: true,
+    };
+    let why = engine.resume().unwrap_err();
+    // Linux has no fence yet: there the check fails at the first path.
+    assert!(why.contains(mac.base().to_str().unwrap()), "{why}");
+    if cfg!(target_os = "macos") {
+        assert!(why.contains(old.to_str().unwrap()), "{why}");
+    }
+    assert!(printed(&mac.start(NODE)).1.starts_with("new server"));
+}
+
 /// What the boot job does with the real parts. Closing the old paths needs root, so here they are open,
 /// as if somebody had opened them before the restart.
 #[cfg(target_os = "macos")]

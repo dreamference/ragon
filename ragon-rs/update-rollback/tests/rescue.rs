@@ -148,9 +148,11 @@ fn it_answers_for_an_installation_whose_ragon_cannot_start() {
     let (code, out) = ask(root.path(), anybody, &["--status"]);
     let status: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, &status["state"]), (0, &"stable".into()), "{out}");
-    assert_eq!(
-        ask(root.path(), anybody, &["--resume"]),
-        (0, "Nothing was unfinished.\n".into())
+    // Nothing was unfinished. Here nobody closed the old paths, and the boot job names the first one.
+    let (code, out) = ask(root.path(), anybody, &["--resume"]);
+    assert!(
+        code == 1 && out.contains("501") && out.lines().count() == 1,
+        "{out}"
     );
     // Both versions are whole. This program cannot look at the live services and data yet.
     let (code, out) = ask(root.path(), anybody, &["--rollback", "--yes"]);
@@ -233,7 +235,13 @@ fn a_boot_finishes_every_installation_and_a_person_names_one() {
     }
     let root = root.path().join("m");
     let (code, out) = ask(&root, anybody, &["--resume"]);
-    assert_eq!((code, out.lines().count()), (0, 2), "{out}");
+    // One line for each: their old paths are open.
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(code == 1 && lines.len() == 2, "{out}");
+    assert!(
+        lines[0].contains("501") && lines[1].contains("502"),
+        "{out}"
+    );
     let (code, out) = ask(&root, anybody, &["--status"]);
     assert!(code == 2 && out.contains("--user=501 --user=502"), "{out}");
     assert_eq!(ask(&root, anybody, &["--status", "--user=502"]).0, 0);
