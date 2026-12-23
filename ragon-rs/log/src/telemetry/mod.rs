@@ -14,12 +14,14 @@ mod ipc;
 mod producer;
 mod record;
 mod storage;
+mod turns;
 mod writer;
 
 pub use context::TraceContext;
 pub use producer::Producer;
 pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity};
 pub use storage::{COUNTERS_FILE, Limits};
+pub use turns::{Channel, TurnTraces};
 pub use writer::Writer;
 
 use std::collections::BTreeMap;

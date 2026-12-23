@@ -683,6 +683,11 @@ async fn fake_app_server(socket: &Path) -> tokio::sync::mpsc::UnboundedReceiver<
                 let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel::<Value>();
                 tokio::spawn(async move {
                     while let Some(value) = replies.recv().await {
+                        // Null: the app-server goes away.
+                        if value.is_null() {
+                            let _ = sink.close().await;
+                            break;
+                        }
                         if sink.send(Message::Text(value.to_string().into())).await.is_err() {
                             break;
                         }
@@ -2618,4 +2623,160 @@ async fn a_signed_out_browser_gets_the_locked_page_and_each_sidecar_route_refuse
 
     let _ = stop.send(());
     let _ = serving.await;
+}
+
+const FOREIGN: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+/// A signed-in page on a server whose configuration has `[features] telemetry` as given, the
+/// stand-in app-server, and the folder of the telemetry writer.
+async fn traced_page(
+    scratch: &Scratch,
+    on: bool,
+) -> (Browser, tokio::sync::mpsc::UnboundedReceiver<(Value, tokio::sync::mpsc::UnboundedSender<Value>)>, PathBuf, Arc<Server>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    std::fs::create_dir_all(&config.codex_home).unwrap();
+    std::fs::write(config.codex_home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+    let app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let dir = scratch.dir.join("t");
+    server.telemetry.set_dir(dir.clone());
+    tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+    let page = traced_tab(&server).await;
+    (page, app_server, dir, server)
+}
+
+async fn traced_tab(server: &Arc<Server>) -> Browser {
+    let port = server.config.port;
+    let cookie = sign_in(server).await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (sink, stream) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap().0.split();
+    Browser { sink, stream, next: 0 }
+}
+
+/// The spans the real writer stored, once there are `n`.
+async fn stored_spans(dir: &Path, n: usize) -> Vec<Value> {
+    let mut found = Vec::new();
+    for _ in 0..250 {
+        found.clear();
+        for entry in std::fs::read_dir(dir.join("traces")).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                found.extend(text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
+            }
+        }
+        if found.len() >= n {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the writer stored {found:?}, not {n} spans");
+}
+
+fn turn_request(id: u64, trace: Value) -> Value {
+    json!({ "id": id, "method": "turn/start", "trace": trace,
+        "params": { "threadId": "thr-1", "input": [{ "type": "text", "text": "grüß private-words" }] } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_names() {
+    let scratch = scratch("trace-on");
+    let _writer = ragon_log::telemetry::Writer::start(true, &scratch.dir.join("t")).unwrap();
+    let (mut page, mut app_server, dir, server) = traced_page(&scratch, true).await;
+    let started = page.call(json!({ "type": "work/start" })).await;
+    assert_eq!(started["result"]["telemetry"], true, "{started}");
+
+    // Another account's trace, one that is none, and none at all: each turn gets a new one, and
+    // nothing else of the request changes.
+    let mut parents = Vec::new();
+    for (id, trace) in [(5, json!({ "traceparent": FOREIGN, "tracestate": "a=b" })), (6, json!({ "traceparent": "00-0-0-01" })), (7, json!("x")), (8, Value::Null)] {
+        page.call(json!({ "type": "work/send", "waited_ms": 1500, "message": turn_request(id, trace) })).await;
+        let (mut frame, reply) = next_frame(&mut app_server).await;
+        let trace = frame.as_object_mut().unwrap().remove("trace").unwrap();
+        let mut sent = turn_request(id, Value::Null);
+        sent.as_object_mut().unwrap().remove("trace");
+        assert_eq!(frame, sent);
+        assert_eq!(trace.as_object().unwrap().len(), 1, "{trace}");
+        let parent = ragon_log::telemetry::TraceContext::parse(trace["traceparent"].as_str().unwrap()).unwrap();
+        assert!(!FOREIGN.contains(&parent.trace_id()) && !FOREIGN.contains(&parent.span_id()));
+        parents.push(parent);
+        let answer = json!({ "id": id, "result": { "turn": { "id": format!("turn-{id}") } } });
+        let end = |status: &str| json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": format!("turn-{id}"), "status": status } } });
+        match id {
+            5 => { reply.send(answer).unwrap(); reply.send(end("completed")).unwrap(); }
+            // The end may overtake the answer.
+            6 => { reply.send(end("interrupted")).unwrap(); reply.send(answer).unwrap(); }
+            7 => reply.send(json!({ "id": id, "error": { "code": -32600, "message": "private-words" } })).unwrap(),
+            _ => reply.send(answer).unwrap(),
+        }
+        while page.message().await["id"] != id {}
+    }
+    // Any other request carries nothing.
+    page.call(json!({ "type": "work/send", "waited_ms": 3, "message": { "id": 9, "method": "thread/list", "params": {}, "trace": { "traceparent": FOREIGN } } })).await;
+    assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": 9, "method": "thread/list", "params": {} }));
+    // The page leaves while turn 8 runs.
+    page.call(json!({ "type": "work/stop" })).await;
+
+    let spans = stored_spans(&dir, 8).await;
+    assert_eq!(spans.len(), 8, "{spans:?}");
+    let ends = [("ok", "ok", None), ("ok", "cancelled", None), ("error", "error", Some("invalid_request")), ("ok", "disconnected", None)];
+    for (parent, (turn_end, submit_end, kind)) in parents.iter().zip(ends) {
+        let of = |operation: &str| {
+            let found: Vec<&Value> = spans.iter().filter(|s| s["trace_id"] == parent.trace_id() && s["operation"] == operation).collect();
+            assert_eq!(found.len(), 1, "{operation} of {spans:?}");
+            found[0]
+        };
+        let (submit, turn) = (of("web.submit"), of("web.turn"));
+        assert_eq!(turn["span_id"], parent.span_id());
+        assert_eq!(turn["parent_span_id"], submit["span_id"]);
+        assert_eq!(submit.get("parent_span_id"), None);
+        assert_eq!((submit["component"].as_str(), turn["component"].as_str()), (Some("web"), Some("web")));
+        assert_eq!((turn["outcome"].as_str(), submit["outcome"].as_str()), (Some(turn_end), Some(submit_end)));
+        assert_eq!(submit.get("error_kind").and_then(Value::as_str), kind);
+        // From the page's send: what it waited is in the submit alone.
+        assert!(submit["duration_ns"].as_u64().unwrap() >= 1_500_000_000 && turn["duration_ns"].as_u64().unwrap() < 1_500_000_000, "{spans:?}");
+        assert_eq!(turn["ts"].as_u64().unwrap() - submit["ts"].as_u64().unwrap(), 1_500_000_000);
+        assert_eq!((submit["bytes"].as_u64(), submit["count"].as_u64()), (Some(20), Some(1)));
+    }
+    let ids: std::collections::HashSet<String> = parents.iter().map(|p| p.trace_id()).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(!format!("{spans:?}").contains("private-words"));
+
+    // Another signed-in page has traces of its own, and a wait nobody can have had is not believed.
+    let mut other = traced_tab(&server).await;
+    other.call(json!({ "type": "work/start" })).await;
+    other.call(json!({ "type": "work/send", "waited_ms": 1e300, "message": turn_request(5, json!({ "traceparent": parents[0].header() })) })).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert!(!frame["trace"]["traceparent"].as_str().unwrap().contains(&parents[0].trace_id()));
+    reply.send(json!({ "id": 5, "error": { "code": 1, "message": "no" } })).unwrap();
+    let spans = stored_spans(&dir, 10).await;
+    assert!(spans[8..].iter().all(|s| s["error_kind"] == "internal" && s["duration_ns"].as_u64().unwrap() < 60_000_000_000), "{spans:?}");
+
+    // The app-server goes away with a turn unanswered.
+    other.call(json!({ "type": "work/send", "message": turn_request(6, Value::Null) })).await;
+    next_frame(&mut app_server).await.1.send(Value::Null).unwrap();
+    let spans = stored_spans(&dir, 12).await;
+    assert!(spans[10..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn with_telemetry_off_a_pages_turn_carries_no_trace_and_leaves_nothing() {
+    let scratch = scratch("trace-off");
+    let (mut page, mut app_server, dir, _server) = traced_page(&scratch, false).await;
+    let started = page.call(json!({ "type": "work/start" })).await;
+    assert_eq!(started["result"].get("telemetry"), None, "{started}");
+    page.call(json!({ "type": "work/send", "waited_ms": 5, "message": turn_request(5, json!({ "traceparent": FOREIGN })) })).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
+    let mut sent = turn_request(5, Value::Null);
+    sent.as_object_mut().unwrap().remove("trace");
+    assert_eq!(frame, sent);
+    reply.send(json!({ "id": 5, "result": { "turn": { "id": "turn-5" } } })).unwrap();
+    assert_eq!(page.message().await["id"], 5);
+    page.call(json!({ "type": "work/stop" })).await;
+    assert!(!dir.exists());
 }
