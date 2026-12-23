@@ -255,6 +255,21 @@ describe("caps", () => {
   });
 });
 
+describe("a primary without nodes", () => {
+  it("says that no cap on a user's sessions counts, instead of the default", async () => {
+    const alone = { ...answer(), userCap: null, nodes: answer().nodes.slice(0, 1) };
+    const { transport, run } = primary(everything, { read: async () => alone });
+    await open(transport);
+    expect(host.querySelector<HTMLInputElement>(`input[aria-label="${text.userCap}"]`)!.value).toBe("");
+    expect(host.textContent).toContain(text.userCapNone("4"));
+    expect(host.textContent).not.toContain(text.userCapHint("4"));
+    await save(text.userCap, "6", text.capSave);
+    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.user-cap.set", inputs: { cap: 6 } });
+    await open(primary().transport);
+    expect(host.textContent).not.toContain(text.userCapNone("4"));
+  });
+});
+
 describe("pairing", () => {
   const request = { id: "0".repeat(32), nodeId: "node-new", code: "ABCD-EFGH-JKMN-PQRS" };
 
