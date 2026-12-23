@@ -316,6 +316,12 @@ describe("the permission picker", () => {
     expect(permissionChoices(profiles, false)[2].warning).toBe(true);
   });
 
+  it.fails("shows Approve for me only where a local reviewer is available (bug #971)", () => {
+    const labels = (reviewer: boolean) => permissionChoices(profiles, false, reviewer).map((choice) => [choice.label, choice.disabled]);
+    expect(labels(false)).toEqual([["Ask for approval", false], ["Full access", false], ["Read only", false]]);
+    expect(labels(true)).toEqual([["Ask for approval", false], ["Approve for me", false], ["Full access", false], ["Read only", false]]);
+  });
+
   it("keeps the server's own refusal", () => {
     const choices = permissionChoices([{ id: ":danger-full-access", description: null, allowed: false }], false);
     expect(choices[2].disabled).toBe(true);
