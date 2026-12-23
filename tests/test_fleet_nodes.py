@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from dreamference import __version__
+from dreamference.admin.fleet_nodes import NO_PRIMARY_ID, REASONS, TEXT
 from dreamference.admin.fleet_nodes import OLD_WAY as OLD_WAY_STATE
-from dreamference.admin.fleet_nodes import REASONS, TEXT
 from dreamference.admin.runner import AdminRunner
 from dreamference.node import node_verdict
 from dreamference.node.group_endpoint import (
@@ -120,6 +120,7 @@ def test_a_row_says_what_the_gate_and_the_settings_say(primary: Primary) -> None
         "seats": 12,
         "cap": 8,
         "secretsLeft": False,
+        "addCommand": None,
         "lastError": {"when": "2025-12-23T09:00:00Z", "text": REASONS["stalled"]},
     }
     assert rows["gamma"]["cap"] is None and rows["gamma"]["lastError"] is None
@@ -339,5 +340,10 @@ def test_each_reason_a_state_can_have_has_a_sentence() -> None:
     words |= {node_states.CERTIFICATE_REFUSED, *node_states.VERIFY_REASONS.values()}
     words |= {node_states.OWN + state for state in (node_states.EXPIRED, node_states.MISSING)}
     words |= {node_report_error.UNREACHABLE, node_report_error.NOT_A_REPORT}
-    words |= {*node_states.GONE, node_failed_error.REFUSED, node_failed_error.NODE_ERROR}
+    words |= {
+        NO_PRIMARY_ID,
+        *node_states.GONE,
+        node_failed_error.REFUSED,
+        node_failed_error.NODE_ERROR,
+    }
     assert words == set(REASONS), "Admin's own drain has its own mark on the page"

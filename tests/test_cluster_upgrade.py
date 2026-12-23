@@ -22,7 +22,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
 from dreamference.node.node_settings import NodeSettings
-from dreamference.node.old_way_nodes import OLD_WAY, OldWayNodes
+from dreamference.node.old_way_nodes import NAMES_NO_PRIMARY, OLD_WAY, OldWayNodes
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
     OTHER,
@@ -336,11 +336,14 @@ def test_a_node_that_cannot_take_part_yet_is_left_as_it_is(
     cluster, monkeypatch, capsys, reply, said
 ):
     ClusterUpgrade.run()
-    before = NodePairing.record_path(NODE).read_text()
+    before = json.loads(NodePairing.record_path(NODE).read_text())
     monkeypatch.setattr(NodePairing, "run", classmethod(lambda cls, *_, **__: reply))
     assert ClusterUpgrade.run(name=cluster[NODE].record["name"]) == 1
     assert said in capsys.readouterr().out
-    assert not certified(cluster[NODE]) and NodePairing.record_path(NODE).read_text() == before
+    record = json.loads(NodePairing.record_path(NODE).read_text())
+    noted = record.pop(NAMES_NO_PRIMARY, False)  # only what the page offers instead of Pair
+    assert noted == (said == "ragon-admin node add")
+    assert not certified(cluster[NODE]) and record == before
 
 
 def nodes_page():

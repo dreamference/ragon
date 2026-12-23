@@ -2,7 +2,8 @@
 
 `NodePoolCheck.run` is `ragon-admin node check`, which a user timer starts every minute
 (`node_pool_timer.py`). It makes the list of the nodes from the pairings, without the nodes that an
-older release paired and nobody has taken in yet (`old_way_nodes.py`). For each node it:
+older release paired and nobody has taken in yet (`old_way_nodes.py`): those it only asks whether
+their pairing names this primary, for Admin's page. For each other node it:
 
 - asks for the report at the listed address, and looks the node up on the network only when it gives
   none there. The node's certificate says who answers, so a wrong address is never taken for it;
@@ -210,10 +211,10 @@ class NodePoolCheck:
         """Look at each paired node once and bring the list in line."""
         NodePairing.resolve_wait_s = LOOKUP_S  # this command is a process of its own
         DoorNodeList.keep()
+        paired = NodePairing.paired()
+        old = {str(record["node"]): record for record in paired if OldWayNodes.waits(record)}
         records = {
-            str(record["node"]): record
-            for record in NodePairing.paired()
-            if not OldWayNodes.waits(record)
+            str(record["node"]): record for record in paired if str(record["node"]) not in old
         }
         rows = DoorNodeList.rows()
         reports: dict[str, NodeReport | None] = self.each(
@@ -232,6 +233,11 @@ class NodePoolCheck:
             },
             NODE_S,
             self._overdue,
+        )
+        # Last, so that one of them that hangs delays no node of the cluster.
+        self.each(
+            {node: partial(OldWayNodes.look, record, INFO_S) for node, record in old.items()},
+            INFO_S,
         )
 
     @staticmethod
