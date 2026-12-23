@@ -24,6 +24,9 @@ struct Primary {
 struct Program<'a>(&'a mut Machine, bool);
 
 impl Rescue for Program<'_> {
+    fn installed(&mut self) -> bool {
+        true
+    }
     fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)> {
         Some(self.0.cli(self.1, arguments, None))
     }
@@ -158,17 +161,20 @@ fn both_programs_use_the_same_window() {
 
 #[test]
 fn without_an_answer_no_repair_starts_and_a_machine_without_rollback_is_unchanged() {
-    struct Says(Option<(i32, String)>);
+    struct Says(bool, Option<(i32, String)>);
     impl Rescue for Says {
+        fn installed(&mut self) -> bool {
+            self.0
+        }
         fn run(&mut self, _: &[&str]) -> Option<(i32, String)> {
-            self.0.clone()
+            self.1.clone()
         }
     }
-    let seen = |answer: Option<(i32, &str)>| {
+    let seen = |installed: bool, answer: Option<(i32, &str)>| {
         let root = tempfile::tempdir().unwrap();
         let mut sample = Primary::new(root.path()).sample(60);
         let answer = answer.map(|(code, text)| (code, text.to_owned()));
-        rollback::observe(&mut sample, true, &mut Says(answer));
+        rollback::observe(&mut sample, true, &mut Says(installed, answer));
         assert_eq!(
             (sample.update_failure, sample.rollback_allowed),
             (None, false)
@@ -181,12 +187,18 @@ fn without_an_answer_no_repair_starts_and_a_machine_without_rollback_is_unchange
         Some((0, "")),
         Some((0, "{}")),
     ] {
-        assert_eq!(seen(unusable), RecoveryWindow::Unknown, "{unusable:?}");
+        assert_eq!(
+            seen(true, unusable),
+            RecoveryWindow::Unknown,
+            "{unusable:?}"
+        );
     }
     assert_eq!(
-        seen(Some((0, "{\"state\":\"none\"}"))),
+        seen(true, Some((0, "{\"state\":\"none\"}"))),
         RecoveryWindow::Ready
     );
+    // As every machine today: no such program, and a failed service is repaired as before.
+    assert_eq!(seen(false, None), RecoveryWindow::Ready);
 }
 
 #[test]
