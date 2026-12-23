@@ -226,7 +226,10 @@ class NodeCertificateReceiver:
         try:
             primary, pem = NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())
         except (OSError, ValueError) as error:
-            raise ClusterTlsError("this node follows no primary") from error
+            raise ClusterTlsError(
+                "this node follows no primary: add the node again on the primary "
+                "with `ragon-admin node add`"
+            ) from error
         claims = NodeAdminHop.hop_claims(token, pem) or {}
         expires = claims.get("exp")
         if (
