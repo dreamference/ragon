@@ -43,6 +43,14 @@ SUCCESS: Final = "success"
 LANDING: Final = "landing"
 MERGE_GROUP: Final = "merge_group"
 PULL_REQUEST: Final = "pull_request"
+BUILD_HOSTS: Final = "build-hosts"
+# The step ran, and every test that failed in it fails on the line without the change too.
+KNOWN_RED: Final = "known-red"
+APP_STEPS: Final = {
+    "desktop/ui": ("desktop/ui-types", "desktop/ui"),
+    "desktop/electron": ("desktop/electron-types", "desktop/electron"),
+    "ide/vscode": ("ide/vscode-types", "ide/vscode-package", "ide/vscode"),
+}
 LANDING_JOBS: Final = {
     "rust-lint.yml": (
         "lint (ragon-web-rs)",
@@ -297,6 +305,43 @@ def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> lis
     return failures
 
 
+def build_host_steps(plan: dict[str, Any]) -> list[str]:
+    """List the steps that a landing's test plan asks of the build hosts, whatever they reported."""
+    apps = plan["node"]
+    if unknown := sorted(set(apps) - set(APP_STEPS)):
+        raise ValueError(f"no steps are known for {', '.join(unknown)}")
+    steps = ["python"] if plan["python"] else []
+    if plan["crates"] or plan["alone"]:
+        steps.append("rust")
+    steps.extend(step for app, names in APP_STEPS.items() if apps.get(app) for step in names)
+    if not steps:
+        raise ValueError("the landing plan has no tests")
+    return steps
+
+
+def build_host_failures(report: dict[str, Any], head: str) -> tuple[list[str], int]:
+    """Verify the test steps that a landing program ran on build hosts, where GitHub has no run of the head.
+
+    The report is {"head": SHA, "plan": {"python", "node", "crates", "alone"}, "steps": [{"name", "conclusion"}]}.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("landing requires a full commit SHA")
+    if report["head"] != head:
+        raise ValueError("the report belongs to a different commit")
+    required = build_host_steps(report["plan"])
+    failures = []
+    for name in required:
+        count = sum(step["name"] == name for step in report["steps"])
+        if count != 1:
+            failures.append(f"{name}: {'ambiguous step name' if count else 'missing'}")
+    failures.extend(
+        f"{step['name']}: {step['conclusion'] or 'no conclusion'}"
+        for step in report["steps"]
+        if step["conclusion"] not in (SUCCESS, KNOWN_RED)
+    )
+    return failures, len(required)
+
+
 def release_failures() -> tuple[list[str], str, int]:
     """Verify the current build attempt using the declared release plan."""
     head = os.environ["GITHUB_SHA"]
@@ -320,7 +365,7 @@ def release_failures() -> tuple[list[str], str, int]:
 
 
 def main() -> int:
-    """Check a landing head or the current release build attempt."""
+    """Check a landing head, on GitHub or on build hosts, or the current release build attempt."""
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     landing = modes.add_parser(LANDING)
@@ -328,6 +373,8 @@ def main() -> int:
     landing.add_argument("--head", required=True)
     landing.add_argument("--event", choices=(PULL_REQUEST, MERGE_GROUP), default=MERGE_GROUP)
     landing.add_argument("--wait-seconds", type=int, default=0)
+    hosts = modes.add_parser(BUILD_HOSTS, help="check a landing program's report, read from stdin")
+    hosts.add_argument("--head", required=True)
     modes.add_parser("release-build")
     args = parser.parse_args()
     try:
@@ -335,6 +382,9 @@ def main() -> int:
             head = args.head
             failures = landing_failures(args.repo, head, args.event, args.wait_seconds)
             count = sum(map(len, LANDING_JOBS.values()))
+        elif args.mode == BUILD_HOSTS:
+            head = args.head
+            failures, count = build_host_failures(json.load(sys.stdin), head)
         else:
             failures, head, count = release_failures()
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
