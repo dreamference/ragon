@@ -1221,8 +1221,6 @@ async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() 
     serving.await.unwrap().unwrap();
 }
 
-/// An answers-only link behind an internet session is held to both at once: the profile refuses
-/// what it does not name, and the socket closes when the session is found ended.
 /// The Signal bridge's way to the same link (GR-9): its own credential opens `/ws/answers`, held to
 /// the profile although it opens more on `/ws`; nobody else's does, nor any from the internet.
 #[tokio::test(flavor = "multi_thread")]
@@ -1299,6 +1297,8 @@ async fn a_bridges_device_opens_an_answers_only_socket_on_a_path_of_its_own() {
     serving.await.unwrap().unwrap();
 }
 
+/// An answers-only link behind an internet session is held to both at once: the profile refuses
+/// what it does not name, and the socket closes when the session is found ended.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answers_only_socket_of_an_internet_session_is_held_to_both() {
     let scratch = scratch("ws-answers-public");
