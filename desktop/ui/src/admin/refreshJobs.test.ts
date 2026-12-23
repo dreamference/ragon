@@ -45,3 +45,30 @@ describe("a job started while the jobs are being read", () => {
     expect(transport.jobs("n1").map(job => job.id)).toEqual([started]);
   });
 });
+
+// The same for the state of a job: a list read before a cancel does not know of it.
+describe("a job cancelled while the jobs are being read", () => {
+  // Expected to fail until bug #1353 is fixed; the fix removes `.fails`.
+  it.fails("stays cancelled when the older list arrives with it still running", async () => {
+    let gate: Promise<void> | undefined;
+    const id = "0123456789abcdef";
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: "n1", nodes: [{ id: "n1", name: "n1", state: "online" }] } };
+      if (message.type === "admin/v1/operations") {
+        await gate;
+        return { status: 200, body: { items: [{ id, node: "n1", action: "host.update", state: "running" }] } };
+      }
+      if (message.type === "admin/v1/cancel") return { status: 200, body: { id, state: "cancelled" } };
+      return { status: 200, body: { actions: {} } };
+    }, true);
+    await transport.refreshJobs!("n1");
+    let release!: () => void;
+    gate = new Promise<void>(resolve => { release = resolve; });
+    const refreshing = transport.refreshJobs!("n1");
+    await transport.cancelJob!(id);
+    expect(transport.jobs("n1").map(job => job.state)).toEqual(["cancelled"]);
+    release();
+    await refreshing;
+    expect(transport.jobs("n1").map(job => job.state)).toEqual(["cancelled"]);
+  });
+});
