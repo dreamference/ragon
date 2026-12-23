@@ -9,7 +9,7 @@
 //! [`NodeDoors::follow`] every few seconds.
 
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use ragon_supervisor::json::Value;
 use rustls::{ServerConnection, Stream};
+use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::cluster_certificate::directory;
 use crate::cluster_port::NodePort;
@@ -32,8 +33,8 @@ pub const ENGINE_PORT_OFFSET: u16 = 10_000;
 pub const LINK_PORT_OFFSET: u16 = 10_200;
 pub const MODEL_PATHS: [&str; 3] = ["/v1/responses", "/v1/chat/completions", "/v1/completions"];
 const REQUEST: Duration = Duration::from_secs(10);
-/// A long prompt with images over a slow network; the primary sends it without a pause.
-const BODY: Duration = Duration::from_secs(60);
+/// Not the time of a whole request: a long prompt with images over a slow network takes what it takes.
+const SILENCE: Duration = Duration::from_secs(60);
 const BODY_LIMIT: usize = 64 << 20;
 const RETRY: &str = "Retry-After: 5\r\n";
 /// Callers that are not known yet, or are refused, at one time. More are closed at once.
@@ -49,7 +50,8 @@ pub fn port_beside(model: u16, offset: u16) -> u16 {
 /// Where the node listens and where its engine does.
 #[derive(Clone, Copy, Debug)]
 pub struct Ports {
-    /// The address of the model port and of the link port.
+    /// The address of the model port and of the link port; for every IPv4 address, every IPv6
+    /// address too.
     pub address: IpAddr,
     pub model: u16,
     pub link: u16,
@@ -57,6 +59,8 @@ pub struct Ports {
     pub engine: u16,
     /// Whether a caller, by its address and the one it called, is on this machine.
     pub own: fn(IpAddr, IpAddr) -> bool,
+    /// How long the primary may be silent in the middle of a request.
+    pub silence: Duration,
 }
 
 impl Ports {
@@ -68,6 +72,7 @@ impl Ports {
             link: port_beside(model, LINK_PORT_OFFSET),
             engine: port_beside(model, ENGINE_PORT_OFFSET),
             own: own_machine,
+            silence: SILENCE,
         }
     }
 }
@@ -84,8 +89,8 @@ pub struct NodeDoors {
     home: PathBuf,
     ports: Ports,
     link: Arc<Link>,
-    link_port: Option<Listening>,
-    model_port: Option<Listening>,
+    link_port: Vec<Listening>,
+    model_port: Vec<Listening>,
     /// What was said last about each port, so that a fault that stays is said once.
     said: [String; 2],
     say: Say,
@@ -99,8 +104,9 @@ impl NodeDoors {
             report: Report::new(identity),
             engine: AtomicU16::new(ports.model),
             admitting: AtomicBool::new(true),
+            silence: ports.silence,
         };
-        NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: None, model_port: None, said: Default::default(), say }
+        NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: Vec::new(), model_port: Vec::new(), said: Default::default(), say }
     }
 
     /// Where the engine is to listen, on loopback; None while it serves the network itself.
@@ -118,19 +124,19 @@ impl NodeDoors {
     pub fn follow(&mut self, moved: bool) {
         self.link.engine.store(if moved { self.ports.engine } else { self.ports.model }, Ordering::SeqCst);
         if !certified(&self.home) {
-            self.link_port = None;
-        } else if self.link_port.is_none() {
+            self.link_port.clear();
+        } else if self.link_port.is_empty() {
             let link = self.link.clone();
             let opened = self.link.port.config().and_then(|_| self.open(self.ports.link, move |stream, unknown| link.serve(&stream, unknown)));
             let open = format!("cluster: the port for the primary is open: {}", self.ports.link);
             self.link_port = self.note(0, &open, self.ports.link, opened);
         }
         if !moved {
-            if self.model_port.take().is_some() {
+            if !std::mem::take(&mut self.model_port).is_empty() {
                 self.said[1].clear();
                 (self.say)(&OPEN_AGAIN.replace("{port}", &self.ports.model.to_string()));
             }
-        } else if self.model_port.is_none() {
+        } else if self.model_port.is_empty() {
             let front = Front { home: self.home.clone(), engine: self.ports.engine, own: self.ports.own };
             let opened = self.open(self.ports.model, move |stream, unknown| front.serve(&stream, unknown));
             let primary = paired(&self.home).unwrap_or_default();
@@ -139,11 +145,16 @@ impl NodeDoors {
         }
     }
 
-    fn open(&self, port: u16, serve: impl Fn(TcpStream, Unknown) + Send + Sync + 'static) -> Result<Listening, String> {
-        Listening::open(SocketAddr::new(self.ports.address, port), serve).map_err(|error| error.to_string())
+    fn open(&self, port: u16, serve: impl Fn(TcpStream, Unknown) + Send + Sync + 'static) -> Result<Vec<Listening>, String> {
+        listeners(self.ports.address, port)
+            .and_then(|found| {
+                let serve = Arc::new(serve);
+                found.into_iter().map(|listener| Listening::open(listener, serve.clone())).collect()
+            })
+            .map_err(|error| error.to_string())
     }
 
-    fn note(&mut self, which: usize, open: &str, port: u16, opened: Result<Listening, String>) -> Option<Listening> {
+    fn note(&mut self, which: usize, open: &str, port: u16, opened: Result<Vec<Listening>, String>) -> Vec<Listening> {
         let line = match &opened {
             Ok(_) => open.to_string(),
             Err(error) => format!("cluster: port {port} did not open: {error}"),
@@ -152,7 +163,7 @@ impl NodeDoors {
             (self.say)(&line);
             self.said[which] = line;
         }
-        opened.ok()
+        opened.unwrap_or_default()
     }
 }
 
@@ -172,7 +183,31 @@ impl Drop for Unknown {
     }
 }
 
-/// An open port; dropping it closes it. Connections that run go on to their end.
+/// The listeners of a port. A primary may know this machine by an IPv6 address, so one of every IPv4
+/// address gets a twin for IPv6 callers alone, where the machine has IPv6.
+fn listeners(address: IpAddr, port: u16) -> io::Result<Vec<TcpListener>> {
+    let mut found = vec![TcpListener::bind((address, port))?];
+    if address == IpAddr::V4(Ipv4Addr::UNSPECIFIED) {
+        match ipv6_only(port) {
+            Ok(twin) => found.push(twin),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => return Err(error),
+            Err(_) => {}
+        }
+    }
+    Ok(found)
+}
+
+fn ipv6_only(port: u16) -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_only_v6(true)?;
+    #[cfg(unix)] // as `TcpListener::bind` does
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
+}
+
+/// An open listener; dropping it closes it. Connections that run go on to their end.
 struct Listening {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -180,11 +215,10 @@ struct Listening {
 }
 
 impl Listening {
-    fn open(at: SocketAddr, serve: impl Fn(TcpStream, Unknown) + Send + Sync + 'static) -> io::Result<Listening> {
-        let listener = TcpListener::bind(at)?;
+    fn open(listener: TcpListener, serve: Arc<impl Fn(TcpStream, Unknown) + Send + Sync + 'static>) -> io::Result<Listening> {
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (stopped, serve, unknown) = (stop.clone(), Arc::new(serve), Arc::new(AtomicUsize::new(0)));
+        let (stopped, serve, unknown) = (stop.clone(), serve, Arc::new(AtomicUsize::new(0)));
         let accept = move || {
             for stream in listener.incoming() {
                 if stopped.load(Ordering::SeqCst) {
@@ -209,7 +243,11 @@ impl Drop for Listening {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // `accept` waits for a caller: this is the last one.
-        let ip = if self.address.ip().is_unspecified() { Ipv4Addr::LOCALHOST.into() } else { self.address.ip() };
+        let ip = match self.address.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+            ip => ip,
+        };
         let woken = TcpStream::connect_timeout(&SocketAddr::new(ip, self.address.port()), REQUEST);
         if let (Ok(_), Some(thread)) = (woken, self.thread.take()) {
             let _ = thread.join();
@@ -290,6 +328,7 @@ struct Link {
     report: Report,
     engine: AtomicU16,
     admitting: AtomicBool,
+    silence: Duration,
 }
 
 impl Link {
@@ -340,7 +379,7 @@ impl Link {
         if length > BODY_LIMIT {
             return Ok(Err(answer("413 Too Large", &error_body("The request is too large.", "request_too_large"), "")));
         }
-        let body = request.body(&mut Stream::new(link, &mut Until::after(stream, BODY)), length)?;
+        let body = request.body(&mut Stream::new(link, &mut Until::silent_for(stream, self.silence)), length)?;
         if !self.admitting.load(Ordering::SeqCst) {
             return Ok(Err(answer("503 Held", &error_body("This node takes no work while it runs on battery.", "node_held"), RETRY)));
         }

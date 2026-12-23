@@ -48,10 +48,10 @@ fn doors(home: &Path, node_id: Option<String>, rest: &[String]) {
     let number = |text: &String| text.parse().expect("a port");
     let ports = Ports {
         address: IpAddr::from([127, 0, 0, 1]),
-        model: number(model),
         link: number(link),
         engine: number(engine),
         own: |peer, _| peer != ANOTHER_MACHINE,
+        ..Ports::of(number(model))
     };
     let identity = Identity { node_id, version: version.clone(), build: Some(build.clone()) };
     let mut doors = NodeDoors::new(home, ports, identity, Box::new(|line| println!("{line}")));

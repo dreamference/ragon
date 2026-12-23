@@ -19,11 +19,18 @@ const HOP: [&str; 6] = ["connection", "keep-alive", "proxy-connection", "content
 pub(crate) struct Until<'a> {
     pub stream: &'a TcpStream,
     pub at: Instant,
+    /// Set where each read that brings something puts the moment off by this much.
+    silence: Option<Duration>,
 }
 
 impl<'a> Until<'a> {
     pub fn after(stream: &'a TcpStream, time: Duration) -> Until<'a> {
-        Until { stream, at: Instant::now() + time }
+        Until { stream, at: Instant::now() + time, silence: None }
+    }
+
+    /// Reads for as long as something comes, and ends when the other side is silent for `time`.
+    pub fn silent_for(stream: &'a TcpStream, time: Duration) -> Until<'a> {
+        Until { silence: Some(time), ..Until::after(stream, time) }
     }
 
     fn left(&self) -> io::Result<Option<Duration>> {
@@ -35,7 +42,11 @@ impl<'a> Until<'a> {
 impl Read for Until<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(self.left()?)?;
-        self.stream.read(buffer)
+        let read = self.stream.read(buffer)?;
+        if let Some(silence) = self.silence.filter(|_| read > 0) {
+            self.at = Instant::now() + silence;
+        }
+        Ok(read)
     }
 }
 

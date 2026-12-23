@@ -492,12 +492,16 @@ fn free_port() -> u16 {
 /// The ports of the node below `home` in front of `engine`; every caller is another machine unless
 /// `own` says so.
 fn doors(home: &Path, engine: u16, own: fn(IpAddr, IpAddr) -> bool) -> (NodeDoors, Ports) {
-    let ports = Ports { address: IpAddr::from([127, 0, 0, 1]), model: free_port(), link: free_port(), engine, own };
+    let ports = Ports { address: IpAddr::from([127, 0, 0, 1]), model: free_port(), link: free_port(), engine, own, silence: SILENCE };
     let identity = Identity { node_id: Some(NODE.into()), version: "1".into(), build: Some("org/m@1".into()) };
     let mut doors = NodeDoors::new(home, ports, identity, Box::new(|_| ()));
     doors.follow(doors.engine_port().is_some());
     (doors, ports)
 }
+
+const SILENCE: std::time::Duration = std::time::Duration::from_millis(600);
+const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+const HERE6: IpAddr = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
 
 fn post(path: &str, body: &str) -> String {
     format!("POST {path} HTTP/1.1\r\nHost: n\r\nContent-Length: {}\r\n\r\n{body}", body.len())
@@ -507,7 +511,11 @@ const LOAD: &str = "GET /ragon/v1/load HTTP/1.1\r\nHost: n\r\n\r\n";
 
 /// The link as the primary opens it, with its request sent.
 fn link(port: u16, trust: &str, own: &str, request: &str) -> StreamOwned<ClientConnection, TcpStream> {
-    let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    link_to(HERE, port, trust, own, request)
+}
+
+fn link_to(at: IpAddr, port: u16, trust: &str, own: &str, request: &str) -> StreamOwned<ClientConnection, TcpStream> {
+    let socket = TcpStream::connect((at, port)).unwrap();
     socket.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
     let name = ServerName::try_from(node_name(NODE).unwrap()).unwrap();
     let mut link = StreamOwned::new(ClientConnection::new(client(trust, Some(own)), name).unwrap(), socket);
@@ -525,7 +533,11 @@ fn ask(port: u16, trust: &str, own: &str, request: &str) -> String {
 
 /// The whole answer to a request over plain HTTP; None when nothing listens.
 fn plain(port: u16, request: &str) -> Option<String> {
-    let mut socket = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    plain_to(HERE, port, request)
+}
+
+fn plain_to(at: IpAddr, port: u16, request: &str) -> Option<String> {
+    let mut socket = TcpStream::connect((at, port)).ok()?;
     socket.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
     socket.write_all(request.as_bytes()).unwrap();
     let mut text = Vec::new();
@@ -557,6 +569,28 @@ fn the_primary_is_served_over_the_link_and_another_machine_is_refused() {
         assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("primary_only") && answer.contains("node-22222222"), "{answer}");
         assert_eq!(plain(ports.link, &request).unwrap_or_default().find("HTTP/"), None, "the link speaks TLS only");
     }
+}
+
+#[test]
+fn a_long_request_over_a_slow_network_arrives_and_a_silent_one_ends() {
+    let (home, _primary, authority) = paired("doors-slow");
+    let (engine, trust, own) = (Engine::new(), authority.trust(1, &[]), authority.caller(7));
+    let (_doors, ports) = doors(&home.0, engine.port, |_, _| false);
+    let (head, body) = ("POST /v1/responses HTTP/1.1\r\nHost: n\r\nContent-Length: 20\r\n\r\n", r#"{"model": "org/m"}  "#);
+    let mut slow = link(ports.link, &trust, &own, head);
+    for piece in body.as_bytes().chunks(2) {
+        std::thread::sleep(SILENCE / 4); // the whole takes two and a half times `SILENCE`
+        slow.write_all(piece).unwrap();
+        slow.flush().unwrap();
+    }
+    let mut answer = String::new();
+    slow.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+    let mut silent = link(ports.link, &trust, &own, &format!("{head}{{"));
+    let began = std::time::Instant::now();
+    assert!(!matches!(silent.read(&mut [0u8; 1]), Ok(1..)), "no answer to half a request");
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[test]
@@ -648,7 +682,7 @@ impl ragon_supervisor::cli::NodeHooks for Service {
 fn a_node_that_is_paired_while_it_serves() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let (home, primary, authority) = (Folder::new("service"), Primary::new(), Authority::new());
-    let ports = Ports { address: IpAddr::from([0, 0, 0, 0]), model: free_port(), link: free_port(), engine: free_port(), own: |_, _| false };
+    let ports = Ports { address: IpAddr::from([0, 0, 0, 0]), model: free_port(), link: free_port(), engine: free_port(), own: |_, _| false, silence: SILENCE };
     let mut opts = ragon_supervisor::cli::parse(&["run".to_string(), "--port".into(), ports.model.to_string(), "--".into(), "x".into()]).unwrap();
     opts.state_dir = home.0.join("state");
     opts.jobs_dir = None;
@@ -684,6 +718,13 @@ fn a_node_that_is_paired_while_it_serves() {
     let own = authority.caller(7);
     let answer = ask(ports.link, &trust, &own, &post("/v1/responses", r#"{"model": "x"}"#));
     assert!(answer.ends_with(r#"{"model": "org/m"}"#), "{answer}");
+    if TcpListener::bind((HERE6, 0)).is_ok() {
+        // The primary may know this machine by an IPv6 address, and so may the others.
+        let mut report = String::new();
+        link_to(HERE6, ports.link, &trust, &own, LOAD).read_to_string(&mut report).unwrap();
+        assert!(report.starts_with("HTTP/1.1 200 "), "{report}");
+        assert!(plain_to(HERE6, ports.model, MODELS).unwrap().contains("primary_only"));
+    }
 
     serve(&home.0, INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
     until("open to the network again", &|| says(ports.model, "org/m") && plain(ports.engine, MODELS).is_none());
@@ -692,7 +733,7 @@ fn a_node_that_is_paired_while_it_serves() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("serves only this machine and the primary; other machines use node-"), "{said:?}");
     assert!(said[1].contains("serves the network again"), "{said:?}");
-    assert_eq!(plain(ports.link, MODELS), None);
+    assert_eq!((plain(ports.link, MODELS), plain_to(HERE6, ports.link, MODELS)), (None, None));
     STOP.store(true, Ordering::SeqCst);
     assert_eq!(running.join().unwrap(), 0);
 }
