@@ -130,7 +130,7 @@ jobs:
           mkdir -p "$tree/ragon-rs" "$tree/specs"
           cp -r ragon-rs/log ragon-rs/vectors "$tree/ragon-rs/"
           cp specs/DREAMFERENCE_OBSERVABILITY.md "$tree/specs/"
-          cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry
+          cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry --test content_debug
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash

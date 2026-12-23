@@ -144,7 +144,8 @@ impl Store {
     /// Runs `f` while no other process of this account changes the store.
     fn locked<T>(&self, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         crate::telemetry::private_dir(&self.dir)?;
-        let lock = private_file(OpenOptions::new().append(true).create(true), &self.dir.join(LOCK))?;
+        // Readable too: Windows refuses to lock a file opened only for append.
+        let lock = private_file(OpenOptions::new().read(true).append(true).create(true), &self.dir.join(LOCK))?;
         lock.lock()?;
         f()
     }
