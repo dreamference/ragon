@@ -278,7 +278,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.page-title h2 \{ margin: 0; font-size: 24px; font-weight: 500; line-height: 28\.8px; \}/);
     expect(rules).toMatch(/\.page-hero \{[^}]*margin: clamp\(0px, 14vh, 162px\) auto 24px;/);
     expect(rules).toMatch(/\n\.card \{(?![^}]*border:)[^}]*min-height: 60px;[^}]*border-radius: 20px; \}/);
-    expect(rules).toMatch(/\.card-badge \{[^}]*width: 36px; height: 36px; border-radius: 10px;/);
+    expect(rules).toMatch(/\.card-badge \{[^}]*width: 35px; height: 35px; border-radius: 10px;/);
     expect(rules).toMatch(/\.extensions-page h3 \{[^}]*font-size: 16px; font-weight: 400;/);
     expect(rules).toMatch(/\.scheduled-page \.night-archive h3 \{ font-size: 16px;/);
     expect(rules).toMatch(/\.markdown code\.file-chip \{[^}]*background: none; padding: 0; font: 500 14px var\(--font-ui\);/);
