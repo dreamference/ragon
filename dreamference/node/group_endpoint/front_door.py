@@ -216,6 +216,7 @@ class FrontDoor:
                 self._states.request_answered(result.node_id)
             return result
         finally:
+            self._states.follow_settings()  # before its seat goes to a request that waits
             self._turns.pop(request_id, None)
             self._act(self._placement.end(request_id))
 
@@ -303,6 +304,7 @@ class FrontDoor:
             self._timer = loop.call_later(max(0.0, due - time.monotonic()), self._tick)
 
     def _tick(self) -> None:
+        self._states.follow_settings()
         self._act(self._placement.tick())
 
     def _turn(self, request_id: int, found: Found) -> None:
@@ -334,6 +336,7 @@ class FrontDoor:
         return ForwardNode(node_id, node.host, node.port, marks, lost=node.lost, hung=node.hung)
 
     def _failed(self, node_id: str, kind: str) -> None:
+        self._states.follow_settings()  # what ran or waited there may go to another node now
         if node_id == self._primary:
             self._own.failed(kind)
         else:

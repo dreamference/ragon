@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from dreamference.node.group_endpoint import front_door, node_state, own_model
+from dreamference.node.group_endpoint import front_door, node_state, node_states, own_model
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.door_request import DoorRequest
 from dreamference.node.group_endpoint.forward_client import ForwardClient
@@ -591,6 +591,11 @@ def test_the_cap_saved_in_admin_counts_at_once_and_for_the_waiting_too(cluster):
     run(scenario())
 
 
+async def until(right):
+    while not right():
+        await asyncio.sleep(0.01)
+
+
 async def told(made, right):
     """The rows the gate wrote for Admin, once `right` says yes to them."""
     while True:
@@ -636,6 +641,74 @@ def test_a_cap_lowered_in_admin_counts_at_once_and_ends_nothing(cluster, monkeyp
             made.saved = {"nodes": {NODE: {"cap": 90}}}
             made.door._states.follow_settings()
             assert made.door._placement._pool[NODE][0] == 3, "a cap never adds seats"
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"nodes": {NODE: {"cap": 1}}},
+        {"nodes": {NODE: {"drain": True}}},
+        {"user_cap": 1, "nodes": {}},
+    ],
+    ids=["cap", "drain", "user-cap"],
+)
+def test_a_change_saved_while_requests_run_counts_for_the_seat_the_next_one_frees(
+    cluster, monkeypatch, saved
+):
+    monkeypatch.setattr(node_states, "EVERY_S", 600)  # no check of a node reads the settings
+
+    async def scenario():
+        async with cluster(listed=1) as made, Browser() as third:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            async with sessions(made, "g1"):
+                async with sessions(made, "g2"):
+                    work = made.ask(third, "g3", group="g3")
+                    await soon(until(lambda: len(made.door._placement._queue)))
+                    made.saved = saved
+                await soon(until(lambda: len(made.door._placement._running) == 1))
+                await asyncio.sleep(0.05)
+                assert made.a.running == 1 and not work.done()
+                made.saved = {"nodes": {}}
+            made.a.hold.set()
+            assert (await asyncio.wait_for(third.head(), 5))[0] == 200
+            assert (await work).node_id == NODE
+
+    run(scenario())
+
+
+def test_a_drain_saved_while_a_request_runs_or_waits_counts_for_its_next_node(cluster, monkeypatch):
+    monkeypatch.setattr(node_states, "EVERY_S", 600)
+
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            await soon(made.door._known.wait())
+            home = await made.where("s1")
+            first, second = (made.a, made.b) if home == NODE else (made.b, made.a)
+            limits = made.door._placement._limits
+            made.door._placement._limits = dataclasses.replace(limits, home_wait_s=0.2)
+            async with made.running(first, "s1"), made.running(first, "s1"), Browser() as browser:
+                work = made.ask(browser, "s1")
+                await soon(until(lambda: len(made.door._placement._queue)))
+                made.saved = {"nodes": {second.node_id: {"drain": True}}}
+                assert (await asyncio.wait_for(browser.head(), 5))[0] == 200
+                assert (await work).node_id == PRIMARY, "its wait for its home has ended"
+            first.hold.set()
+
+            made.saved = {"nodes": {}}
+            second.hold.clear()  # it had no request for longer, so it gets the next session
+            second.status = 503
+            async with Browser() as browser:
+                work = made.ask(browser, "s2")
+                await soon(until(lambda: second.running))
+                made.saved = {"nodes": {first.node_id: {"drain": True}}}
+                second.hold.set()
+                assert (await asyncio.wait_for(browser.head(), 5))[0] == 200
+                result = await work
+            assert (result.failures, result.node_id) == ([(second.node_id, "node-error")], PRIMARY)
 
     run(scenario())
 
