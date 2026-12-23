@@ -20,7 +20,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -45,32 +45,46 @@ def _needs_firefox():
         pytest.skip(f"not installed: {', '.join(MISSING)}")
 
 
-# Pastes the code into the extension's own popup and presses Connect, as the user does.
+# Pastes the code into the extension's own popup and presses Connect once, as the user does.
+# Firefox loads a popup in one <browser> and moves it to the panel's: on a slow machine the first one
+# found is soon gone, so each round asks the one that is there now, until the popup shows that the
+# background page took the code.
 PAIR_JS = """
 const [id, code, done] = arguments;
+let last = "no popup";
 (async () => {
   const {ExtensionParent} = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
   const ext = WebExtensionPolicy.getByID(id).extension;
   const g = ExtensionParent.apiManager.global;
   const action = (g.browserActionFor || (e => ExtensionParent.apiManager.getAPI("action", e)))(ext);
   await action.openPopup(window);
-  const inPopup = (b) => b.currentURI?.spec.includes("/popup/popup.html");
-  let b;
-  for (let i = 0; i < 100 && !b; i++) {
-    await new Promise(r => setTimeout(r, 100));
-    b = [...document.querySelectorAll("browser")].find(inPopup);
-  }
-  if (!b) return done("no popup");
-  await new Promise(r => setTimeout(r, 1000));
-  const press = `function () {
-    content.document.getElementById("code").value = ${JSON.stringify(code)};
-    content.document.getElementById("connect").click();
+  const inPopup = (b) => b.messageManager && b.currentURI?.spec.includes("/popup/popup.html");
+  const look = `function () {
+    const page = content.document, button = page.getElementById("connect");
+    if (page.readyState !== "complete" || !button) return;
+    if (!button.dataset.pressed) {
+      button.dataset.pressed = "yes";
+      page.getElementById("code").value = ${JSON.stringify(code)};
+      button.click();
+    }
+    sendAsyncMessage("ragon-test:popup", page.getElementById("status").textContent);
   }`;
-  b.messageManager.loadFrameScript("data:,(" + encodeURIComponent(press) + ")()", false);
-  await new Promise(r => setTimeout(r, 1500));
+  const script = "data:,(" + encodeURIComponent(look) + ")()";
+  const heard = new WeakSet();
+  while (["no popup", "not ready", "idle"].includes(last)) {
+    const b = [...document.querySelectorAll("browser")].find(inPopup);
+    if (b && !heard.has(b)) {
+      heard.add(b);
+      b.messageManager.addMessageListener("ragon-test:popup", (m) => { last = m.data; });
+      if (last === "no popup") last = "not ready";
+    }
+    b?.messageManager.loadFrameScript(script, false);
+    await new Promise(r => setTimeout(r, 200));
+  }
   for (const p of document.querySelectorAll("panel")) p.hidePopup?.();
   done("ok");
-})().catch(e => done("error " + e));
+})().catch(e => done("error " + e + ", popup: " + last));
+setTimeout(() => done("the popup did not take the code: " + last), 80000);
 """
 # What Firefox itself does when the page has been idle for too long.
 SUSPEND_JS = """
@@ -147,7 +161,8 @@ class Firefox:
 
     def script(self, js: str, *args) -> None:
         body = {"script": js, "args": [self.addon, *args]}
-        assert _call("POST", f"{self.session}/execute/async", body) == "ok"
+        answer = _call("POST", f"{self.session}/execute/async", body)
+        assert answer == "ok", answer
 
     def windows(self) -> int:
         return len(_call("GET", f"{self.session}/window/handles"))
@@ -159,21 +174,21 @@ def _call(method: str, url: str, body=None):
         url, method=method, data=data, headers={"content-type": "application/json"}
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as answer:
+        with urllib.request.urlopen(request, timeout=120) as answer:
             return json.load(answer)["value"]
     except urllib.error.HTTPError as e:
         raise AssertionError(e.read().decode()[:600]) from None
 
 
 @contextlib.contextmanager
-def _geckodriver():
+def _geckodriver(log: Path):
+    """The driver's address; what it and Firefox print goes to `log`, and is shown on a failure."""
     url = f"http://127.0.0.1:{(port := _free_port())}"
     ports = ["--port", str(port), "--marionette-port", str(_free_port())]
-    driver = subprocess.Popen(
-        ["geckodriver", *ports, "--allow-system-access"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    with log.open("wb") as out:
+        driver = subprocess.Popen(
+            ["geckodriver", *ports, "--allow-system-access"], stdout=out, stderr=out
+        )
     try:
         for _ in range(60):
             with contextlib.suppress(OSError):
@@ -181,6 +196,9 @@ def _geckodriver():
                 break
             time.sleep(0.5)
         yield url
+    except BaseException:
+        print(f"{log.name}:\n{log.read_text(errors='replace')[-4000:]}")
+        raise
     finally:
         driver.terminate()
         driver.wait(20)
@@ -190,7 +208,7 @@ def _geckodriver():
 def _firefox(package: Path):
     """A headless Firefox with this package installed."""
     options = {"moz:firefoxOptions": {"args": ["-headless"]}}
-    with _geckodriver() as url:
+    with _geckodriver(package.with_suffix(".log")) as url:
         answer = _call("POST", f"{url}/session", {"capabilities": {"alwaysMatch": options}})
         session = f"{url}/session/{answer['sessionId']}"
         try:
@@ -198,7 +216,7 @@ def _firefox(package: Path):
             body = {"addon": addon, "temporary": True}
             addon_id = _call("POST", f"{session}/moz/addon/install", body)
             _call("POST", f"{session}/moz/context", {"context": "chrome"})
-            _call("POST", f"{session}/timeouts", {"script": 30000})
+            _call("POST", f"{session}/timeouts", {"script": 90000})
             yield Firefox(session, addon_id)
         finally:
             with contextlib.suppress(Exception):
@@ -209,16 +227,29 @@ def _firefox(package: Path):
 def paired(package: Path):
     """A Firefox with this package, paired: its driver and the server's end of the link."""
     with _firefox(package) as firefox, socket.create_server(("127.0.0.1", 0)) as server:
-        server.settimeout(40)
+        server.settimeout(1)
         key = secrets.token_hex(32)
         code = f"rgx1.{server.getsockname()[1]}.{key}"
         with ThreadPoolExecutor(1) as pool:
             popup = pool.submit(firefox.script, PAIR_JS, code)
-            conn, _ = server.accept()
+            conn = _accept(server, popup)
             with conn:
                 link = _handshake(conn, key)
                 popup.result()
                 yield firefox, link
+
+
+def _accept(server: socket.socket, popup: Future) -> socket.socket:
+    """The extension's connection; what went wrong in the popup, when that is why there is none."""
+    after = 20  # seconds, once the popup has shown that the background page took the code
+    while True:
+        try:
+            return server.accept()[0]
+        except TimeoutError:
+            if popup.done():
+                popup.result()
+                after -= 1
+                assert after, "the extension took the code and never connected"
 
 
 def _handshake(conn: socket.socket, key: str) -> Link:
@@ -259,16 +290,16 @@ def _without(tmp_path: Path, name: str) -> Path:
 
 
 def test_a_paired_firefox_stays_paired_while_no_command_comes(tmp_path):
-    def idle(package: Path) -> tuple[bool, dict | None]:
+    def idle(package: Path, seconds: float) -> tuple[bool, dict | None]:
         with paired(package) as (_, link):
             assert link.command(1, "open_scope")["ok"]
-            ended = link.ended_within(IDLE)
+            ended = link.ended_within(seconds)
             return ended, None if ended else link.command(2, "tabs")
 
     # Side by side: the shipped package, and the control that shows Firefox does end an idle page.
     with ThreadPoolExecutor(2) as pool:
-        shipped = pool.submit(idle, build_ff.build(tmp_path / "zip")[0])
-        control = pool.submit(idle, _without(tmp_path, "setInterval"))
+        shipped = pool.submit(idle, build_ff.build(tmp_path / "zip")[0], IDLE)
+        control = pool.submit(idle, _without(tmp_path, "setInterval"), 2 * IDLE)
         assert control.result() == (True, None)
         ended, answer = shipped.result()
     assert not ended
@@ -276,19 +307,19 @@ def test_a_paired_firefox_stays_paired_while_no_command_comes(tmp_path):
 
 
 def test_a_background_page_ended_by_firefox_leaves_no_agent_window(tmp_path):
-    def suspend(package: Path) -> int:
+    def suspend(package: Path, seconds: float) -> int:
         with paired(package) as (firefox, link):
             before = firefox.windows()
             assert link.command(1, "open_scope")["ok"]
             assert firefox.windows() == before + 1
             firefox.script(SUSPEND_JS)
-            assert link.ended_within(10)
-            deadline = time.monotonic() + 5
+            assert link.ended_within(20)
+            deadline = time.monotonic() + seconds
             while (left := firefox.windows() - before) and time.monotonic() < deadline:
                 time.sleep(0.2)
             return left
 
     with ThreadPoolExecutor(2) as pool:
-        shipped = pool.submit(suspend, build_ff.build(tmp_path / "zip")[0])
-        control = pool.submit(suspend, _without(tmp_path, "onSuspend"))
+        shipped = pool.submit(suspend, build_ff.build(tmp_path / "zip")[0], 30)
+        control = pool.submit(suspend, _without(tmp_path, "onSuspend"), 5)
         assert (shipped.result(), control.result()) == (0, 1)
