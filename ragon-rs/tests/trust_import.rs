@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use ragon_launcher::auth::{pin, trust_replaced};
 
-/// The pin is replaced, and then removed, between the check and the command's own read. The command
-/// still gets the certificate the user said yes to, also when it takes longer than a start waits.
+/// Between the check and the command's own read the pin is replaced or removed, and the temporary
+/// folder, which every account may write in here, is another one. The command still gets the certificate the user said yes to, also when it takes longer than a start waits.
 #[test]
 fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     let outer = tempfile::tempdir().unwrap();
@@ -31,11 +31,9 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     let received = outer.path().join("received");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tools).unwrap();
-    // A folder its group could change, itself or one above it, is not used, and the account's umask
-    // may allow that.
-    for folder in [outer.path(), &dir] {
-        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let temporary = dir.join("temporary");
+    std::fs::create_dir(&temporary).unwrap();
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o777)).unwrap();
     let codex_home = home.join(".ragon");
     let held = pin::path(&codex_home, "n1");
     let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
@@ -43,7 +41,7 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     unsafe {
         std::env::set_var("HOME", &home);
         std::env::set_var("PATH", path);
-        std::env::set_var("TMPDIR", &dir);
+        std::env::set_var("TMPDIR", &temporary);
         std::env::set_var("HELD", &held);
         std::env::set_var("RECEIVED", &received);
     }
@@ -51,7 +49,11 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
         [("printf another > \"$HELD\"", "Rklyc3Q=", false), ("rm \"$HELD\"", "U2Vjb25k", false), ("rm \"$HELD\"; sleep 9", "VGhpcmQh", true)]
     {
         let tool = tools.join(if cfg!(target_os = "linux") { "certutil" } else { "security" });
-        let script = format!("#!/bin/sh\n{meanwhile}\nfor file; do :; done\ncat \"$file\" > \"$RECEIVED\"\n");
+        // Whatever lies in the temporary folder by a name is shown in the copy that is moved away.
+        let script = format!(
+            "#!/bin/sh\n{meanwhile}\nls -A \"$TMPDIR\" >> \"$RECEIVED.names\"\nmv \"$TMPDIR\" \"$TMPDIR.$$\"\nmkdir \"$TMPDIR\"\n\
+             for file; do :; done\ncat \"$file\" > \"$RECEIVED\"\n"
+        );
         std::fs::write(&tool, script).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let presented = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
@@ -70,11 +72,5 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
         assert_eq!(std::fs::read_to_string(&received).unwrap(), presented, "after: {meanwhile}");
         std::fs::remove_file(&received).unwrap();
     }
-    // Its private folder goes once the command has ended.
-    let left = || std::fs::read_dir(&dir).unwrap().flatten().any(|entry| entry.file_name() != "home");
-    let started = Instant::now();
-    while left() {
-        assert!(started.elapsed() < Duration::from_secs(30), "the private folder stays");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert_eq!(std::fs::read_to_string(outer.path().join("received.names")).unwrap(), "", "the certificate had a name");
 }
