@@ -28,6 +28,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -866,6 +867,15 @@ class CodexTestRunner:
                 code = subprocess.call(
                     cls.scoped(command, memory_max), cwd=workspace_dir, env=environment
                 )
+                if code < 0:
+                    # systemd stops the whole scope with SIGTERM when it runs out of memory, so the
+                    # tests did not fail: they never ran, or not all of them.
+                    _say(
+                        f"❌ The run was stopped by {signal.Signals(-code).name}, not by a failing "
+                        f"test. Usually it ran out of memory (cap {memory_max}): lower --jobs, and "
+                        "keep --memory-max below this machine's memory."
+                    )
+                    return 128 - code
                 if command[1] == CARGO_BUILD_SUBCOMMAND and code != 0:
                     _say(
                         "❌ Building the upstream test binaries failed; see the cargo output above."

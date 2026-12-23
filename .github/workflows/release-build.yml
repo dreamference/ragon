@@ -968,8 +968,9 @@ jobs:
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/node-ocr.log" || { echo "::error::the OCR test did not run"; exit 1; }
       - name: Test the automations CLI against the real implementation
         run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
-      # Tracker #159: Telegram and Signal answer a real app-server's command approvals. Where no ragon was
-      # built these two tests return ok having run nothing; the release gate turns that into a failure, and
+      # Tracker #159: Telegram and Signal answer a real app-server's command approvals;
+      # #1201: a web link that may only ask gets its answer from one. Where no ragon was built
+      # these three tests return ok having run nothing; the release gate turns that into a failure, and
       # a filter that matches no test (cargo exits 0) fails on the count.
       - name: Bridge approval tests against the built ragon
         run: |
@@ -985,6 +986,7 @@ jobs:
           }
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
+          run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.

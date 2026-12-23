@@ -155,6 +155,7 @@ OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
     "openai_plan", default=None
 )
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
+CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
 FRAMING_CHUNKED: Final[str] = "chunked"
@@ -1634,8 +1635,8 @@ class ModelGateService:
     ) -> bool:
         """Answers a Claude client while `[features] claude_api` is on (RAGON_CLAUDE_API §2).
 
-        The switch is read, and the adapter loaded, only for a path such a client uses; with it
-        off every request goes on as before.
+        The switch is read, and the adapter loaded, only for a path such a client uses or with the
+        version header it sends; with the switch off every request goes on as before.
 
         Args:
             reader: The client's stream.
@@ -1647,7 +1648,8 @@ class ModelGateService:
             bool: True when the request was answered here.
         """
         method, path, headers = request
-        if not path.startswith(CLAUDE_PATHS) or method == METHOD_OPTIONS:
+        known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
+        if not known or method == METHOD_OPTIONS:
             return False
         if (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get("claude_api") is not True:
             return False

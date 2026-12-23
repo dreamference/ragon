@@ -28,6 +28,7 @@ thread_local! {
 }
 
 struct FakeHost {
+    desk_work: bool,
     airgapped: bool,
 }
 
@@ -35,6 +36,7 @@ impl Host for FakeHost {
     fn airgapped_on(&self, _cwd: &Path) -> bool {
         self.airgapped
     }
+    fn desk_work_enabled(&self) -> bool { self.desk_work }
     fn now_ms(&self) -> i64 {
         1_800_000_000_000
     }
@@ -79,6 +81,7 @@ struct Stub {
     /// Approval policy reported on `thread/resume`.
     resume_approval: Value,
     turn: Turn,
+    warning_record: Option<PathBuf>,
 }
 
 impl Stub {
@@ -93,6 +96,7 @@ impl Stub {
             resume_cwd: None,
             resume_approval: json!("never"),
             turn,
+            warning_record: None,
         }
     }
 }
@@ -152,6 +156,10 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     reply(res);
                 }
                 "thread/start" => {
+                    if let Some(path) = &stub.warning_record {
+                        let record: ragon_automations::RunRecord = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                        assert!(record.final_message.unwrap_or_default().contains("large.pdf is over 200 MiB"));
+                    }
                     cwd = PathBuf::from(params["cwd"].as_str().unwrap());
                     active_thread_id = "thr1".to_owned();
                     let policy = params.get("approvalPolicy").cloned().unwrap_or(json!("on-request"));
@@ -257,6 +265,7 @@ fn git_project(dir: &Path) {
 }
 
 struct Fixture {
+    desk_work: bool,
     _tmp: tempfile::TempDir,
     store: AutomationStore,
     project: PathBuf,
@@ -271,7 +280,7 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(&codex_home).unwrap();
     std::fs::write(codex_home.join("config.toml"), "[features]\nchat_heartbeats = true\n").unwrap();
     let store = AutomationStore::new(&codex_home);
-    Fixture { _tmp: tmp, store, project, codex_home }
+    Fixture { desk_work: false, _tmp: tmp, store, project, codex_home }
 }
 
 fn automation(fx: &Fixture, kind: AutomationKind, prompt: &str, mode: RunMode) -> LoadedAutomation {
@@ -311,7 +320,7 @@ fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: 
         limits: Limits::new(None, None),
         deadline_override: wait,
     };
-    let rec = run(&input, &FakeHost { airgapped }, |_cwd, air, unattended_browser| {
+    let rec = run(&input, &FakeHost { airgapped, desk_work: fx.desk_work }, |_cwd, air, unattended_browser| {
         *flag.lock().unwrap() = true;
         LAST_AIRGAPPED.with(|a| a.set(Some(air)));
         LAST_UNATTENDED_BROWSER.with(|value| value.set(Some(unattended_browser)));
@@ -674,7 +683,7 @@ fn a_run_id_the_store_would_refuse_never_starts() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| Ok(Client::new(transport)));
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| Ok(Client::new(transport)));
     assert_eq!(rec.state, RunState::Failed);
     assert!(rec.error.as_deref().unwrap().contains("invalid run id"));
     assert!(!fx.codex_home.join("x").exists());
@@ -746,7 +755,7 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
     assert_eq!(rec.state, RunState::Failed);
     assert!(rec.worktree.is_none());
     assert!(rec.branch.is_none());
@@ -799,7 +808,7 @@ fn a_removed_automation_is_skipped_without_recreating_its_folder_or_worktree() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| {
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
         fx.store.remove_to_trash("daily-check", 1_800_000_000_000).unwrap();
         Ok(Client::new(transport))
     });
@@ -992,7 +1001,7 @@ fn run_with_child_frames(
         echo '{"method":"item/completed","params":{"threadId":"thr1","item":{"type":"agentMessage","text":"Finished"}}}'
         echo '{"method":"turn/completed","params":{"threadId":"thr1","turn":{"id":"turn1","status":"completed"}}}'
     "#;
-    run(&input, &FakeHost { airgapped: false }, |cwd, _, unattended_browser| {
+    run(&input, &FakeHost { airgapped: false, desk_work: false }, |cwd, _, unattended_browser| {
         assert_eq!(unattended_browser, browser_on);
         let argv = ["sh".into(), "-ec".into(), script.into(), "app-server-stub".into(), events.clone().into_os_string()];
         ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
@@ -1128,7 +1137,7 @@ fn go_over_a_pipe(events: &[Value]) -> ragon_automations::RunRecord {
         limits: Limits::new(None, None),
         deadline_override: Some(Duration::from_secs(60)),
     };
-    run(&input, &FakeHost { airgapped: false }, |cwd, _, _| {
+    run(&input, &FakeHost { airgapped: false, desk_work: false }, |cwd, _, _| {
         ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
     })
 }
@@ -1949,6 +1958,103 @@ fn a_large_screenshot_does_not_fail_the_run_or_lose_its_denials() {
             "result": {"content": [{"type": "text", "text": text}], "structuredContent": null, "_meta": null}}}})]);
     assert_eq!((rec.state, rec.error), (RunState::Done, None));
     assert!(rec.final_message.unwrap().contains("- browser_click (click) denied"));
+}
+
+// DK-6: scheduled desk tasks are ordinary automations with the same undo snapshot as a live task.
+
+#[test]
+fn a_scheduled_desk_task_produces_its_file_and_its_undo_snapshot() {
+    use ragon_desk::undo::{SnapshotStore, UndoTarget};
+    let disabled = fixture();
+    let auto = automation(&disabled, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _, _) = go(&disabled, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert!(SnapshotStore::open(&disabled.codex_home, &disabled.project).unwrap().list().unwrap().is_empty());
+
+    let fx = Fixture { desk_work: true, ..fixture() };
+    std::fs::write(fx.project.join("notes.txt"), "mine").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert_eq!(std::fs::read_to_string(fx.project.join("found.txt")).unwrap(), "x");
+    let store = SnapshotStore::open(&fx.codex_home, &fx.project).unwrap();
+    let snaps = store.list().unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].task_id, "run-1");
+    // The snapshot is the folder as it was before the run: undoing the task removes the new file.
+    store.undo(UndoTarget::Task(Some("run-1".to_owned()))).unwrap();
+    assert!(!fx.project.join("found.txt").exists());
+    assert_eq!(std::fs::read_to_string(fx.project.join("notes.txt")).unwrap(), "mine");
+}
+
+#[test]
+fn a_code_project_run_takes_no_desk_snapshot() {
+    use ragon_desk::undo::SnapshotStore;
+    let fx = Fixture { desk_work: true, ..fixture() };
+    std::fs::write(fx.project.join("Cargo.toml"), "[package]").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert!(!fx.codex_home.join("desk").exists());
+    let _ = SnapshotStore::open; // the store is never opened for a code project
+}
+
+#[test]
+fn a_desk_run_that_cannot_be_snapshotted_does_not_start() {
+    let fx = Fixture { desk_work: true, ..fixture() };
+    std::fs::write(fx.project.join("notes.txt"), "mine").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    // `desk` is a file, so the snapshot store cannot be created under the codex home.
+    std::fs::write(fx.codex_home.join("desk"), "in the way").unwrap();
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Failed);
+    assert!(rec.error.as_deref().unwrap_or("").contains("undo snapshot"), "{:?}", rec.error);
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.project.join("found.txt").exists());
+}
+
+#[test]
+fn a_saturated_task_history_cannot_start_a_desk_run() {
+    let fx = Fixture { desk_work: true, ..fixture() };
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let store = ragon_desk::undo::SnapshotStore::open(&fx.codex_home, &fx.project).unwrap();
+    store.snapshot(Some("seed")).unwrap();
+    let path = store.store_dir().join("snapshots.json");
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    meta["started_tasks"] = json!((0..4096).map(|id| id.to_string()).collect::<Vec<_>>());
+    std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Failed);
+    assert!(rec.error.unwrap_or_default().contains("no retained undo baseline"));
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.project.join("found.txt").exists());
+}
+
+#[test]
+fn desk_exclusions_are_published_before_thread_start() {
+    let fx = Fixture { desk_work: true, ..fixture() };
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    std::fs::File::create(fx.project.join("large.pdf")).unwrap().set_len(ragon_desk::undo::MAX_FILE_BYTES + 1).unwrap();
+    let mut stub = Stub::new(Turn::Complete { text: "report", touch: true });
+    stub.warning_record = Some(fx.store.run_record_path("daily-check", "run-1"));
+    let (rec, _, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert!(rec.findings && !rec.archived);
+    let message = rec.final_message.unwrap();
+    assert!(message.contains("large.pdf is over 200 MiB") && message.ends_with("report"));
+}
+
+#[test]
+fn too_many_undo_exclusions_stop_the_run_before_work() {
+    let fx = Fixture { desk_work: true, ..fixture() };
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    for id in 0..33 {
+        std::fs::File::create(fx.project.join(format!("{id}.pdf"))).unwrap().set_len(ragon_desk::undo::MAX_FILE_BYTES + 1).unwrap();
+    }
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert!(rec.error.unwrap_or_default().contains("32 files"));
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.project.join("found.txt").exists());
 }
 
 #[test]

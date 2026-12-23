@@ -40,6 +40,8 @@ pub const TOOL_NAME: &str = "automation_update";
 pub trait Host {
     /// Whether `/airgapped` is `on` for a run in `cwd`. Unknown counts as on (fail closed).
     fn airgapped_on(&self, cwd: &Path) -> bool;
+    /// Whether scheduled desk work is enabled on this node.
+    fn desk_work_enabled(&self) -> bool { false }
     /// The clock, in epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
@@ -99,6 +101,10 @@ impl Host for SystemHost {
         level_counts_as_on(&resolved)
     }
 
+    fn desk_work_enabled(&self) -> bool {
+        user_home().as_deref().is_some_and(ragon_desk::desk_work_enabled)
+    }
+
     fn now_ms(&self) -> i64 {
         Utc::now().timestamp_millis()
     }
@@ -148,6 +154,10 @@ pub fn dynamic_tools() -> Value {
             }
         }]
     }])
+}
+
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
 fn iso(ms: i64) -> String {
@@ -340,6 +350,22 @@ where
     }
     let before = git.then(|| worktree::snapshot(&thread_cwd));
 
+    // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
+    // undone does not start.
+    if ctx.host.desk_work_enabled() && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+        let notices = match crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
+            Ok(notices) => notices,
+            Err(error) => return ctx.fail(format!("could not take the undo snapshot of the desk folder: {error}")),
+        };
+        if !notices.is_empty() {
+            ctx.rec.final_message = Some(notices.join("\n"));
+            ctx.rec.findings = true;
+            if let Err(error) = input.store.save_run(&ctx.rec) {
+                return ctx.fail(format!("could not publish undo warnings before the run: {error}"));
+            }
+        }
+    }
+
     let memory_path = match input.store.ensure_memory_file(&input.automation.id) {
         Ok(p) => p,
         Err(e) => {
@@ -463,12 +489,16 @@ where
             shown.push('\n');
         }
     }
-    ctx.rec.final_message = (!shown.trim().is_empty()).then(|| shown.trim_end().to_owned());
-    ctx.rec.findings = !denials.is_empty()
+    // What the undo snapshot leaves out was published before the run; it stays at the top of the report.
+    let notices = ctx.rec.final_message.take();
+    ctx.rec.findings = notices.is_some()
+        || !denials.is_empty()
         || match end.state {
             RunState::Done => has_findings(changed, &final_text),
             _ => true,
         };
+    let parts: Vec<String> = notices.into_iter().chain([shown.trim_end().to_owned()]).filter(|part| !part.trim().is_empty()).collect();
+    ctx.rec.final_message = (!parts.is_empty()).then(|| parts.join("\n\n"));
     ctx.rec.archived = !ctx.rec.findings;
     ctx.end(end.state, end.error)
 }
