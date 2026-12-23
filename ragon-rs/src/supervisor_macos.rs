@@ -8,6 +8,8 @@
 //! node's hooks for `server run`: the Bonjour registration (src/node_advertise_macos.rs) follows the
 //! supervisor's state, withdrawn while admission is closed (on battery below the threshold, MN6),
 //! and `ragon web serve --lan` runs as the supervisor's sidecar when the node advertises its web UI.
+//! Once the node follows a primary, the engine moves to loopback and the node's two ports open
+//! (src/node_link.rs).
 //!
 //! Elsewhere it is not used: Windows goes through src/supervisor_windows.rs, Linux has
 //! `ragon-admin server start`.
@@ -45,7 +47,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         };
         match ragon_supervisor::cli::parse(&args) {
             Ok(opts) if opts.command == "run" => {
-                ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(opts.port))
+                ragon_supervisor::cli::run_with(&args, &mut mac::MacNode::new(&opts))
             }
             _ => ragon_supervisor::cli::run(&args),
         }
@@ -122,13 +124,15 @@ mod mac {
         web: bool,
         advertised: Option<Advertisement>,
         registration: Option<Registration>,
+        doors: ragon_remote_node::node_doors::NodeDoors,
     }
 
     impl MacNode {
-        pub fn new(port: u16) -> Self {
+        pub fn new(opts: &ragon_supervisor::cli::Options) -> Self {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
             let web = ragon_web_server::cli::advertised_web(&home);
-            MacNode { home, port, web, advertised: None, registration: None }
+            let doors = crate::node_link::doors(&home, opts);
+            MacNode { home, port: opts.port, web, advertised: None, registration: None, doors }
         }
     }
 
@@ -152,7 +156,16 @@ mod mac {
             Some(std::time::Duration::from_secs(60))
         }
 
+        fn engine_port(&mut self) -> Option<u16> {
+            self.doors.engine_port()
+        }
+
+        fn follow_ports(&mut self, moved: bool) {
+            self.doors.follow(moved);
+        }
+
         fn on_state(&mut self, state: &str, admitting: bool) {
+            self.doors.admit(admitting);
             let node_id = std::fs::read_to_string(self.home.join(".config/dreamference/node-id")).ok();
             let ad = super::advertisement(
                 node_id.as_deref(),

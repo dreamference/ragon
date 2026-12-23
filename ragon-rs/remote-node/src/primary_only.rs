@@ -1,0 +1,81 @@
+//! A paired node serves only its primary, on a node without Python (FRONTDOOR R35, R36, R58, R59).
+//!
+//! The rule, the code and the sentence are the Linux node's (dreamference/node/node_primary_only.py
+//! `NodePrimaryOnly.on`, dreamference/vllm_server/model_gate_service.py `PRIMARY_ONLY`): a node is
+//! paired when it follows a primary and holds the certificate of its cluster. One that was paired
+//! before 0.9.12 has no certificate and stays as it is until it gets one (R57).
+
+use std::net::IpAddr;
+use std::path::Path;
+
+use ragon_supervisor::json::Value;
+
+use crate::cluster_certificate::{NODE_FILE, TRUST_FILE, directory};
+use crate::primary_pin::{self, Pin};
+
+pub const PRIMARY_ONLY_CODE: &str = "primary_only";
+/// What another machine is told; `{primary}` is the primary's name.
+pub const PRIMARY_ONLY: &str = "This machine is a node of a Ragon cluster and serves only its primary, {primary}. \
+    Use {primary} instead: update Ragon on this computer, or set its address to that of {primary}.";
+/// The name of a primary whose pin holds no id.
+const UNNAMED: &str = "the primary";
+const SHORT_ID: usize = 8;
+
+/// Whether the node whose account's home is `home` holds a cluster certificate.
+pub fn certified(home: &Path) -> bool {
+    let folder = directory(home);
+    [NODE_FILE, TRUST_FILE].iter().all(|name| folder.join(name).is_file())
+}
+
+/// The name of the primary this node serves alone; None while the node is not paired.
+pub fn paired(home: &Path) -> Option<String> {
+    let pin = Pin::read(&primary_pin::path(home))?;
+    certified(home).then(|| match pin.primary.get(..SHORT_ID) {
+        Some(short) => format!("node-{short}"),
+        None => UNNAMED.to_string(),
+    })
+}
+
+/// The body of the refusal, in the shape both kinds of client show.
+pub fn refusal(primary: &str) -> Value {
+    let error = [
+        ("message", Value::str(PRIMARY_ONLY.replace("{primary}", primary))),
+        ("type", Value::str("permission_error")),
+        ("code", Value::str(PRIMARY_ONLY_CODE)),
+        ("param", Value::Null),
+    ];
+    object([("type", Value::str("error")), ("error", object(error))])
+}
+
+pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(fields.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
+}
+
+/// Whether a caller is on this machine: from loopback, or from the address it called.
+pub fn own_machine(peer: IpAddr, local: IpAddr) -> bool {
+    let (peer, local) = (peer.to_canonical(), local.to_canonical());
+    peer.is_loopback() || peer == local
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caller_on_this_machine_is_told_from_every_other() {
+        let own = |peer: &str, local: &str| own_machine(peer.parse().unwrap(), local.parse().unwrap());
+        assert!(own("127.0.0.1", "127.0.0.1"));
+        assert!(own("192.0.2.7", "192.0.2.7"), "this machine by its own address");
+        assert!(own("::ffff:127.0.0.1", "::ffff:127.0.0.1"));
+        assert!(!own("192.0.2.8", "192.0.2.7"));
+        assert!(!own("192.0.2.8", "127.0.0.1"));
+    }
+
+    #[test]
+    fn the_refusal_names_the_primary() {
+        let text = refusal("node-22222222").to_json();
+        assert_eq!(text.matches("node-22222222").count(), 3, "{text}");
+        assert!(text.contains(r#""code":"primary_only""#) || text.contains(r#""code": "primary_only""#), "{text}");
+        assert!(!text.contains("{primary}"));
+    }
+}
