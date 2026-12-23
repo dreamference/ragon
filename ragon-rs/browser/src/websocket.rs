@@ -7,6 +7,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
@@ -76,9 +77,34 @@ pub(crate) fn accept_token(key: &str) -> String {
     STANDARD.encode(sha1(format!("{key}{GUID}").as_bytes()))
 }
 
+#[cfg(unix)]
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0u8; N];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The system's preferred random generator on Windows (`BX7`).
+#[cfg(windows)]
+fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    let mut bytes = [0u8; N];
+    let length = u32::try_from(N).map_err(|_| io::Error::other("too many random bytes"))?;
+    // SAFETY: a null algorithm handle is allowed with BCRYPT_USE_SYSTEM_PREFERRED_RNG, and the
+    // buffer holds `length` bytes.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            length,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::other(format!("BCryptGenRandom failed: {status:#x}")));
+    }
     Ok(bytes)
 }
 

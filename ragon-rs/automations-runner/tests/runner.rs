@@ -14,6 +14,8 @@ use ragon_automations::{
     AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore,
     LoadedAutomation, RunMode, RunState, Sidecar,
 };
+#[cfg(unix)]
+use ragon_automations_runner::appserver::ChildTransport;
 use ragon_automations_runner::appserver::{ChannelTransport, Client};
 use ragon_automations_runner::limits::Limits;
 use ragon_automations_runner::run::{Host, RunInput, run};
@@ -259,6 +261,13 @@ fn protocol_carries_upstreams_markers_and_no_sandbox() {
     let auto = automation(&fx, AutomationKind::Cron, "Check the build.", RunMode::Local);
     let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "All good", touch: false }), false, None);
     assert_eq!(rec.state, RunState::Done, "{rec:?}");
+
+    // Unread notifications without a size bound are switched off; what the runner reads is not.
+    let init = sent(&log, "initialize").unwrap();
+    assert_eq!(
+        init["capabilities"]["optOutNotificationMethods"],
+        json!(["turn/diff/updated", "item/fileChange/patchUpdated", "item/commandExecution/outputDelta"])
+    );
 
     let thread = sent(&log, "thread/start").unwrap();
     assert_eq!(thread["threadSource"], "automation");
@@ -893,4 +902,71 @@ fn too_many_pending_notifications_fail_the_request_without_delivering_the_answer
     server.send(json!({"id":1,"result":"should not be delivered"})).unwrap();
     let mut client = Client::new(ChannelTransport { tx: to_server, rx: from_server });
     assert!(client.request("initialize", json!({}), Duration::from_secs(2)).is_err());
+}
+
+/// Over the real pipe and reader: a stub app-server process answers the five requests in order,
+/// then sends `events` and completes the turn.
+#[cfg(unix)]
+fn go_over_a_pipe(events: &[Value]) -> ragon_automations::RunRecord {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Run the tests.", RunMode::Local);
+    let sandbox = json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []});
+    let answers = [
+        json!({"id": 1, "result": {"userAgent": "stub"}}),
+        json!({"id": 2, "result": {"requirements": null}}),
+        json!({"id": 3, "result": {"config": {"sandbox_mode": "workspace-write"}, "origins": {}}}),
+        json!({"id": 4, "result": {"thread": {"id": "thr1"}, "sandbox": sandbox, "approvalPolicy": "never"}}),
+        json!({"id": 5, "result": {"turn": {"id": "turn1", "status": "inProgress"}}}),
+    ];
+    let mut script = "while read -r line; do case \"$line\" in".to_owned();
+    for (answer, method) in answers.iter().zip(
+        ["initialize", "configRequirements/read", "config/read", "thread/start", "turn/start"],
+    ) {
+        let id = &answer["id"];
+        std::fs::write(fx.codex_home.join(format!("answer-{id}")), format!("{answer}\n")).unwrap();
+        script.push_str(&format!(" *'\"method\":\"{method}\"'*) cat \"$0/answer-{id}\";;"));
+    }
+    script.push_str(" esac; case \"$line\" in *'\"turn/start\"'*) cat \"$0/events\";; esac; done");
+    let mut lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+    let done = json!({"method": "turn/completed", "params": {"threadId": "thr1", "turn": {"id": "turn1", "status": "completed"}}});
+    lines.push_str(&format!("{done}\n"));
+    std::fs::write(fx.codex_home.join("events"), lines).unwrap();
+    let argv = ["/bin/sh".into(), "-c".into(), script.into(), fx.codex_home.clone().into_os_string()];
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: Some(Duration::from_secs(60)),
+    };
+    run(&input, &FakeHost { airgapped: false }, |cwd, _| {
+        ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_prints_1_mib_does_not_end_the_run() {
+    let output = "\n".repeat(1024 * 1024);
+    let rec = go_over_a_pipe(&[json!({"method": "item/completed", "params": {"threadId": "thr1", "turnId": "turn1",
+        "item": {"type": "commandExecution", "id": "c1", "command": "make test", "aggregatedOutput": output}}})]);
+    assert_eq!((rec.state, rec.error), (RunState::Done, None));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_large_screenshot_does_not_fail_the_run_or_lose_its_denials() {
+    // As the pinned Codex cuts it: the result's JSON without its middle, and no `_meta`.
+    let half = "A".repeat(512 * 1024);
+    let text = format!(
+        r#"{{"content":[{{"type":"image","data":"{half}…900000 chars truncated…{half}"}}],"_meta":{{"ragon/browserDenials":["browser_click (click) denied"]}}}}"#
+    );
+    let rec = go_over_a_pipe(&[json!({"method": "item/completed", "params": {"threadId": "thr1", "turnId": "turn1",
+        "item": {"type": "mcpToolCall", "id": "s1", "server": "ragon_browser", "tool": "browser_screenshot",
+            "result": {"content": [{"type": "text", "text": text}], "structuredContent": null, "_meta": null}}}})]);
+    assert_eq!((rec.state, rec.error), (RunState::Done, None));
+    assert!(rec.final_message.unwrap().contains("- browser_click (click) denied"));
 }

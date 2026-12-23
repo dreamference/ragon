@@ -40,12 +40,16 @@ struct RequirementsDocument {
 
 #[derive(Default, Deserialize)]
 struct Features {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_airgap_layers: Option<bool>,
     browser_use: Option<bool>,
     browser_idle_close: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_user_rules: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_summaries: Option<bool>,
+    #[cfg(any(windows, test))]
+    browser_attach_windows: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -192,6 +196,14 @@ impl BrowserConfig {
             .unwrap_or(false)
     }
 
+    /// Whether Windows may attach to a user's browser. A managed denial takes precedence.
+    #[cfg(any(windows, test))]
+    pub(crate) fn windows_attach_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_attach_windows != Some(false)
+            && self.user.features.browser_attach_windows == Some(true)
+    }
+
     pub fn allow_history_access(&self) -> bool {
         false
     }
@@ -286,6 +298,13 @@ impl BrowserConfig {
                     != Some(false),
         }
     }
+}
+
+/// Reads the clean browser's opt-in startup setting from the Ragon home.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn browser_airgap_layers(codex_home: &Path) -> io::Result<bool> {
+    let user: UserDocument = read_document(&codex_home.join("config.toml"))?;
+    Ok(user.features.browser_airgap_layers.unwrap_or(false))
 }
 
 /// The other spelling of a domain origin: the host with its one trailing dot removed, or with
@@ -410,16 +429,27 @@ pub(crate) fn system_requirements_file() -> PathBuf {
 
 #[cfg(windows)]
 fn windows_program_data_dir() -> Option<PathBuf> {
+    windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+}
+
+/// The user's `LocalAppData` folder, where browsers on Windows keep their user-data directories.
+#[cfg(windows)]
+pub(crate) fn windows_local_app_data_dir() -> Option<PathBuf> {
+    windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+}
+
+#[cfg(windows)]
+fn windows_known_folder(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
 
     let mut path = std::ptr::null_mut::<u16>();
     // SAFETY: path is a valid out pointer. The API returns a NUL-terminated
     // UTF-16 string on success and requires freeing any returned allocation.
     unsafe {
-        let result = SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, 0, &mut path);
+        let result = SHGetKnownFolderPath(folder, 0, 0, &mut path);
         if path.is_null() {
             return None;
         }

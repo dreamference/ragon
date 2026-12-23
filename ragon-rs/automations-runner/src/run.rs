@@ -124,6 +124,11 @@ pub struct RunInput<'a> {
     pub deadline_override: Option<Duration>,
 }
 
+/// Notifications the runner never reads and whose size Codex does not bound (the turn's whole
+/// diff, a patch) or repeats piece by piece: left out, so none can reach the line limit.
+const UNREAD_NOTIFICATIONS: [&str; 3] =
+    ["turn/diff/updated", "item/fileChange/patchUpdated", "item/commandExecution/outputDelta"];
+
 /// The `automation_update` dynamic tool, as upstream injects it: lazily loaded in `codex_app`.
 pub fn dynamic_tools() -> Value {
     json!([{
@@ -262,7 +267,7 @@ where
     };
     let init = json!({
         "clientInfo": {"name": "ragon-automations", "title": null, "version": env!("CARGO_PKG_VERSION")},
-        "capabilities": {"experimentalApi": true}
+        "capabilities": {"experimentalApi": true, "optOutNotificationMethods": UNREAD_NOTIFICATIONS}
     });
     if let Err(e) = client
         .request("initialize", init, SETUP_WAIT)

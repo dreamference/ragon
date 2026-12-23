@@ -1,6 +1,6 @@
 /** A recording stand-in for the editor API: the tests never touch a real editor. */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface MockPanel {
   viewType: string;
@@ -196,6 +196,25 @@ export const workspace = {
   },
   async applyEdit(edit: WorkspaceEdit): Promise<boolean> {
     registered.edits.push(edit);
+    // Like the editor's own file edits: on disk at once, and never over a file that is there.
+    for (const [kind, uri, ...rest] of edit.operations as [string, Uri, ...unknown[]][]) {
+      if (kind === "create") {
+        if (existsSync(uri.fsPath)) return false;
+        writeFileSync(uri.fsPath, (rest[0] as { contents: Uint8Array }).contents);
+      } else if (kind === "delete") {
+        if (!existsSync(uri.fsPath)) return false;
+        rmSync(uri.fsPath);
+      } else if (kind === "rename") {
+        const to = rest[0] as Uri;
+        if (existsSync(to.fsPath)) return false;
+        renameSync(uri.fsPath, to.fsPath);
+        for (const list of [registered.editors, registered.backgroundEditors]) {
+          for (const [index, { document }] of list.entries()) {
+            if (document.uri.fsPath === uri.fsPath) list[index] = new TextEditor(to, document.getText());
+          }
+        }
+      } else return false;
+    }
     return true;
   },
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {

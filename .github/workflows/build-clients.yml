@@ -296,6 +296,17 @@ jobs:
           . "$RUNNER_TEMP/launcher-test-env"
           cd "$RAGON_EXPORT"
           cargo test --release -p ragon-launcher --lib node_job_macos
+      # The desk PATH and a refused write through a real Seatbelt sandbox (tracker #278). The gate
+      # fails the test instead of skipping it when there is no ragon or no python3.
+      - name: Desk sandbox against the built ragon
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          . "$RUNNER_TEMP/launcher-test-env"
+          test -x "$RAGON_BIN/ragon"
+          # desk is its own workspace in the export (not a member), so it is named by manifest.
+          RAGON_SANDBOX_TEST="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1 \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
+            cargo test --release --manifest-path "$RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh

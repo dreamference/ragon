@@ -74,6 +74,8 @@ pub fn fallback_notice(reason: &str) -> String {
 /// Why attaching to the user's browser did not happen, in a few plain words.
 pub fn attach_reason(error: &AttachError) -> String {
     match error {
+        #[cfg(test)]
+        AttachError::Disabled => "Windows browser attach is disabled".to_owned(),
         AttachError::NotInteractive => "session on a node".to_owned(),
         AttachError::NoBrowser(checks) => no_browser_reason(checks),
         AttachError::Unreachable(_) => "the browser does not answer".to_owned(),

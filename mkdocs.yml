@@ -82,7 +82,9 @@ nav:
       - Get started:
           - Introduction: index.md
           - Quick start: get-started/quickstart.md
+          - Your first coding task: get-started/first-task.md
           - Installation: get-started/installation.md
+          - Update Ragon: get-started/updating.md
           - System requirements: get-started/system-requirements.md
           - Will it run on your machine?: get-started/will-it-run.md
       - Night Shift:
@@ -107,6 +109,9 @@ nav:
           - How to contribute: community/contributing.md
   - Terminal agent:
       - Overview: terminal/overview.md
+      - Control:
+          - Permissions and sandbox: terminal/permissions.md
+          - Hooks: terminal/hooks.md
       - Use:
           - Commands and flags: terminal/commands.md
           - Run from a script or CI: terminal/scripts.md
@@ -115,8 +120,10 @@ nav:
           - Code search: terminal/code-search.md
           - Memories: terminal/memories.md
           - Review pull requests with GitHub Actions: terminal/github-actions-review.md
+          - Advisor (preview): terminal/advisor.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
+          - Keyboard shortcuts: terminal/shortcuts.md
   - Apps:
       - Overview: apps/overview.md
       - Ask: apps/ask.md

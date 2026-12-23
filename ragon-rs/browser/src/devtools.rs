@@ -4,15 +4,27 @@ use crate::scope::{TargetScope, Verdict};
 use crate::snapshot::SnapshotQuery;
 use crate::websocket::WebSocket;
 use serde_json::{Value, json};
-use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::io;
+#[cfg(unix)]
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 
+#[cfg(unix)]
 const BROWSER_READ: RawFd = 3;
+#[cfg(unix)]
 const BROWSER_WRITE: RawFd = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const CLEAN_TRANSLATION_PREF_URL: &str = "chrome://prefs-internals/translate.enabled";
 
 /// The DevTools connection to an owned Chromium process.
 pub struct DevToolsPipe {
@@ -26,11 +38,13 @@ pub struct DevToolsPipe {
 /// What the commands travel over.
 enum Link {
     /// Two anonymous pipes to an owned Chromium; frames end in a NUL byte.
+    #[cfg(unix)]
     Pipe(PipeLink),
     /// The user's own browser, over its consented loopback WebSocket (`BU12`).
     Socket(WebSocket),
 }
 
+#[cfg(unix)]
 struct PipeLink {
     reader: BufReader<PipeReader>,
     writer: PipeWriter,
@@ -38,6 +52,7 @@ struct PipeLink {
     discarding_frame: bool,
 }
 
+#[cfg(unix)]
 impl PipeLink {
     fn new(reader: PipeReader, writer: PipeWriter) -> Self {
         Self {
@@ -50,6 +65,7 @@ impl PipeLink {
 }
 
 impl DevToolsPipe {
+    #[cfg(unix)]
     pub(crate) fn spawn(mut command: Command) -> io::Result<(Child, Self)> {
         let (browser_read, writer) = io::pipe()?;
         let (reader, browser_write) = io::pipe()?;
@@ -81,6 +97,7 @@ impl DevToolsPipe {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn from_pipes(reader: PipeReader, writer: PipeWriter) -> io::Result<Self> {
         set_nonblocking(writer.as_raw_fd())?;
         set_nonblocking(reader.as_raw_fd())?;
@@ -92,13 +109,14 @@ impl DevToolsPipe {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn scope_session_for_test(&mut self, session: &str, target: &str) {
         self.scope.own_session(session, target);
     }
 
     /// Gives back the raw pipe ends, so a test can bridge them to a loopback WebSocket.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn into_pipes(self) -> (PipeReader, PipeWriter) {
         match self.link {
             Link::Pipe(link) => (link.reader.into_inner(), link.writer),
@@ -120,6 +138,11 @@ impl DevToolsPipe {
     /// stay refused.
     pub fn mark_attached(&mut self) {
         self.scope.mark_attached();
+    }
+
+    /// Whether the connection is held to the attached scope.
+    pub fn is_attached(&self) -> bool {
+        self.scope.is_attached()
     }
 
     /// How many targets the agent owns now.
@@ -152,6 +175,41 @@ impl DevToolsPipe {
         self.write_command(method, params, session_id, deadline)
     }
 
+    /// Reads the single effective preference checked by the clean launcher before use.
+    /// The general command allowlist does not expose Page.getResourceContent.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn read_clean_translation_pref(
+        &mut self,
+        frame: &str,
+        session: &str,
+        deadline: Instant,
+    ) -> io::Result<Value> {
+        self.check_connection()?;
+        if self.scope.is_attached() || !self.scope.owns_session(session) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The translation preference requires an owned clean-browser session",
+            ));
+        }
+        let id = self.write_command(
+            "Page.getResourceContent",
+            json!({"url": CLEAN_TRANSLATION_PREF_URL, "frameId": frame}),
+            Some(session),
+            deadline,
+        )?;
+        loop {
+            let mut reply = self.receive(deadline)?;
+            if reply["id"].as_u64() == Some(id) {
+                if reply["sessionId"].as_str() == Some(session) && reply["result"].is_object() {
+                    return Ok(reply["result"].take());
+                }
+                return Err(io::Error::other(
+                    "Could not read the clean translation preference",
+                ));
+            }
+        }
+    }
+
     fn write_command(
         &mut self,
         method: &str,
@@ -165,6 +223,7 @@ impl DevToolsPipe {
         if let Some(session_id) = session_id {
             message["sessionId"] = json!(session_id);
         }
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut frame = serde_json::to_vec(&message)?;
         if frame.len() > MAX_FRAME {
             return Err(io::Error::new(
@@ -173,6 +232,7 @@ impl DevToolsPipe {
             ));
         }
         let sent = match &mut self.link {
+            #[cfg(unix)]
             Link::Pipe(link) => {
                 frame.push(0);
                 write_frame(&mut link.writer, &frame, deadline)
@@ -214,6 +274,7 @@ impl DevToolsPipe {
     fn receive_frame(&mut self, deadline: Instant) -> io::Result<Value> {
         self.check_connection()?;
         let frame = match &mut self.link {
+            #[cfg(unix)]
             Link::Pipe(link) => link.read_frame(deadline),
             Link::Socket(socket) => socket.receive(deadline).and_then(|bytes| {
                 bytes
@@ -296,6 +357,7 @@ impl DevToolsPipe {
     }
 }
 
+#[cfg(unix)]
 impl PipeLink {
     fn read_frame(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
         loop {
@@ -344,6 +406,7 @@ impl PipeLink {
     }
 }
 
+#[cfg(unix)]
 fn write_frame(writer: &mut PipeWriter, mut frame: &[u8], deadline: Instant) -> io::Result<()> {
     while !frame.is_empty() {
         remaining(deadline)?;
@@ -360,6 +423,7 @@ fn write_frame(writer: &mut PipeWriter, mut frame: &[u8], deadline: Instant) -> 
     Ok(())
 }
 
+#[cfg(unix)]
 fn remaining(deadline: Instant) -> io::Result<Duration> {
     let duration = deadline.saturating_duration_since(Instant::now());
     if duration.is_zero() {
@@ -371,6 +435,7 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
     Ok(duration)
 }
 
+#[cfg(unix)]
 fn wait_ready(fd: RawFd, events: libc::c_short, deadline: Instant) -> io::Result<()> {
     let mut descriptor = libc::pollfd {
         fd,
@@ -394,6 +459,7 @@ fn wait_ready(fd: RawFd, events: libc::c_short, deadline: Instant) -> io::Result
     }
 }
 
+#[cfg(unix)]
 fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     // SAFETY: The caller owns an open pipe descriptor. This only changes its status flags.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -403,6 +469,7 @@ fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn above_browser_fds(pipe: &impl AsRawFd) -> io::Result<OwnedFd> {
     // SAFETY: The reference holds the source descriptor open. fcntl returns a new descriptor.
     let fd = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_DUPFD_CLOEXEC, BROWSER_WRITE + 1) };
@@ -413,6 +480,7 @@ fn above_browser_fds(pipe: &impl AsRawFd) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn remap(source: RawFd, destination: RawFd) -> io::Result<()> {
     // SAFETY: Used in the child with open source descriptors above both reserved destinations.
     if unsafe { libc::dup2(source, destination) } < 0 {
@@ -421,7 +489,7 @@ fn remap(source: RawFd, destination: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::snapshot::{STALE_REF, Snapshots};

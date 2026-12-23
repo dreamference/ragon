@@ -43,6 +43,83 @@ For O-A and O-B, require the build team to record before/after bytes for matched
 6. **O6 — Export.** Only an admin completing the existing target-bound second step may enable or change the single collector they control. Store its settings and credentials in user-owned protected state. Enabling requires explicit ownership confirmation. No shipped address or fallback. Export all three signals to a stock collector using OTLP. At effective air-gap on, unreadable policy or transition to on, refuse enablement, cancel in-flight sends, close existing connections, disable retries and discard pending batches before confirming the transition. Local diagnostics continue. Use a fresh export generation on resume: admit only records generated under a currently enabled generation, never backfill from local logs, traces or a persisted cursor. Treat uncertain generation as local-only, including after process restart or rapid toggles.
 7. **O7 — Audit and transport.** Off adds no DNS or connection. On admits only the configured collector's exact scheme, authority, port and signal paths to the exporter process, with only the necessary resolver lookup. Permit cleartext HTTP only on a directly attached, explicitly trusted home-LAN interface and subnet. An address being private or a hostname looking local is insufficient. Verify the current on-link route and source interface, and connect only to the validated pinned address. Recheck address, route and policy at connect, reconnect and before batches. Exclude VPN overlays (including the WireGuard remote-access overlay), links through gateways, link-local and metadata endpoints, loopback and other addresses of the node itself, and local Ragon service targets including the engine, web and [watchdog status](DREAMFERENCE_PRIMARY_WATCHDOG.md) ports (including TCP 3197). Ambiguous or changed answers or routes fail closed. Outside home LAN require encrypted, authenticated OTLP with certificate and name validation and collector authentication. Never downgrade HTTPS. The cleartext path carries no reusable credential. Refuse redirects, inherited proxies, SDK environment overrides and alternate destinations. Audit the exporter and child processes as well as ordinary entry points. Any bundled collector must pass the same audit. Two-family security review gates export.
 
+### 2.1 Telemetry schema v1 (O-A1)
+
+The writer and producers share this schema. A change to a field's meaning, type or allowed
+values requires a versioned schema change and updated conformance vectors. Apply an
+allowlist at record creation and again at the local writer and exporter. Refuse records
+with unknown fields or invalid types. The local writer may project the approved fields
+into the existing readable format; its OpenTelemetry library stays behind the typed writer.
+The feature switch is `[features] telemetry`, off by default. O-B0 exercises both
+states: off creates no telemetry socket or file, and on exercises the local writer.
+
+| Field | Type and scope |
+|---|---|
+| `schema_version` | Integer, fixed at 1 for the local record envelope. |
+| `ts` | UTC Unix time in nanoseconds, unsigned 64-bit. A span uses its start time. |
+| `component`, `operation` | Registered pair from the table below. |
+| `trace_id`, `span_id`, `parent_span_id` | Nonzero 16-, 8- and 8-byte IDs encoded as lower-case hex in the local envelope. Both IDs are required on spans; the parent is present only on child spans. Logs may carry the trace/span pair. Metrics carry no IDs. |
+| `outcome` | `ok`, `error`, `cancelled`, `disconnected`, `refused`, or `timeout`. Required at span close and allowed on terminal log events. Use one terminal outcome per attempt. |
+| `error_kind` | Optional on failure. One of `invalid_request`, `not_authorized`, `unavailable`, `resource_exhausted`, `upstream_error`, `internal`. Omit when no kind applies. |
+| `duration_ns` | Unsigned 64-bit monotonic elapsed nanoseconds. |
+| `bytes`, `count` | Optional unsigned 64-bit sizes or counts. `bytes` counts bytes, including UTF-8 bytes for text. |
+| `attempt` | Unsigned 32-bit attempt number starting at 1. Retries produce distinct span IDs under the same trace. |
+| `severity` | Logs only. `trace`, `debug`, `info`, `warn`, or `error`. A log event is identified by its registered operation and typed fields. |
+| `instrument`, `value` | Metrics only. Instrument name, unit and numeric kind come from the instrument registry. O-B adds no instruments. Later instrument work must register each name, kind, unit and allowed label set before it emits. |
+
+For a metric instrument, at most `component`, `operation`, `outcome` and `error_kind`
+are dimensions, and each instrument uses only its registered subset. This bounds labels
+by the sizes of the tables above and below. Counts, times, attempts, IDs and data
+derived from request content are excluded as dimensions. Resource attributes are
+limited to the registered service component. SDK resource detectors stay disabled.
+
+Use the existing [logging component registry](../ragon-rs/vectors/logging/components.txt).
+O-B may emit only the following pairs. The issue column identifies the consumer.
+
+| Component | Operation names | O-B issues |
+|---|---|---|
+| `app` | `desktop.send`, `desktop.ipc` | #174 |
+| `web` | `web.submit`, `web.turn` | #175, #176 |
+| `app-server` | `app-server.turn` | #174, #175 |
+| `chat`, `signal`, `matrix` | `messenger.accept`, `messenger.forward` | #176 |
+| `launcher` | `cli.turn`, `cli.exec`, `provider.dispatch`, `provider.retry`, `tool.call`, `model.call` | #174, #175, #177 |
+| `gate` | `gate.request`, `gate.route`, `gate.forward` | #178 |
+| `admin` | `admin.command` | #178 |
+| `engine`, `sglang` | `engine.request` | #179 |
+| `launcher` | `telemetry.write` | #173 |
+
+Phone browser submits use `web.submit`. The same gate operations apply on primary and
+secondary nodes. O-B7 exercises these registered pairs across platforms.
+
+In the legacy writer (`ragon-rs/log/src/writer.rs`) a closing line uses `ms` and
+`finish=error` for sampling. Project `duration_ns` to `ms` as needed, and keep the
+legacy `finish` semantics distinct from the telemetry `outcome` enum. Likewise
+`site`, `reason`, `count`, `errors`, `p50_ms` and `p95_ms` on legacy
+suppression, drop and summary lines retain their existing formats. A legacy `site`,
+free-form error or other text field cannot become a telemetry label or attribute.
+
+### 2.2 Trace context and content vectors
+
+The internal carrier accepts exactly the [W3C Trace Context version-00 layout](https://www.w3.org/TR/trace-context/#traceparent-header),
+`00-<32 lower-case hex>-<16 lower-case hex>-<2 lower-case hex>` (55 ASCII bytes).
+Both IDs must be nonzero. Read only the low bit of the flag byte as the sampled bit.
+Send version 00 with reserved flag bits cleared. Reject other versions, extra characters
+and combined or duplicate values. Discard separate baggage and tracestate headers.
+A valid carrier is eligible for inheritance only from an authenticated Ragon
+service or node channel in the verified account scope. At a trusted entry, mint
+a fresh root for invalid, absent or untrusted context in the verified caller's
+or isolated local scope, as specified by O2 and O3. These vectors cover syntax.
+Producer tests must separately verify channel trust and account isolation.
+
+The shared [v1 vectors](../ragon-rs/vectors/logging/telemetry-v1.json) record a complete parsed result
+`[trace_id, parent_span_id, flags_byte]` or `null` for each carrier string.
+The content entries provide synthetic prompt, code and file values and their expected
+UTF-8 byte counts. Producer tests inject those values and check that their ordinary
+records contain only the allowed metadata and omit the content. Sink tests use the same
+sentinels against raw and decoded outputs, as specified by O-C. O-A1 exercises
+test-only reference parsers and the existing typed size projection in Python and Rust.
+Subsequent producers exercise the same file through their production entry points.
+
 ## 3. Build and acceptance
 
 | Step | Work and test | Depends on | Box |

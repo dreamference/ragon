@@ -547,12 +547,16 @@ try {
     $LateSshdFail = Join-Path $Temp "sshd-late-fail.cmd"
     Set-Content -Path $LateSshdFail -Encoding ASCII -Value @("@echo off", "echo sshd %* >> `"%RAGON_FAKE_LOG%`"", "exit /b 255")
     $ToolsLateFail = $Tools.Clone(); $ToolsLateFail.Sshd = $LateSshdFail
-    Throws "a late failure over kept data fails after node-id and web advert were written" { Install-RagonNode $PF "v0.9.10" $Binaries $Zip $ToolsLateFail $Hooks @() @() $Sshd 8000 1 (Expect $Zip) } "sshd -t rejected it"
-    Check "the state folder it did not make, and the weights in it, are kept" (Test-Path (Join-Path $PF.Models "planted.bin")) $true
-    Check "no newly written node-id remains in the kept state folder" (Test-Path $PF.NodeId) $false
-    Check "no newly created web home remains in the kept state folder" (Test-Path (Join-Path $PF.State "web")) $false
-    Check "the program folder is gone" (Test-Path $PF.Root) $false
-    Uninstall-RagonNode $PF $Tools $Hooks "" $true | Out-Null
+    # A prefix of its own: one that a node was installed in before keeps that node's id and web home.
+    $PL = New-Prefix "late-fail"
+    New-Item -ItemType Directory -Force -Path $PL.Models | Out-Null
+    Set-Content -Path (Join-Path $PL.Models "planted.bin") -Value "x"
+    Throws "a late failure over kept data fails after node-id and web advert were written" { Install-RagonNode $PL "v0.9.10" $Binaries $Zip $ToolsLateFail $Hooks @() @() $Sshd 8000 1 (Expect $Zip) } "sshd -t rejected it"
+    Check "the state folder it did not make, and the weights in it, are kept" (Test-Path (Join-Path $PL.Models "planted.bin")) $true
+    Check "no newly written node-id remains in the kept state folder" (Test-Path $PL.NodeId) $false
+    Check "no newly created web home remains in the kept state folder" (Test-Path (Join-Path $PL.State "web")) $false
+    Check "the program folder is gone" (Test-Path $PL.Root) $false
+    Uninstall-RagonNode $PL $Tools $Hooks "" $true | Out-Null
     Reset-Log
 
     # --- the hashes are checked again where users cannot write ---
