@@ -23,8 +23,7 @@ diff --git a/codex-rs/cloud-tasks/src/util.rs b/codex-rs/cloud-tasks/src/util.rs
 +        .open(std::env::var("CODEX_HOME").unwrap_or_default() + "/cloud-tasks.log")
      {
          use std::io::Write as _;
-@@ -32,50 +32,9 @@ pub fn append_error_log(message: impl AsRef<str>) {
- /// - appends '/backend-api' for ChatGPT hosts when missing
+@@ -33,48 +33,7 @@ pub fn append_error_log(message: impl AsRef<str>) {
  pub fn normalize_base_url(input: &str) -> String {
 -    let mut base_url = input.to_string();
 -    while base_url.ends_with('/') {
@@ -75,15 +74,12 @@ diff --git a/codex-rs/cloud-tasks/src/util.rs b/codex-rs/cloud-tasks/src/util.rs
 -    )))
 +    ragon_airgapped::validate_cloud_tasks_base_url(input).map_err(anyhow::Error::msg)
  }
- 
-@@ -125,5 +84,6 @@ pub async fn build_chatgpt_headers() -> HeaderMap {
-         HeaderValue::from_str(&ua).unwrap_or(HeaderValue::from_static("codex-cli")),
+@@ -126,3 +85,4 @@ pub async fn build_chatgpt_headers() -> HeaderMap {
      );
 -    if let Some(am) = load_auth_manager(/*chatgpt_base_url*/ None).await.0
 +    let base = std::env::var("CODEX_CLOUD_TASKS_BASE_URL").ok().and_then(|u| validate_chatgpt_base_url(&u).ok());
 +    if let Some(am) = load_auth_manager(base).await.0
          && let Some(auth) = am.auth().await
-         && auth.uses_codex_backend()
 diff --git a/codex-rs/cloud-tasks-client/src/http.rs b/codex-rs/cloud-tasks-client/src/http.rs
 --- a/codex-rs/cloud-tasks-client/src/http.rs
 +++ b/codex-rs/cloud-tasks-client/src/http.rs

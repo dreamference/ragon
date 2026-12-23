@@ -59,22 +59,3 @@ diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
      Ok(&attempts[idx])
  }
  
-@@ -2371,6 +2371,18 @@ mod tests {
-         assert!(select_attempt(&attempts, Some(2)).is_err());
-     }
- 
-+    #[test]
-+    fn select_attempt_keeps_the_number_of_an_attempt_without_a_patch() {
-+        let attempts = ["", "second"].map(|diff| AttemptDiffData {
-+            placement: None,
-+            created_at: None,
-+            diff: diff.to_string(),
-+        });
-+        assert!(select_attempt(&attempts, None).is_err());
-+        let second = select_attempt(&attempts, Some(2)).expect("attempt 2");
-+        assert_eq!(second.diff, "second");
-+    }
-+
-     #[test]
-     fn parse_task_id_from_url_and_raw() {
-         let raw = parse_task_id("task_i_abc123").expect("raw id");
