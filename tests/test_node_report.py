@@ -266,9 +266,11 @@ def test_a_restarted_engine_has_dropped_everything_and_a_restarted_gate_nothing(
     down = rig.read()
     assert (down.state, down.dropped, down.seen) == ("unhealthy", frozenset(), "")
     rig.engine.start()
+    for key in KEYS[3:6]:  # as many drops as before the restart: the number alone tells nothing
+        rig.engine.use(key)
     assert rig.read().dropped is None
     assert rig.turn(KEYS[2]) == LEAST_LOADED
-    assert rig.read().dropped == frozenset()
+    assert rig.read().dropped == {KEYS[4]}
 
 
 def test_drops_that_are_not_listed_any_more_count_as_all(rig):
