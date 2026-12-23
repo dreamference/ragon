@@ -942,6 +942,9 @@ async fn the_folder_command_takes_a_repository_of_an_allowed_group_and_is_audite
         let (code, line) = set_folder(&rig.dir, messenger, "g1", "team/site", odd).await;
         assert!(code == 2 && line.contains("no code"), "{messenger}: {line}");
     }
+    let (code, line) = set_folder(&rig.dir, "signal", "g1", "team/site", odd).await;
+    assert!(code == 2 && line.contains("ragon signal group"), "{line}");
+    assert_eq!(run_command(&rig.dir, "signal", &words("folder show g1")), (2, line));
     assert_eq!(run_command(&rig.dir, "matrix", &words("folder show !room:node")), (0, format!("team/site {path}")));
     assert_eq!(run_command(&rig.dir, "matrix", &words("list")), (0, "matrix:!room:node Project room".to_string()), "the list Admin reads is unchanged");
     assert_eq!(run_command(&rig.dir, "matrix", &words("folder clear !room:node")).0, 0);
