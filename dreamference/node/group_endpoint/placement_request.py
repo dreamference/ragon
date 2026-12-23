@@ -1,0 +1,34 @@
+"""One model request as the placement policy sees it (specs/DREAMFERENCE_FRONTDOOR.md §2.4.1)."""
+
+from dataclasses import dataclass, field
+from typing import Final
+
+INTERACTIVE: Final[str] = "interactive"
+BACKGROUND: Final[str] = "background"
+
+
+@dataclass(eq=False)
+class PlacementRequest:
+    """One model request, from its arrival until it ends.
+
+    Attributes:
+        request_id: The arrival number, which is also ``a(r)``: a retry keeps it.
+        user: The user it belongs to.
+        session: The session id, or None.
+        klass: ``INTERACTIVE`` or ``BACKGROUND``.
+        length: Its length in tokens.
+        failed: ``F(r)``, the nodes that already failed it.
+        home_until: When its wait for a busy home ends; None until it first finds its home full.
+        waited_s: Time spent in the queue before the present stay; running time does not count.
+        queued_since: Start of the present stay, moved back by ``waited_s``.
+    """
+
+    request_id: int
+    user: str
+    session: str | None
+    klass: str
+    length: int
+    failed: set[str] = field(default_factory=set)
+    home_until: float | None = None
+    waited_s: float = 0.0
+    queued_since: float = 0.0

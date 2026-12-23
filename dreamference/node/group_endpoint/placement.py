@@ -1,142 +1,306 @@
-"""Placement for the group endpoint (SINGLE_ENDPOINT §2.1 to §2.3, §3.2).
+"""The placement policy of the FrontDoor (specs/DREAMFERENCE_FRONTDOOR.md §2.4.1 to §2.4.5).
 
-``place(request, nodes, table)`` is a pure decision: the caller supplies the
-facts (node load views, the sticky table as ``key -> node id``, the clock as
-seconds waited) and gets a :class:`Decision` back. Nothing here touches the
-machine, so the same inputs always give the same answer.
+:class:`Placement` decides for each model request which node runs it and when. It is a pure policy:
+the caller reports events, one method each, and gets back what to do now as a
+:class:`PlacementStep`. It does no I/O, starts no thread and no timer, and reads the time only from
+the clock it was given, so the same events with the same clock give the same decisions (R27). The
+caller serializes the calls and calls :meth:`Placement.tick` at :meth:`Placement.next_timer`.
 
-A node is a mapping shaped like ``load_snapshot`` output plus ``node_id``:
-``state``, ``sessions_total``, ``sessions_busy`` (the larger of the polled and the
-primary's own in-flight count), ``lru_age_s``, ``ttft_ms_p50``, ``models``,
-``adapters``, ``max_context``, ``hold`` (``None`` or a hold mapping). A request is
-a mapping with ``key``, ``model``, optional ``adapter``, ``prompt_tokens``,
-``output_tokens``, ``interactive`` (default True), ``waited_s`` and
-``holder_wait_s`` (seconds already spent waiting on the holder).
+The symbols in the comments (``P``, ``R(n)``, ``Q(n)``, ``W_home``) are those of §2.4.1.
 """
 
 from __future__ import annotations
 
-import math
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Final
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping
+from typing import Final
 
-Node = Mapping[str, Any]
-Request = Mapping[str, Any]
+from dreamference.node.group_endpoint.placement_limits import PlacementLimits
+from dreamference.node.group_endpoint.placement_request import (
+    BACKGROUND,
+    INTERACTIVE,
+    PlacementRequest,
+)
+from dreamference.node.group_endpoint.placement_step import PlacementStep
+from dreamference.node.group_endpoint.sent_request import SentRequest
+from dreamference.node.group_endpoint.sticky_table import StickyTable
+from dreamference.node.group_endpoint.wait_queue import WaitQueue
 
-BUSY_HOLDER_WAIT_S: Final[float] = 5.0
-STATE_OK: Final[str] = "ok"
-BATCH_PROMOTION_S: Final[float] = 60.0
-RESERVE_MIN_SESSIONS: Final[int] = 3
+DEFAULT_USER_SESSIONS: Final[int] = 4
 
-STICKY: Final[str] = "sticky"
-NEW: Final[str] = "new"
-MOVED: Final[str] = "moved"
-WAIT: Final[str] = "wait"
-QUEUE: Final[str] = "queue"
-REFUSE: Final[str] = "refuse"
-
-
-@dataclass(frozen=True)
-class Decision:
-    """The outcome: ``action`` is one of the module constants, ``node_id`` may be None."""
-
-    action: str
-    node_id: str | None = None
-    reason: str = ""
-    wait_s: float = 0.0
+HOME: Final[str] = "home"
+LEAST_LOADED: Final[str] = "least-loaded"
+PRIMARY: Final[str] = "primary"
 
 
-def free_sessions(node: Node) -> int:
-    """Sessions not in use, never negative."""
-    return max(0, int(node.get("sessions_total") or 0) - int(node.get("sessions_busy") or 0))
+class Placement:
+    """The pool, the running and waiting requests, and the rules of §2.4.2 and §2.4.3."""
 
+    def __init__(
+        self,
+        primary_id: str,
+        *,
+        user_sessions: int = DEFAULT_USER_SESSIONS,
+        limits: PlacementLimits | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Create a policy with an empty pool.
 
-def usable(node: Node) -> bool:
-    """True when the node is healthy and not held or draining."""
-    return node.get("state") == STATE_OK and not node.get("hold")
+        Args:
+            primary_id: The node id of the primary's own model ``p``. It joins the pool like any
+                node, with :meth:`node_ready`, while the model is loaded.
+            user_sessions: ``K``, the cap on parallel sessions of one user.
+            limits: The waits and the reserved seats; the spec's defaults when absent.
+            clock: Seconds source that never goes back; read once per event.
+        """
+        self._primary = primary_id
+        self._user_sessions = _checked_user_sessions(user_sessions)
+        self._limits = limits or PlacementLimits()
+        self._clock = clock
+        self._now = clock()
+        # P: node id to its seats C(n) and the longest request it accepts.
+        self._pool: dict[str, tuple[int, int]] = {}
+        self._table = StickyTable()
+        self._queue = WaitQueue(self._limits)
+        self._running: dict[int, tuple[PlacementRequest, str]] = {}
+        self._running_on: Counter[str] = Counter()
+        self._sessions: dict[str, Counter[str | int]] = {}
+        self._given: dict[str, int] = {}
+        self._gives = 0
+        self._arrivals = 0
 
+    def arrive(
+        self, user: str, session: str | None, length: int, klass: str = INTERACTIVE
+    ) -> tuple[int, PlacementStep]:
+        """A request arrived.
 
-def serves(node: Node, request: Request) -> bool:
-    """True when the node's models, adapters and context fit the request (§3.2)."""
-    if request["model"] not in (node.get("models") or ()):
-        return False
-    adapter = request.get("adapter")
-    if adapter is not None and adapter not in (node.get("adapters") or ()):
-        return False
-    need = int(request.get("prompt_tokens") or 0) + int(request.get("output_tokens") or 0)
-    return int(node.get("max_context") or 0) >= need
+        Args:
+            user: The user id.
+            session: The session id; None or empty when the request has none.
+            length: Its length in tokens, compared with the nodes' limits.
+            klass: ``INTERACTIVE`` or ``BACKGROUND``.
 
+        Returns:
+            The request's id for the later events, and the step.
 
-def is_interactive(request: Request) -> bool:
-    """A batch request that has waited 60 s counts as interactive (§2.3)."""
-    return bool(request.get("interactive", True)) or (
-        float(request.get("waited_s") or 0) >= BATCH_PROMOTION_S
-    )
+        Raises:
+            ValueError: ``klass`` is neither class.
+        """
+        if klass not in (INTERACTIVE, BACKGROUND):
+            raise ValueError(f"unknown request class: {klass!r}")
+        now = self._read_clock()
+        self._arrivals += 1
+        request = PlacementRequest(self._arrivals, user, session or None, klass, length)
+        self._queue.add(request, now)
+        return request.request_id, self._run(now)
 
+    def end(self, request_id: int) -> PlacementStep:
+        """A request is over: finished, failed for good, or cancelled, running or waiting.
 
-def can_take(node: Node, request: Request) -> bool:
-    """True when the node has a seat for this request now.
+        A request that is over already changes nothing, so a cancel may cross with the finish.
+        """
+        now = self._read_clock()
+        if self._queue.remove(request_id, now) is None and request_id in self._running:
+            self._release(request_id)
+        return self._run(now)
 
-    On a node with three or more sessions one seat is reserved for typing:
-    batch cannot take the last free one.
-    """
-    if not usable(node):
-        return False
-    needed = 1
-    if not is_interactive(request) and int(node.get("sessions_total") or 0) >= RESERVE_MIN_SESSIONS:
-        needed = 2
-    return free_sessions(node) >= needed
+    def retry(self, request_id: int) -> PlacementStep:
+        """The node failed a running request, which goes back to the queue for another node.
 
+        It keeps its arrival time and the time it already waited. How often a request is retried
+        (OP13) is the caller's decision.
 
-def _score(node: Node) -> tuple[float, float, float, str]:
-    """Sort key, smaller is better: free sessions, then lru age, then ttft, then id."""
-    lru = node.get("lru_age_s")
-    ttft = node.get("ttft_ms_p50")
-    return (
-        -free_sessions(node),
-        -(math.inf if lru is None else float(lru)),
-        math.inf if ttft is None else float(ttft),
-        str(node["node_id"]),
-    )
+        Raises:
+            KeyError: The request is not running.
+        """
+        now = self._read_clock()
+        request, node_id = self._release(request_id)
+        request.failed.add(node_id)
+        self._queue.add(request, now)
+        return self._run(now)
 
+    def node_ready(self, node_id: str, *, seats: int, max_length: int) -> PlacementStep:
+        """A node is Ready, or its cap or length limit changed.
 
-def best_node(nodes: Sequence[Node], request: Request) -> Node | None:
-    """The best node that can take the request now, or None."""
-    candidates = [n for n in nodes if serves(n, request) and can_take(n, request)]
-    return min(candidates, key=_score) if candidates else None
+        Args:
+            node_id: The node, or the primary's own id.
+            seats: ``C(n)``. Below the number of running requests those finish (R19).
+            max_length: The longest request in tokens that the node accepts.
 
+        Raises:
+            ValueError: ``seats`` is negative.
+        """
+        if seats < 0:
+            raise ValueError(f"a node cannot have {seats} seats")
+        self._pool[node_id] = (seats, max_length)
+        return self._run(self._read_clock())
 
-def _refusal(nodes: Sequence[Node], request: Request) -> Decision | None:
-    """A refusal when no node could ever serve the request, else None."""
-    if any(serves(n, request) for n in nodes):
+    def node_out(self, node_id: str) -> PlacementStep:
+        """A node is not Ready any more: down, draining or held out.
+
+        Its running requests go on until :meth:`end` or :meth:`retry`; its sessions keep their
+        entries and return to it if it is Ready again before they moved.
+        """
+        self._pool.pop(node_id, None)
+        return self._run(self._read_clock())
+
+    def node_removed(self, node_id: str) -> PlacementStep:
+        """A node was removed from the cluster: its sessions have no home any more (R66)."""
+        self._pool.pop(node_id, None)
+        self._given.pop(node_id, None)
+        self._table.drop_node(node_id)
+        return self._run(self._read_clock())
+
+    def history_dropped(self, node_id: str, user: str, session: str) -> PlacementStep:
+        """A node reports that it dropped the history of a user's session (R66)."""
+        self._table.drop(user, session, node_id)
+        return self._run(self._read_clock())
+
+    def set_user_sessions(self, user_sessions: int) -> PlacementStep:
+        """Admin changed ``K``, the cap on parallel sessions of one user.
+
+        Raises:
+            ValueError: The cap is below 1.
+        """
+        self._user_sessions = _checked_user_sessions(user_sessions)
+        return self._run(self._read_clock())
+
+    def tick(self) -> PlacementStep:
+        """A timer ended; see :meth:`next_timer`."""
+        return self._run(self._read_clock())
+
+    def next_timer(self) -> float | None:
+        """Return the clock time at which to call :meth:`tick`, or None when nothing waits."""
+        return self._queue.next_deadline(self._now)
+
+    def position(self, request_id: int) -> int | None:
+        """Return the place of a request in the queue (R28), 1 for the next; None if not waiting."""
+        return self._queue.position(request_id, max(self._now, self._clock()))
+
+    def _read_clock(self) -> float:
+        self._now = max(self._now, self._clock())
+        return self._now
+
+    def _run(self, now: float) -> PlacementStep:
+        """Run the queue: send the first request that can go, and repeat until none can."""
+        expired = tuple(r.request_id for r in self._queue.expire(now))
+        sent: list[SentRequest] = []
+        while (decision := self._next(now)) is not None:
+            request, node_id, reason = decision
+            self._send(request, node_id, now)
+            sent.append(SentRequest(request.request_id, node_id, reason))
+        return PlacementStep(tuple(sent), expired)
+
+    def _next(self, now: float) -> tuple[PlacementRequest, str, str] | None:
+        # Q(n) cannot change for a node during one pass: a request that starts to wait for its
+        # home finds it full, and it is then full for every request behind it too.
+        queued = self._waiting_for_home(now)
+        for request in self._queue.in_order(now):
+            choice = self._choose(request, queued, now)
+            if choice is not None:
+                return request, *choice
         return None
-    adapter = request.get("adapter")
-    if any(
-        request["model"] in (n.get("models") or ())
-        and (adapter is None or adapter in (n.get("adapters") or ()))
-        for n in nodes
-    ):
-        return Decision(REFUSE, None, "context_length_exceeded")
-    return Decision(REFUSE, None, "model_not_found")
+
+    def _choose(
+        self, request: PlacementRequest, queued: Mapping[str, int], now: float
+    ) -> tuple[str, str] | None:
+        """Apply the rules of §2.4.2 to one request: the node and the reason, or None to wait."""
+        if self._at_user_cap(request):
+            return None
+        home = self._home(request)
+        if home is not None:
+            if self._has_seat(home, request, now):
+                return home, HOME
+            if request.home_until is None:
+                request.home_until = now + self._limits.home_wait_s
+            if now < request.home_until:
+                return None
+        free = [n for n in self._pool if self._fits(n, request) and self._has_seat(n, request, now)]
+        backends = [n for n in free if n != self._primary]
+        if backends:
+            return min(backends, key=lambda n: self._rank(n, queued)), LEAST_LOADED
+        return (self._primary, PRIMARY) if free else None
+
+    def _home(self, request: PlacementRequest) -> str | None:
+        """The node to try first: the one with the session's history, if the request fits it.
+
+        A home found in another way (a fingerprint of the start, a fork's parent; stage 3, OP16)
+        would be added here.
+        """
+        if request.session is None:
+            return None
+        home = self._table.get(request.user, request.session)
+        return home if home is not None and self._fits(home, request) else None
+
+    def _rank(self, node_id: str, queued: Mapping[str, int]) -> tuple[float, int, int, str]:
+        """The order of rule 3, smallest first: load, free seats, longest without work, id (OP4).
+
+        A weight for the node's speed (stage 3, OP42) would change the first value.
+        """
+        running = self._running_on[node_id]
+        free = self._pool[node_id][0] - running
+        return running + queued.get(node_id, 0), -free, self._given.get(node_id, 0), node_id
+
+    def _fits(self, node_id: str, request: PlacementRequest) -> bool:
+        node = self._pool.get(node_id)
+        return node is not None and node_id not in request.failed and request.length <= node[1]
+
+    def _has_seat(self, node_id: str, request: PlacementRequest, now: float) -> bool:
+        seats, _ = self._pool[node_id]
+        if seats >= self._limits.reserve_from_seats and not self._queue.counts_as_interactive(
+            request, now
+        ):
+            seats -= self._limits.reserved_seats
+        return self._running_on[node_id] < seats
+
+    def _at_user_cap(self, request: PlacementRequest) -> bool:
+        """Rule 1: the user's other running sessions already fill the cap."""
+        sessions: Mapping[str | int, int] = self._sessions.get(request.user, {})
+        others = len(sessions) - (_session_slot(request) in sessions)
+        return others >= self._user_sessions
+
+    def _waiting_for_home(self, now: float) -> Counter[str]:
+        """``Q(n)``: the requests that wait by rule 2b, by home."""
+        queued: Counter[str] = Counter()
+        for request in self._queue:
+            waits = request.home_until is not None and now < request.home_until
+            if waits and not self._at_user_cap(request):
+                home = self._home(request)
+                if home is not None:
+                    queued[home] += 1
+        return queued
+
+    def _send(self, request: PlacementRequest, node_id: str, now: float) -> None:
+        self._queue.serve(request, now)
+        self._running[request.request_id] = (request, node_id)
+        self._running_on[node_id] += 1
+        self._sessions.setdefault(request.user, Counter())[_session_slot(request)] += 1
+        self._gives += 1
+        self._given[node_id] = self._gives
+        if request.session is not None:
+            self._table.put(request.user, request.session, node_id)
+
+    def _release(self, request_id: int) -> tuple[PlacementRequest, str]:
+        """Free the seat of a running request."""
+        request, node_id = self._running.pop(request_id)
+        self._running_on[node_id] -= 1
+        sessions = self._sessions[request.user]
+        slot = _session_slot(request)
+        sessions[slot] -= 1
+        if not sessions[slot]:
+            del sessions[slot]
+        if not sessions:
+            del self._sessions[request.user]
+        return request, node_id
 
 
-def place(request: Request, nodes: Sequence[Node], table: Mapping[str, str]) -> Decision:
-    """Choose a node for the request (§2.1)."""
-    refused = _refusal(nodes, request)
-    if refused is not None:
-        return refused
-    holder_id = table.get(request["key"])
-    holder = next((n for n in nodes if n["node_id"] == holder_id), None) if holder_id else None
-    if holder is not None and serves(holder, request) and usable(holder):
-        if can_take(holder, request):
-            return Decision(STICKY, str(holder["node_id"]), "holder")
-        remaining = BUSY_HOLDER_WAIT_S - float(request.get("holder_wait_s") or 0)
-        if remaining > 0:
-            return Decision(WAIT, str(holder["node_id"]), "holder_busy", remaining)
-    chosen = best_node(nodes, request)
-    if chosen is None:
-        return Decision(QUEUE, None, "no_seat")
-    if holder_id:
-        return Decision(MOVED, str(chosen["node_id"]), "holder_unavailable")
-    return Decision(NEW, str(chosen["node_id"]), "best_score")
+def _session_slot(request: PlacementRequest) -> str | int:
+    """What the request counts as for the user cap; without a session id, a session of its own."""
+    return request.session if request.session is not None else request.request_id
+
+
+def _checked_user_sessions(user_sessions: int) -> int:
+    if user_sessions < 1:
+        raise ValueError(f"the cap on a user's sessions must be at least 1, not {user_sessions}")
+    return user_sessions
