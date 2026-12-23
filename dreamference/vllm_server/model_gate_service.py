@@ -165,6 +165,14 @@ ACCOUNT_PATHS: Final[tuple[str, ...]] = (
     "/ragon/v1/feedback",
     "/ragon/v1/update-policy",
 )
+# Company sign-in from the desktop app and `ragon login --device-auth` (AUTH §5.5): Codex's device
+# client asks for a code, polls for its approval and names the page to open. These three requests
+# and no other method or path below them.
+ACCOUNT_DEVICE_ROUTES: Final[tuple[tuple[str, str], ...]] = (
+    ("POST", "/api/accounts/deviceauth/usercode"),
+    ("POST", "/api/accounts/deviceauth/token"),
+    ("GET", "/codex/device"),
+)
 # Added for a loopback peer only, any copy a client sends dropped: the accounts service makes the
 # node's first account only for a caller on the node itself (specs/DREAMFERENCE_AUTH.md §8.6).
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
@@ -287,7 +295,11 @@ NOT_FOUND: Final[int] = 404
 # While the gate serves TLS, plain HTTP is served only to requests without credentials (0.9.8
 # clients); one with a credential, or to the sign-in and node routes, is refused (§6).
 API_KEY: Final[bytes] = b"api-key"
-HTTPS_ONLY_PREFIXES: Final[tuple[str, ...]] = ("/oauth", "/ragon/v1")
+HTTPS_ONLY_PREFIXES: Final[tuple[str, ...]] = (
+    "/oauth",
+    "/ragon/v1",
+    "/api/accounts/deviceauth",
+)
 HTTPS_REQUIRED: Final[str] = "Use https://"
 HTTPS_REQUIRED_CODE: Final[str] = "https_required"
 # Days of plain-HTTP counts kept for the probe.
@@ -2283,7 +2295,7 @@ class ModelGateService:
         """
         state, framing, expects_continue = decision
         method, path, peer_address, head = request
-        if self.is_account_route(path):
+        if self.is_account_route(path) or self.is_device_route(method, path):
             on_machine = self.on_this_machine(writer, peer_address)
             socket_address = writer.get_extra_info("sockname")
             interface = str(socket_address[0]) if socket_address else UNKNOWN_SOURCE
@@ -2617,6 +2629,11 @@ class ModelGateService:
         return route in ACCOUNT_PATHS or any(
             route == prefix or route.startswith(prefix + "/") for prefix in ACCOUNT_PREFIXES
         )
+
+    @classmethod
+    def is_device_route(cls, method: str, path: str) -> bool:
+        """True for one of the device sign-in's own requests (`ACCOUNT_DEVICE_ROUTES`)."""
+        return (method, path.split("?", 1)[0]) in ACCOUNT_DEVICE_ROUTES
 
     @classmethod
     def on_this_machine(cls, writer: asyncio.StreamWriter, peer: str) -> bool:

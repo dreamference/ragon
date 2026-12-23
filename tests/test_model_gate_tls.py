@@ -384,6 +384,7 @@ def test_plain_http_without_credentials_is_served_and_counted(tls_gate, remote):
         ("/v1/models", {"Authorization": "Bearer token-1"}),
         ("/v1/models", {"api-key": "token-1"}),
         ("/oauth/token", {}),
+        ("/api/accounts/deviceauth/token", {}),
         ("/ragon/v1/info", {}),
         ("/ragon/v1/ca.pem", {}),
     ],
