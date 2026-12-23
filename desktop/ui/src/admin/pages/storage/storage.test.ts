@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { submit } from "../../ActionForm";
+import { AdminPage } from "../../AdminShell";
 import { unavailableArea } from "../../english";
 import { mockPrimary, type Action, type AdminTransport, type Request, type Result, type StepUpRequired } from "../../transport";
 import { StorageView } from "./StoragePage";
@@ -91,7 +92,6 @@ describe("T15 storage", () => {
 });
 
 it("mounts the storage, night and power pages only for the offered node actions", async () => {
-  const { AdminPage } = await import("../../AdminShell");
   const { connectAdmin } = await import("../../production");
   const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
     { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
