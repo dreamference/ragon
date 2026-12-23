@@ -1,4 +1,4 @@
-"""`ragon exec` ends a turn whose model node goes away (tracker #1260, ragon-rs/src/node_silence.rs).
+"""A turn whose model node goes away ends (tracker #1260, ragon-rs/src/node_silence.rs).
 
 Each test runs the built `ragon` (`RAGON_BIN`, else `ragon` on PATH) against a node on loopback that
 answers the launcher's questions and then fails in one way. The limits are set to seconds, and a run
@@ -7,10 +7,14 @@ instead of skipping.
 """
 
 import asyncio
+import contextlib
+import json
 import os
+import queue
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -53,6 +57,8 @@ class Node(MockModel):
             replay.feed_eof()
             return await super()._serve(replay, writer)
         self.turns += 1
+        if self.how == "answers":
+            return await self._answer(head, reader, writer)
         if self.how == "refuses":
             # The node goes down in the middle of the turn: this request is cut, the next find no one.
             self.server.close()
@@ -60,11 +66,7 @@ class Node(MockModel):
             return None
         if self.how == "slow":
             await asyncio.sleep(self.delay)
-            replay = asyncio.StreamReader()
-            replay.feed_data(head)
-            length = int(re.search(rb"content-length: *(\d+)", head, re.I).group(1))
-            replay.feed_data(await reader.readexactly(length))
-            return await super()._serve(replay, writer)
+            return await self._answer(head, reader, writer)
         if self.how == "silent after the headers":
             writer.write(HEADERS)
             await writer.drain()
@@ -73,6 +75,13 @@ class Node(MockModel):
             pass
         writer.close()
         return None
+
+    async def _answer(self, head, reader, writer):
+        replay = asyncio.StreamReader()
+        replay.feed_data(head)
+        length = int(re.search(rb"content-length: *(\d+)", head, re.I).group(1))
+        replay.feed_data(await reader.readexactly(length))
+        return await super()._serve(replay, writer)
 
 
 def _binary() -> str:
@@ -84,9 +93,8 @@ def _binary() -> str:
     pytest.skip("no ragon binary: set RAGON_BIN")
 
 
-def _exec(home: Path, node: Node, *, idle: float, network: int, deadline: float, args=()):
-    """Runs one `ragon exec` turn; returns (exit code, output, seconds)."""
-    binary = _binary()
+def _set_up(home: Path, node: Node, *, idle: float, network: int) -> tuple[dict, Path]:
+    """Starts the node and writes the limits; returns the environment and the working folder."""
     asyncio.run(node.start())
     env = environment(home, node.port)
     env["DREAMFERENCE_RAGON_NETWORK_WAIT"] = str(network)
@@ -97,6 +105,13 @@ def _exec(home: Path, node: Node, *, idle: float, network: int, deadline: float,
     )
     work = home / "work"
     work.mkdir()
+    return env, work
+
+
+def _exec(home: Path, node: Node, *, idle: float, network: int, deadline: float, args=()):
+    """Runs one `ragon exec` turn; returns (exit code, output, seconds)."""
+    binary = _binary()
+    env, work = _set_up(home, node, idle=idle, network=network)
     began = time.monotonic()
     try:
         done = subprocess.run(
@@ -120,6 +135,10 @@ def _exec(home: Path, node: Node, *, idle: float, network: int, deadline: float,
 
 def _assert_ended(code: int, text: str, reason: str) -> None:
     assert code == 1, text
+    _assert_last_line(text, reason)
+
+
+def _assert_last_line(text: str, reason: str) -> None:
     last = re.findall(r"The turn was stopped: (.+)", text)
     assert len(last) == 1, text
     assert last[0].startswith("127.0.0.1 ") and reason in last[0], text
@@ -161,3 +180,160 @@ def test_a_slow_first_answer_inside_the_limit_is_waited_for(tmp_path):
     code, text, _ = _exec(tmp_path, node, idle=12, network=2, deadline=40)
     assert code == 0 and "pong" in text, text
     assert "The turn was stopped" not in text and node.turns == 1, text
+
+
+class App:
+    """`ragon app-server`, which the web page and the desktop app talk to, over its standard streams."""
+
+    def __init__(self, env: dict, work: Path):
+        self.proc = subprocess.Popen(
+            [_binary(), "app-server"],
+            cwd=work,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        self.lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+        self.warnings: list[str] = []
+        self.call("initialize", {"clientInfo": {"name": "test", "version": "0"}})
+        self.send({"method": "initialized"})
+        started = self.call("thread/start", {"cwd": str(work)})
+        self.thread = started["result"]["thread"]["id"]
+
+    def _pump(self) -> None:
+        for line in self.proc.stdout:
+            self.lines.put(json.loads(line))
+
+    def send(self, message: dict) -> None:
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+
+    def until(self, wanted, timeout: float) -> dict | None:
+        """The next message that is `wanted`, or None after `timeout` seconds."""
+        end = time.monotonic() + timeout
+        with contextlib.suppress(queue.Empty):
+            while True:
+                message = self.lines.get(timeout=max(0, end - time.monotonic()))
+                if message.get("method") == "warning":
+                    self.warnings.append(message["params"]["message"])
+                if wanted(message):
+                    return message
+        return None
+
+    def call(self, method: str, params: dict) -> dict:
+        self.send({"id": method, "method": method, "params": params})
+        reply = self.until(lambda m: m.get("id") == method and "method" not in m, 40)
+        assert reply and "result" in reply, reply
+        return reply
+
+    def turn(self, timeout: float) -> str | None:
+        """Runs one turn; returns how it ended, or None when it had not after `timeout` seconds."""
+        text = {"type": "text", "text": "say pong", "text_elements": []}
+        self.call("turn/start", {"threadId": self.thread, "input": [text]})
+        done = self.until(lambda m: m.get("method") == "turn/completed", timeout)
+        return done and done["params"]["turn"]["status"]
+
+    def close(self) -> None:
+        self.proc.kill()
+        self.proc.wait(10)
+
+
+@pytest.mark.parametrize("how", ["never answers", "silent after the headers"])
+def test_a_silent_node_ends_the_turn_of_the_web_and_desktop_apps(tmp_path, how):
+    node = Node(how)
+    env, work = _set_up(tmp_path, node, idle=6, network=300)
+    app = App(env, work)
+    try:
+        assert app.turn(30) == "interrupted", app.warnings
+        _assert_last_line("\n".join(app.warnings), "sent nothing for")
+        # The app is still there, and so is the conversation.
+        node.how = "answers"
+        assert app.turn(30) == "completed", app.warnings
+        assert len([w for w in app.warnings if "was stopped" in w]) == 1, app.warnings
+    finally:
+        app.close()
+        node.close()
+
+
+def test_a_slow_first_answer_is_waited_for_in_the_web_and_desktop_apps(tmp_path):
+    node = Node("slow", delay=6)
+    env, work = _set_up(tmp_path, node, idle=12, network=2)
+    app = App(env, work)
+    try:
+        assert app.turn(30) == "completed", app.warnings
+        assert node.turns == 1 and not any("was stopped" in w for w in app.warnings), app.warnings
+    finally:
+        app.close()
+        node.close()
+
+
+def test_the_web_and_desktop_apps_go_on_waiting_for_the_network(tmp_path):
+    # Codex shows that it waits, and the person ends it: the limit for the network is `exec`'s.
+    node = Node("refuses")
+    env, work = _set_up(tmp_path, node, idle=6, network=2)
+    app = App(env, work)
+    try:
+        assert app.turn(20) is None, app.warnings
+        assert not any("was stopped" in w for w in app.warnings), app.warnings
+    finally:
+        app.close()
+        node.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a pseudo-terminal")
+def test_a_silent_node_ends_the_turn_in_the_terminal(tmp_path):
+    pexpect, pyte = _terminal_modules()
+    node = Node("never answers")
+    env, work = _set_up(tmp_path, node, idle=6, network=300)
+    screen = pyte.Screen(200, 60)
+    stream = pyte.ByteStream(screen)
+    child = pexpect.spawn(
+        _binary(),
+        ["--dangerously-bypass-approvals-and-sandbox"],
+        cwd=str(work),
+        env=dict(env, TERM="xterm-256color"),
+        dimensions=(60, 200),
+    )
+
+    def wait(wanted: str, seconds: float) -> str:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with contextlib.suppress(pexpect.TIMEOUT):
+                stream.feed(child.read_nonblocking(65536, timeout=0.2))
+            text = "\n".join(line.rstrip() for line in screen.display)
+            if wanted in text:
+                return text
+        pytest.fail(f"no {wanted!r} after {seconds} s:\n{text}")
+
+    def say(prompt: str) -> None:
+        child.send(prompt)
+        wait(prompt, 10)
+        time.sleep(1)  # Enter right behind the text would be taken for a paste.
+        child.send("\r")
+
+    try:
+        wait("\u203a", 60)
+        time.sleep(2)
+        say("say pong")
+        text = wait("ragon resume", 40)
+        assert text.count("The turn was stopped: 127.0.0.1 sent nothing for") == 1, text
+        # The terminal app is still open and goes on with the conversation.
+        node.how = "answers"
+        say("and once more")
+        text = wait("\u2022 pong", 40)
+        assert text.count("The turn was stopped") == 1, text
+    finally:
+        child.close(force=True)
+        node.close()
+
+
+def _terminal_modules():
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        import pexpect
+        import pyte
+
+        return pexpect, pyte
+    return pytest.importorskip("pexpect"), pytest.importorskip("pyte")
