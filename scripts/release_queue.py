@@ -133,23 +133,39 @@ def known_bug_entries(revision: str) -> set[str]:
     }
 
 
-def known_bug_edits(base: str, side: str, entry: str) -> list[tuple[bool, str]]:
-    """The commits of one side that added (True) or removed the entry, the newest first.
+def known_bug_history(base: str, side: str, entry: str) -> tuple[bool | None, Counter[str]]:
+    """What one side did to the entry: its newest edit (True: added) and how often each fix is in it.
 
-    Merge commits are left out: a union there revives an entry that nobody asked for. A commit is
-    named by its author, date and title, which a cherry-pick keeps; the same one twice in a row is
-    one fix that came in on two ways.
+    Merge commits are left out: a union there revives an entry that nobody asked for. A fix is
+    named by its author, date and title, which a cherry-pick keeps. It counts again only when it
+    follows an added entry on the same path of commits: copies on parallel paths, or twice in a
+    row, are one fix that came in on two ways.
     """
-    edits: list[tuple[bool, str]] = []
-    order = ("--topo-order", "--full-history", "--no-merges")
+    newest: bool | None = None
+    paths: dict[str, tuple[bool, Counter[str]]] = {}
+    fixes: Counter[str] = Counter()
+    order = ("--topo-order", "--reverse", "--full-history", "--no-merges")
     for commit in git("rev-list", *order, f"{base}..{side}", "--", KNOWN_BUGS).split():
         parent = git("rev-parse", f"{commit}^@").strip()
         before = bool(parent) and entry in known_bug_entries(parent)
         after = entry in known_bug_entries(commit)
-        edit = (after, git("show", "-s", "--format=%ae %at %s", commit).strip())
-        if before != after and edits[-1:] != [edit]:
-            edits.append(edit)
-    return edits
+        if before == after:
+            continue
+        newest = after
+        # The most often each fix is on one path to this commit, and on one that ends in an add.
+        known: Counter[str] = Counter()
+        marked: Counter[str] = Counter()
+        for older in paths.keys() & set(git("rev-list", f"{base}..{commit}").split()):
+            added, counts = paths[older]
+            known |= counts
+            if added:
+                marked |= counts
+        if not newest:
+            name = git("show", "-s", "--format=%ae %at %s", commit).strip()
+            known |= marked + Counter([name])
+        paths[commit] = (newest, known)
+        fixes |= known
+    return newest, fixes
 
 
 def renewed(base: str, side: str, other: str, entry: str) -> bool:
@@ -159,11 +175,9 @@ def renewed(base: str, side: str, other: str, entry: str) -> bool:
     leaves the question open: then the removal stands. A branch rebased on the other side by hand
     has a new base without the entry, and may add it.
     """
-    ours, theirs = known_bug_edits(base, side, entry), known_bug_edits(base, other, entry)
-    if not (ours and ours[0][0] and theirs and not theirs[0][0]):
-        return False
-    known, fixes = (Counter(name for added, name in x if not added) for x in (ours, theirs))
-    return fixes <= known
+    ours, known = known_bug_history(base, side, entry)
+    theirs, fixes = known_bug_history(base, other, entry)
+    return ours is True and theirs is False and fixes <= known
 
 
 def check_known_bug_removals(base: str, target: str, incoming: str, result: str) -> None:
