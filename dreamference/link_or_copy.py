@@ -12,6 +12,9 @@ from typing import Final
 
 ERROR_INVALID_FUNCTION: Final[int] = 1  # the drive's file system has no symbolic links
 ERROR_PRIVILEGE_NOT_HELD: Final[int] = 1314
+JUNCTION_TAG: Final[int] = (
+    0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT, which `stat` names on Windows only
+)
 NO_SYMLINKS: Final[tuple[int, ...]] = (ERROR_INVALID_FUNCTION, ERROR_PRIVILEGE_NOT_HELD)
 
 
@@ -43,7 +46,16 @@ def link_or_copy(link: Path, target: Path) -> None:
 
 def is_link(path: Path) -> bool:
     """Whether `path` is a symbolic link or a directory junction, whatever it leads to."""
-    return path.is_symlink() or path.is_junction()
+    return path.is_symlink() or is_junction(path)
+
+
+def is_junction(path: Path | str) -> bool:
+    """Whether `path` is a directory junction (`Path.is_junction`, which Python 3.11 lacks)."""
+    try:
+        status = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return getattr(status, "st_reparse_tag", 0) == JUNCTION_TAG
 
 
 def _junction(source: Path, link: Path) -> None:
