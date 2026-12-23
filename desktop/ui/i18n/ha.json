@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Ana haɗawa da Gudanarwa…",
   "admin.shell.en.connectFailed": "Gudanarwa ba ta iya haɗawa da babban node ba.",
   "admin.ask.title": "Tambayi Ragon",
+  "admin.ask.testedEnglish": "An gwada Ask cikin Turanci.",
   "admin.ask.shortcut": "Gajeriyar hanya: {keys}",
   "admin.ask.close": "Rufe Tambayi Ragon",
   "admin.ask.back": "Koma zuwa shafin",

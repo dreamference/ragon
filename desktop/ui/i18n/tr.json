@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Yönetici'ye bağlanılıyor…",
   "admin.shell.en.connectFailed": "Yönetici ana düğüme bağlanamadı.",
   "admin.ask.title": "Ragon'a sor",
+  "admin.ask.testedEnglish": "Ask İngilizce olarak test edildi.",
   "admin.ask.shortcut": "Kısayol: {keys}",
   "admin.ask.close": "Ragon'a sor penceresini kapat",
   "admin.ask.back": "Sayfaya dön",

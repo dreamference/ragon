@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Connexion à l'administration…",
   "admin.shell.en.connectFailed": "L'administration n'a pas pu se connecter au nœud principal.",
   "admin.ask.title": "Demander à Ragon",
+  "admin.ask.testedEnglish": "Ask a été testé en anglais.",
   "admin.ask.shortcut": "Raccourci : {keys}",
   "admin.ask.close": "Fermer Demander à Ragon",
   "admin.ask.back": "Retour à la page",

@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "অ্যাডমিনে সংযোগ করা হচ্ছে…",
   "admin.shell.en.connectFailed": "অ্যাডমিন প্রাইমারির সঙ্গে সংযোগ করতে পারেনি।",
   "admin.ask.title": "Ragon-কে জিজ্ঞাসা করুন",
+  "admin.ask.testedEnglish": "Ask ইংরেজিতে পরীক্ষা করা হয়েছে।",
   "admin.ask.shortcut": "শর্টকাট: {keys}",
   "admin.ask.close": "Ragon-কে জিজ্ঞাসা বন্ধ করুন",
   "admin.ask.back": "পৃষ্ঠায় ফিরে যান",

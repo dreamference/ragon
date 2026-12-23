@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "E dey join Admin side…",
   "admin.shell.en.connectFailed": "Admin fail am to connect to the primary.",
   "admin.ask.title": "Aks Ragon",
+  "admin.ask.testedEnglish": "Dem don test Ask for English.",
   "admin.ask.shortcut": "Short way: {keys}",
   "admin.ask.close": "Close Aks Ragon",
   "admin.ask.back": "Go back to di page",

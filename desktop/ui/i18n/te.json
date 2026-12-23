@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "అడ్మిన్‌కు కనెక్ట్ అవుతోంది…",
   "admin.shell.en.connectFailed": "అడ్మిన్ ప్రధాన నోడ్‌కు కనెక్ట్ కాలేదు.",
   "admin.ask.title": "Ragon ని అడగండి",
+  "admin.ask.testedEnglish": "Ask ను ఆంగ్లంలో పరీక్షించాము.",
   "admin.ask.shortcut": "షార్ట్‌కట్: {keys}",
   "admin.ask.close": "Ragon ని అడగండి మూసివేయండి",
   "admin.ask.back": "పేజీకి తిరిగి వెళ్ళండి",

@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Đang kết nối với Quản trị…",
   "admin.shell.en.connectFailed": "Quản trị không thể kết nối với nút chính.",
   "admin.ask.title": "Hỏi Ragon",
+  "admin.ask.testedEnglish": "Ask đã được kiểm tra bằng tiếng Anh.",
   "admin.ask.shortcut": "Phím tắt: {keys}",
   "admin.ask.close": "Đóng Hỏi Ragon",
   "admin.ask.back": "Quay lại trang",

@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "ایڈمن سے رابطہ کیا جا رہا ہے…",
   "admin.shell.en.connectFailed": "ایڈمن پرائمری سے نہیں جڑ سکا۔",
   "admin.ask.title": "Ragon سے پوچھیں",
+  "admin.ask.testedEnglish": "Ask کو انگریزی میں ٹیسٹ کیا گیا ہے۔",
   "admin.ask.shortcut": "شارٹ کٹ: {keys}",
   "admin.ask.close": "Ragon سے پوچھیں بند کریں",
   "admin.ask.back": "صفحے پر واپس جائیں",

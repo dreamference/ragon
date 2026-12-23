@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Conectando con la Administración…",
   "admin.shell.en.connectFailed": "La Administración no pudo conectar con el nodo primario.",
   "admin.ask.title": "Preguntar a Ragon",
+  "admin.ask.testedEnglish": "Ask fue probado en inglés.",
   "admin.ask.shortcut": "Atajo: {keys}",
   "admin.ask.close": "Cerrar Preguntar a Ragon",
   "admin.ask.back": "Volver a la página",

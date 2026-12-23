@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "正在连接管理…",
   "admin.shell.en.connectFailed": "管理无法连接到主节点。",
   "admin.ask.title": "问问 Ragon",
+  "admin.ask.testedEnglish": "Ask 已使用英语进行过测试。",
   "admin.ask.shortcut": "快捷键：{keys}",
   "admin.ask.close": "关闭问问 Ragon",
   "admin.ask.back": "返回页面",

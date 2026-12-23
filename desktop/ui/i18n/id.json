@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Menghubungkan ke Administrasi…",
   "admin.shell.en.connectFailed": "Administrasi tidak dapat terhubung ke node utama.",
   "admin.ask.title": "Tanya Ragon",
+  "admin.ask.testedEnglish": "Ask telah diuji dalam bahasa Inggris.",
   "admin.ask.shortcut": "Pintasan: {keys}",
   "admin.ask.close": "Tutup Tanya Ragon",
   "admin.ask.back": "Kembali ke halaman",
