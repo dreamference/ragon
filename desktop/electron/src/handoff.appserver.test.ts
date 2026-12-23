@@ -1,5 +1,6 @@
 // The handoff against a real `ragon app-server`, its model a stub on the loopback. Runs where
 // RAGON_APP_SERVER names the binary: the rollout format and what the server accepts are its own.
+// Skipped without it, unless RAGON_REQUIRE_REAL=1 (the Linux desktop job of release-build.yml).
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -9,16 +10,20 @@ import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitEnv } from "./git";
 import { receive, send } from "./handoff";
+import { requireReal } from "./real-ragon";
 
 const binary = process.env.RAGON_APP_SERVER;
+if (!binary && requireReal()) throw new Error("RAGON_REQUIRE_REAL=1 but RAGON_APP_SERVER names no ragon");
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const undo of cleanup.splice(0).reverse()) undo();
 });
 
-/** A Responses API that answers "Echo: <the last user message>" and keeps what each request carried. */
+/** A Responses API that answers "Echo: <the last user message>" and keeps what each request carried.
+ * The app-server also sends requests of its own in the background, at any time: `carrying` finds
+ * the turn's request by the prompt it ends on, never by its place in the list. */
 async function model() {
-  const requests: string[] = [];
+  const requests: { said: string | undefined; body: string }[] = [];
   const server = http.createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
@@ -32,11 +37,11 @@ async function model() {
         response.writeHead(404).end();
         return;
       }
-      requests.push(body);
-      const n = requests.length;
       const input = (JSON.parse(body) as { input: { role?: string; content?: { text?: string }[] }[] }).input;
-      const said = input.filter((item) => item.role === "user").at(-1)?.content?.at(-1)?.text?.slice(0, 80);
-      const item = { type: "message", role: "assistant", id: "msg_" + n, content: [{ type: "output_text", text: "Echo: " + said }] };
+      const said = input.filter((item) => item.role === "user").at(-1)?.content?.at(-1)?.text;
+      requests.push({ said, body });
+      const n = requests.length;
+      const item = { type: "message", role: "assistant", id: "msg_" + n, content: [{ type: "output_text", text: "Echo: " + said?.slice(0, 80) }] };
       const events = [
         { type: "response.created", response: { id: "resp_" + n } },
         { type: "response.output_item.done", output_index: 0, item },
@@ -48,7 +53,12 @@ async function model() {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   cleanup.push(() => server.close());
-  return { port: (server.address() as { port: number }).port, requests };
+  const carrying = (prompt: string): string => {
+    const found = requests.filter((request) => request.said === prompt).at(-1);
+    if (!found) throw new Error(`no request ends on the prompt "${prompt}"`);
+    return found.body;
+  };
+  return { port: (server.address() as { port: number }).port, carrying };
 }
 
 async function computer(root: string, name: string, port: number) {
@@ -137,8 +147,9 @@ describe.skipIf(!binary)("handoff against a real ragon app-server", () => {
     const onB = await receive(B.codexHome, B.request, b, file);
     expect(await B.said(onB)).toEqual(["first prompt", "after the fork"]);
     await B.turn(onB, "on the second computer");
-    expect(stub.requests.at(-1)).toContain("first prompt");
-    expect(stub.requests.at(-1)).toContain("Echo: after the fork");
+    const onSecond = stub.carrying("on the second computer");
+    expect(onSecond).toContain("first prompt");
+    expect(onSecond).toContain("Echo: after the fork");
 
     const forkOnB = await B.ok<{ thread: { id: string } }>("thread/fork", { threadId: onB, excludeTurns: true });
     await B.turn(forkOnB.thread.id, "forked there too");
@@ -149,6 +160,7 @@ describe.skipIf(!binary)("handoff against a real ragon app-server", () => {
     expect(await A.said(onA)).toEqual(all);
     await A.turn(onA, "home again");
     expect(await A.said(onA)).toEqual([...all, "home again"]);
-    for (const text of all) expect(stub.requests.at(-1)).toContain(text);
+    const homeAgain = stub.carrying("home again");
+    for (const text of all) expect(homeAgain).toContain(text);
   }, 120_000);
 });
