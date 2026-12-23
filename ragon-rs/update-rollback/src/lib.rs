@@ -15,6 +15,7 @@ pub mod cli;
 mod engine;
 #[cfg(unix)]
 mod entries;
+mod fence;
 mod files;
 pub mod machine;
 mod os;

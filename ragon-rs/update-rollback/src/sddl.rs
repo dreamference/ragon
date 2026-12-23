@@ -1,5 +1,7 @@
 //! Access lists of Windows as text (SDDL): `O:<owner>G:<group>D:<flags>(<type>;<flags>;<rights>;;;<who>)...`
 
+use std::io;
+
 /// Administrators, the system and the installer of Windows.
 const ADMINISTRATORS: [&str; 3] = [
     "BA",
@@ -81,6 +83,45 @@ fn rights(text: &str) -> Option<u32> {
     })
 }
 
+/// The access list alone, for everybody without the rights in `mask`; `None` if it is so already. The
+/// rule comes first, so it goes before every rule that allows something.
+pub(crate) fn denied(access: &str, mask: u32) -> io::Result<Option<String>> {
+    let (flags, rest) = list(access)?;
+    Ok((!is_denied(access, mask)).then(|| format!("{}(D;;{mask:#x};;;WD){rest}", kept(flags))))
+}
+
+/// The access list without the rule of [`denied`]; `None` if it has none.
+pub(crate) fn allowed_again(access: &str, mask: u32) -> io::Result<Option<String>> {
+    let (flags, rest) = list(access)?;
+    let after = rest.split_once(')').map_or("", |(_, after)| after);
+    Ok(is_denied(access, mask).then(|| format!("{}{after}", kept(flags))))
+}
+
+pub(crate) fn is_denied(access: &str, mask: u32) -> bool {
+    entries(access).first().is_some_and(|entry| {
+        let fields: Vec<&str> = entry.split(';').collect();
+        matches!(fields[..], ["D", "", given, "", "", "WD"] if rights(given) == Some(mask))
+    })
+}
+
+/// `D:<flags>` and the entries.
+fn list(access: &str) -> io::Result<(&str, &str)> {
+    let list = access.find("D:").map_or("", |start| &access[start..]);
+    let entries = list
+        .find('(')
+        .ok_or_else(|| io::Error::other("it has no access list"))?;
+    Ok(list.split_at(entries))
+}
+
+/// Windows drops the mark of an inherited list (AI) unless it is asked to keep it (AR).
+fn kept(flags: &str) -> String {
+    if flags.contains("AI") && !flags.contains("AR") {
+        flags.replace("AI", "ARAI")
+    } else {
+        flags.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +145,27 @@ mod tests {
         ] {
             assert!(!administrators_alone_write(access, false), "{access}");
         }
+    }
+
+    #[test]
+    fn a_rule_is_put_first_and_exactly_that_one_is_taken_away() {
+        let file = "O:BAG:BAD:AI(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)";
+        let closed = denied(file, 0x1_0156).unwrap().unwrap();
+        assert_eq!(
+            closed,
+            "D:ARAI(D;;0x10156;;;WD)(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)"
+        );
+        // As Windows prints it.
+        let shown = "O:BAG:BAD:AI(D;;DCLCRPDTCRSD;;;WD)(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)";
+        assert!(is_denied(shown, 0x1_0156) && denied(shown, 0x1_0156).unwrap().is_none());
+        assert_eq!(
+            allowed_again(shown, 0x1_0156).unwrap().unwrap(),
+            "D:ARAI(A;ID;FA;;;SY)(A;ID;0x1200a9;;;BU)"
+        );
+        // Another rule for everybody is somebody else's.
+        let other = "O:BAG:BAD:P(D;;SD;;;WD)(A;;FA;;;BA)";
+        assert!(!is_denied(other, 0x1_0156) && allowed_again(other, 0x1_0156).unwrap().is_none());
+        assert!(denied("O:BAG:BAD:NO_ACCESS_CONTROL", 0x40).is_err());
     }
 
     #[test]

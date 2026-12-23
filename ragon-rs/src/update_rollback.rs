@@ -120,6 +120,26 @@ pub fn layout() -> anyhow::Result<Option<Layout>> {
     Ok(here()?.map(|here| here.layout))
 }
 
+/// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
+/// from other folders, so a removal would end halfway. No command undoes a finished set-up yet (#219).
+pub fn blocks_uninstall() -> Option<String> {
+    // Without the folder there is no record, and nothing else is looked at.
+    if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
+        return None;
+    }
+    match layout() {
+        Ok(layout) => layout.and_then(|layout| set_up_there(&layout)),
+        Err(why) => Some(format!("{why:#}")),
+    }
+}
+
+fn set_up_there(layout: &Layout) -> Option<String> {
+    // Also a record that cannot be read: the files are closed all the same.
+    layout.record().symlink_metadata().is_ok().then(|| {
+        "update rollback is set up on this machine, and this version cannot undo that yet; nothing was removed".into()
+    })
+}
+
 fn here() -> anyhow::Result<Option<Here>> {
     if !(cfg!(target_os = "macos") || cfg!(windows)) {
         return Ok(None);
@@ -324,6 +344,17 @@ mod tests {
         }
         assert_eq!(files(root.path()), before);
         assert!(!layout.state.exists() && !layout.generations.exists());
+    }
+
+    #[test]
+    fn uninstall_stops_only_where_rollback_is_set_up() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = test_install(root.path()).layout;
+        assert_eq!(set_up_there(&layout), None);
+        std::fs::create_dir_all(&layout.state).unwrap();
+        assert_eq!(set_up_there(&layout), None);
+        std::fs::write(layout.record(), "torn").unwrap();
+        assert!(set_up_there(&layout).unwrap().contains("nothing was removed"));
     }
 
     #[test]
