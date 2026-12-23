@@ -337,6 +337,23 @@ INSTALL_SCRIPT: Final[bytes] = (
     b'exec "$ragon_bin" update\n'
 )
 SCRIPT_TYPE: Final[str] = "text/x-shellscript; charset=utf-8"
+# The same for a Windows daemon, behind `[features] remote_sessions`. The updater looks for the two
+# CODEX_ names before it runs a script, and the launcher it runs is never the daemon's own copy.
+POWERSHELL_INSTALL_PATH: Final[str] = "/ragon/v1/install.ps1"
+POWERSHELL_INSTALL_SCRIPT: Final[bytes] = (
+    b"$ErrorActionPreference = 'Stop'\r\n"
+    b"if ($env:CODEX_INSTALL_IF_LATEST -ne '1') { throw 'Expected a latest-channel update' }\r\n"
+    b"$ragon = Get-Command ragon -CommandType Application -ErrorAction Stop | Select-Object -First 1\r\n"
+    b"if ($env:CODEX_INSTALL_DAEMON_ONLY -eq '1') {\r\n"
+    b"    $packages = [IO.Path]::GetFullPath((Join-Path $env:CODEX_HOME 'packages')) + '\\'\r\n"
+    b"    if ($ragon.Source.StartsWith($packages, [StringComparison]::OrdinalIgnoreCase)) {\r\n"
+    b"        throw 'Expected the installed Ragon launcher outside the daemon package'\r\n"
+    b"    }\r\n"
+    b"}\r\n"
+    b"& $ragon.Source update\r\n"
+    b"exit $LASTEXITCODE\r\n"
+)
+POWERSHELL_SCRIPT_TYPE: Final[str] = "text/plain; charset=utf-8"
 # Codex's cloud environment lookups (`wham/environments`, `.../by-repo/...`): no task service
 # here, so they get the same 404 shape as `wham/tasks` (spec A8; the store is §7.5).
 CLOUD_ENV_TAIL: Final[str] = "wham/environments"
@@ -1341,18 +1358,23 @@ class ModelGateService:
                 writer, route.removeprefix(DESKTOP_PATH), head_only=head_only
             )
             return True
-        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, INSTALL_PATH):
+        installers = {
+            INSTALL_PATH: (SCRIPT_TYPE, INSTALL_SCRIPT),
+            POWERSHELL_INSTALL_PATH: (POWERSHELL_SCRIPT_TYPE, POWERSHELL_INSTALL_SCRIPT),
+        }
+        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, *installers):
             return False
-        if route == INSTALL_PATH:
+        if route in installers:
             config = self.placement.config()
-            if self.placement.unusable or (
-                config is not None and not await self.updates_enabled(config)
+            if (
+                self.placement.unusable
+                or (route == POWERSHELL_INSTALL_PATH and not self.remote_sessions_on())
+                or (config is not None and not await self.updates_enabled(config))
             ):
                 await self.respond_empty(writer, (FORBIDDEN, "Forbidden"), [])
                 return True
-            await self.respond_raw(
-                writer, (200, "OK", SCRIPT_TYPE), INSTALL_SCRIPT, head_only=head_only
-            )
+            content_type, script = installers[route]
+            await self.respond_raw(writer, (200, "OK", content_type), script, head_only=head_only)
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
             await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
