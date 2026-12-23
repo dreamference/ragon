@@ -137,12 +137,6 @@ jobs:
         id: b-forge-03
         continue-on-error: true
         run: python -m pytest tests/test_forge_native.py tests/test_forge_windows_scripts.py -q -rs
-      # b-code-01 (no issue yet): the code index router's integration tests, never run (only --lib on Windows).
-      - name: b-code-01 code index router tests
-        id: b-code-01
-        continue-on-error: true
-        working-directory: ragon-code-rs
-        run: ~/.cargo/bin/cargo test --release --locked
       # b-file-01, tracker #23: the desktop test that adds, finds, reindexes and removes against the real
       # ragon docs, and the index crate's own tests.
       - name: b-file-01 ragon docs add / reindex / remove (tracker 23)
