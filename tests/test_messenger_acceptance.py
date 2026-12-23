@@ -38,16 +38,15 @@ class Tester(acc.Console):
 GOOD = ["pong", "Approved.", "Declined."]
 
 
-def test_a_good_run_passes_every_step_and_prints_each_step_before_asking() -> None:
+@pytest.mark.parametrize("adapter", ["wechat", "wecom"])
+def test_a_good_run_passes_every_step_and_prints_each_step_before_asking(adapter: str) -> None:
     tester = Tester(GOOD)
-    result = acc.run(
-        "wechat", tester, lambda: "Bridge: running", now=lambda: "2026-12-07T10:00:00Z"
-    )
+    result = acc.run(adapter, tester, lambda: "Bridge: running", now=lambda: "2026-12-07T10:00:00Z")
     assert result.passed and [r["step"] for r in result.results] == ["ping", "approve", "decline"]
     asks = [i for i, line in enumerate(tester.log) if line.startswith("ASK")]
     steps = [i for i, line in enumerate(tester.log) if line.startswith("\nStep ")]
     assert len(asks) == len(steps) == 3 and all(s < a for s, a in zip(steps, asks, strict=True))
-    assert acc.ADAPTERS["wechat"]["name"] in tester.log[0]
+    assert acc.ADAPTERS[adapter]["name"] in tester.log[0]
 
 
 def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) -> None:
@@ -89,18 +88,19 @@ def test_the_stand_in_mode_runs_the_adapters_conformance_test(
     ws = _export(tmp_path, '[workspace]\nmembers = ["ragon-chat"]\n')
     member = _package(ws, "ragon-chat")
     calls = _cargo(monkeypatch, ws, [member])
-    for adapter in ("--kakao", "--wechat"):
+    for adapter in ("--kakao", "--wechat", "--wecom"):
         assert acc.main([adapter, "--stand-in", "--workspace", str(ws)], console=Tester([])) == 0
-    assert [cmd[cmd.index("--test") + 1] for cmd in calls] == ["kakao", "wechat_ilink"]
+    assert [cmd[cmd.index("--test") + 1] for cmd in calls] == ["kakao", "wechat_ilink", "wecom"]
     assert all("--exact" in cmd and SEQUENCE in cmd and "--offline" in cmd for cmd in calls)
 
 
-def test_the_rust_stand_in_tests_exist_for_both_adapters() -> None:
-    for test in ("kakao", "wechat_ilink"):
+def test_the_rust_stand_in_tests_exist_for_every_adapter() -> None:
+    for test in ("kakao", "wechat_ilink", "wecom"):
         text = (ROOT / "ragon-rs" / "chat" / "tests" / f"{test}.rs").read_text()
         assert "async fn the_acceptance_sequence_ping_pong_approve_then_decline" in text
 
 
+@pytest.mark.parametrize("adapter", ["wechat", "wecom"])
 @pytest.mark.parametrize(
     "reply",
     [
@@ -119,9 +119,11 @@ def test_the_rust_stand_in_tests_exist_for_both_adapters() -> None:
         "file1 file2",
     ],
 )
-def test_an_approval_step_fails_unless_the_reply_confirms_approval(reply: str) -> None:
+def test_an_approval_step_fails_unless_the_reply_confirms_approval(
+    adapter: str, reply: str
+) -> None:
     result = acc.run(
-        "wechat",
+        adapter,
         Tester(["pong", reply, "Declined."]),
         lambda: "s",
         now=lambda: "2026-12-07T10:00:00Z",
@@ -245,11 +247,12 @@ def test_ping_needs_the_expected_answer(reply: str) -> None:
     assert not result.passed
 
 
+@pytest.mark.parametrize("adapter", ["wechat", "wecom"])
 @pytest.mark.parametrize(
     "reply", ["Not declined", "Approved. Declined.", "Declined: no answer in time.", "denied?"]
 )
-def test_decline_must_be_the_terminal_user_decision(reply: str) -> None:
-    result = acc.run("wechat", Tester(["pong", "Approved.", reply]), lambda: "status")
+def test_decline_must_be_the_terminal_user_decision(adapter: str, reply: str) -> None:
+    result = acc.run(adapter, Tester(["pong", "Approved.", reply]), lambda: "status")
     assert result.results[-1]["passed"] is False
     assert not result.passed
 
