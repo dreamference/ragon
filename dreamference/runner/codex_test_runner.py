@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
 from typing import Final
 
 from dreamference.chat.desktop_installer import DesktopInstaller
@@ -79,6 +80,8 @@ CARGO_TARGET_DIR_NAME: Final[str] = "target"
 TEST_TARGET_KIND: Final[str] = "test"
 NEXTEST_FILTER_FLAG: Final[str] = "-E"
 CARGO_BUILD_SUBCOMMAND: Final[str] = "build"
+SCOPE_UNIT_FLAG: Final[str] = "--unit="
+OUT_OF_MEMORY_RESULT: Final[str] = "oom-kill"
 NEXTEST_URL: Final[str] = (
     "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{version}/"
     "cargo-nextest-{version}-{target}.tar.gz"
@@ -738,6 +741,8 @@ class CodexTestRunner:
             "--user",
             "--scope",
             "--quiet",
+            # Named, so that `out_of_memory` can ask how it ended.
+            f"{SCOPE_UNIT_FLAG}ragon-codex-test-{uuid.uuid4().hex}",
             "-p",
             f"MemoryMax={memory_max}",
             "-p",
@@ -751,12 +756,61 @@ class CodexTestRunner:
         return wrapped + command
 
     @classmethod
+    def out_of_memory(cls, scoped: list[str]) -> bool:
+        """Says whether a scope that has ended was stopped at its memory cap, and forgets the scope.
+
+        Args:
+            scoped (List[str]): The command that ran, from `scoped`.
+
+        Returns:
+            bool: True if systemd recorded an out-of-memory kill in it.
+        """
+        name = next((arg for arg in scoped if arg.startswith(SCOPE_UNIT_FLAG)), None)
+        if name is None:
+            return False
+        unit = f"{name.removeprefix(SCOPE_UNIT_FLAG)}.scope"
+        systemctl = ["systemctl", "--user"]
+        shown = subprocess.run(
+            [*systemctl, "show", unit, "--property=Result", "--value"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if shown.stdout.strip() != OUT_OF_MEMORY_RESULT:
+            return False
+        # systemd keeps a failed scope, with its result, until it is told to forget it.
+        subprocess.run([*systemctl, "reset-failed", unit], capture_output=True, check=False)
+        return True
+
+    @classmethod
+    def install_toolchain(cls, workspace_dir: str) -> bool:
+        """Has rustup fetch the toolchain the workspace pins, before `lld_dir` looks for its linker.
+
+        rustup fetches it at the first Cargo command. On a machine that never built Codex that was
+        after `environment`, so the whole test build linked with GNU ld, at ~4 GB a link.
+
+        Args:
+            workspace_dir (str): The exported `codex-rs` directory.
+
+        Returns:
+            bool: True if Cargo runs there.
+        """
+        environment = DesktopRunner._environment()
+        cargo = shutil.which("cargo", path=environment.get("PATH"))
+        if cargo and not subprocess.call([cargo, "--version"], cwd=workspace_dir, env=environment):
+            return True
+        _say("❌ Cargo does not run with the toolchain Codex pins (codex-rs/rust-toolchain.toml).")
+        return False
+
+    @classmethod
     def _prepare_test_tree(cls) -> tuple[dict, str] | None:
         """Prepare the exported Codex test tree and return `(rusty_v8, tools_dir)` when ready."""
         if not CodexBrandedBuilder.prepare_source(TEST_SOURCE_DIR):
             return None
         cls.reset_workspace_version(TEST_SOURCE_DIR)
         if not cls.apply_test_overlay(TEST_SOURCE_DIR):
+            return None
+        if not cls.install_toolchain(str(pathlib.Path(TEST_SOURCE_DIR, "codex-rs"))):
             return None
         rusty_v8 = CodexBrandedBuilder.fetch_rusty_v8(TEST_SOURCE_DIR)
         tools_dir = cls.ensure_nextest()
@@ -864,16 +918,20 @@ class CodexTestRunner:
             for command in cls.commands(
                 skips, workspace_dir, environment, user_filter, test_threads
             ):
-                code = subprocess.call(
-                    cls.scoped(command, memory_max), cwd=workspace_dir, env=environment
-                )
+                scoped = cls.scoped(command, memory_max)
+                code = subprocess.call(scoped, cwd=workspace_dir, env=environment)
+                # systemd stops the whole scope with SIGTERM when it runs out of memory, so the
+                # tests did not fail: they never ran, or not all of them.
+                if code != 0 and cls.out_of_memory(scoped):
+                    _say(
+                        f"❌ The run ran out of memory (cap {memory_max}) and was stopped; no test "
+                        "failed. Lower --jobs, or raise --memory-max below this machine's memory."
+                    )
+                    return 128 - code if code < 0 else code
                 if code < 0:
-                    # systemd stops the whole scope with SIGTERM when it runs out of memory, so the
-                    # tests did not fail: they never ran, or not all of them.
                     _say(
                         f"❌ The run was stopped by {signal.Signals(-code).name}, not by a failing "
-                        f"test. Usually it ran out of memory (cap {memory_max}): lower --jobs, and "
-                        "keep --memory-max below this machine's memory."
+                        "test."
                     )
                     return 128 - code
                 if command[1] == CARGO_BUILD_SUBCOMMAND and code != 0:
