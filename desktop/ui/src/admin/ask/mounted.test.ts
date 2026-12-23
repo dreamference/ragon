@@ -43,6 +43,11 @@ function loadedFleet(): AdminTransport {
     "placement.show": { recent: [], nodes: [
       { node: "one", accepts: true, reservedFor: null, drained: false }, { node: "two", accepts: true, reservedFor: null, drained: true },
     ] },
+    // The same two nodes in the Nodes table, beside the primary, which has no drain.
+    "fleet.nodes": { userCap: null, userCapDefault: 4, nodes: [["one", false], ["two", true]].map(([id, drained]) => ({
+      id, name: id, primary: false, state: drained ? "draining" : "ready", reason: "", detail: "", drained, version: "0.9.12",
+      sessions: 0, seats: 12, cap: null, lastError: null, secretsLeft: false,
+    })) },
     "node.group.list": { groups: [{ name: "eng", members: ["ana"], sessions: 4, tokensPerDay: 50000 }], fleet: { sessions: 8, tokensPerDay: 100000 } },
     // Required with a ready preview, one link waiting for review and one deny record: every control of the section renders.
     "node.sso.show": { mode: "required", revision: 2, active: { revision: 1, label: "Example", issuer: "https://idp.example.com/realms/a", clientId: "client" }, staged: false, lastTest: { ok: true, at: 1_700_000_000 } },

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { AdminPage } from "../../AdminShell";
 import { PowerBody } from "./PowerPage";
 import { POWER_ACTIONS, SERVER_RUNS_POWER, mockPower, powerRefusal, requestPower, restartService } from "./powerFlow";
 
@@ -120,7 +121,6 @@ describe("a server that runs no power action (tracker #751)", () => {
 
   it("offers neither action, so the page has no button that cannot work, and says what to type on the node", async () => {
     const { connectAdmin } = await import("../../production");
-    const { AdminPage } = await import("../../AdminShell");
     const transport = await connectAdmin(async message => message.type === "admin/nodes"
       ? { status: 200, body: { primary: "n1", nodes: [node] } }
       : { status: 200, body: { actions: { "services.restart": { risk: "risky" }, "node.reboot": { risk: "danger" }, "node.shutdown": { risk: "danger" } } } }, true);
