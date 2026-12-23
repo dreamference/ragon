@@ -217,13 +217,21 @@ def test_a_damaged_list_of_nodes_is_no_pass_and_a_missing_one_is_no_doubt(
 ):
     front, others, _ = cluster
     DoorNodeList.path().unlink()
-    front.until(lambda: front.turn() == "m")  # the gate itself answers from its own model now
-    for machine in (front, *others):
-        machine.engine.bodies.clear()
+    # The gate itself answers from its own model now. The turn that says so may have begun on a node
+    # that then left the list. That node's engine gets it late, so these turns say who they are, and
+    # the gate's connection to the node must be closed before the audit looks.
+    front.until(lambda: front.turn(input="wait") == "m")
+    front.until(lambda: not ClusterConnections.look(Path(f"/proc/{front.process.pid}")))
     if text is not None:
         DoorNodeList.path().write_text(text)
     assert audit(front) == code
-    assert front.engine.bodies and not any(node.engine.bodies for node in others)
+    asked = [
+        machine.engine.model
+        for machine in (front, *others)
+        for body in machine.engine.bodies
+        if json.loads(body)["input"] != "wait"
+    ]
+    assert asked == ["m"]
     out = capsys.readouterr().out
     assert ("the list of the cluster's nodes cannot be read" in out) == (code != 0)
     assert ("✅" in out) == (code == 0)
