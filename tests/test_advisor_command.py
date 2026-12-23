@@ -1,12 +1,16 @@
 """`ragon-admin advisor {setup,status,remove,text-only}` against a stub engine and injected seams."""
 
+import contextlib
 import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,17 +27,21 @@ from dreamference.advisor import (
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
+from dreamference.advisor.ssh_link_keys import SshLinkKeys
+from dreamference.advisor.ssh_link_probe import SshLinkProbe
+from dreamference.advisor.ssh_reply import SshReply
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_leave import NodeLeave
 from dreamference.node.node_pairing import NodePairing
-from dreamference.node.node_remove import NodeRemove
+from dreamference.node.node_remove import DATA_FOLDERS, NodeRemove
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
@@ -774,8 +782,9 @@ class FakeWindowsSCM:
         script = args[-1]
         if self.image is None or (self.fail is not None and self.fail in script):
             raise subprocess.CalledProcessError(1, args)
-        if "Get-ItemPropertyValue" in script:
-            return f"{self.image}\r\n{self.name}\r\n"
+        if "Get-ItemProperty" in script:  # one line for each property that was asked for
+            asked = {"-Name ImagePath": self.image, ").DisplayName": self.name}
+            return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
         if "Start-Service" in script:
             self.running = True
         if "Stop-Service" in script:
@@ -1357,6 +1366,9 @@ NO_PROOF = {
     "no display name": lambda env, scm: setattr(scm, "name", ""),
     "damaged id": lambda env, scm: setattr(scm, "name", scm.name[:-1]),
     "more than the id": lambda env, scm: setattr(scm, "name", scm.name + " 2"),
+    "a space before": lambda env, scm: setattr(scm, "name", " " + scm.name),
+    "a space after": lambda env, scm: setattr(scm, "name", scm.name + " "),
+    "a line after": lambda env, scm: setattr(scm, "name", scm.name + "\n"),
     "no record": lambda env, scm: (env.root / "state.json").unlink(),
     "damaged record": lambda env, scm: (env.root / "state.json").write_text("{"),
     "older record": lambda env, scm: _as_the_last_release_wrote_it(env.root),
@@ -1913,3 +1925,388 @@ def test_windows_setup_refuses_a_bad_program_before_it_writes_or_fetches(
 
 def _contents(folder: Path) -> dict[Path, bytes]:
     return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+# ---- one interval for every change, and no other box asked in it (tracker #603) ---------------
+
+
+def _taken(path: Path) -> bool:
+    """Whether anybody holds this lock, any thread of this process included."""
+    if not path.is_file():
+        return False
+    with path.open("a+b") as handle:
+        try:
+            FileLock.lock(handle, wait=False)
+        except BlockingIOError:
+            return True
+        FileLock.unlock(handle)
+    return False
+
+
+class Watch:
+    """Notes each request to another box and each local deletion, and whether a lock was held."""
+
+    token = ""  # lets the peer wipe this node
+
+    def __init__(self, env, monkeypatch, scm=None) -> None:
+        self.env, self.scm = env, scm
+        self.asked: list[tuple[str, bool]] = []
+        self.deleted: list[tuple[str, bool]] = []
+        self.on_ask: Callable[[], None] | None = None
+        self.on_delete: Callable[[], None] | None = None
+        self.on = False
+        env.probe, env.keys = SshLinkProbe(), SshLinkKeys()
+        monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
+        monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
+        monkeypatch.setattr(SshReply, "read", self._reply)
+        monkeypatch.setattr(subprocess, "run", self._run)
+        for name in ("open", "manifest"):
+            monkeypatch.setattr(env.source, name, self._download(getattr(env.source, name)))
+        unlink, rename, rmtree = Path.unlink, Path.replace, shutil.rmtree
+        monkeypatch.setattr(
+            Path,
+            "unlink",
+            lambda path, missing_ok=False: self._gone(path) or unlink(path, missing_ok),
+        )
+        monkeypatch.setattr(
+            Path, "replace", lambda path, target: self._rewritten(target) or rename(path, target)
+        )
+        monkeypatch.setattr(
+            shutil, "rmtree", lambda path, **k: self._gone(path) or rmtree(path, **k)
+        )
+
+    def held(self) -> bool:
+        """With a stage registered, or while its lock is held, only the lock of the box counts."""
+        if _taken(WindowsServiceManager.machine_folder() / "stage.lock") if self.scm else False:
+            return True
+        return not (self.scm and self.scm.image) and _taken(self.env.root / "link.lock")
+
+    def _ask(self, what: str) -> None:
+        if self.on:
+            self.asked.append((what, self.held() or _taken(self.env.root / "link.lock")))
+            then, self.on_ask = self.on_ask, None
+            if then:
+                then()
+
+    def _reply(self, argv, *, limit, timeout, keep=False):
+        assert argv[0] == "ssh"
+        self._ask(argv[-1].split()[0])
+        return (0, b"ssh-ed25519 AAAApeer\n") if keep else (limit, b"")
+
+    def _run(self, args, **options):
+        if args[0] != "ssh":
+            return self.scm.run(args, **options)
+        self._ask(args[-1].split()[0])
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def _download(self, real):
+        return lambda *arguments: self._ask("download") or real(*arguments)
+
+    def _rewritten(self, target) -> None:
+        if Path(target).name in ("authorized_keys", "wipe-tokens", "state.json"):
+            self._gone(target)
+
+    def _gone(self, path) -> None:
+        path = Path(path)
+        ours = path.is_relative_to(Path.home()) or path.is_relative_to(self.env.root)
+        if not (self.on and path.exists() and ours) or path.name.endswith((".tmp", ".part")):
+            return
+        node = "a" * 32
+        after = not (self.scm and self.scm.image) and not NodePairing.record_path(node).exists()
+        if after and node in path.name:
+            return  # what a primary keeps of a removal goes when the node, asked last, has left
+        self.deleted.append((path.name, self.held()))
+        then, self.on_delete = self.on_delete, None
+        if then:
+            then()
+
+
+PEER_RECORD = {
+    "name": "stage-peer",
+    "node": "a" * 32,
+    "user": "u",
+    "address": "localhost",
+    "address_fixed": True,
+}
+
+
+@pytest.fixture
+def watch(env, windows_scm, windows_setup, member, monkeypatch, tmp_path_factory):
+    """A Windows box with a stage, whose peer is paired both ways and may be removed by it."""
+    # The wipe below is real.
+    assert Path.home().is_relative_to(tmp_path_factory.getbasetemp())
+    NodePairing._save({**PEER_RECORD, "wipe_token": "token"})
+    NodePairing._save({**PEER_RECORD, "name": "bystander", "node": "b" * 32})
+    monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))
+    monkeypatch.setattr(NodeCertificate, "signed", lambda *_: "signed")
+    monkeypatch.setattr(
+        NodeCertificate, "ensure", lambda record: NodePairing.run(record, "new-list").stderr
+    )
+    owners = Path.home() / ".ragon/web/owners"
+    owners.mkdir(parents=True)
+    (owners / "automation.json").write_text(json.dumps({"node_id": "a" * 32}))
+    monkeypatch.setenv("CODEX_HOME", str(Path.home() / ".ragon"))
+    monkeypatch.setattr(Watch, "token", NodeServe.issue_wipe_token(PEER_TAG))
+    seen = Watch(env, monkeypatch, windows_scm)
+    for name in ("revoke_service_key", "revoke_forgejo_client"):
+        monkeypatch.setattr(
+            NodeRemove, name, lambda *_, what=name: seen.deleted.append((what, seen.held()))
+        )
+    monkeypatch.setattr(
+        NodeCertificate, "revoke", lambda node: seen.deleted.append(("revoke", seen.held()))
+    )
+    return seen
+
+
+def _served(monkeypatch, request_line: str, body: str = "{}") -> bool:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(body + "\n"))
+    return NodeServe.serve(request_line, PEER_TAG) == 0
+
+
+def _removes(monkeypatch, *, primary: bool, **how: bool) -> bool:
+    monkeypatch.setattr(NodeCertificate, "is_primary", lambda: primary)
+    return NodeRemove.remove("stage-peer", None, **how)["removed"]
+
+
+SETUP_ASKS = {"connect", "advisor-probe", "advisor-key", "download"}
+# Each path: how it is asked for, what it asks of other boxes, and some of what it deletes here.
+ENDS = {
+    "node unpair": (lambda m: NodePairing.remove("stage-peer"), {"unpair"}, {"link.peers"}),
+    "unpair": (lambda m: _served(m, "unpair"), set(), {"authorized_keys", "link.peers"}),
+    "revoke-push": (
+        lambda m: NodeServe.revoke_push(PEER_TAG),
+        set(),
+        {"authorized_keys", "wipe-tokens"},
+    ),
+    "cluster-leave": (lambda m: _leave(m) == 0, set(), {"node.pem", "authorized_keys"}),
+    "certificate": (lambda m: _served(m, "certificate-install"), set(), {"node.pem"}),
+    "wipe": (
+        lambda m: _served(m, "wipe", Watch.token),
+        set(),
+        {"authorized_keys", "dreamference"},
+    ),
+    "primary": (
+        lambda m: _removes(m, primary=True),
+        {"new-list", "cluster-leave"},
+        {"revoke", "revoke_service_key", "automation.json", f"{'a' * 32}.json"},
+    ),
+    "primary, wipe": (
+        lambda m: _removes(m, primary=True, wipe=True),
+        {"wipe", "new-list"},
+        {"revoke", "revoke_service_key", "automation.json", f"{'a' * 32}.json"},
+    ),
+    "primary, local only": (
+        lambda m: _removes(m, primary=True, local_only=True),
+        {"new-list"},
+        {"revoke", "revoke_service_key", "automation.json", f"{'a' * 32}.json"},
+    ),
+    "no primary": (
+        lambda m: _removes(m, primary=False),
+        {"unpair"},
+        {"revoke_service_key", "automation.json", f"{'a' * 32}.json"},
+    ),
+}
+
+
+@pytest.mark.parametrize("path", ENDS)
+def test_a_removal_deletes_only_under_the_lock_and_asks_only_without_it(watch, path, monkeypatch):
+    request, asks, deletes = ENDS[path]
+    watch.on = True
+    assert request(monkeypatch)
+    assert {what for what, _ in watch.asked} == asks
+    assert not [what for what, held in watch.asked if held], "asked while the lock was held"
+    assert deletes <= {name for name, _ in watch.deleted}
+    assert not [name for name, held in watch.deleted if not held], "deleted without the lock"
+    assert not watch.scm.running
+
+
+@pytest.mark.parametrize(
+    "path", ["set up", "repair", "start", "stop", "restart", "remove", "remove --purge"]
+)
+def test_an_advisor_command_changes_only_under_the_lock_and_asks_only_without_it(
+    env, watch, windows_setup, path
+):
+    asks: set[str] = set()
+    if path == "set up":
+        assert run(env, "remove", "--purge") == 0
+    if path in ("set up", "repair"):
+        asks = SETUP_ASKS
+    watch.on = True
+    assert run(env, *(windows_setup if asks else path.split())) == 0
+    assert {what for what, _ in watch.asked} == asks
+    assert not [what for what, held in watch.asked if held], "asked while the lock was held"
+    assert bool(watch.deleted) == (path not in ("start", "stop", "restart"))
+    assert not [name for name, held in watch.deleted if not held], "changed without the lock"
+
+
+def test_a_linux_setup_asks_its_peer_only_without_the_lock(env, monkeypatch):
+    key = Path.home() / "key"
+    key.write_text("key")
+    NodePairing._save(PEER_RECORD)
+    env.peer_id = lambda peer: "a" * 32
+    monkeypatch.setattr(SshLinkKeys, "private_key", lambda self: key)
+    seen = Watch(env, monkeypatch)
+    seen.on = True
+    setup = ("setup", "--half", "0", "--peer", "stage-peer")
+    assert run(env, *setup) == 0 and run(env, *setup) == 0
+    assert {what for what, _ in seen.asked} == SETUP_ASKS
+    assert not [what for what, held in seen.asked if held]
+    assert seen.deleted and all(held for _, held in seen.deleted)
+    seen.on_ask = lambda: setattr(env, "peer_id", lambda peer: "b" * 32)
+    before = _contents(env.root)
+    assert run(env, *setup) == 1  # another node has the name since
+    assert _contents(env.root) == before
+
+
+@pytest.mark.parametrize("path", ENDS)
+def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
+    env, watch, windows_setup, tmp_path, path, monkeypatch
+):
+    """At the first deletion another profile sets up, and this profile starts its stage."""
+    other = replace(env, root=tmp_path / "Second Profile", probe=FakeProbe(), keys=NoSsh())
+    other.source = FakeSource()
+    codes: dict[str, int] = {}
+    monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+
+    def meanwhile(name: str, target, *argv: str) -> threading.Thread:
+        thread = threading.Thread(target=lambda: codes.update({name: run(target, *argv)}))
+        thread.start()
+        return thread
+
+    threads = []
+
+    def both() -> None:
+        threads.append(meanwhile("set up", other, *windows_setup))
+        threads.append(meanwhile("start", env, "start"))
+        threads[0].join(30)
+        threads[1].join(0.5)
+        codes["then"] = watch.scm.running
+
+    revoke = NodeCertificate.revoke
+    monkeypatch.setattr(NodeCertificate, "revoke", lambda node: (both(), revoke(node)))
+    if not path.startswith("primary"):
+        watch.on_delete = both
+    watch.on = True
+    assert ENDS[path][0](monkeypatch)
+    for thread in threads:
+        thread.join(30)
+    assert codes["set up"] == 1 and codes["then"] is False
+    if path != "certificate":  # that one keeps the setup, which may start again afterwards
+        assert watch.scm.image is None and not watch.scm.running
+        # A removal that asks the node after its first deletions lets a start in while it asks, and
+        # stops that stage before the rest.
+        assert "primary" in path or codes["start"] == 1
+
+
+class NoSsh:
+    """The keys of a pair whose peer is not asked."""
+
+    def peer_public(self, peer: str) -> str:
+        return "ssh-ed25519 AAAAother"
+
+
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("refusal", ["denied", "busy"])
+def test_windows_setup_asks_nobody_before_it_may_change_the_stage(
+    watch, windows_setup, registered, refusal, monkeypatch, capsys
+):
+    env = watch.env
+    if not registered:
+        assert run(env, "remove") == 0
+
+    def denied():
+        raise PermissionError("access is denied")
+
+    machine = WindowsServiceManager.machine_folder()
+    before = _contents(env.root)
+    watch.on = True
+    capsys.readouterr()
+    with (machine / "stage.lock").open("a+b") as other:
+        if refusal == "busy":
+            monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+            FileLock.lock(other)
+        else:
+            monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(denied))
+            watch.held = lambda: False
+        assert run(env, *windows_setup) == 1
+    said = "as an administrator" if refusal == "denied" else "Another command is changing"
+    assert said in capsys.readouterr().out
+    assert watch.asked == [] and _contents(env.root) == before
+
+
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("change", ["unpaired", "another node"])
+def test_windows_setup_checks_the_pairing_again_after_the_download(
+    env, watch, windows_setup, registered, change, capsys
+):
+    if not registered:
+        assert run(env, "remove") == 0
+
+    def unpaired(peer):
+        raise RuntimeError("stage-peer is not paired")
+
+    changed = unpaired if change == "unpaired" else lambda peer: "b" * 32
+    watch.on, watch.on_ask = True, lambda: setattr(env, "peer_id", changed)
+    before, image = _contents(env.root), watch.scm.image
+    assert run(env, *windows_setup) == 1
+    assert watch.asked and _contents(env.root) == before and watch.scm.image == image
+
+
+@pytest.mark.parametrize("path", ["node unpair", "no primary", "primary, wipe"])
+def test_a_node_paired_again_while_it_was_asked_keeps_its_new_pairing(
+    env, watch, path, monkeypatch, capsys
+):
+    new = {**PEER_RECORD, "pairing": "the new one", "wipe_token": "new"}
+    watch.on, watch.on_ask = True, lambda: NodePairing._save(new)
+    assert not ENDS[path][0](monkeypatch)
+    assert json.loads(NodePairing.record_path("a" * 32).read_text()) == new
+    assert watch.scm.image is not None and AdvisorState.read(env.root).installed
+    if path == "node unpair":
+        assert "was paired again meanwhile" in capsys.readouterr().out
+
+
+def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypatch):
+    """Windows deletes no open file, and the lock of the profile lies in the wiped folder."""
+    folders = [Path.home() / folder.removeprefix("~/") for folder in DATA_FOLDERS]
+    left, wipe = [], NodeRemove.wipe_here
+
+    def wiped() -> bool:
+        for each in Path("/proc/self/fd").iterdir():
+            with contextlib.suppress(OSError):
+                target = each.readlink()
+                left.extend(target for folder in folders if target.is_relative_to(folder))
+        left.extend([] if watch.held() else ["no lock"])
+        return wipe()
+
+    monkeypatch.setattr(NodeRemove, "wipe_here", wiped)
+    assert ENDS["wipe"][0](monkeypatch)
+    assert left == [] and not any(folder.exists() for folder in folders)
+
+
+def test_removing_an_unrelated_pairing_tells_of_another_profiles_stage(
+    env, windows_scm, other_profile, capsys
+):
+    record = {"name": "unrelated", "node": "c" * 32}
+    NodePairing._save(record)
+    capsys.readouterr()
+    assert NodePairing.forget(record, ask_node=False) == ""
+    assert "is another profile's and was left as it is" in capsys.readouterr().err
+    assert windows_scm.running and AdvisorState.read(env.root).peer == "stage-peer"
+
+
+def test_an_end_cut_off_at_its_last_write_is_finished_by_the_same_request(
+    env, windows_scm, member, monkeypatch
+):
+    """The key's record is gone by then, so the request does not name the peer of the rest."""
+    write = AdvisorState.write
+
+    def cut_off(state, root):
+        if not state.peer_node:
+            raise OSError("cut off")
+        write(state, root)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(AdvisorState, "write", cut_off)
+        assert NodeServe.serve("unpair", PEER_TAG) == 1
+    assert NodeServe.serve("unpair", PEER_TAG) == 0
+    assert AdvisorState.read(env.root) == AdvisorState()
