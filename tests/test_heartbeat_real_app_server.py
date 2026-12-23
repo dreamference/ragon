@@ -214,7 +214,8 @@ def ragon(request) -> Path:
     import pwd  # POSIX only, so not at the top: the file is collected on Windows too.
 
     # Not under /tmp: the app-server refuses to create its helper binaries there.
-    cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
+    # Resolved: `ragon web` takes a home it finds behind a link for a second one, with its own socket.
+    cache = (Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache").resolve()
     base = Path(tempfile.mkdtemp(prefix="heartbeat-", dir=cache))
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
     shutil.copy2(built[RAGON.name], base / "ragon")
