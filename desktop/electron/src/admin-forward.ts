@@ -443,7 +443,10 @@ export class AdminForwarder {
     const reply = await this.transport({ method: "GET", url: url.toString(), ca, headers: {}, body: null });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     if (reply.status !== 200 && reply.status !== 404) return { status: reply.status, body: {} };
-    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, origin: url.origin } };
+    // The addresses the server says its certificate covers, never the one this app dials.
+    const api = reply.headers?.["x-ragon-lan-api"] ?? null;
+    const web = reply.headers?.["x-ragon-lan-web"] ?? null;
+    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, api, web } };
   }
 
   private async forwardBundleDownload(

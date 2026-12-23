@@ -7,6 +7,7 @@ export const authorityText = localized({
   fingerprint: "CA SHA-256",
   download: "Download the certificate",
   run: (file: string) => msg("Save {file}, then run the line for your tool in the folder it is in.", { file }),
+  replace: (word: string) => msg("The primary did not report its network name. Replace {word} with it before you run a line.", { word }),
   python: "After a Python line, that shell trusts only this certificate.",
   copyLine: (tool: string) => msg("Copy the line for {tool}", { tool }),
   copy: "Copy",
