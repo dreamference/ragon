@@ -538,6 +538,15 @@ jobs:
           Set-Location $env:RAGON_EXPORT
           cargo test --release -p ragon-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The public page's own files on Windows: real access lists, the lock, the page behind them.
+      - name: Public page tests
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          cargo test --release -p ragon-web-server --lib -- public_restart windows_access
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release -p ragon-web-server --test public_windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # The launcher's `#[ignore]` tests that need a real machine, by pinned name (scripts/qa/box_proofs.py
   # holds the names and fails on one that is skipped, missing or red). Always GitHub's runner, whatever
