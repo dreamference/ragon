@@ -29,6 +29,7 @@ pub mod macos_guard;
 pub mod macos_launchd;
 pub mod macos_power;
 pub mod model_inbox;
+pub mod private_file;
 pub mod probe;
 pub mod process;
 pub mod public_service;

@@ -8,7 +8,8 @@
 //!
 //! Served: `job-submit <base64 JSON>` (and its output), `job-logs <id> [offset]`, `job-list`,
 //! `job-fetched <id>`, `job-cancel <id>`. Anything else is refused with exit 2, as on Linux.
-//! Also `git-receive-pack` and `git-upload-pack` for `jobs/<name>.git` (a job's push and fetch, as
+//! `info`, `certificate-read` and `certificate-install` are answered by node_pairing.rs, as on a
+//! Windows node. Also `git-receive-pack` and `git-upload-pack` for `jobs/<name>.git` (a job's push and fetch, as
 //! `node_serve.py` `git_service`), kept under `<jobs>/repos/<name>.git`. Not served yet: `job-out`.
 //!
 //! The module compiles on every Unix so its tests run on Linux too; the launcher declares it on
@@ -298,6 +299,9 @@ fn refuse(err: &mut dyn Write) -> i32 {
 #[cfg(target_os = "macos")]
 pub fn run_serve_job() -> i32 {
     let original = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+    if let Some(code) = crate::node_pairing::serve_pairing(&original) {
+        return code;
+    }
     // The node's level; the resolver counts a file it cannot read as `on` (AIRGAPPED §6.5), as
     // node_job.py's `node_airgap_level` does.
     let node_on = crate::airgapped::resolve(None).level == crate::airgapped::Level::On;
