@@ -536,6 +536,11 @@ fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output 
         return Output::err(1, format!("ragon automations add: {err}\n"));
     }
 
+    // A node of a primary runs no automation; the primary refuses its other nodes itself.
+    if owner == env.machine && let Some(primary) = ragon_automations_sched::host::primary_of_node(&env.home) {
+        return Output::err(1, format!("ragon automations add: {}\n", ragon_automations_sched::host::node_refusal(&primary)));
+    }
+
     // Foreign owner: forward to the primary's `/api/automations` (§3.3).
     if owner != env.machine {
         let mut client = match ApiClient::primary(env) {

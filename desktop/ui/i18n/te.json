@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "అడ్మిన్ అన్‌లాక్ చేయి",
   "admin.shell.en.idleUnlocking": "అన్‌లాక్ అవుతోంది…",
   "admin.shell.en.idleUnlockFailed": "పాస్‌వర్డ్ ఆమోదించబడలేదు.",
+  "admin.shell.en.companyAccount": "కంపెనీ ఖాతాలకు యాప్‌లో అడ్మిన్ ఇంకా తెరవబడదు.",
   "admin.shell.unavailableArea.title": "విభాగం అందుబాటులో లేదు",
   "admin.shell.unavailableArea.offline": "ఎంచుకున్న నోడ్ ఆఫ్‌లైన్‌లో ఉంది.",
   "admin.shell.unavailableArea.reconnect": "కొనసాగించడానికి నోడ్‌ను తిరిగి ఆన్‌లైన్‌లోకి తీసుకురండి లేదా మరో లక్ష్యాన్ని ఎంచుకోండి.",

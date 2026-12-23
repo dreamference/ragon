@@ -697,3 +697,22 @@ fn submit_record_defaults_and_clips_sender_fields_by_character() {
     assert_eq!(record["history"][0]["note"], format!("from {}", "é".repeat(80)));
     assert_eq!(record["test"], "inspect fixture");
 }
+
+#[test]
+fn a_node_of_a_primary_takes_no_new_task_and_answers_for_the_ones_it_holds() {
+    let (_root, mut places, base) = node("member");
+    let held = encoded(&request(ID, &base, "held before the upgrade"));
+    assert_eq!(ask(&places, "night-submit", &held).0, 0);
+
+    places.primary = Some("1a2b3c4d-0000-4000-8000-000000000001".into());
+    let new = "20261214-0901-abd";
+    let refused = ask(&places, "night-submit", &encoded(&request(new, &base, "new")));
+    assert_eq!(refused, (2, json!({"error": node_refused("node-1a2b3c4d")})));
+    assert!(!places.inbox.join(format!("{new}.submit.json")).exists());
+
+    // The held task: its lost answer is given again, before and after the import, and it stays queued.
+    assert_eq!(ask(&places, "night-submit", &held).0, 0);
+    assert_eq!(import(&places), [format!("{ID}: queued")]);
+    assert_eq!(ask(&places, "night-submit", &held).0, 0);
+    assert_eq!(ask(&places, "night-status", ID).1["status"], "queued");
+}

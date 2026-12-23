@@ -26,6 +26,9 @@ end to end.
 
 ## How do I set it up?
 
+If you have a [cluster](one-address.md), do this on its primary only. Away from home you use the primary as
+you do at home, and the primary reaches the other nodes itself.
+
 On the DGX Spark, once:
 
 ```bash
@@ -185,8 +188,8 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 
 ## Running sessions from another computer
 
-Running and steering sessions on your nodes from another computer is coming; see
-[Sessions on other nodes](remote-sessions.md).
+Running and steering sessions on your primary from another computer is coming; see
+[Sessions on the primary](remote-sessions.md).
 
 **Voice in shared remote sessions** is off until you name a realtime provider that runs on the
 primary itself. It needs two settings on the primary. Turn on
@@ -251,11 +254,11 @@ still answers; `--force` overrides that. It checks the plug's state after each s
 cannot switch the plug back on, says so loudly so that you can do it by hand. The plug and node names
 are kept in `~/.config/dreamference/node-power.json`.
 
-## Cloud tasks on your nodes
+## Cloud tasks on your primary
 
-`ragon cloud` runs background coding tasks as isolated jobs on your own nodes rather than on a
-vendor's servers. Tasks run on Linux nodes only: one placed on a macOS or Windows node ends as
-failed, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
+`ragon cloud` runs background coding tasks as isolated jobs on your own primary rather than on
+a vendor's servers. The other nodes only compute the model and refuse a task. Tasks need a Linux
+primary: one on macOS or Windows refuses a task when you submit it, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
 
 ```bash
 ragon-admin cloud on
@@ -263,8 +266,7 @@ ragon-admin cloud environments add my-app https://forge.local/team/my-app.git
 ragon-admin cloud status
 ```
 
-Turn cloud tasks on on each secondary node (`ragon-admin cloud on`) so its gate accepts jobs placed
-by the primary. `cloud on` also starts a small timer that picks up placed jobs and resends finished
+`cloud on` also starts a small timer that picks up waiting jobs and hands over finished
 results every 15 seconds: a user timer (`ragon-cloud-consumer.timer`) on Linux, a launchd agent
 (`ai.ragon.cloud-consumer`) on a Mac. `ragon-admin cloud tick` does one round by hand. From any signed-in client, submit a task, close the client, and inspect or apply
 the diff when you return:
@@ -285,7 +287,7 @@ list; in a task with several attempts, Tab and Shift+Tab move between them. Whil
 only the first attempt is shown.
 
 Set `CODEX_STARTING_DIFF` to a Git patch against the target branch when running
-`ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The node applies
+`ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The primary applies
 it in the isolated checkout before setup and execution. The returned diff contains the changes made
 after that starting patch. If the task also edits a file you changed locally, stage your local
 version before using `ragon apply` so Git's three-way apply can use it.
@@ -296,13 +298,12 @@ finishes.
 Each member's stored tasks, prompts and results together, are limited to 16 MB. The member's oldest
 finished tasks are dropped to make room; a result too large to fit ends the task as failed.
 
-A task goes only to a node that the member's account may use under the per-node rules, and no task
-is handed over while the primary is under maintenance. A node reserved for a group takes cloud tasks
-from that group's members only.
+No task starts while the primary is under maintenance. A task that a node still held when the primary
+was upgraded finishes there and is reported as before.
 
-On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
-node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
-available in the kernel: the host side of each task's link has IPv6 switched off, and a node where
+On a Linux primary each task gets a network namespace whose only way out is the primary's gate. It
+needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the install sets) and IPv6
+available in the kernel: the host side of each task's link has IPv6 switched off, and a primary where
 either switch cannot be set or read back refuses the task rather than running it unfenced.
 
 ### From a phone

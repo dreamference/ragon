@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use ragon_automations_sched::Api;
-use ragon_automations_sched::engine::{Control, ManualRun};
+use ragon_automations_sched::engine::Control;
 use ragon_web_server::automations::{
     NODE_ID_HEADER, OwnerPairing, install as install_automations, remove_owner_pairing,
     save_owner_pairing,
@@ -212,6 +212,15 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     }
 }
 
+/// An automation the node has from before nodes stopped taking new ones, written past its web routes.
+fn seed_member(owner: &RunningOwner, create: Value) {
+    let control = owner.control.clone();
+    let api = Api::open(&owner.server.config.codex_home, "node-member", control, Arc::new(|| {}), Arc::new(|| false));
+    let body = create.to_string();
+    let reply = api.handle("POST", "/api/automations", &Default::default(), body.as_bytes(), 1_796_000_000_000).unwrap();
+    assert_eq!(reply.status, 201, "{}", reply.body);
+}
+
 #[tokio::test]
 async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserves_owners_id() {
     let scratch = scratch("lifecycle");
@@ -369,19 +378,15 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(status, StatusCode::CONFLICT, "{created}");
     assert_eq!(headers[NODE_ID_HEADER], "node-primary");
-    assert_eq!(created["automation"]["id"], "srv-task");
-    assert_eq!(created["automation"]["owner"], "node-member");
-    assert_eq!(created["automation"]["foreign"], true);
-    assert!(
-        owner
-            .server
-            .config
-            .codex_home
-            .join("automations/srv-task/automation.toml")
-            .is_file()
-    );
+    let refused = created["error"].as_str().unwrap();
+    assert!(refused.contains("cannot run on a node") && refused.contains("run on the primary, node-primary,"), "{refused}");
+    let member_file = owner.server.config.codex_home.join("automations/srv-task/automation.toml");
+    assert!(!member_file.exists());
+    // One the node had before that rule stays listed, and can be changed and deleted.
+    seed_member(&owner, standalone_create("srv-task", &repo, Some("node-member")));
+    assert!(member_file.is_file());
     assert!(
         !primary_codex
             .join("automations/srv-task/automation.toml")
@@ -442,33 +447,9 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
         ),
     )
     .await;
-    assert_eq!(st, StatusCode::ACCEPTED, "{run_res}");
-    assert_eq!(run_res["accepted"], true);
-    let run_id = run_res["run_id"].as_str().unwrap();
-    assert!(run_id.starts_with("run-"));
-    // Second manual run while the first is queued in `owner.control` relays owner's 409 conflict.
-    let (dup_st, _, dup_res) = call_router(
-        &primary,
-        authed_req(
-            "POST",
-            "/api/automations/owners/node-member/entries/srv-task/run",
-            &client_cookie,
-            Some(json!({})),
-        ),
-    )
-    .await;
-    assert_eq!(dup_st, StatusCode::CONFLICT, "{dup_res}");
-    assert!(
-        dup_res["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("already waiting"),
-        "{dup_res}"
-    );
-    assert_eq!(
-        owner.control.take_requested(),
-        [ManualRun { automation_id: "srv-task".into(), run_id: run_id.into() }]
-    );
+    assert_eq!(st, StatusCode::CONFLICT, "{run_res}");
+    assert!(run_res["error"].as_str().unwrap().contains("run on the primary, node-primary,"), "{run_res}");
+    assert!(owner.control.take_requested().is_empty());
 
     // Primary-local automation with valid ID `owners` coexists with `/owners/<peer>/entries/...`.
     let (st, _, _) = call_router(
@@ -495,7 +476,7 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     assert_eq!(st, StatusCode::ACCEPTED, "{local_owners_run}");
     assert_eq!(local_owners_run["accepted"], true);
 
-    // 7. Offline owner serves `last_known` views on index read, and fails closed 503 on dispatch!
+    // 7. Offline owner serves `last_known` views on index read, and a change of one fails closed 503.
     owner.stop().await;
     let (st, _, offline_index) = call_router(
         &primary,
@@ -510,17 +491,17 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
             .iter()
             .any(|v| v["id"] == "srv-task" && v["owner"] == "node-member")
     );
-    let (st, _, offline_run) = call_router(
+    let (st, _, offline_patch) = call_router(
         &primary,
         authed_req(
-            "POST",
-            "/api/automations/owners/node-member/entries/srv-task/run",
+            "PATCH",
+            "/api/automations/owners/node-member/entries/srv-task",
             &client_cookie,
-            Some(json!({})),
+            Some(json!({ "status": "PAUSED" })),
         ),
     )
     .await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{offline_run}");
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{offline_patch}");
 
     // 8. Removing the fleet record evicts the cache and refuses dispatch even if another node
     //    advertises the removed node's canonical ID as its display name.
@@ -694,6 +675,17 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .0,
         StatusCode::CONFLICT
     );
+    // Nor does a node take one of its own, or start a run of one it has.
+    for (uri, body) in [
+        ("/api/automations", standalone_create("own-on-member", &repo, None)),
+        ("/api/automations/old-job/run", json!({})),
+    ] {
+        let (status, _, refused) = call_router(&owner.server, owner_req("POST", uri, Some(body))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}: {refused}");
+        assert!(refused["error"].as_str().unwrap().contains("run on the primary, node-primary,"), "{uri}: {refused}");
+    }
+    // The rest is about a user's own computer, which keeps its automations.
+    write_node_role(&scratch.0.join("owner-node-member/home"), "node-member", json!({ "name": "node-member" }));
 
     // Primary setup serving account `7`.
     let primary_dir = scratch.0.join("primary");

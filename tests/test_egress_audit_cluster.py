@@ -20,6 +20,7 @@ from dreamference.audit import EgressAudit, cluster_connections
 from dreamference.audit.cluster_connections import ClusterConnections
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE
+from dreamference.node.group_endpoint.request_length import MOST_BYTES_PER_TOKEN
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE
@@ -38,14 +39,16 @@ pytestmark = pytest.mark.skipif(
 AWAY = "127.0.0.2"
 AIR_GAP = "DREAMFERENCE_RAGON_AIRGAPPED"
 REAL_GATE_PIDS = ClusterConnections.gate_pids
+PROMPT = "asked by the audit"
+TOO_LONG = 1000 * MOST_BYTES_PER_TOKEN * 2  # the machines' engines take 1000 tokens
 # Plays the session: one streamed request to the gate, its answer as the reply, an empty trace of it.
 SESSION = """#!{python}
 import http.client, json, os, sys
 args = sys.argv[1:]
 where = os.environ["DREAMFERENCE_VLLM_HOST"].removeprefix("http://")
 link = http.client.HTTPConnection(where, timeout=20)
-link.request("POST", "/v1/responses", json.dumps({{"model": "m", "input": "hi", "stream": True}}),
-             {{"Content-Type": "application/json"}})
+body = {{"model": "m", "input": "{prompt}", "stream": True}}
+link.request("POST", "/v1/responses", json.dumps(body), {{"Content-Type": "application/json"}})
 with open(os.environ["AUDIT_FLAG_FILE"], "w") as flag:
     flag.write(os.environ.get("DREAMFERENCE_RAGON_AIRGAPPED", "not set"))
 answer = link.getresponse().read().decode()
@@ -118,15 +121,12 @@ def cluster(machines, tmp_path, monkeypatch):  # noqa: F811 - the fixture above
     )
     strace = tmp_path / "bin" / "strace"
     strace.parent.mkdir()
-    strace.write_text(SESSION.format(python=sys.executable))
+    strace.write_text(SESSION.format(python=sys.executable, prompt=PROMPT))
     strace.chmod(0o755)
     monkeypatch.setenv("AUDIT_FLAG_FILE", str(tmp_path / "session-flag"))
     monkeypatch.setenv("PATH", f"{strace.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     front.until(lambda: front.turn() in "ab")  # the gate has read the list and asked the nodes
-    for node in others:
-        node.engine.bodies.clear()
-    front.engine.bodies.clear()
     yield front, others, ports
     for port in ports:
         port.close()
@@ -142,12 +142,31 @@ def audit(front, answering=(), **options):
     )
 
 
+def asked(machine):
+    """Whether a machine's engine got the audit's request.
+
+    Not any request: a node that leaves the list fails what runs there, the gate gives that to
+    another machine, and the node's engine may still get it later.
+    """
+    return any(PROMPT.encode() in body for body in machine.engine.bodies)
+
+
+def alone(front):
+    """Whether the gate has let go of its nodes.
+
+    An answer of its own model does not say so: on a busy machine the nodes may be down for a
+    moment. While it has nodes it refuses a request that is too long for each of them; without
+    nodes its engine gets it. The last connections to the nodes close a little later.
+    """
+    answer = front.post({"model": "m", "input": "x" * TOO_LONG, "stream": True})
+    process = Path(f"/proc/{front.process.pid}")
+    return answer.startswith(b"HTTP/1.1 200 ") and not ClusterConnections.look(process)
+
+
 def answered(others, ports):
     """Where the one node is that ran the audit's request."""
     [where] = [
-        f"{AWAY}:{port.port}"
-        for node, port in zip(others, ports, strict=True)
-        if node.engine.bodies
+        f"{AWAY}:{port.port}" for node, port in zip(others, ports, strict=True) if asked(node)
     ]
     return where
 
@@ -163,7 +182,7 @@ def test_with_the_air_gap_on_a_node_answers_and_the_audit_passes(
     assert (tmp_path / "session-flag").read_text() == "on"
     # The request went to the primary's gate, and the gate sent it on: the node has it.
     where = answered(others, ports)
-    assert not front.engine.bodies
+    assert not asked(front)
     out = capsys.readouterr().out
     for name, port in zip((NODE, OTHER), ports, strict=True):
         assert f"node {name} at {AWAY}:{port.port} (" in out
@@ -217,21 +236,11 @@ def test_a_damaged_list_of_nodes_is_no_pass_and_a_missing_one_is_no_doubt(
 ):
     front, others, _ = cluster
     DoorNodeList.path().unlink()
-    # The gate itself answers from its own model now. The turn that says so may have begun on a node
-    # that then left the list. That node's engine gets it late, so these turns say who they are, and
-    # the gate's connection to the node must be closed before the audit looks.
-    front.until(lambda: front.turn(input="wait") == "m")
-    front.until(lambda: not ClusterConnections.look(Path(f"/proc/{front.process.pid}")))
+    front.until(lambda: alone(front))
     if text is not None:
         DoorNodeList.path().write_text(text)
     assert audit(front) == code
-    asked = [
-        machine.engine.model
-        for machine in (front, *others)
-        for body in machine.engine.bodies
-        if json.loads(body)["input"] != "wait"
-    ]
-    assert asked == ["m"]
+    assert asked(front) and not any(asked(node) for node in others)
     out = capsys.readouterr().out
     assert ("the list of the cluster's nodes cannot be read" in out) == (code != 0)
     assert ("✅" in out) == (code == 0)

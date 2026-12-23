@@ -58,7 +58,10 @@ async fn a_404_is_unauthenticated() {
 
 #[test]
 async fn a_refused_connection_is_unauthenticated() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     assert!(!auth::gate_has_accounts(&format!("http://127.0.0.1:{port}")).await);
 }
 

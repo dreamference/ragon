@@ -38,6 +38,7 @@ BUILD_JOBS: Final = {
     "desktop-mac",
     "desktop-stop-revert-mac",
     "desktop-stop-revert-windows",
+    "desktop-remote-awake",
     "ide-extension",
     "required-jobs",
 }
@@ -121,6 +122,35 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "winget_refresh",  # builds nothing: it skips the builds and runs the winget job alone
     }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
+def test_a_release_that_builds_the_agent_without_the_desktop_app_is_refused_first() -> None:
+    # The release check suites always download the packaged app when the agent is built.
+    jobs = workflow("release.yml")["jobs"]
+    step = jobs["validate"]["steps"][0]
+    assert step["env"] == {
+        "BUILD_RAGON": "${{ inputs.build_ragon }}",
+        "BUILD_DESKTOP": "${{ inputs.build_desktop }}",
+    }
+    for name in ("build", "suites", "release"):
+        assert "validate" in jobs[name]["needs"]
+    for ragon, desktop, code in (
+        ("true", "true", 0),
+        ("false", "false", 0),
+        ("false", "true", 0),
+        ("true", "false", 1),
+    ):
+        done = subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env={"PATH": "/usr/bin:/bin", "BUILD_RAGON": ragon, "BUILD_DESKTOP": desktop},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == code, (ragon, desktop)
+        assert done.stdout.count("::error::") == code
 
 
 def test_the_extension_reaches_the_marketplaces_only_after_a_published_release() -> None:
@@ -268,6 +298,21 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
         if name in release_inputs:
             assert spec.get("default") == release_inputs[name].get("default"), name
     assert build_inputs["sign"]["default"] is False
+
+
+def test_native_keep_awake_runs_on_hosted_mac_and_windows() -> None:
+    build = workflow("release-build.yml")["jobs"]
+    assert build["desktop-remote-awake"] == {"uses": "./.github/workflows/desktop-remote-awake.yml"}
+    assert "desktop-remote-awake" in build["required-jobs"]["needs"]
+    native = workflow("desktop-remote-awake.yml")["jobs"]["native"]
+    assert native["runs-on"] == "${{ matrix.runner }}"
+    assert native["strategy"]["matrix"]["runner"] == ["macos-15", "windows-2025"]
+    step = next(
+        step for step in native["steps"] if step.get("name") == "Run remote-awake-native.cjs"
+    )
+    assert "node node_modules/electron/cli.js e2e/remote-awake-native.cjs" in step["run"]
+    assert {"if", "continue-on-error"}.isdisjoint(step)
+    assert "continue-on-error" not in native
 
 
 def test_account_browser_check_uses_only_the_current_release_build_artifact() -> None:

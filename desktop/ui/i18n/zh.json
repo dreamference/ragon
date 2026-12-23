@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "解锁 Admin",
   "admin.shell.en.idleUnlocking": "正在解锁…",
   "admin.shell.en.idleUnlockFailed": "密码未被接受。",
+  "admin.shell.en.companyAccount": "企业账户暂时无法在应用中打开 Admin。",
   "admin.shell.unavailableArea.title": "分区不可用",
   "admin.shell.unavailableArea.offline": "所选节点离线。",
   "admin.shell.unavailableArea.reconnect": "请使节点重新上线或选择其他目标以继续。",

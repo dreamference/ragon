@@ -9,8 +9,7 @@ run, so it claims no more than they check.
 Compatibility here is the protocol: every route, field, event, header and error that a client of Claude's API or of the node's `/v1` API sends or reads is served in the documented shape; a feature the node lacks is ignored or mapped and named in a response header (C0.7), and a whole route §12 puts out of scope is answered with the documented not-found error. It is **not** the model: the node serves its own model (Qwen3.8-27B by default), so answers, quality and speed are the node's; token counts come from the node's tokenizer and differ from Claude's; a thinking block's signature is the node's own; prompt caching has no price; and the routes §12 lists (batches, files and others) are not served. The Claude desktop, web and mobile apps talk only to the vendor's service and are outside the claim (C0.5). The docs page, the public conformance table and `ragon claude` say all of this in these words. A client that works only with Claude's own models' behaviour (a fixed context window, a specific tokenizer) is outside the claim.
 
 The paragraph above is the design's aim, word for word; "C0.7" and "§12" point into the design
-document. Where the table below says **Not yet**, this build does not do it: web search and web
-fetch through the node are the largest part of that.
+document. Where the table below says **Not yet**, this build does not do it.
 
 ## Turning it on
 

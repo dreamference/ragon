@@ -1,0 +1,43 @@
+diff --git a/codex-rs/.config/nextest.toml b/codex-rs/.config/nextest.toml
+--- a/codex-rs/.config/nextest.toml
++++ b/codex-rs/.config/nextest.toml
+@@ -20,6 +20,16 @@ slow-timeout = { period = "1m", terminate-after = 3 }
+ filter = 'package(codex-cli) & binary(app_server_daemon) & test(packaged_daemon_)'
+ slow-timeout = { period = "1m", terminate-after = 2 }
+ 
++[[profile.default.overrides]]
++# Starts the daemon three times and its updater twice; a hosted runner needs over a minute for it.
++filter = 'package(codex-cli) & binary(app_server_daemon) & test(=managed_starts_ensure_one_updater_and_recover_a_missing_one)'
++slow-timeout = { period = "1m", terminate-after = 3 }
++
++[[profile.default.overrides]]
++# Six host name lookups that each take ten seconds: the slowness is what it tests.
++filter = 'package(ragon-launcher) & test(=tests::slow_local_lookup_reaches_models_and_by_name_sign_in)'
++slow-timeout = { period = "1m", terminate-after = 3 }
++
+ [profile.default.junit]
+ path = "junit.xml"
+ 
+diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
+--- a/codex-rs/core/config.schema.json
++++ b/codex-rs/core/config.schema.json
+@@ -990,6 +990,9 @@
+             "remote_plugin": {
+               "type": "boolean"
+             },
++            "remote_sessions": {
++              "type": "boolean"
++            },
+             "request_permissions": {
+               "type": "boolean"
+             },
+@@ -7017,6 +7020,9 @@
+         "remote_plugin": {
+           "type": "boolean"
+         },
++        "remote_sessions": {
++          "type": "boolean"
++        },
+         "request_permissions": {
+           "type": "boolean"
+         },

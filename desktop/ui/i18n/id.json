@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Buka kunci Admin",
   "admin.shell.en.idleUnlocking": "Membuka kunci…",
   "admin.shell.en.idleUnlockFailed": "Kata sandi tidak diterima.",
+  "admin.shell.en.companyAccount": "Admin belum dapat dibuka di aplikasi untuk akun perusahaan.",
   "admin.shell.unavailableArea.title": "Area tidak tersedia",
   "admin.shell.unavailableArea.offline": "Node yang dipilih sedang luring.",
   "admin.shell.unavailableArea.reconnect": "Hubungkan kembali node atau pilih target lain untuk melanjutkan.",

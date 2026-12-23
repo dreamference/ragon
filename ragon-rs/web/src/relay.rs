@@ -183,6 +183,12 @@ fn is_heartbeat_automation_request(server: &Server, shared: &Shared, method: &st
     }
     let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
     let Some(turn) = value.pointer("/params/turnId").and_then(Value::as_str) else { return false };
+    is_heartbeat_turn(server, shared, thread, turn)
+}
+
+/// Whether the automation runner started this turn: seen by its reserved message ID, or named by
+/// the run's record when the tab joined too late to see it.
+fn is_heartbeat_turn(server: &Server, shared: &Shared, thread: &str, turn: &str) -> bool {
     let observed = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner())
         .get(thread).is_some_and(|id| id == turn);
     observed || ragon_automations_sched::heartbeat_run_owns_turn(&server.config.codex_home, thread, turn)
@@ -679,19 +685,6 @@ impl Tab {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             }
         }
-        if method == Some("thread/archive")
-            && ragon_automations_sched::ragon_automations::chat_heartbeats_enabled(
-                &self.server.config.codex_home,
-            )
-            && let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str)
-        {
-            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
-                &self.server.config.codex_home,
-                self.server.automations.machine(),
-                thread_id,
-                ragon_automations_sched::serve::now_ms(),
-            );
-        }
         if method == Some("turn/start") {
             if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
                 if let Some(record) = self.server.chat_repos.find_by_app_thread(&self.server.config.codex_home, thread_id) {
@@ -719,11 +712,13 @@ impl Tab {
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
-    /// Asks the app-server to interrupt every turn this tab heard start and not complete, and waits
-    /// (at most 2 s) for its answers, so the requests are written before the connection closes.
+    /// Asks the app-server to interrupt every turn this tab heard start and not complete, except a
+    /// scheduled one (its runner owns it, not the session that ended), and waits (at most 2 s) for its
+    /// answers, so the requests are written before the connection closes.
     async fn interrupt_running_turns(&self) {
         let Some(tx) = &self.upstream_tx else { return };
-        let running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
+        let mut running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
+        running.retain(|(thread, turn)| !is_heartbeat_turn(&self.server, &self.shared, thread, turn));
         if running.is_empty() {
             return;
         }

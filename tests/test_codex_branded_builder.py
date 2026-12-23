@@ -267,12 +267,13 @@ def test_the_export_builds_from_the_committed_lockfile(stand_in_codex, tmp_path,
         CodexBrandedBuilder.prepare_source(str(stand_in_codex / "export"))
 
 
-def test_experimental_protocol_snapshot_is_exported_and_keys_the_build(
-    stand_in_codex, tmp_path, monkeypatch
+@pytest.mark.parametrize("name", ["experimental", "stable"])
+def test_a_protocol_snapshot_is_exported_and_keys_the_build(
+    name, stand_in_codex, tmp_path, monkeypatch
 ):
-    snapshot = tmp_path / "app-server-exports-experimental.json.zst"
+    snapshot = tmp_path / f"app-server-exports-{name}.json.zst"
     snapshot.write_bytes(b"snapshot one")
-    monkeypatch.setattr(builder_module, "EXPERIMENTAL_PROTOCOL_EXPORT", snapshot)
+    monkeypatch.setattr(builder_module, f"{name.upper()}_PROTOCOL_EXPORT", snapshot)
     first = CodexBrandedBuilder.build_key()
 
     snapshot.write_bytes(b"snapshot two")

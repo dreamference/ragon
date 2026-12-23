@@ -501,9 +501,10 @@ async fn an_approval_whose_html_is_refused_still_shows_its_buttons() {
 
 #[tokio::test]
 async fn telegram_starts_even_when_it_does_not_answer_yet() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let api = TelegramApi::new(&format!("http://127.0.0.1:{port}"), TOKEN);
     let (hub, _inbound) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -2212,9 +2213,13 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
         ("DREAMFERENCE_RAGON_CODE_TOOLS".to_string(), "0".to_string()),
         ("DREAMFERENCE_RAGON_DOCS".to_string(), "0".to_string()),
     ];
+    // Codex's own tests run with this variable set, under which the launcher leaves the model's address alone.
+    let start = root.join("ragon");
+    std::fs::write(&start, format!("#!/bin/sh\nunset RAGON_UPSTREAM_TESTS\nexec '{}' \"$@\"\n", ragon_bin.display())).unwrap();
+    std::fs::set_permissions(&start, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let config = Config {
         socket: socket_path,
-        launch: Launch { ragon: ragon_bin, env: launch_env, log: state_dir.join("app-server.log") },
+        launch: Launch { ragon: start, env: launch_env, log: state_dir.join("app-server.log") },
         user_config: Some(user_config),
         forge_url: Some(forge_url),
         ..Config::for_test(&root, codex_home.clone(), port)

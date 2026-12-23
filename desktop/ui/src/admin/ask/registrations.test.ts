@@ -44,6 +44,8 @@ const SHELL_CONTROLS: [string, string][] = [
   ["../pages/first-run/FirstRunWizard.tsx", 'name="first-run-role"'],
   // The idle lock's unlock password is a proof field, like the confirmation's.
   ["../AdminShell.tsx", 'data-admin-control="idle-unlock-password"'],
+  // Admin's own sign-in: it stands in the place of the pages, before the Ask box is there.
+  ["../AdminShell.tsx", 'data-admin-control="admin-password"'],
   ["../pages/nodes/move/MovePage.tsx", 'name="password"'],
   // The menu's area filter and the command palette find pages; neither is a control of a page.
   ["../AdminShell.tsx", 'data-admin-control="areas-filter"'],

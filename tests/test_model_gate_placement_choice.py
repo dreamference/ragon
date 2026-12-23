@@ -1,18 +1,16 @@
-"""The account's own placement view and its one-shot choice (remote sessions §7.2, owner ruling S22).
+"""The account's own view of where its sessions run, and the refusal of a node (FrontDoor R48).
 
-`GET /ragon/v1/sessions/placement` says where the account's next attach goes and why; `POST` with
-`{"node": ...}` makes the next attach go to that node (or, with `auto`, to the least loaded). The
-two in-process gates of `test_model_gate_placement` stand in for a primary and a secondary.
+`GET /ragon/v1/sessions/placement` says that the account's next session runs on the primary. A
+client of 0.9.11 or older chooses a node with `POST {"node": ...}`: any but the primary is refused.
+The two in-process gates of `test_model_gate_placement` stand in for a primary and a secondary.
 """
 
 import asyncio
 import json
-import time
 
 import pytest
 from test_model_gate_placement import (
     ALICE,
-    BOB,
     TEXT,
     attach_at,
     body,
@@ -47,116 +45,60 @@ def answer_of(raw):
     return status(raw), json.loads(body(raw))
 
 
-def set_rules(c, rules):
-    path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
-    data = json.loads(path.read_text())
-    data["rules"] = rules
-    path.write_text(json.dumps(data))
-
-
-def test_the_view_says_where_the_next_attach_goes_and_lists_the_nodes(tmp_path):
+def test_the_view_says_the_next_session_runs_on_the_primary_and_lists_no_other_node(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
+            c.nodes["P"]["gate"].placement.remember_last("alice", "S")
             return answer_of(await ask(c, "P", "GET"))
 
     code, view = run(go())
     assert code == 200 and view["primary"] == "P" and view["choice"] is None
-    assert view["next"] == {"node": "P", "reason": mgp.LEAST_LOADED}
-    assert [n["node"] for n in view["nodes"]] == ["P", "S"]
-    assert all(n["up"] and n["admitting"] and n["model_up"] and n["room"] for n in view["nodes"])
+    assert view["next"] == {"node": "P", "reason": mgp.ON_PRIMARY}
+    (node,) = view["nodes"]
+    assert node["node"] == "P" and node["primary"]
+    assert all(node[key] for key in ("up", "admitting", "model_up", "room"))
     assert "host" not in json.dumps(view) and "127.0.0.1" not in json.dumps(view)
 
 
-def test_a_chosen_node_takes_the_next_attach_once_and_then_stays_as_the_last_node(tmp_path, quiet):
+@pytest.mark.parametrize("node", ["S", "nope", 7])
+def test_asking_for_another_node_is_refused_with_the_reason_and_changes_nothing(
+    tmp_path, quiet, node
+):
     async def go():
         async with cluster(tmp_path) as c:
-            chosen = answer_of(await ask(c, "P", "POST", {"node": "S"}))
-            view = answer_of(await ask(c, "P", "GET"))[1]
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"on S")
+            answer = answer_of(await ask(c, "P", "POST", {"node": node}))
+            reader, writer, _ = await attach_at(c.nodes["P"], ALICE)
+            await say(reader, writer, b"on P")
             writer.close()
-            await asyncio.sleep(0.1)
-            after = answer_of(await ask(c, "P", "GET"))[1]
-            return chosen, view, head, echoed, c.frames("S"), after
+            return answer, c.frames("P"), c.frames("S")
 
-    chosen, view, head, echoed, secondary, after = run(go())
-    assert chosen == (200, {"choice": "S", "expires_in": int(mgp.CHOICE_TTL_S)})
-    assert view["choice"] == "S" and view["next"] == {"node": "S", "reason": mgp.CHOSEN}
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"on S")
-    assert secondary == [(TEXT, b"on S")]
-    # Spent: the next attach goes to the last node, which is now S.
-    assert after["choice"] is None and after["next"] == {"node": "S", "reason": mgp.LAST}
-    assert "placement choice user=alice node=S" in quiet
-    assert "session placed user=alice node=S reason=chosen" in quiet
+    (code, document), primary, secondary = run(go())
+    assert code == 409 and document["error"]["code"] == "sessions_on_primary_only"
+    # The same words for a node that exists and one that does not.
+    assert document["error"]["message"] == mgp.NODE_REFUSED.format(primary="P")
+    assert "nodes only compute the model" in mgp.NODE_REFUSED
+    assert "runs on the primary, P." in document["error"]["message"]
+    assert primary == [(TEXT, b"on P")] and secondary == []
+    assert "session on a node refused user=alice" in quiet
 
 
-def test_auto_skips_the_last_node_and_takes_the_least_loaded(tmp_path):
+@pytest.mark.parametrize("node", [None, "auto", "P"])
+def test_asking_for_no_node_or_for_the_primary_is_accepted(tmp_path, node):
     async def go():
         async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            before = answer_of(await ask(c, "P", "GET"))[1]["next"]
-            await ask(c, "P", "POST", {"node": "auto"})
-            after = answer_of(await ask(c, "P", "GET"))[1]["next"]
-            cleared = answer_of(await ask(c, "P", "POST", {"node": None}))
-            return before, after, cleared
+            return answer_of(await ask(c, "P", "POST", {"node": node}))
 
-    before, after, cleared = run(go())
-    assert before == {"node": "S", "reason": mgp.LAST}
-    assert after == {"node": "P", "reason": mgp.LEAST_LOADED}
-    assert cleared == (200, {"choice": None})
+    assert run(go()) == (200, {"choice": None})
 
 
-def test_a_chosen_node_that_is_down_is_a_refusal_naming_it(tmp_path):
+def test_the_view_says_when_no_session_can_start(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            c.nodes["S"]["gate"].server.close()
-            await c.nodes["S"]["gate"].server.wait_closed()
-            await ask(c, "P", "POST", {"node": "S"})
-            view = answer_of(await ask(c, "P", "GET"))[1]
-            refused = await refused_at(c.nodes["P"], ALICE)
-            return view, refused, c.frames("P")
+            (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
+            return answer_of(await ask(c, "P", "GET"))[1]["next"]
 
-    view, refused, primary = run(go())
-    assert view["next"]["refused"] == "chosen_node_unavailable" and "(S)" in view["next"]["message"]
-    assert "ragon node remote place --auto" in view["next"]["message"]
-    assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
-    assert primary == []  # never a silent move to another node
-
-
-def test_a_chosen_node_whose_model_is_down_is_a_refusal_not_busy(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            c.model_up["S"] = False
-            await ask(c, "P", "POST", {"node": "S"})
-            view = answer_of(await ask(c, "P", "GET"))[1]
-            refused = await refused_at(c.nodes["P"], ALICE)
-            return view, refused, c.frames("P")
-
-    view, refused, primary = run(go())
-    assert view["next"]["refused"] == "chosen_node_unavailable"
-    assert "model of the node you chose (S) is not up" in view["next"]["message"]
-    assert status(refused) == 503 and b"chosen_node_unavailable" in body(refused)
-    assert primary == []  # never a silent move to another node
-
-
-def test_a_chosen_node_a_run_holds_busy_is_honoured_and_says_busy(tmp_path, quiet):
-    async def go():
-        async with cluster(tmp_path) as c:
-            run_record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
-            (c.nodes["S"]["state"] / "run.json").write_text(json.dumps(run_record))
-            await ask(c, "P", "POST", {"node": "S"})
-            view = answer_of(await ask(c, "P", "GET"))[1]
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"busy S")
-            writer.close()
-            return view, head, echoed, c.frames("S")
-
-    view, head, echoed, secondary = run(go())
-    assert view["next"] == {"node": "S", "reason": mgp.CHOSEN + mgp.BUSY}
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"busy S")
-    assert secondary == [(TEXT, b"busy S")]
-    assert "session placed user=alice node=S reason=chosen_busy" in quiet
+    following = run(go())
+    assert following["refused"] == "maintenance" and following["message"]
 
 
 def test_plain_http_from_another_machine_is_refused_before_the_bearer(tmp_path, monkeypatch):
@@ -174,49 +116,10 @@ def test_plain_http_from_another_machine_is_refused_before_the_bearer(tmp_path, 
             await writer.drain()
             answer = await asyncio.wait_for(reader.read(), 5)
             writer.close()
-            return answer, c.nodes["P"]["gate"].placement.choices
+            return answer
 
-    answer, choices = run(go())
-    assert status(answer) == 403 and b"https_required" in body(answer) and choices == {}
-
-
-def test_an_unknown_node_and_a_node_the_account_may_not_use_answer_the_same(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            set_rules(c, {"S": {"reservedUser": "alice"}})
-            unknown = answer_of(await ask(c, "P", "POST", {"node": "nope"}, BOB))
-            barred = answer_of(await ask(c, "P", "POST", {"node": "S"}, BOB))
-            allowed = answer_of(await ask(c, "P", "POST", {"node": "S"}, ALICE))
-            bob_view = answer_of(await ask(c, "P", "GET", bearer=BOB))[1]
-            return unknown, barred, allowed, bob_view
-
-    unknown, barred, allowed, bob_view = run(go())
-    assert unknown == barred and unknown[0] == 404
-    assert allowed[0] == 200
-    assert [n["node"] for n in bob_view["nodes"]] == ["P"]  # bob never sees S
-
-
-def test_a_choice_is_per_account(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            await ask(c, "P", "POST", {"node": "S"}, ALICE)
-            return answer_of(await ask(c, "P", "GET", bearer=BOB))[1]
-
-    bob_view = run(go())
-    assert bob_view["choice"] is None and bob_view["next"]["node"] == "P"
-
-
-def test_a_choice_expires(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            await ask(c, "P", "POST", {"node": "S"})
-            placement = c.nodes["P"]["gate"].placement
-            expiry, node = placement.choices["alice"]
-            placement.choices["alice"] = (time.time() - 1, node)
-            return expiry - time.time(), answer_of(await ask(c, "P", "GET"))[1]
-
-    left, view = run(go())
-    assert 0 < left <= mgp.CHOICE_TTL_S and view["choice"] is None
+    answer = run(go())
+    assert status(answer) == 403 and b"https_required" in body(answer)
 
 
 @pytest.mark.parametrize("bearer", [None, "sk-ragon-nobody"])
@@ -225,10 +128,10 @@ def test_the_route_needs_the_accounts_own_bearer(tmp_path, bearer):
         async with cluster(tmp_path) as c:
             got = await ask(c, "P", "GET", bearer=bearer)
             post = await ask(c, "P", "POST", {"node": "S"}, bearer)
-            return got, post, c.nodes["P"]["gate"].placement.choices
+            return got, post
 
-    got, post, choices = run(go())
-    assert status(got) == 401 and status(post) == 401 and choices == {}
+    got, post = run(go())
+    assert status(got) == 401 and status(post) == 401
 
 
 def test_a_secondary_names_the_primary_and_a_bad_body_or_method_is_refused(tmp_path):
@@ -271,10 +174,42 @@ def test_without_placement_the_route_is_not_found(tmp_path):
     assert status(run(go())) == 404
 
 
-def test_the_choice_table_is_bounded(tmp_path, monkeypatch):
-    monkeypatch.setattr(mgp, "TABLE_LIMIT", 1)
-    config = mgp.Config("P", mgp.PRIMARY)
-    placement = mgp.GatePlacement(str(tmp_path))
-    assert placement.set_choice(config, "alice", "P")[0] == 200
-    assert placement.set_choice(config, "alice", "auto")[0] == 200  # a replacement fits
-    assert placement.set_choice(config, "bob", "P")[0] == 503
+def test_an_unusable_placement_file_is_not_taken_for_a_single_box(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.PLACEMENT_FILE).write_text("{")
+            return await ask(c, "P", "GET")
+
+    assert status(run(go())) == 503
+
+
+def test_a_full_primary_takes_no_account_that_was_not_last_there(tmp_path):
+    async def go():
+        async with cluster(tmp_path, capacity=1) as c:
+            place = c.nodes["P"]["gate"].placement
+            place.sessions = 1
+            place.remember_last("alice", "S")
+            attach = [await refused_at(c.nodes[entry], ALICE) for entry in ("P", "S")]
+            full = answer_of(await ask(c, "P", "GET"))[1]["next"]
+            place.remember_last("alice", "P")
+            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            await say(reader, writer, b"mine")
+            writer.close()
+            return attach, full, answer_of(await ask(c, "P", "GET"))[1]["next"], head
+
+    attach, full, last_here, head = run(go())
+    assert [status(answer) for answer in attach] == [503, 503]
+    assert b"no_node" in body(attach[0])
+    assert full["refused"] == "no_node" and last_here["node"] == "P" and status(head) == 101
+
+
+def test_a_single_box_with_a_capacity_is_full_and_one_without_is_not(tmp_path):
+    def single(**more):
+        return mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": [], **more})
+
+    place = mgp.GatePlacement(str(tmp_path))
+    place.sessions = 40
+    capped = place.place(single(capacity=40), "alice", None)
+    assert (capped.kind, capped.code) == (mgp.REFUSE, "no_node")
+    generated = single(**{mgp.GENERATED_KEY: mgp.GENERATED_BY})
+    assert place.place(generated, "alice", None).kind == mgp.LOCAL

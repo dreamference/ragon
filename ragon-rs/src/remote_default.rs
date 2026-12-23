@@ -20,10 +20,10 @@
 //!   gate's when the two differ, since one variable serves both. The token goes in [`TOKEN_ENV`]
 //!   unless the user named a variable of their own ([`token_env`]).
 //!
-//! Beside a bare `--remote`, `--node <node>` (or `--node auto`) is Ragon's: it never reaches Codex
-//! and becomes the primary's one-shot choice for this session (`ragon node remote place <node>`,
-//! row 3b). Before the session starts, one line says where the primary sends it and why. Both
-//! calls go to the primary under its pin, with the session's own token.
+//! Beside a bare `--remote`, `--node <node>` is Ragon's and refused with the reason: every session
+//! runs on the primary. `--node auto` asks for nothing else and never reaches Codex. Before the
+//! session starts, one line says where the primary runs it and why (row 3b); that call goes to the
+//! primary under its pin, with the session's own token.
 //!
 //! An explicit address never gets the account's token: the user chose where it goes, and Codex's
 //! own `--remote-auth-token-env` is how they send one.
@@ -69,6 +69,8 @@ const REMOTE_FLAG: &str = "--remote";
 const TOKEN_FLAG: &str = "--remote-auth-token-env";
 
 const NODE_FLAG: &str = "--node";
+/// The one value of [`NODE_FLAG`] still taken: the primary's own choice, which is itself.
+const AUTO_NODE: &str = "auto";
 
 /// Commands Codex has too, but whose words the launcher reads itself (`prepare_args`, in lib.rs).
 /// They return or exit before [`fill`], and what `login` and `logout` hand to Codex leaves out the
@@ -83,9 +85,6 @@ pub struct Bare {
     pub index: usize,
     /// The token variable the user named themselves (`--remote-auth-token-env <name>`), if any.
     pub own_token: Option<String>,
-    /// The node asked for with `--node <node>` (or `auto`, the least loaded), Ragon's flag beside a
-    /// bare `--remote` only: the primary's one-shot choice for this session (row 3b).
-    pub node: Option<String>,
 }
 
 /// Whether the word at `index` is a bare `--remote`: the last one, or followed by one that starts
@@ -253,8 +252,8 @@ fn scan(command: &Command, words: &[String]) -> Scan {
 /// The first bare `--remote`: the last argument, or followed by a word that starts with `-`.
 /// Words after `--` are the prompt and are never read. `--remote=<value>` and `--remote <word>`
 /// are Codex's, whatever the value. `--help` and `--version` leave everything to Codex. Beside a
-/// bare `--remote` only, `--node <node>` (or `--node=<node>`) is read as the session's node; a
-/// `--node` with no node is an error. Elsewhere `--node` is left alone. With `scoped` ([`SWITCH`]),
+/// bare `--remote` only, `--node <node>` (or `--node=<node>`) is an error that says why; `--node auto`
+/// is taken out. Elsewhere `--node` is left alone. With `scoped` ([`SWITCH`]),
 /// only a `--remote` Codex reads as its own counts ([`scan`]).
 pub fn find_bare(command: &Command, user_args: &[String], scoped: bool) -> Result<Option<Bare>, String> {
     Ok(find(command, user_args, scoped)?.map(|(bare, _)| bare))
@@ -286,34 +285,31 @@ fn find(command: &Command, user_args: &[String], scoped: bool) -> Result<Option<
             arg.strip_prefix(&format!("{TOKEN_FLAG}=")).map(str::to_string)
         }
     });
-    let usage = || "--node needs a node: ragon --remote --node <node>, or --node auto for the least loaded.".to_string();
-    let mut node = None;
     let mut strip = Vec::new();
     let mut i = 0;
     while i < options.len() {
         let (value, words) = if options[i] == NODE_FLAG {
-            (options.get(i + 1).cloned().ok_or_else(usage)?, 2)
+            (options.get(i + 1).map(String::as_str), 2)
         } else if let Some(value) = options[i].strip_prefix(&format!("{NODE_FLAG}=")) {
-            (value.to_string(), 1)
+            (Some(value), 1)
         } else {
             i += 1;
             continue;
         };
-        if value.is_empty() || value.starts_with('-') {
-            return Err(usage());
-        }
-        if node.replace(value).is_some() {
-            return Err("--node is given twice: name one node for the session.".into());
+        if value != Some(AUTO_NODE)
+            && let Some(refusal) = crate::remote_place::refusal_of(value.unwrap_or_default())
+        {
+            return Err(refusal);
         }
         strip.extend(i..i + words);
         i += words;
     }
-    Ok(Some((Bare { index, own_token, node }, strip)))
+    Ok(Some((Bare { index, own_token }, strip)))
 }
 
 /// The arguments (program name first) with [`PLACEHOLDER`] after a bare `--remote` and, unless the
 /// user named their own, `--remote-auth-token-env` [`TOKEN_ENV`] beside it, in the same
-/// subcommand's place; a `--node` beside it taken out. Unchanged when there is no bare `--remote`.
+/// subcommand's place; a `--node auto` (or `--node <the primary>`) beside it taken out. Unchanged when there is no bare `--remote`.
 pub fn mark(command: &Command, args: Vec<OsString>, user_args: &[String], scoped: bool) -> Result<(Vec<OsString>, Option<Bare>), String> {
     let Some((bare, strip)) = find(command, user_args, scoped)? else {
         return Ok((args, None));
@@ -527,26 +523,17 @@ pub async fn fill(args: Vec<OsString>, bare: &Bare, host: &str) -> anyhow::Resul
         // `ws://` on this machine (`parse_target` refuses it elsewhere): no certificate to trust.
         None
     };
-    // The node asked for goes to the primary first (its one-shot choice), then the one line that
-    // says where the session goes (row 3b). Both go to the session's address, under its pin, with
-    // the token the session will present. A choice the primary refuses stops here; a primary
-    // without the placement route only loses the line.
+    // The one line that says where the session goes (row 3b): asked at the session's address, under
+    // its pin, with the token the session will present. A primary without the route only loses it.
     let own_value = bare.own_token.as_deref().and_then(|name| std::env::var(name).ok());
     let place_token = placement_token(bare.own_token.is_some(), own_value.as_deref(), bearer.as_deref());
-    if bare.node.is_some() || place_token.is_some() {
+    if let Some(token) = place_token.as_deref() {
         let client = match &plan {
             Some(plan) => crate::remote_attach::pinned_client(plan).map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
             None => crate::proxy::direct_client(Duration::from_secs(5))?,
         };
         let base = session.http_url();
-        if let Some(node) = &bare.node {
-            let token = place_token.as_deref().ok_or_else(|| anyhow::anyhow!("--node needs your sign-in (ragon login), or a token in the variable you named with --remote-auth-token-env."))?;
-            let body = serde_json::json!({ "node": node });
-            crate::remote_place::send(&client, &base, token, Some(&body)).await.map_err(anyhow::Error::msg)?;
-        }
-        if let Some(token) = place_token.as_deref()
-            && let Ok(view) = crate::remote_place::send(&client, &base, token, None).await
-        {
+        if let Ok(view) = crate::remote_place::send(&client, &base, token).await {
             crate::notice::say(&crate::remote_place::session_notice(&view));
         }
     }
@@ -667,7 +654,7 @@ mod tests {
     }
 
     fn bare(index: usize, own: Option<&str>) -> Option<Bare> {
-        Some(Bare { index, own_token: own.map(str::to_string), node: None })
+        Some(Bare { index, own_token: own.map(str::to_string) })
     }
 
     fn two(list: &[&str]) -> Result<(), String> {
@@ -784,18 +771,15 @@ mod tests {
     }
 
     #[test]
-    fn a_node_beside_a_bare_remote_is_ragons_and_never_reaches_codex() {
-        let node = |list: &[&str]| find_bare(&words(list)).unwrap().and_then(|bare| bare.node);
-        assert_eq!(node(&["--remote", "--node", "spark-2"]).as_deref(), Some("spark-2"));
-        assert_eq!(node(&["--node=auto", "resume", "--remote"]).as_deref(), Some("auto"));
-        assert_eq!(node(&["--remote"]), None);
+    fn a_node_beside_a_bare_remote_is_refused_and_auto_never_reaches_codex() {
         assert_eq!(
-            marked(&["--node", "spark-2", "resume", "--remote", "--last"]),
+            marked(&["--node", "auto", "resume", "--remote", "--last"]),
             words(&["resume", "--remote", PLACEHOLDER, "--remote-auth-token-env", TOKEN_ENV, "--last"])
         );
-        assert_eq!(marked(&["--remote", "--node=spark-2", "--", "--node", "x"]), words(&["--remote", PLACEHOLDER, "--remote-auth-token-env", TOKEN_ENV, "--", "--node", "x"]));
-        for bad in [&["--remote", "--node"][..], &["--remote", "--node", "--last"], &["--remote", "--node="], &["--remote", "--node", "a", "--node", "b"]] {
-            assert!(find_bare(&words(bad)).is_err(), "{bad:?}");
+        assert_eq!(marked(&["--remote", "--node=auto", "--", "--node", "x"]), words(&["--remote", PLACEHOLDER, "--remote-auth-token-env", TOKEN_ENV, "--", "--node", "x"]));
+        for bad in [&["--remote", "--node"][..], &["--remote", "--node", "--last"], &["--remote", "--node="], &["--remote", "--node", "spark-2"], &["--node=spark-2", "resume", "--remote"]] {
+            let refused = find_bare(&words(bad)).unwrap_err();
+            assert!(refused.contains("cannot run on another node") && refused.contains("runs on the primary"), "{bad:?}: {refused}");
         }
         // Without a bare `--remote`, `--node` is not Ragon's here: other commands keep theirs.
         for other in [&["node", "remote", "join", "--node", "x"][..], &["--remote", "wss://p:8000/", "--node", "x"], &["--node"]] {
