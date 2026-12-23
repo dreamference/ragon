@@ -28,6 +28,9 @@ NODE_FILE: Final[str] = "node.json"
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
 KEY_PREFIX: Final[str] = "sk-ragon-"
+# A cloud task's own token (`model_gate_cloud.MODEL_TOKEN_PREFIX`): no account's credential. The
+# gate knows it on the model calls only, before this check; here it is always invalid.
+TASK_TOKEN_PREFIX: Final[str] = "ragon-task-"
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 JWT_PARTS: Final[int] = 3
 ALGORITHM: Final[str] = "RS256"
@@ -452,7 +455,9 @@ class ModelGateAuth:
     async def check_credential(
         self, bearer: str, headers: list[tuple[bytes, bytes]], *, placement_group: bool = False
     ) -> dict[str, Any]:
-        """Decides a request that carries a credential."""
+        """Decides a request that carries a credential; a cloud task's token never is one here."""
+        if bearer.startswith(TASK_TOKEN_PREFIX):
+            return self.refusal(401, INVALID_BODY)
         try:
             user = (
                 await self.lookup(bearer, placement_group=True)

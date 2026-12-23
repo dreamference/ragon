@@ -3064,7 +3064,9 @@ class ModelGateService:
             None for open routes and requests without credentials. A refusal returns None.
         """
         method, path, peer_address, head, headers = request
-        outcome = await self.auth.check(head, method, path, headers)
+        outcome = self.cloud_task_caller(writer, request)
+        if outcome is None:
+            outcome = await self.auth.check(head, method, path, headers)
         if outcome["verdict"] != gate_auth.SERVE:
             kind = self.auth.client_kind(headers)
             self.log(f"auth refused {method} {path} kind={kind} from {peer_address}")
@@ -3089,6 +3091,39 @@ class ModelGateService:
             )
             return None
         return self.note_caller(outcome, (method, path, peer_address, headers))
+
+    def cloud_task_caller(
+        self,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, str, bytes, list[tuple[bytes, bytes]]],
+    ) -> dict[str, Any] | None:
+        """Who a running cloud task's token speaks for; None sends the request to the usual check.
+
+        Good for a model call by exact path, from this machine (the task's worker relays it), while
+        the task runs here. Anything else falls through to `auth.check`, which refuses the token.
+        """
+        method, path, peer_address, head, headers = request
+        bearer = self.auth.credential(headers)
+        if (
+            bearer is None
+            or not bearer.startswith(gate_auth.TASK_TOKEN_PREFIX)
+            or (method, path.split("?", 1)[0]) not in gate_cloud.MODEL_CALLS
+            or self.auth.url_has_credential(head)
+            or not self.on_this_machine(writer, peer_address)
+            or self.relayed_names(head)
+        ):
+            return None
+        home = self.cloud_home()
+        caller = home and self.cloud.model_caller(bearer, {home, gate_cloud.LOCAL_NODE})
+        if not caller:
+            return None
+        return {
+            "verdict": gate_auth.SERVE,
+            "user": caller["user"],
+            "sub": caller["account"],
+            "credentialed": True,
+            "account_id": None,
+        }
 
     def note_caller(
         self, outcome: dict[str, Any], request: tuple[str, str, str, list[tuple[bytes, bytes]]]
@@ -3340,6 +3375,8 @@ class ModelGateService:
         self.log(f"cloud {method} /backend-api/{tail} user={user} -> {status}")
         identifier = document.get("id") if isinstance(document, dict) else None
         if method == POST and status == HTTP_OK_FLOOR and isinstance(identifier, str):
+            with contextlib.suppress(OSError, ValueError):  # without it only the count is lost
+                self.cloud.bind_account(user, identifier, outcome.get("sub"))
             self.start_cloud_job(user, identifier)
         await self.respond(
             writer,

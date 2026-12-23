@@ -141,6 +141,16 @@ SECRET_MAX: Final[int] = 128
 JOB_KEYS: Final[frozenset[str]] = frozenset(
     {"task_id", "repo_url", "branch", "setup_script", "prompt", "report_secret"}
 )
+# The sign-in of one task's model calls (tracker #1337): made with the task, handed to its runner
+# once, kept here only as a digest. `ModelGateAuth` refuses the prefix everywhere else.
+MODEL_TOKEN: Final[str] = "model_token"
+MODEL_DIGEST: Final[str] = "model_digest"
+MODEL_TOKEN_PREFIX: Final[str] = "ragon-task-"
+OPTIONAL_JOB_KEYS: Final[frozenset[str]] = frozenset({STARTING_DIFF, MODEL_TOKEN})
+# What a task's token is good for, by exact path: asking the model, and the list of models.
+MODEL_CALLS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {("POST", "/v1/responses"), ("POST", "/v1/chat/completions"), ("GET", "/v1/models")}
+)
 
 Place = Callable[[str], Awaitable[str | None]]
 Launch = Callable[[str, dict[str, Any]], Awaitable[bool]]
@@ -166,6 +176,16 @@ def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
 def digest(secret: str) -> str:
     """The stored form of a task's report secret."""
     return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def model_token_ok(token: object) -> bool:
+    """Whether a value has the shape of a task's model token."""
+    return (
+        isinstance(token, str)
+        and token.startswith(MODEL_TOKEN_PREFIX)
+        and SECRET_MIN <= len(token) <= SECRET_MAX
+        and bool(ID_RE.fullmatch(token))
+    )
 
 
 def node_refused(primary: str) -> dict[str, Any]:
@@ -370,6 +390,45 @@ class CloudTasks:
             }
         }
 
+    def bind_account(self, user: str, identifier: str, subject: str | None) -> None:
+        """Note the sender's account on a new task and its attempts: their model calls count for it."""
+        state = self.load()
+        task = self.owned(user, state, identifier)
+        if task is None or subject is None:
+            return
+        for job in (task, *self.sibling_jobs(state, task)):
+            job["account"] = subject
+        self.save(state)
+
+    def model_caller(self, token: str, own: set[str]) -> dict[str, Any] | None:
+        """The running task a model token belongs to: its `user` and `account`; None for any other.
+
+        Nothing is cached: the token ends the moment the task does, by its report, by its time
+        limit (counted here, not by the next read that notices it) or by losing its record.
+
+        Args:
+            token: What the request carried.
+            own: The ids this machine's tasks run under; a task placed elsewhere has no call here.
+        """
+        if not model_token_ok(token) or not self.enabled():
+            return None
+        try:
+            tasks = self.load()["tasks"].values()
+        except (OSError, ValueError):
+            return None
+        wanted, now = digest(token), self.clock()
+        for task in tasks:
+            if not isinstance(task, dict) or not hmac.compare_digest(
+                str(task.get(MODEL_DIGEST) or ""), wanted
+            ):
+                continue
+            elapsed = now - float(task["created_at"]) - float(task.get("paused_s", 0.0))
+            live = task["status"] == RUNNING and task.get("paused_at") is None
+            if live and task["node_id"] in own and elapsed < JOB_LIMIT_S:
+                return {"user": task["user"], "account": task.get("account")}
+            return None
+        return None
+
     def answer(  # noqa: PLR0911
         self, user: str, method: str, tail: str, query: dict[str, str], body: bytes
     ) -> tuple[int, dict[str, Any] | list[Any]]:
@@ -550,6 +609,7 @@ class CloudTasks:
     ) -> dict[str, Any]:
         """Build a pending job with its own spool identity and report credential."""
         secret = secrets.token_urlsafe(32)
+        model_token = MODEL_TOKEN_PREFIX + secrets.token_urlsafe(32)
         now = self.clock()
         return {
             "id": "task_" + secrets.token_hex(12),
@@ -568,6 +628,8 @@ class CloudTasks:
             "diff": "",
             "error": None,
             "secret": secret,  # handed to the node once, then dropped by `settle`
+            MODEL_DIGEST: digest(model_token),
+            MODEL_TOKEN: model_token,  # as `secret`
         }
 
     def stored(self, state: dict[str, Any], identifier: str) -> tuple[int, dict[str, Any]]:
@@ -898,6 +960,7 @@ class CloudTasks:
                     secret=None,
                 )
                 task.pop(STARTING_DIFF, None)
+                task.pop(MODEL_TOKEN, None)
                 changed = True
         if changed:
             # A store that is full or cannot be written must not fail the read that noticed the
@@ -955,6 +1018,8 @@ class CloudTasks:
             "prompt": task["prompt"],
             "report_secret": secret,
         }
+        if MODEL_TOKEN in task:
+            job[MODEL_TOKEN] = task.pop(MODEL_TOKEN)
         if STARTING_DIFF in task:
             job[STARTING_DIFF] = task.pop(STARTING_DIFF)
             if len(json.dumps(job).encode()) > JOB_BODY_LIMIT:
@@ -983,6 +1048,7 @@ class CloudTasks:
             return
         task["secret"] = None
         task.pop(STARTING_DIFF, None)
+        task.pop(MODEL_TOKEN, None)
         if status == FAILED and task["status"] in (PENDING, RUNNING):
             task.update(
                 status=FAILED, error="The primary could not take the job.", updated_at=self.clock()
@@ -1153,12 +1219,14 @@ class CloudTasks:
     @classmethod
     def job_ok(cls, job: object) -> bool:
         """True for a well formed job with the required keys and optional starting diff."""
-        if not isinstance(job, dict) or job.keys() - {STARTING_DIFF} != JOB_KEYS:
+        if not isinstance(job, dict) or job.keys() - OPTIONAL_JOB_KEYS != JOB_KEYS:
             return False
         patch = job.get(STARTING_DIFF)
         if STARTING_DIFF in job and (
             not isinstance(patch, str) or not patch or not bounded_text(patch, STARTING_DIFF_LIMIT)
         ):
+            return False
+        if MODEL_TOKEN in job and not model_token_ok(job[MODEL_TOKEN]):
             return False
         secret, setup, prompt = job["report_secret"], job["setup_script"], job["prompt"]
         branch = job["branch"]

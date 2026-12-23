@@ -1521,3 +1521,4 @@
 /tests/test_agent_work_on_primary.py @dreamference/nodes @dreamference/security
 /tests/cloud_task_real_probe.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_task_real.py @dreamference/nodes @dreamference/security
+/tests/test_cloud_task_token.py @dreamference/nodes @dreamference/security
