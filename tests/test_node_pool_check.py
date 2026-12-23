@@ -311,6 +311,19 @@ def test_an_upgraded_primary_gets_its_list_without_a_new_pairing(cluster, primar
     cluster.front.until(lambda: cluster.answered() in "ab")
 
 
+def test_the_model_servers_start_has_the_nodes_looked_at(primary, nodes, monkeypatch):  # noqa: F811
+    """The only thing that starts the timer on a primary whose nodes were paired before."""
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(subprocess, "run", lambda *_, **__: done)
+    monkeypatch.setattr(ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: {"gate": 1}))
+    look = ("start", "--no-block", SERVICE_UNIT)
+    assert ModelGate.start(8000, "image")
+    assert look not in primary, "a single box has no nodes"
+    NodePairing._save(nodes[NODE].record)
+    assert ModelGate.start(8000, "image")
+    assert look in primary and ("enable", "--now", TIMER_UNIT) in primary
+
+
 def test_a_node_that_moved_is_found_by_its_certificate(cluster):
     node = cluster.node(NODE, "a")
     cluster.node(OTHER, "b")
