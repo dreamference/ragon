@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "सर्व {count} नोड्सवर प्रत्येकाच्या स्वतःच्या गंतव्यावर बॅकअप सुरू करते. प्रत्येक नोडचा आत्ताच बॅकअप घ्यायचा असेल तेव्हाच वापरा.",
   "admin.backups.backupsText.restoreTarget": "लक्ष्य नोड",
   "admin.backups.backupsText.restoreConsequence": "{node} वरील खाती आणि सेटिंग्ज निवडलेल्या बॅकअपमधील माहितीने बदलते. त्या बॅकअपनंतर {node} वर केलेले बदल नष्ट होतात.",
+  "admin.backups.backupsText.restorePrimary": "प्रायमरी नोडचा बॅकअप नवीन मशीनला प्रायमरी बनवतो. यामुळे जुन्या प्रायमरीचे प्रमाणपत्र रद्द होते: नोड्स जुन्या मशीनला यापुढे स्वीकारत नाहीत.",
   "admin.backups.backupsText.restoreFiles": "बॅकअप फाइल्स ({count})",
   "admin.backups.backupsText.needsPassphrase": "पासफ्रेज आवश्यक आहे",
   "admin.backups.backupsText.restoreChooseUtc": "बॅकअप निवडा (वेळा UTC मध्ये)",

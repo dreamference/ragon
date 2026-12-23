@@ -96,11 +96,12 @@ class NodeCertificate:
             sys.stdout.write(f"🔒 {record['name']} has its cluster certificate.\n")
 
     @classmethod
-    def ensure(cls, record: dict[str, Any]) -> str:
+    def ensure(cls, record: dict[str, Any], *, replace: bool = False) -> str:
         """Gives a paired node a certificate when it has none that fits, and the current trust.
 
         Args:
             record: The node's pairing record.
+            replace: Sign a new one even when the one it has fits.
 
         Returns:
             str: Empty when the node now holds both, else why it does not.
@@ -113,7 +114,8 @@ class NodeCertificate:
             held = cls._read(record)
             cls._keep_pairing(record, held.get(PAIRING_ID, ""))
             certificate = held["certificate"]
-            fresh = "" if cls._fits(certificate, trust, node_id) else held["request"]
+            fits = not replace and cls._fits(certificate, trust, node_id)
+            fresh = "" if fits else held["request"]
             if fresh:
                 certificate = cls._sign(node_id, fresh)
             if fresh or held["trust"] != trust:
@@ -325,22 +327,29 @@ class NodeCertificate:
         ClusterTls.write(path, key + signed.encode("ascii"))
 
     @classmethod
-    def replace_primary(cls) -> list[str]:
+    def replace_primary(cls, *, nodes_too: bool = False) -> list[str]:
         """Revokes the primary's certificate, makes a new one and tells every node.
 
         For a copied key. A node refuses the old certificate as soon as it has the new list; one
         that is offline gets it from the daily timer. The new certificate works at once with all.
+
+        Args:
+            nodes_too: Give every node a new certificate as well. A restored authority does not
+                know those it signed after the backup, so it could not revoke them later.
 
         Returns:
             list[str]: What went wrong, as `renew_all`; with it each node that has not the new
             list yet, and so still accepts the old certificate.
         """
         cls._sign_primary(None, ClusterAuthority.revoke_primary(), replace=True)
-        return cls.renew_all()
+        return cls.renew_all(replace=nodes_too)
 
     @classmethod
-    def renew_all(cls) -> list[str]:
+    def renew_all(cls, *, replace: bool = False) -> list[str]:
         """Renews what is due, on the primary and on every paired node.
+
+        Args:
+            replace: Renew every node's certificate, due or not.
 
         Returns:
             list[str]: What needs a person: the authority or the primary's certificate failed, or
@@ -357,7 +366,7 @@ class NodeCertificate:
             if not NodePairing.is_member(str(record["node"])):
                 continue  # removed since this run began, or its removal was cut off
             before = cls._noted(str(record["node"]))
-            problem = cls.ensure(record)
+            problem = cls.ensure(record, replace=replace)
             end, number = before["not_after"], before["list_number"]
             # No number: nothing shows that the node ever got a list. That matters only once
             # something was revoked; an older node that cannot answer yet is no alert before.

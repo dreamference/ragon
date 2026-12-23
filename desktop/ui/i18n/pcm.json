@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "E dey start backup for all {count} nodes, each one go im own place. Use am only when every node suppose do backup right now.",
   "admin.backups.backupsText.restoreTarget": "Enter inside",
   "admin.backups.backupsText.restoreConsequence": "E go replace accounts and settings for {node} with wetin dey inside backup wey you pick. Any change wey person do for {node} after dat backup go lost.",
+  "admin.backups.backupsText.restorePrimary": "Backup of primary node go make new machine turn primary. E go cancel di old primary certificate: di nodes no go gree accept di old machine again.",
   "admin.backups.backupsText.restoreFiles": "Backup files dem ({count})",
   "admin.backups.backupsText.needsPassphrase": "e need passphrase",
   "admin.backups.backupsText.restoreChooseUtc": "Pick one backup (time dey UTC)",

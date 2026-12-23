@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "يبدأ نسخاً احتياطياً على كل عقدة من العقد الـ {count}، كلٌّ إلى وجهتها الخاصة. استخدمه فقط عندما يلزم نسخ كل عقدة احتياطياً الآن.",
   "admin.backups.backupsText.restoreTarget": "إلى",
   "admin.backups.backupsText.restoreConsequence": "يستبدل الحسابات والإعدادات على {node} بتلك الموجودة في النسخة الاحتياطية المختارة. ستُفقد التغييرات التي أُجريت على {node} منذ تلك النسخة الاحتياطية.",
+  "admin.backups.backupsText.restorePrimary": "النسخة الاحتياطية للعقدة الأساسية تجعل جهازًا جديدًا هو العقدة الأساسية. يؤدي ذلك إلى إبطال شهادة العقدة الأساسية القديمة: لن تقبل العُقد الجهاز القديم بعد ذلك.",
   "admin.backups.backupsText.restoreFiles": "ملفات النسخ الاحتياطي ({count})",
   "admin.backups.backupsText.needsPassphrase": "يتطلب عبارة مرور",
   "admin.backups.backupsText.restoreChooseUtc": "اختر نسخة احتياطية (الأوقات بتوقيت UTC)",

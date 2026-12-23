@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Inicia una copia de seguridad en cada uno de los {count} nodos hacia su propio destino. Úsalo solo cuando deba respaldarse cada nodo ahora mismo.",
   "admin.backups.backupsText.restoreTarget": "En",
   "admin.backups.backupsText.restoreConsequence": "Reemplaza las cuentas y la configuración de {node} por las de la copia de seguridad elegida. Se perderán los cambios hechos en {node} desde esa copia.",
+  "admin.backups.backupsText.restorePrimary": "La copia de seguridad de un nodo primario convierte una máquina nueva en el primario. Esto revoca el certificado del primario anterior: los nodos ya no aceptan la máquina antigua.",
   "admin.backups.backupsText.restoreFiles": "Archivos de copia ({count})",
   "admin.backups.backupsText.needsPassphrase": "requiere frase de contraseña",
   "admin.backups.backupsText.restoreChooseUtc": "Elegir una copia de seguridad (horas en UTC)",

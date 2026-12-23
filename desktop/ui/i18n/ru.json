@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Запускает резервное копирование на каждом из {count} узлов в его собственное место назначения. Используйте только тогда, когда нужно сохранить все узлы прямо сейчас.",
   "admin.backups.backupsText.restoreTarget": "Куда",
   "admin.backups.backupsText.restoreConsequence": "Заменяет аккаунты и настройки на {node} данными из выбранной копии. Изменения, сделанные на {node} после этой копии, будут потеряны.",
+  "admin.backups.backupsText.restorePrimary": "Резервная копия главного узла делает новую машину главным узлом. При этом сертификат прежнего главного узла отзывается: узлы больше не принимают старую машину.",
   "admin.backups.backupsText.restoreFiles": "Файлы резервных копий ({count})",
   "admin.backups.backupsText.needsPassphrase": "нужна парольная фраза",
   "admin.backups.backupsText.restoreChooseUtc": "Выберите резервную копию (время UTC)",

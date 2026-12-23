@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "{count}টি নোডের প্রতিটিতে নিজ নিজ গন্তব্যে ব্যাকআপ শুরু করে। কেবল যখন প্রতিটি নোডের এখনই ব্যাকআপ নেওয়া প্রয়োজন তখন ব্যবহার করুন।",
   "admin.backups.backupsText.restoreTarget": "গন্তব্য নোড",
   "admin.backups.backupsText.restoreConsequence": "{node}-এর অ্যাকাউন্ট ও সেটিংস নির্বাচিত ব্যাকআপ দিয়ে প্রতিস্থাপন করে। ওই ব্যাকআপের পর {node}-এ করা পরিবর্তনগুলো হারিয়ে যাবে।",
+  "admin.backups.backupsText.restorePrimary": "প্রাইমারি নোডের ব্যাকআপ একটি নতুন মেশিনকে প্রাইমারি বানায়। এতে পুরোনো প্রাইমারির সার্টিফিকেট বাতিল হয়: নোডগুলো পুরোনো মেশিনটিকে আর গ্রহণ করে না।",
   "admin.backups.backupsText.restoreFiles": "ব্যাকআপ ফাইল ({count})",
   "admin.backups.backupsText.needsPassphrase": "পাসফ্রেজ প্রয়োজন",
   "admin.backups.backupsText.restoreChooseUtc": "ব্যাকআপ বেছে নিন (সময় UTC-তে)",
