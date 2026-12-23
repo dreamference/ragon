@@ -18,7 +18,7 @@
 .rail-spacer { flex: 1; }
 .rail .menu-anchor { display: inline-flex; }
 .rail .menu { top: auto; right: auto; left: calc(100% + 6px); bottom: 0; z-index: 25; }
-.menu-row { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
+.menu-row { display: flex; align-items: center; gap: 2px; border-radius: 15px; }
 .menu-row:hover { background: var(--hover); }
 .menu-row > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; }
 .menu-row .pin-space { opacity: 0.55; }

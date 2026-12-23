@@ -213,17 +213,18 @@ export function ScheduledView(props: {
         <div className="page-hero">
           <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} /></span>
           <h2>Schedule a task</h2>
-          <p>Night Shift works through your tasks at night, each in its own worktree and branch; nothing is merged or pushed.</p>
+          <p title="Each task has its own worktree and branch; nothing is merged or pushed.">Night Shift works through your tasks at night.</p>
           <div className="page-hero-actions">
-            <button className="pill primary" onClick={() => compose()}>New task</button>
-            <button className="pill" title="Starts the queue at once, if the machine is free" onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
+            <button className="pill" onClick={() => compose()}>New task</button>
+            <button className="pill" title={`Starts the queue at once, if the machine is free.${status ? ` ${timerWords(status)}` : ""}`} onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
           </div>
-          {status ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
+          {/* Only a timer that will not start the queue is worth a line here. */}
+          {status && status.timer !== "on" ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
         </div>
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
-              <span className="template-icon" aria-hidden="true"><Icon name={entry.icon} size={20} /></span>
+              <span className="template-icon" aria-hidden="true"><Icon name={entry.icon} size={36} /></span>
               <span className="template-title">{entry.title}</span>
               <span className="template-text">{entry.description}</span>
             </button>

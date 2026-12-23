@@ -10,7 +10,7 @@ export type ThemeChoice = "system" | "light" | "dark";
 export type Theme = "light" | "dark";
 
 /** The canvas of each theme: desktop/ui/src/styles.css's `--canvas` (theme.test.ts holds them together). */
-export const CANVAS: Record<Theme, string> = { light: "#ffffff", dark: "#212121" };
+export const CANVAS: Record<Theme, string> = { light: "#ffffff", dark: "#181818" };
 
 /** The minimise, maximise and close symbols the title bar overlay paints (Linux and Windows). */
 export const SYMBOLS: Record<Theme, string> = { light: "#1f1f1f", dark: "#ececec" };
