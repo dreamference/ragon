@@ -968,6 +968,45 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .0,
         StatusCode::OK
     );
+    // A finished run of an automation whose phone reports are off: `desktop=1` opens its report to
+    // a person's own session and to no phone bridge, by binding key, device cookie or `bridge=1`.
+    let runs = primary_codex.join("ragon-automations/bridge-local/runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(
+        runs.join("run-1.json"),
+        json!({
+            "run_id": "run-1",
+            "automation_id": "bridge-local",
+            "scheduled_at_ms": 1_000,
+            "ended_at_ms": 2_000,
+            "state": "done",
+            "findings": true,
+            "final_message": "the whole report"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let person = format!("{}={}", auth::SESSION_COOKIE, primary.mint_internal_session());
+    let code = auth::issue_login_code(&primary.config.state_dir).unwrap();
+    let login = Request::builder()
+        .uri(format!("/login?code={code}&bridge=1"))
+        .header(header::HOST, PRIMARY_HOST)
+        .body(Body::empty())
+        .unwrap();
+    let (_, headers, _) = call_router(&primary, login).await;
+    let chat = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let reports = "/api/automations/reports?after=0&desktop=1";
+    for (who, request, whole) in [
+        ("person", authed_req("GET", reports, &person, None), true),
+        ("chat bridge", authed_req("GET", reports, chat, None), false),
+        ("signal bridge", authed_req("GET", reports, &ctl_cookie, None), false),
+        ("binding key", bearer_req("GET", reports, "sk-ragon-bk1", None), false),
+    ] {
+        let (status, _, body) = call_router(&primary, request).await;
+        assert_eq!(status, StatusCode::OK, "{who}: {body}");
+        assert_eq!(body["reports"].as_array().unwrap().len(), usize::from(whole), "{who}: {body}");
+        assert_eq!(body.to_string().contains("the whole report"), whole, "{who}: {body}");
+    }
     assert_eq!(
         call_router(
             &primary,

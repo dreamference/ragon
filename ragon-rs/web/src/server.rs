@@ -1860,10 +1860,15 @@ async fn automations_route(
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "authentication required" }));
     };
 
-    let query: HashMap<String, String> = uri
+    let mut query: HashMap<String, String> = uri
         .query()
         .map(form_urlencoded_pairs)
         .unwrap_or_default();
+    // `desktop=1` asks for the whole report of a run. A phone bridge gets the summary its automation
+    // allows, whatever its request says (AU-2).
+    if caller.is_bridge() || server.is_bridge_caller(&headers) {
+        query.remove("desktop");
+    }
     let method_str = method.as_str().to_owned();
     let path_str = uri.path().to_owned();
     let machine = server.automations.machine().map(str::to_owned);
