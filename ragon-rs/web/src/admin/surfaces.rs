@@ -605,25 +605,23 @@ pub(super) async fn pre_admit(
                 }
             };
             let mark = server.login.mark();
-            let identity = match server.verify_served(token).await {
-                Some(identity) => identity,
-                None => match server.login.verify(token).await {
-                    Some(identity) if server.claim_account(&head.headers, &identity) => identity,
-                    Some(_) => {
-                        return err(
-                            StatusCode::FORBIDDEN,
-                            "wrong_account",
-                            server::WRONG_ACCOUNT.trim_end(),
-                        );
-                    }
-                    None => {
-                        return err(
-                            StatusCode::UNAUTHORIZED,
-                            "invalid_token",
-                            "Invalid access token.",
-                        );
-                    }
-                },
+            let identity = match server.handing_over(&head.headers, token).await {
+                Ok(identity) => identity,
+                Err(server::HandOverRefusal::WrongAccount) => {
+                    return err(
+                        StatusCode::FORBIDDEN,
+                        "wrong_account",
+                        server::WRONG_ACCOUNT.trim_end(),
+                    );
+                }
+                Err(server::HandOverRefusal::InvalidToken) => {
+                    return err(
+                        StatusCode::UNAUTHORIZED,
+                        "invalid_token",
+                        "Invalid access token.",
+                    );
+                }
+                Err(server::HandOverRefusal::Unavailable(reason)) => return accounts_unavailable(&reason),
             };
             let Some((told, cookie)) = server.attach_login(mark, &head.headers, &head.extensions, token, refresh, identity.clone()) else {
                 return err(StatusCode::CONFLICT, "session_changed", server::SESSION_CHANGED);

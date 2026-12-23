@@ -684,6 +684,17 @@ impl Server {
         status
     }
 
+    /// Who hands a session over with `token`: only the account this `ragon web` serves, or the first one
+    /// it may claim. Another account's session would make the owner's agent run as that account.
+    pub(crate) async fn handing_over(&self, headers: &HeaderMap, token: &str) -> Result<crate::web_login::Identity, HandOverRefusal> {
+        let identity = self.login.check(token).await.map_err(HandOverRefusal::Unavailable)?.ok_or(HandOverRefusal::InvalidToken)?;
+        if self.served_account().as_ref() == Some(&identity.user_id) || self.claim_account(headers, &identity) {
+            Ok(identity)
+        } else {
+            Err(HandOverRefusal::WrongAccount)
+        }
+    }
+
     /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
     /// (`Login::mark`, taken before the check): the session stays as that left it. Otherwise how many
     /// app-servers were told, and the cookie to set in the browser that gave the session.
@@ -1097,6 +1108,14 @@ pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this ma
 
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
+
+/// Why a hand-over sets no session (`Server::handing_over`). `Unavailable` says nothing about the token:
+/// the browser keeps its session and asks again.
+pub(crate) enum HandOverRefusal {
+    WrongAccount,
+    InvalidToken,
+    Unavailable(String),
+}
 
 /// What a hand-over gets when someone signed in or out while its token was checked.
 pub(crate) const SESSION_CHANGED: &str = "The session changed while it was handed over: try again.";
@@ -2305,15 +2324,11 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, ext
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
     let mark = server.login.mark();
-    // Only the account this `ragon web` serves hands its tokens to the app-server: another account's
-    // session would make the owner's agent run as that account.
-    let identity = match server.verify_served(token).await {
-        Some(identity) => identity,
-        None => match server.login.verify(token).await {
-            Some(identity) if server.claim_account(&headers, &identity) => identity,
-            Some(_) => return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })),
-            None => return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
-        },
+    let identity = match server.handing_over(&headers, token).await {
+        Ok(identity) => identity,
+        Err(HandOverRefusal::WrongAccount) => return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })),
+        Err(HandOverRefusal::InvalidToken) => return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
+        Err(HandOverRefusal::Unavailable(reason)) => return forwarded(Err(reason)),
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
     let Some((told, cookie)) = server.attach_login(mark, &headers, &extensions, token, refresh, identity.clone()) else {
