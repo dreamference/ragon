@@ -26,6 +26,7 @@ from dreamference.remote.cloud_node_job import NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
 from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.vllm_server import model_gate
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
@@ -216,6 +217,16 @@ def starting_diff_node(source):
     return factory, seen
 
 
+def stage_switch(gate_dir, monkeypatch, *, on):
+    """The agent's switch, staged for the gate as a start of the gate does it."""
+    home = gate_dir.parent / "agent"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[features]\nremote_sessions = {json.dumps(on)}\n")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(model_gate, "GATE_DIR", gate_dir)
+    model_gate.ModelGate.write_remote_session_features()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 @pytest.mark.parametrize("mode", ["on", "off", "default", "unapplicable"])
 def test_cloud_task_starting_diff(tmp_path, monkeypatch, starting_checkout, mode):
@@ -224,8 +235,10 @@ def test_cloud_task_starting_diff(tmp_path, monkeypatch, starting_checkout, mode
     primary.mkdir()
     (primary / mgc.CLOUD_FILE).write_text('{"enabled": true}')
     if mode != "default":
-        flag = "false" if mode == "off" else "true"
-        (primary / "config.toml").write_text(f"[features]\nremote_sessions = {flag}\n")
+        stage_switch(primary, monkeypatch, on=mode != "off")
+    # Not a source of the switch, though a file of that name was one.
+    other = "true" if mode in {"off", "default"} else "false"
+    (primary / "config.toml").write_text(f"[features]\nremote_sessions = {other}\n")
     tasks = CloudTasks(str(primary))
     env = tasks.add_environment("fixture", REPO)
     patch = (
@@ -244,6 +257,14 @@ def test_cloud_task_starting_diff(tmp_path, monkeypatch, starting_checkout, mode
         ],
     }
     code, created = tasks.answer("fixture", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    enabled = mode in {"on", "unapplicable"}
+    if not enabled:
+        # The changes are never left out in silence: nothing is queued, and the answer says why.
+        assert (code, created["error"]["message"]) == (400, mgc.STARTING_DIFF_OFF)
+        assert tasks.load()["tasks"] == {}
+        del request["input_items"][1]
+        body_bytes = json.dumps(request).encode()
+        code, created = tasks.answer("fixture", "POST", "wham/tasks", {}, body_bytes)
     assert code == 200
     task_id = created["id"]
 
@@ -270,7 +291,6 @@ def test_cloud_task_starting_diff(tmp_path, monkeypatch, starting_checkout, mode
     assert consumer.tick()["started"] == 1
     (admin_id,) = started_units
     queued = AdminJobs.read(admin_id)
-    enabled = mode in {"on", "unapplicable"}
     assert queued["inputs"].get("starting_diff") == (SECRET_PLACEHOLDER if enabled else None)
     AdminRunner.execute_job(admin_id)
     code, details = tasks.answer("fixture", "GET", f"wham/tasks/{task_id}", {}, b"")

@@ -601,19 +601,23 @@ class ModelGate:
     def shared_realtime_port() -> int:
         """Return the primary's loopback realtime provider port, or zero when disabled.
 
-        Only the primary's user config can opt in. A project's configuration never
-        participates in choosing the destination for a shared app-server. A value that is not a
-        port keeps realtime off and is named on the console of the start.
+        The switch is the one staged for the gate (`write_remote_session_features`), so voice and
+        the rest of the shared remote sessions are on or off together. The port comes from the
+        node's user config: a project's configuration never participates in choosing the
+        destination for a shared app-server. A value that is not a port keeps realtime off and is
+        named on the console of the start.
         """
         from dreamference.config import ConfigFileStorageManager, ConfigPathResolver
         from dreamference.node.node_settings import ROLE_PRIMARY, NodeSettings
 
         if NodeSettings.role() != ROLE_PRIMARY:
             return 0
-        config = ConfigFileStorageManager.load_config_dict(ConfigPathResolver.user_path())
-        features = config.get("features")
-        if not isinstance(features, dict) or features.get("remote_sessions") is not True:
+        staged: object = None
+        with contextlib.suppress(OSError, ValueError):
+            staged = json.loads((GATE_DIR / FEATURE_FILE).read_text(encoding="utf-8"))
+        if not isinstance(staged, dict) or staged.get("remote_sessions") is not True:
             return 0
+        config = ConfigFileStorageManager.load_config_dict(ConfigPathResolver.user_path())
         realtime = config.get("remote_sessions")
         port = realtime.get("realtime_port") if isinstance(realtime, dict) else None
         if isinstance(port, int) and not isinstance(port, bool) and 0 < port <= MAX_PORT:

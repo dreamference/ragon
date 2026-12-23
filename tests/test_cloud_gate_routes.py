@@ -1091,7 +1091,7 @@ def test_no_task_is_placed_while_the_primary_is_under_maintenance(tmp_path):
 
 def set_remote_sessions(state, enabled):
     (state / mgc.FEATURES_FILE).write_text(
-        f"[features]\nremote_sessions = {str(enabled).lower()}\n", encoding="utf-8"
+        json.dumps({"remote_sessions": enabled}), encoding="utf-8"
     )
 
 

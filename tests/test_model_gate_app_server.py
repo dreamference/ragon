@@ -40,6 +40,16 @@ def systemd(tmp_path, monkeypatch, folders):
     return calls
 
 
+def stage_switch(tmp_path, monkeypatch, agent: str):
+    """What a start of the gate stages from the agent's configuration."""
+    home = tmp_path / "agent"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[features]\nremote_sessions = {agent}\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    ModelGate.write_remote_session_features()
+
+
 def unit_file() -> Path:
     return Path.home() / ".config" / "systemd" / "user" / model_gate.APP_SERVER_UNIT
 
@@ -73,13 +83,16 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
         (("true", "8166"), ROLE_SECONDARY, 0),
     ],
 )
-def test_shared_realtime_uses_only_the_primary_user_config(
+def test_shared_realtime_takes_the_agents_switch_and_the_primary_users_port(
     systemd, tmp_path, monkeypatch, config, role, expected
 ):
     enabled, port = config
+    stage_switch(tmp_path, monkeypatch, enabled)
+    # The node's own configuration says the opposite: only its port counts.
+    other = "false" if enabled == "true" else "true"
     user_config = tmp_path / "user.toml"
     user_config.write_text(
-        f"[features]\nremote_sessions = {enabled}\n[remote_sessions]\nrealtime_port = {port}\n",
+        f"[features]\nremote_sessions = {other}\n[remote_sessions]\nrealtime_port = {port}\n",
         encoding="utf-8",
     )
     repository_config = tmp_path / "dreamference.toml"
@@ -113,9 +126,8 @@ def test_a_start_names_a_realtime_port_that_is_not_a_port(
 ):
     line, role = setting
     user_config = tmp_path / "user.toml"
-    user_config.write_text(
-        f"[features]\nremote_sessions = true\n[remote_sessions]\n{line}\n", encoding="utf-8"
-    )
+    user_config.write_text(f"[remote_sessions]\n{line}\n", encoding="utf-8")
+    stage_switch(tmp_path, monkeypatch, "true")
     monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: user_config)
     monkeypatch.setattr(NodeSettings, "role", lambda: role)
     assert ModelGate.start_app_server(8000)
