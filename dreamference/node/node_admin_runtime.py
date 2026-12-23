@@ -150,7 +150,11 @@ class NodeAdminRuntime:
                     return conflict
                 if not persist_pin:
                     return invalid if path.exists() and cls.read_pin(path)[1] != pem else None
-                return None if cls.keep_pin(path, primary, pem) else invalid
+                if not cls.keep_pin(path, primary, pem):
+                    return invalid
+                if NodeSettings.unpaired():
+                    NodeSettings.set_pinned_primary(primary)  # the primary it waited for
+                return None
         except (OSError, ValueError):
             return invalid
 

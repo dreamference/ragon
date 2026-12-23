@@ -28,6 +28,8 @@ MAX_ROLE_JSON_DEPTH: Final[int] = 32
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
+# This machine is to be a node and waits for its primary (unpaired_node.py).
+UNPAIRED: Final[str] = "unpaired"
 # The three pairing entry points of 0.9.11 that leave in 0.9.13, each with what replaces it.
 LEGACY_PAIRING_NOTICES: Final[dict[str, str]] = {
     "node add": (
@@ -117,8 +119,18 @@ class NodeSettings:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(data, indent=2) + "\n")
         Path(staging).replace(path)
-        if ADVERTISED_SETTINGS & changes.keys():
+        if (ADVERTISED_SETTINGS | {UNPAIRED}) & changes.keys():
             cls.advertise()
+            if data.get(UNPAIRED) is True:
+                cls._tell_gate()
+
+    @staticmethod
+    def _tell_gate() -> None:
+        """Has a gate that runs refuse, or serve again, from its next request on."""
+        from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
+
+        if GATE_DIR.is_dir():
+            ModelGate.write_node_info()
 
     @classmethod
     def advertise(cls) -> None:
@@ -161,6 +173,17 @@ class NodeSettings:
         """Whether the settings are absent or readable and contain no accounts role."""
         data = cls._read_role_object(warn=False)
         return data is not None and data.get("auth") is None and data.get("primary") is None
+
+    @classmethod
+    def unpaired(cls) -> bool:
+        """Whether this machine waits to be paired (R4). Following a primary or being one ends it."""
+        data = cls._read_role_object(warn=False)
+        return data is not None and data.get(UNPAIRED) is True and cls.primary_unchosen()
+
+    @classmethod
+    def set_unpaired(cls) -> None:
+        """Makes this machine a node that waits for a primary; a role chosen later ends it."""
+        cls._write({UNPAIRED: True})
 
     @classmethod
     def _read_role_object(cls, *, warn: bool = True) -> dict[str, object] | None:
@@ -362,9 +385,9 @@ class NodeSettings:
     def search_bind_address(cls) -> str:
         """Returns the SearXNG host address.
 
-        Every interface on an advertised node, loopback otherwise.
+        Every interface on an advertised node, loopback otherwise and while it is not paired.
         """
-        return EVERY_INTERFACE if cls.advertised() else LOOPBACK
+        return EVERY_INTERFACE if cls.advertised() and not cls.unpaired() else LOOPBACK
 
     @classmethod
     def web_bind_address(cls) -> str:

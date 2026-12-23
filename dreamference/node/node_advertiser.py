@@ -30,6 +30,7 @@ from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import KEEP, NodeServiceFile
 from dreamference.node.node_settings import AUTH_PRIMARY, LOOPBACK, NodeSettings
+from dreamference.node.unpaired_node import UnpairedNode
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
 # `ragon web`'s user unit (ragon-rs/web/src/cli.rs UNIT_NAME), which `ragon web start` writes.
@@ -149,13 +150,15 @@ class NodeAdvertiser:
             )
             return False
         cls.warn_wifi_power_save()
-        _say(SHARING_NOTICE)
-        if not no_web:
+        unpaired = UnpairedNode.line()
+        _say(unpaired or SHARING_NOTICE)
+        if not no_web and unpaired is None:
             _say(NodeSettings.web_elsewhere_line() or WEB_NOTICE)
         cls.apply_binds()
         _say(
             f"✅ This node is advertised as {socket.gethostname()} (_ragon-node._tcp, port {port}, "
-            f"id {node_id[:8]}…). Clients find it with no address typed."
+            f"id {node_id[:8]}…). {'Clients find' if unpaired is None else 'A primary finds'} it with "
+            "no address typed."
         )
         return True
 
@@ -240,6 +243,8 @@ class NodeAdvertiser:
             if elsewhere is not None:
                 reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
+        if unpaired := UnpairedNode.line():
+            lines.append(unpaired)
         searxng = cls.searxng_published_address()
         lines.append(f"SearXNG published on: {searxng or 'not running'}")
         found = NodeBrowser.browse()
