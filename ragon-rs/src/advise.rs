@@ -665,6 +665,8 @@ mod tests {
             format!("{genuine}; Write-Output done"),
             format!(r"C:\my tools{}", &genuine[at..]),
             format!(r"tools{}", &genuine[at..]),
+            // A plain folder, but not as the launcher writes it.
+            format!(r"C:\Windows\{}", &genuine[at..]),
         ] {
             let before = file(&theirs);
             assert_eq!(commands(&register(&before, false)), [theirs.as_str()], "off");

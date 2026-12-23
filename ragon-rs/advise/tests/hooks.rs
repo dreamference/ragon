@@ -849,6 +849,9 @@ fn a_record_that_is_missing_late_or_not_the_agents_failure_starts_no_search() {
     assert_eq!(searched_at("sound", third(Some(sound()), false)), ["exec-3"]);
     assert!(searched_at("missing", third(None, false)).is_empty());
     assert!(searched_at("late", third(Some(sound()), true)).is_empty());
+    // A session kept in the older history has no such record for any command.
+    let older = (1..=3).map(|n| format!("c{n}")).flat_map(|id| [Line(call(&id, test)), Hook(id.clone()), Line(output(&id, 1, "FAILED"))]);
+    assert!(searched_at("older history", older.collect()).is_empty());
     for (key, value) in [
         ("type", json!("command_execution")),
         ("id", json!("exec-9")),
