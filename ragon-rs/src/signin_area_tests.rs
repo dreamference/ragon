@@ -238,7 +238,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     set(&host);
     // First connect, and again: silent.
     for _ in 0..2 {
-        assert_eq!(super::reach_primary(false, &codex_home).await.unwrap(), host);
+        assert_eq!(super::reach_primary(false, false, &codex_home).await.unwrap(), host);
         assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     }
     wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
@@ -249,7 +249,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     let (server, host, _) = secure_server(&first, "t-first").unwrap();
     assert_ne!(std::fs::read(first.join("cert.pem")).unwrap(), leaf);
     set(&host);
-    super::reach_primary(false, &codex_home).await.unwrap();
+    super::reach_primary(false, false, &codex_home).await.unwrap();
     wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
     assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     stop(server);
@@ -259,7 +259,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     set(&host);
     let wanted = pin::fingerprint(&std::fs::read_to_string(&ca).unwrap());
     let started = std::time::Instant::now();
-    let error = super::reach_primary(false, &codex_home).await.unwrap_err();
+    let error = super::reach_primary(false, false, &codex_home).await.unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "said before the wait for the model");
     assert!(error.to_string().contains("localhost was replaced") && error.to_string().contains("ragon login --reset-pin"), "{error}");
     let replaced = error.downcast_ref::<pin::Replaced>().unwrap().clone();
@@ -325,13 +325,13 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     // Trusted: silent from now on, in every path.
     // (No wait for the model here: a process trusts one node CA, and this one met the first
     // primary. desktop/electron/src/real-ragon.test.ts connects a new process to the new one.)
-    super::reach_primary(false, &codex_home).await.unwrap();
+    super::reach_primary(false, false, &codex_home).await.unwrap();
     assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     super::auth::start(&host, &codex_home, false).await.unwrap();
     // A yes at the terminal does the same.
     assert!(pin::reset(&codex_home, "t-second"));
     assert!(ask_replaced(&replaced, &codex_home, &mut "y\n".as_bytes(), &mut Vec::new()).unwrap());
-    super::reach_primary(false, &codex_home).await.unwrap();
+    super::reach_primary(false, false, &codex_home).await.unwrap();
     stop(server);
 }
 

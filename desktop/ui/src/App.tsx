@@ -13,7 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
-import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
+import { needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
@@ -3952,7 +3952,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {lost ? (
           <div className="unreachable" role="alert">
             <Icon name="info" size={14} />
-            <span>{state.server === "starting" ? "Reconnecting to the node…" : "Can't reach the node. Your chats are kept; they come back when it answers."}</span>
+            <span>{state.server === "starting" ? primaryWait(state.stderr) ?? "Reconnecting to the node…" : "Can't reach the node. Your chats are kept; they come back when it answers."}</span>
             {state.server === "exited" ? <button className="link-button" onClick={() => void connect()}>Try again</button> : null}
           </div>
         ) : null}
@@ -4608,6 +4608,7 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
 
 export function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
+  const waits = props.state === "exited" ? null : primaryWait(props.stderr);
   return (
     <main className="startup">
       {props.modes}
@@ -4615,9 +4616,9 @@ export function StartupScreen(props: { modes: ReactNode; state: string; stderr: 
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
       <p>{props.state === "exited"
         ? "ragon app-server exited. Its last messages are below."
-        : "ragon app-server is waiting for the model server. A cold load takes a few minutes; `ragon-admin server start` starts it if it is stopped."}</p>
+        : waits ?? "ragon app-server is waiting for the model server. A cold load takes a few minutes; `ragon-admin server start` starts it if it is stopped."}</p>
       <pre className="log">{log.join("\n") || "…"}</pre>
-      {props.state === "exited" && needsNodeChoice(log) ? <NodePicker /> : null}
+      {waits || (props.state === "exited" && needsNodeChoice(log)) ? <NodePicker /> : null}
       {props.state === "exited" ? <button className="primary" onClick={props.onRetry}>Start again</button> : null}
     </main>
   );

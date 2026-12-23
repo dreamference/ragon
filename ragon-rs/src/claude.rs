@@ -118,7 +118,10 @@ async fn run(args: &[String]) -> anyhow::Result<i32> {
         },
         _ => None,
     };
-    let host = crate::node::resolve_host(false).await?;
+    let host = match asked {
+        Request::Session => crate::node::session_host(false, false).await?,
+        _ => crate::node::resolve_host(false).await?,
+    };
     let node = auth::commands::connect(&host, &home).await?;
     let (env, name) = settings_of(&node, &home).await?;
     match asked {

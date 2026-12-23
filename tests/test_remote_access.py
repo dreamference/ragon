@@ -3264,8 +3264,12 @@ def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> No
     LAN node. Neither uses the model URL as it is.
     """
     source = _NODE_RS.read_text(encoding="utf-8")
+    # A command and a session that waits for its primary take the same pass over the tiers.
     assert "resolve_host_with(&inputs()" in _function_body(source, "pub async fn resolve_host(")
-    body = _function_body(source, "async fn resolve_host_with<B: Browser>(")
+    assert "session_host_with(look" in _function_body(source, "pub async fn session_host(")
+    for way in ("resolve_host_with", "session_host_with"):
+        assert "reach(" in _function_body(source, f"async fn {way}<B: Browser>("), way
+    body = _function_body(source, "async fn reach<B: Browser>(")
     assert "overlay_primary_session(&crate::auth::system_resolver" in body
     session = _function_body(source, "pub async fn overlay_primary_session(")
     assert session.count("overlay_proven(resolver, home, ") == 2 and "model_url()" not in session

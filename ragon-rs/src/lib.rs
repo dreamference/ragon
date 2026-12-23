@@ -1028,7 +1028,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .context("could not resolve CODEX_HOME")?
         .as_path()
         .to_path_buf();
-    let host = match reach_primary(interactive, &codex_home).await {
+    let on_stdin = subcommand.is_some_and(|index| user_args[index] == "app-server" && !user_args.iter().any(|arg| arg.starts_with("--listen")));
+    let host = match reach_primary(interactive, on_stdin, &codex_home).await {
         Ok(host) => host,
         // A certificate that changed is one question, only at a terminal: an app-server's stdin is
         // its protocol, and the desktop app and the editor extension ask in their own window.
@@ -1040,11 +1041,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             {
                 return Err(error);
             }
-            reach_primary(interactive, &codex_home).await?
+            reach_primary(interactive, on_stdin, &codex_home).await?
         }
     };
     let (model, adapters) =
-        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
+        wait_for_model_within(&host, session_wait_limit(&host, bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -2018,6 +2019,12 @@ fn model_wait_limit(bare_remote: bool) -> Duration {
     if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
+/// [`model_wait_limit`] for a session at `host`: another machine is the primary, which is waited for
+/// until the user or an unattended run's own time limit ends it (FRONTDOOR OP30).
+fn session_wait_limit(host: &str, bare_remote: bool) -> Duration {
+    if bare_remote || host_is_local(host) { model_wait_limit(bare_remote) } else { Duration::MAX }
+}
+
 /// How often the wait prints its progress line.
 const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
@@ -2042,11 +2049,8 @@ fn remote_down_advice(host: &str, waited: Duration) -> String {
 
 /// The progress line of a wait: elapsed time against the known load time.
 fn progress_line(host: &str, elapsed: Duration, limit: Duration, reason: &anyhow::Error) -> String {
-    format!(
-        "⏳ Waiting for the model server at {host}: {}s of up to {}s ({reason:#})",
-        elapsed.as_secs(),
-        limit.as_secs()
-    )
+    let limit = if limit == Duration::MAX { String::new() } else { format!(" of up to {}s", limit.as_secs()) };
+    format!("⏳ Waiting for the model server at {host}: {}s{limit} ({reason:#})", elapsed.as_secs())
 }
 
 /// Give DNS its own deadline before the short HTTP probes begin.
@@ -2070,8 +2074,9 @@ async fn resolved_probe_client<I: Iterator<Item = std::net::SocketAddr>>(
 }
 
 /// Where the primary is, with its certificate remembered or refused before anything waits for it.
-async fn reach_primary(interactive: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
-    let host = node::resolve_host(interactive).await?;
+/// A primary that is away is waited for ([`node::session_host`]); `on_stdin` as there.
+async fn reach_primary(interactive: bool, on_stdin: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
+    let host = node::session_host(interactive, on_stdin).await?;
     auth::trust_pinned_ca(&host, codex_home).await?;
     Ok(host)
 }
@@ -2609,6 +2614,7 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     };
     let gate = reachable_gate(host.trim_end_matches('/'));
     ragon_queue::set_gate(&gate);
+    ragon_queue::set_elsewhere(node::elsewhere(&gate));
     let quoted = |text: String| serde_json::Value::String(text).to_string();
     let mut injected: Vec<OsString> = Vec::new();
     let base_key = format!("model_providers.{PROVIDER}.base_url");
@@ -4035,6 +4041,17 @@ args = ["apps", "serve", "gmail"]
         assert!(text.contains("ragon-admin server status") && text.contains("ragon-admin server start"));
         assert!(text.contains("600 seconds") && text.contains("http://h:8000"));
         assert!(progress_line("h", Duration::from_secs(20), Duration::from_secs(600), &anyhow::anyhow!("offline")).contains("20s of up to 600s"));
+    }
+
+    #[test]
+    fn a_session_waits_for_another_machine_without_a_limit_and_for_its_own_as_before() {
+        for local in ["http://localhost:8000", "http://127.0.0.1:8000"] {
+            assert_eq!(session_wait_limit(local, false), MAX_WAIT);
+        }
+        assert_eq!(session_wait_limit("http://192.168.50.1:8000", false), Duration::MAX);
+        assert_eq!(session_wait_limit("https://primary.local:8000", true), REMOTE_WAIT);
+        let line = progress_line("h", Duration::from_secs(20), Duration::MAX, &anyhow::anyhow!("offline"));
+        assert_eq!(line, "⏳ Waiting for the model server at h: 20s (offline)");
     }
 
     #[test]

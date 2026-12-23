@@ -560,6 +560,8 @@ export function reduce(state: WorkState, action: Action): WorkState {
       return {
         ...state,
         server: action.status,
+        // A new server speaks for itself: what the last one waited for is over.
+        stderr: action.status === "starting" ? [] : state.stderr,
         requests: action.status === "exited" ? [] : state.requests,
         // Start again worked: the notices of the exit are no longer true (they stayed until a restart).
         notices: action.status === "ready" && state.notices.some((message) => message.startsWith(SERVER_EXITED))
