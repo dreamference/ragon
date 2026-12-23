@@ -86,15 +86,23 @@ describe("the application menu", () => {
       for (const locale of [null, "en", "xx", "constructor"]) expect(words(menuTemplate(actions, KEYMAP.actions, "linux", true, locale))).toEqual(words(template));
     });
 
-    it("draws the menu again when the language changes, and only then", () => {
-      installMenu(actions);
-      setApplicationMenu.mockClear();
-      setMenuLanguage("pt");
-      setMenuLanguage("pt");
-      expect(setApplicationMenu).toHaveBeenCalledOnce();
-      expect(setApplicationMenu.mock.calls[0][0][0].label).toBe("Arquivo");
-      setMenuLanguage(null);
-      expect(setApplicationMenu.mock.calls[1][0][0].label).toBe("File");
+    // `installMenu` draws for the system it runs on, and a Mac has the application's own menu before File.
+    it.each(["linux", "darwin", "win32"] as const)("draws the menu again when the language changes, and only then (%s)", (platform) => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { ...real, value: platform });
+      const file = (call: number) => (setApplicationMenu.mock.calls[call][0] as Electron.MenuItemConstructorOptions[]).find((item) => item.id === "File")?.label;
+      try {
+        installMenu(actions);
+        setApplicationMenu.mockClear();
+        setMenuLanguage("pt");
+        setMenuLanguage("pt");
+        expect(setApplicationMenu).toHaveBeenCalledOnce();
+        expect(file(0)).toBe("Arquivo");
+        setMenuLanguage(null);
+        expect(file(1)).toBe("File");
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
     });
   });
 });
