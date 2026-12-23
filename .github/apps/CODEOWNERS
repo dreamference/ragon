@@ -49,6 +49,8 @@
 /specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs
+/tests/admin_placement_driver.js @dreamference/quality
+/tests/test_admin_placement_browser.py @dreamference/quality
 /tests/admin_storage_driver.js @dreamference/quality
 /tests/test_admin_storage_browser.py @dreamference/quality
 /tests/test_work_composer_browser.py @dreamference/quality
