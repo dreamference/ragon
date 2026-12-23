@@ -1,7 +1,7 @@
 .turn { margin-bottom: 28px; }
 .item { margin: 8px 0; }
 .item.agent, .item.plan { font-size: var(--size-prose); line-height: 1.62; }
-.item.user { white-space: pre-wrap; background: var(--accent-soft); border-radius: var(--radius-lg); padding: 10px 16px; max-width: 70%; margin: 4px 0 16px auto; width: fit-content; font-size: var(--size-prose); line-height: 24px; }
+.item.user { white-space: pre-wrap; background: var(--bubble); color: var(--on-bubble); border-radius: 22px; padding: 10px 16px; max-width: 70%; margin: 4px 0 16px auto; width: fit-content; font-size: var(--size-prose); line-height: 24px; }
 .item.agent .markdown > :first-child, .item.plan > :first-child { margin-top: 0; }
 .item.agent .markdown > :last-child { margin-bottom: 4px; }
 .markdown p, .markdown ul, .markdown ol { margin: 0 0 12px; }

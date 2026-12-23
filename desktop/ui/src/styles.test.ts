@@ -109,9 +109,9 @@ describe("the look", () => {
   it("draws the composer's foot 28px tall, its pickers with one padding and no filled row, and the subagents as wide as the box (tracker #971)", () => {
     expect(rules).toMatch(/\.composer-actions :is\(\.chip, button\.icon, button\.steer\) \{ height: 28px; \}/);
     expect(rules).toMatch(/button\.round \{[^}]*width: 28px; height: 28px;/);
-    expect(rules).toMatch(/\.composer textarea \{[^}]*min-height: 54px;/);
-    expect(rules).toMatch(/\.picker \{[^}]*padding: 4px;[^}]*border-radius: var\(--radius-md\)/);
-    expect(rules).toMatch(/\.menu \{[^}]*padding: 4px;[^}]*border-radius: var\(--radius-md\)/);
+    expect(rules).toMatch(/\.composer textarea \{[^}]*min-height: 56px;/);
+    expect(rules).toMatch(/\.picker \{[^}]*padding: 4px;[^}]*border-radius: 20px/);
+    expect(rules).toMatch(/\.menu \{[^}]*padding: 4px;[^}]*border-radius: 20px/);
     expect(rules).not.toMatch(/\.picker > button\[aria-checked/);
     expect(rules).toMatch(/\.permission-menu > button\[role="menuitemradio"\] \{ min-height: 43px; \}/);
     expect(rules).toMatch(/\.subagents \{ max-width: var\(--column\); width: calc\(100% - 32px\); margin: 0 auto 6px; font-size: 13px; \}/);
@@ -195,5 +195,25 @@ describe("the look", () => {
     expect(rules).toMatch(/\.item\.user \{[^}]*max-width: 70%;[^}]*line-height: 24px;/);
     expect(rules).toMatch(/\.markdown :not\(pre\) > code \{(?![^}]*border:)[^}]*border-radius: 6px; padding: 1px 6px;/);
     expect(rules).toMatch(/\.worked-for \{[^}]*border-bottom-width: 1px;[^}]*line-height: 21px;/);
+  });
+  it("draws the composer, the menus, your message and the sidebar's rows with the shared surfaces (tracker #959)", () => {
+    const dark = block(':root[data-theme="dark"]');
+    expect([dark.get("--canvas"), dark.get("--panel"), dark.get("--chrome")]).toEqual(["#181818", "#171717", "#141414"]);
+    expect(rules).toMatch(/\nbutton \{ font: inherit; font-weight: 400;/);
+    expect(rules).toMatch(/\.composer-card \{(?![^}]*(border:|transition))[^}]*border-radius: 22px;[^}]*box-shadow: var\(--shadow-card\); \}/);
+    expect(rules).not.toMatch(/\.composer-card:focus-within/);
+    for (const surface of ["picker", "menu"]) expect(rules).toMatch(new RegExp(`\\n\\.${surface} \\{(?![^}]*border:)[^}]*background: var\\(--menu\\);[^}]*box-shadow: var\\(--shadow-menu\\);`));
+    for (const row of ["picker", "menu"]) expect(rules).toMatch(new RegExp(`\\n\\.${row} > button \\{[^}]*border-radius: 15px;[^}]*font-weight: 400;[^}]*transition: none;`));
+    expect(rules).toMatch(/\.item\.user \{[^}]*background: var\(--bubble\); color: var\(--on-bubble\); border-radius: 22px;/);
+    expect(rules).toMatch(/\.nav-row \{[^}]*border-radius: 12\.5px; font-weight: 400; transition: none; \}/);
+    expect(rules).toMatch(/\.thread-row \{(?![^}]*transition)[^}]*border-radius: 12\.5px; \}/);
+    expect(rules).toMatch(/\.permission-menu \.warning:is\(button\) :is\(\.picker-name, \.picker-detail, \.icon-svg\) \{ color: var\(--caution\); \}/);
+  });
+  it("keeps the search palette plain and the Scheduled page's ideas large and quiet (tracker #959)", () => {
+    expect(rules).toMatch(/\.dialog\.palette \{ width: min\(520px, 92vw\);/);
+    expect(rules).toMatch(/\.palette-field input, \.palette-field input:focus-visible \{[^}]*border: none;[^}]*box-shadow: none; outline: none;/);
+    expect(rules).toMatch(/\.palette-option \{[^}]*min-height: 31px;[^}]*font-weight: 400;/);
+    expect(rules).toMatch(/\.template-card \{[^}]*min-height: 110px; padding: 20px;[^}]*border-radius: 24px; background: none; \}/);
+    expect(rules).toMatch(/\.page-hero h2 \{[^}]*font-size: 18px; font-weight: 400;/);
   });
 });
