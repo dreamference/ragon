@@ -280,7 +280,9 @@ else
             code=$?
             app_pid=""
             tail -15 "$scratch/out.log"
-            if [[ $code -eq 0 ]]; then
+            if [[ $code -eq 0 && $ragon_seen != true ]]; then
+                result "desktop app: first window (hidden audit session)" fail "the app quit with status 0, but no bundled ragon ran during its session" "$(since "$t")"
+            elif [[ $code -eq 0 ]]; then
                 result "desktop app: first window (hidden audit session)" pass "started and quit cleanly against $served_by; bundled ragon started: $ragon_seen" "$(since "$t")"
             else
                 result "desktop app: first window (hidden audit session)" fail "exit $code against $served_by: $(tail -3 "$scratch/out.log" | tr '\n' ' ')" "$(since "$t")"
