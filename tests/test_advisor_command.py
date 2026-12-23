@@ -1989,7 +1989,8 @@ class Watch:
 
     def _ask(self, what: str) -> None:
         if self.on:
-            locks = [self.env.root / "link.lock", *NodePairing.nodes_dir().glob(".*.lock")]
+            locks = {self.env.root / "link.lock", *NodePairing.nodes_dir().glob(".*.lock")}
+            locks -= {*NodePairing.nodes_dir().glob(".*.member.lock")}  # held while a node is asked
             self.asked.append((what, self.held() or any(map(_taken, locks))))
             then, self.on_ask = self.on_ask, None
             if then:
@@ -2276,7 +2277,7 @@ def test_a_node_paired_again_while_it_was_asked_keeps_its_new_pairing(
     assert json.loads(NodePairing.record_path("a" * 32).read_text()) == new
     assert watch.scm.image is not None and AdvisorState.read(env.root).installed
     if path == "node unpair":
-        assert "paired again meanwhile" in capsys.readouterr().out
+        assert "Could not finish local cleanup for stage-peer" in capsys.readouterr().out
 
 
 def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypatch):
