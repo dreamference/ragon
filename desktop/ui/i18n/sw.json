@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Kuu",
   "admin.shell.en.member": "Mwanachama",
   "admin.shell.en.preview": "Angalia kwa nodi za mfano. Hatua hubadili data ya mfano tu.",
+  "admin.shell.en.publicPage": "Ukurasa wa nodi hii uko kwenye intaneti katika {name}. Yeyote anayejua au kukisia anwani na nenosiri anaweza kufikia ukurasa wa kuingia, mazungumzo ya gumzo na ya kazi, kurasa za usimamizi na Full Access. Ili kuufunga, endesha {command} kwenye nodi kuu.",
   "admin.shell.en.unavailable": "Nodi hii haina hatua katika eneo hili.",
   "admin.shell.en.away": "Nodi hii haipo mtandaoni.",
   "admin.shell.en.copied": "Imenakiliwa",

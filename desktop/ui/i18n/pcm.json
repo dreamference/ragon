@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Main one",
   "admin.shell.en.member": "Member",
   "admin.shell.en.preview": "Preview using sample nodes. Actions go change only sample data.",
+  "admin.shell.en.publicPage": "Dis node page dey internet for {name}. Anybody wey sabi or guess the address and one password fit reach the sign-in page, the chat and work threads, the admin pages and Full Access. To close am, run {command} for the primary.",
   "admin.shell.en.unavailable": "This node no give any action inside this area.",
   "admin.shell.en.away": "This node don fall off, e no dey online.",
   "admin.shell.en.copied": "We don copy am",

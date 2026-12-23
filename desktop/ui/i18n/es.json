@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Principal",
   "admin.shell.en.member": "Miembro",
   "admin.shell.en.preview": "Vista previa con nodos de ejemplo. Las acciones solo modifican los datos de ejemplo.",
+  "admin.shell.en.publicPage": "La página de este nodo está en internet en {name}. Cualquiera que conozca o adivine la dirección y una contraseña puede acceder a la página de inicio de sesión, los hilos de chat y de trabajo, las páginas de administración y el acceso total. Para cerrarla, ejecuta {command} en el nodo primario.",
   "admin.shell.en.unavailable": "Este nodo no ofrece acciones en esta área.",
   "admin.shell.en.away": "Este nodo está fuera de línea.",
   "admin.shell.en.copied": "Copiado",

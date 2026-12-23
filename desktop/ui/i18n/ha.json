@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Babba",
   "admin.shell.en.member": "Madaibi",
   "admin.shell.en.preview": "Ra'ayin tare da nodes ɗin samfuri. Ayyuka suna canza bayanan samfuri kawai.",
+  "admin.shell.en.publicPage": "Shafin wannan node yana kan intanet a {name}. Duk wanda ya san adireshin da kalmar sirri, ko ya yi hasashensu, zai iya kaiwa ga shafin shiga, zaren hira da na aiki, shafukan gudanarwa da Full Access. Don rufe shi, gudanar da {command} a babban node.",
   "admin.shell.en.unavailable": "Wannan node ba shi da ayyuka a wannan yanki ba.",
   "admin.shell.en.away": "Wannan node ba cikin layi ba.",
   "admin.shell.en.copied": "An kwafa",
