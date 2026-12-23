@@ -258,9 +258,11 @@ are kept in `~/.config/dreamference/node-power.json`.
 
 `ragon cloud` runs background coding tasks as isolated jobs on your own primary rather than on
 a vendor's servers. The other nodes only compute the model and refuse a task. Tasks need a Linux
-primary: one on macOS or Windows refuses a task when you submit it, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
+primary: one on macOS or Windows refuses a task when you submit it, because the sandbox there is not proven yet. See [what the primary needs](#what-the-primary-needs-for-cloud-tasks) first. Then build
+the image tasks run in, turn cloud tasks on and register an environment on the primary:
 
 ```bash
+ragon-admin cloud image
 ragon-admin cloud on
 ragon-admin cloud environments add my-app https://forge.local/team/my-app.git
 ragon-admin cloud status
@@ -301,10 +303,32 @@ finished tasks are dropped to make room; a result too large to fit ends the task
 No task starts while the primary is under maintenance. A task that a node still held when the primary
 was upgraded finishes there and is reported as before.
 
-On a Linux primary each task gets a network namespace whose only way out is the primary's gate. It
-needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the install sets) and IPv6
-available in the kernel: the host side of each task's link has IPv6 switched off, and a primary where
-either switch cannot be set or read back refuses the task rather than running it unfenced.
+### What the primary needs for cloud tasks
+
+A task runs in a container, started by the account Ragon runs under: no root, no system service and
+no sudo rule. The primary needs:
+
+- a container runtime that account can use. Ragon takes `podman` when it answers, and otherwise the
+  Docker that Ragon's own containers use, so a DGX Spark needs nothing more. Where neither is usable,
+  an administrator installs podman once with `sudo apt install podman`; it runs without root.
+  Ubuntu 24.04 lets a program make user namespaces only with an AppArmor profile for it
+  (`kernel.apparmor_restrict_unprivileged_userns` is `1`). Podman's profile comes with Ubuntu, and
+  Docker needs none: leave that setting on;
+- the task image. `ragon-admin cloud image` builds it from the installed `ragon`, and downloads
+  Ubuntu 24.04 and a few packages for it. This is the only step that uses the internet; `--base`
+  names another base image, for example one from your own registry. Build it again after an update of
+  Ragon, so that tasks run the new version.
+
+`ragon-admin cloud on` tries all of this with a trial container. If something is missing, it says what
+and leaves cloud tasks off. `ragon-admin cloud status` does the same check at any time and lists what
+is missing under `missing`.
+
+Each task gets a container of its own, with no network at all: it cannot reach the internet, your
+network or the primary's other services, so a setup script cannot download packages. Its only way out
+is a relay to the primary's gate, and there only the model calls. It signs in with a token made for that one task: the token stops working when
+the task ends or reaches its time limit, and works for nothing but model calls. The task never gets
+the primary's own credentials. Where its container cannot be started, the task fails: it never runs on
+the primary itself.
 
 ### From a phone
 
