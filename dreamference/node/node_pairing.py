@@ -1610,6 +1610,7 @@ class NodePairing:
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
+        from dreamference.node.cluster_tls import DIRECTORY, MAC_SERVICE_DIRECTORY
         from dreamference.node.node_certificate import NodeCertificate
 
         node_id = record["node"]
@@ -1625,7 +1626,9 @@ class NodePairing:
             if not withdrawn:
                 sys.stderr.write(
                     f"⚠️  {record['name']} may still keep its report port open for this machine; to "
-                    "close it, delete ~/.local/share/dreamference/cluster-tls/node.pem there.\n"
+                    f"close it, delete node.pem there, in {DIRECTORY} or, on a Mac whose node runs "
+                    f"as a service, in {MAC_SERVICE_DIRECTORY} or under the --state-dir it was "
+                    "installed with.\n"
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})
