@@ -664,29 +664,43 @@ impl Service {
     }
 
     /// The live session of the request's cookies, after the standing checks: the account still
-    /// exists, is not barred (PW-6) and has the password epoch the session was made under.
+    /// exists, is not barred (PW-6) and has the password epoch the session was made under. A
+    /// request that carries two different valid sessions gets neither: which person it speaks for
+    /// cannot be told. The idle time restarts only for the session that is let in.
     pub async fn session_for(&self, cookie_values: &[String]) -> Option<View> {
         let now = self.now();
-        let mut found = None;
+        let mut valid: Vec<View> = Vec::new();
         for id in cookie_values {
-            found = lock(&self.store).lookup(id, now);
-            if found.is_some() {
-                break;
+            let Some(found) = lock(&self.store).peek(id, now) else { continue };
+            if valid.iter().all(|known| known.key != found.key) {
+                valid.extend(self.standing(found));
             }
         }
-        let view = match found {
-            Some(v) => self.checked(v).await,
+        let only = if valid.len() == 1 { valid.pop() } else { None };
+        let view = match only {
+            Some(v) => match self.upstream_check(v).await {
+                Some(v) => lock(&self.store).touch(&v.key, self.now()),
+                None => None,
+            },
             None => None,
         };
         self.flush_revocations().await;
         view
     }
 
-    /// The session after the standing checks and the primary's; ended here when it is barred,
-    /// re-keyed or gone.
+    /// The session after the standing checks and the primary's.
     async fn checked(&self, v: View) -> Option<View> {
+        match self.standing(v) {
+            Some(v) => self.upstream_check(v).await,
+            None => None,
+        }
+    }
+
+    /// The session if its account still has the standing it was made under; ended here when the
+    /// account is barred, re-keyed or gone.
+    fn standing(&self, v: View) -> Option<View> {
         match self.accounts.standing(&v.account) {
-            Some(s) if !s.barred && s.epoch == v.epoch => self.upstream_check(v).await,
+            Some(s) if !s.barred && s.epoch == v.epoch => Some(v),
             _ => {
                 lock(&self.store).end(&v.key);
                 lock(&self.limiter).end_session(&v.key);
