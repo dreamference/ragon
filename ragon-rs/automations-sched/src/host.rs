@@ -2,7 +2,7 @@
 //! autofill (`night_shift_autofill.py`, `benchmark_night`), the model server's health check and
 //! the runs it starts (`ragon automations run-one <run id>`, §4.4).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -15,9 +15,12 @@ use ragon_automations::{
 use serde_json::{Value, json};
 
 use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_NO_LIVE_APP_SERVER};
+use crate::place::{self, Held, Place};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
+
+const ADMIN_NAME: &str = if cfg!(windows) { "ragon-admin.exe" } else { "ragon-admin" };
 
 /// Executable name installed beside Ragon, outside PATH.
 pub const RUNNER_NAME: &str = if cfg!(windows) {
@@ -301,6 +304,10 @@ pub struct HostMachine {
     connect_app_server: Option<ConnectAppServer>,
     codex_home: PathBuf,
     children: Vec<Child_>,
+    /// The place of the run that starts next, held in the machine's queue of agent runs.
+    held: Option<Held>,
+    /// Where a program without a folder is looked for: this process's `PATH`.
+    search_path: OsString,
 }
 
 impl HostMachine {
@@ -320,6 +327,8 @@ impl HostMachine {
             connect_app_server: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
+            held: None,
+            search_path: std::env::var_os("PATH").unwrap_or_default(),
         }
     }
 
@@ -356,6 +365,12 @@ impl HostMachine {
         self
     }
 
+    /// Replaces the `PATH` in which `ragon-admin` is looked for (tests).
+    pub fn with_search_path(mut self, path: impl Into<OsString>) -> Self {
+        self.search_path = path.into();
+        self
+    }
+
     /// Replaces the `ragon` executable used to queue repeating Night Shift templates (tests).
     pub fn with_ragon_bin(mut self, path: PathBuf) -> Self {
         self.ragon_bin = Some(path);
@@ -384,28 +399,30 @@ impl HostMachine {
     }
 
     fn resolve_night_admin(&self) -> Vec<OsString> {
+        self.installed_admin().unwrap_or_else(|| vec![OsString::from(ADMIN_NAME)])
+    }
+
+    /// The `ragon-admin` of this machine's Ragon; None where only the client is installed.
+    fn installed_admin(&self) -> Option<Vec<OsString>> {
         if let Some(explicit) = &self.night_admin {
-            return explicit.clone();
+            return Some(explicit.clone());
         }
-        let admin_name = if cfg!(windows) { "ragon-admin.exe" } else { "ragon-admin" };
         if let Some(env_bin) = std::env::var_os("RAGON_ADMIN_BIN").filter(|s| !s.is_empty()) {
-            return vec![env_bin];
+            return Some(vec![env_bin]);
         }
-        for candidate in [
-            self.home.join(".local/bin").join(admin_name),
-            self.home.join(".local/share/dreamference/venv/bin").join(admin_name),
-        ] {
-            if candidate.exists() {
-                return vec![candidate.into_os_string()];
-            }
-        }
-        if let Some(first) = self.run_one.first() {
-            let sibling = Path::new(first).with_file_name(admin_name);
-            if sibling.is_file() {
-                return vec![sibling.into_os_string()];
-            }
-        }
-        vec![OsString::from(admin_name)]
+        let own = [
+            self.home.join(".local/bin").join(ADMIN_NAME),
+            self.home.join(".local/share/dreamference/venv/bin").join(ADMIN_NAME),
+        ];
+        let sibling = self.run_one.first().map(|first| Path::new(first).with_file_name(ADMIN_NAME)).filter(|path| path.is_file());
+        let on_path = || std::env::split_paths(&self.search_path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(ADMIN_NAME)).find(|path| path.is_file());
+        own.into_iter().find(|path| path.exists()).or(sibling).or_else(on_path).map(|path| vec![path.into_os_string()])
+    }
+
+    /// The `ragon-admin` that keeps the queue of agent runs. A primary runs Linux (R7); a single
+    /// macOS or Windows machine starts its automations as it did before there was a queue (OP25).
+    fn queue_admin(&self) -> Option<Vec<OsString>> {
+        if cfg!(target_os = "linux") { self.installed_admin() } else { None }
     }
 
     fn night_env_path(&self, admin_program: &Path) -> OsString {
@@ -724,7 +741,26 @@ impl HostMachine {
 
 impl Machine for HostMachine {
     fn refresh(&mut self) {
+        self.held = None;
         self.reap();
+    }
+
+    /// A machine without `ragon-admin` is a client: it has no queue, as it has no Night Shift.
+    fn place(&mut self, run_id: &str) -> Place {
+        self.held = None;
+        let Some(admin) = self.queue_admin() else { return Place::Start };
+        let path = self.night_env_path(Path::new(admin.first().map_or(OsStr::new(""), |program| program)));
+        let (place, held) = place::ask(&admin, &self.home, &path, run_id);
+        self.held = held;
+        place
+    }
+
+    fn leave(&mut self, run_id: &str) {
+        self.held = None;
+        if let Some(admin) = self.queue_admin() {
+            let path = self.night_env_path(Path::new(admin.first().map_or(OsStr::new(""), |program| program)));
+            place::leave(&admin, &self.home, &path, run_id);
+        }
     }
 
     fn running(&self, night: bool) -> usize {
@@ -777,6 +813,7 @@ impl Machine for HostMachine {
     }
 
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        let held = self.held.take();
         self.reap();
         if sidecar.is_night() {
             if sidecar.role == Some(NightRole::Template) {
@@ -810,6 +847,9 @@ impl Machine for HostMachine {
             night: false,
             child,
         });
+        if let Some(held) = held {
+            held.started();
+        }
         Ok(())
     }
 }
