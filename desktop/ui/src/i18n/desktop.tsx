@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { desktopMessages, type DesktopMessage } from "./desktopMessages";
 import {
   adminLanguageNames, adminLocale, adminLocaleAttributes, adminLocales, createAdminI18n, isAdminLocale,
@@ -15,6 +15,11 @@ export function desktopLanguagesEnabled(config: Record<string, unknown> | null):
 
 export function desktopLabel(key: DesktopMessage, locale: AdminLocale | null): string {
   return desktopMessages[locale ?? "en"][key];
+}
+
+/** A text whose `{name}` places hold elements (a bold word, a command in code letters). */
+export function withParts(text: string, parts: Record<string, ReactNode>): ReactNode {
+  return text.split(/\{([A-Za-z]+)\}/).map((piece, index) => <Fragment key={index}>{index % 2 ? parts[piece] : piece}</Fragment>);
 }
 
 export function useDesktopText() {

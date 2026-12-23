@@ -7,6 +7,8 @@ import pytest
 from ask_conformance import commands
 from test_ask_conformance_run import CASES, ModeNode, make_run, mode_payload, serve_mode_node
 
+from dreamference.admin.backups import AdminBackups
+
 ROWS = ("01", "73", "89")
 MEMBER = {
     "node": "00000000-0000-4000-8000-0000000000aa",
@@ -73,13 +75,12 @@ def test_row_73_lists_the_real_second_node_with_a_backup_that_is_fine(tmp_path, 
     run, home = make_run(tmp_path, monkeypatch)
     stage_a.member_record(home).write_text(json.dumps(MEMBER), encoding="utf-8")
     variant = commands([CASES["73"]], run.values)[0]["variant"]
-    status = stage_a.member_home(home) / stage_a.BACKUP_STATUS
-    status.parent.mkdir(parents=True)
-    status.write_text('{"state": "failed"}', encoding="utf-8")
+    backups = AdminBackups(stage_a.member_home(home))
+    backups._record(False, "full")
     run.attempt = lambda command: {}
     try:
         run.row(CASES["73"], variant)
-        assert not status.exists()
+        assert backups.last_run() is None
         listed = home / ".config" / "dreamference" / "nodes" / f"{MEMBER['node']}.json"
         assert listed.is_file()
     finally:

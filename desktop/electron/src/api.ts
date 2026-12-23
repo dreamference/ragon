@@ -76,6 +76,8 @@ export type FromView =
   | { type: "voice/transcribe"; mime: string; data: string }
   /** The node monitor's chip (monitor.ts): `ragon web`'s /api/monitor/status, read by the main process. */
   | { type: "monitor/status" }
+  /** The language the page shows (`desktop_languages`), for the application menu; null is English. */
+  | { type: "app/language"; locale: string | null }
   /** One of the application menu's menus, opened under its name in the title row. */
   | { type: "app/menu"; name: string; x: number; y: number }
   | { type: "context-menu"; x: number; y: number; editable: boolean; selection: string }
