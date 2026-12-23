@@ -545,11 +545,15 @@ class NodeAdvertiser:
         """Return SearXNG's host port.
 
         Returns:
-        Optional[int]: SearXNG's host port when its container exists, else None.
+        Optional[int]: SearXNG's host port when its container exists, else None. None too on a
+            node that accepts only its primary: no other machine can use it.
         """
         from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SEARXNG_HOST_PORT
         from dreamference.chat.sidecar_network import SidecarNetwork
+        from dreamference.node.node_primary_only import NodePrimaryOnly
 
+        if NodePrimaryOnly.on():
+            return None
         return SEARXNG_HOST_PORT if SidecarNetwork.network_mode(SEARXNG_CONTAINER_NAME) else None
 
     @classmethod

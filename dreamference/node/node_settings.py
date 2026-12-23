@@ -380,9 +380,12 @@ class NodeSettings:
     def search_bind_address(cls) -> str:
         """Returns the SearXNG host address.
 
-        Every interface on an advertised node, loopback otherwise.
+        Every interface on an advertised node, loopback otherwise and on a node that accepts only
+        its primary.
         """
-        return EVERY_INTERFACE if cls.advertised() else LOOPBACK
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        return EVERY_INTERFACE if cls.advertised() and not NodePrimaryOnly.on() else LOOPBACK
 
     @classmethod
     def web_bind_address(cls) -> str:
