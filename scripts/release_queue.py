@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Final
 
@@ -132,20 +133,37 @@ def known_bug_entries(revision: str) -> set[str]:
     }
 
 
-def renewed_known_bugs(base: str, side: str, removed: set[str]) -> set[str]:
-    """Which removed entries this side added again on purpose: its newest edit of the entry adds it.
+def known_bug_edits(base: str, side: str, entry: str) -> list[tuple[bool, str]]:
+    """The commits of one side that added (True) or removed the entry, the newest first.
 
-    A merge commit is no such edit: a union there revives an entry that nobody asked for.
+    Merge commits are left out: a union there revives an entry that nobody asked for. A commit is
+    named by its author, date and title, which a cherry-pick keeps; the same one twice in a row is
+    one fix that came in on two ways.
     """
-    renewed, unsettled = set(), removed & known_bug_entries(side)
-    edits = ("rev-list", "--topo-order", "--full-history", "--no-merges", f"{base}..{side}")
-    for commit in git(*edits, "--", KNOWN_BUGS).split() if unsettled else ():
+    edits: list[tuple[bool, str]] = []
+    order = ("--topo-order", "--full-history", "--no-merges")
+    for commit in git("rev-list", *order, f"{base}..{side}", "--", KNOWN_BUGS).split():
         parent = git("rev-parse", f"{commit}^@").strip()
-        before = known_bug_entries(parent) if parent else set()
-        after = known_bug_entries(commit)
-        renewed |= unsettled & (after - before)
-        unsettled -= before ^ after
-    return renewed
+        before = bool(parent) and entry in known_bug_entries(parent)
+        after = entry in known_bug_entries(commit)
+        edit = (after, git("show", "-s", "--format=%ae %at %s", commit).strip())
+        if before != after and edits[-1:] != [edit]:
+            edits.append(edit)
+    return edits
+
+
+def renewed(base: str, side: str, other: str, entry: str) -> bool:
+    """Did this side add the entry again on purpose, after every fix that the other side has?
+
+    A fix that this side does not know, or an entry that the other side lost in a merge commit,
+    leaves the question open: then the removal stands. A branch rebased on the other side by hand
+    has a new base without the entry, and may add it.
+    """
+    ours, theirs = known_bug_edits(base, side, entry), known_bug_edits(base, other, entry)
+    if not (ours and ours[0][0] and theirs and not theirs[0][0]):
+        return False
+    known, fixes = (Counter(name for added, name in x if not added) for x in (ours, theirs))
+    return fixes <= known
 
 
 def check_known_bug_removals(base: str, target: str, incoming: str, result: str) -> None:
@@ -153,12 +171,13 @@ def check_known_bug_removals(base: str, target: str, incoming: str, result: str)
 
     An entry that one side removed and then added again is a new mark, and stays.
     """
-    removed = known_bug_entries(base) - (known_bug_entries(target) & known_bug_entries(incoming))
-    restored = removed & known_bug_entries(result)
-    for side in (target, incoming):
-        restored -= renewed_known_bugs(base, side, restored)
-    if restored:
-        raise QueueCheckError(f"{KNOWN_BUGS}: replay or merge restored a removed known-bug entry.")
+    ours, theirs = known_bug_entries(target), known_bug_entries(incoming)
+    for entry in (known_bug_entries(base) - (ours & theirs)) & known_bug_entries(result):
+        sides = (target, incoming) if entry in ours else (incoming, target)
+        if entry not in ours | theirs or not renewed(base, *sides, entry):
+            raise QueueCheckError(
+                f"{KNOWN_BUGS}: replay or merge restored a removed known-bug entry."
+            )
 
 
 def check_commit_message(

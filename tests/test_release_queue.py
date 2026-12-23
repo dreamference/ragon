@@ -321,6 +321,7 @@ class ReleaseQueueAuditTests(unittest.TestCase):
 
         def branch(name, start, *picks):
             self.git("switch", "-c", name, start)
+            self.git("commit", "--allow-empty", "-m", f"Work on {name}")
             for pick in picks:
                 self.git("cherry-pick", "--allow-empty", "--keep-redundant-commits", pick)
 
@@ -330,9 +331,7 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         again = commit(row + keep, "Mark the test again")
         released = commit(keep, "Drop the row")
 
-        branch("obsolete", base)
-        self.git("commit", "--allow-empty", "-m", "Work before the fix")
-        self.git("cherry-pick", first, again)
+        branch("obsolete", base, first, again)
         obsolete = commit(row + keep + more, "Register another test")
         self.git("switch", "-c", "replayed", obsolete)
         self.git("rebase", "--onto", released, base)
@@ -349,20 +348,17 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         informed = commit(row + keep + more, "Mark the test for a third fault")
 
         # A release line that got one fix on two ways has one fix.
-        branch("other-way", base)
-        self.git("commit", "--allow-empty", "-m", "Work before the fix")
-        self.git("cherry-pick", first)
+        branch("other-way", base, first)
         branch("both-ways", first)
         self.git("merge", "--no-ff", "-m", "Merge the other way", "other-way")
         both_ways = self.git("rev-parse", "HEAD")
-        branch("renewed", base)
-        self.git("commit", "--allow-empty", "-m", "More work before the fix")
-        self.git("cherry-pick", first)
+        branch("renewed", base, first)
         renewed = commit(row + keep, "Mark it for a regression")
 
         # A row that a merge commit dropped has no fix that a renewal could know.
+        branch("aside", base)
         branch("dropped", again)
-        self.git("merge", "--no-ff", "--no-commit", "-s", "ours", "own-fix")
+        self.git("merge", "--no-ff", "--no-commit", "-s", "ours", "aside")
         dropped = commit(keep, "Merge and drop the row")
 
         cases = (
