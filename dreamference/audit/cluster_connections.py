@@ -6,8 +6,9 @@ sockets in `/proc` for as long as the session runs, and compares where they lead
 that are paired with this primary. These connections stay allowed with the air gap on. Any other
 connection to another machine is a failure.
 
-Many looks are taken a second, so a connection that lives shorter than the time between two of
-them can be missed. Linux only, as the audit is.
+A look is taken every `LOOK_S` seconds, so a connection that is shorter than that can be missed: a
+pass says that none was seen, not that there was none, and `lines` prints that. Linux only, as the
+audit is.
 """
 
 import contextlib
@@ -106,11 +107,15 @@ class ClusterConnections:
     def __enter__(self) -> Self:
         """Start to watch; on a machine that is no primary there is nothing to watch."""
         if self.primary:
-            self._gates = self.gate_pids()
+            try:
+                self._gates = self.gate_pids()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                # Whether nodes are declared or not: a gate may run that nobody looks at.
+                self._doubt(f"Docker does not say where the primary's gate runs: {error}")
             if self._gates:
                 self._thread.start()
             elif self.declared:
-                self._doubt("the primary's gate does not run, or Docker does not say where")
+                self._doubt("the primary's gate does not run")
         return self
 
     def __exit__(
@@ -126,7 +131,13 @@ class ClusterConnections:
 
     @staticmethod
     def gate_pids() -> list[int]:
-        """Return the process of each gate that runs on this machine, as Docker names it."""
+        """Return the process of each gate that runs on this machine, as Docker names it.
+
+        Raises:
+            OSError: Docker could not be started.
+            ValueError: It gave no process number.
+            SubprocessError: It failed or did not answer in time.
+        """
 
         def docker(*arguments: str) -> list[str]:
             return subprocess.run(
@@ -137,12 +148,9 @@ class ClusterConnections:
                 check=True,
             ).stdout.split()
 
-        try:
-            gates = docker("ps", "-q", "--filter", f"label={GATE_LABEL}")
-            pids = docker("inspect", "-f", "{{.State.Pid}}", *gates) if gates else []
-            return [int(pid) for pid in pids if int(pid)]
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return []
+        gates = docker("ps", "-q", "--filter", f"label={GATE_LABEL}")
+        pids = docker("inspect", "-f", "{{.State.Pid}}", *gates) if gates else []
+        return [int(pid) for pid in pids if int(pid)]
 
     def _doubt(self, why: str) -> None:
         self.unproven = self.unproven or why
@@ -225,13 +233,20 @@ class ClusterConnections:
         return verdict
 
     def lines(self) -> list[str]:
-        """Return the declared connections for the report; none on a machine without nodes."""
-        return [
+        """Return for the report what is declared and how sure the look at the gate is."""
+        found = [
             f"Cluster connection: the primary's gate sends requests to node {name} at {target}"
             f" ({'seen' if target in self.seen else 'not seen'} during this audit); it stays"
             " allowed at `/airgapped on`."
             for target, name in sorted(self.declared.items())
         ]
+        if self._gates:
+            found.append(
+                f"The primary's gate was looked at every {LOOK_S * 1000:.0f} ms while the session"
+                " ran. A connection shorter than that can be missed, so this does not prove that"
+                " there was no other one."
+            )
+        return found
 
     def record(self) -> dict[str, dict[str, list[str]]]:
         """Return the same for the JSON result; empty on a machine that is no primary."""
