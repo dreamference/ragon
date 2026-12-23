@@ -147,11 +147,13 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
       const pc = { ...machine("win32", true), serviceCommand: async (service: string) => { asked.push(service); return line(` --advertise ${ID}`); } };
       const record = path.join(pc.env.ProgramFiles!, "Ragon", "node-install");
       closed(pc);
-      write(record, "tag=v0.9.12\r\nservice=office-node\r\n");
-      expect(await installQuestion(pc)).toEqual(NAMED);
+      for (const service of ["office-node", "-office", "_office"]) {
+        write(record, `tag=v0.9.12\r\nservice=${service}\r\n`);
+        expect(await installQuestion(pc)).toEqual(NAMED);
+      }
       write(record, "tag=v0.9.12\r\nservice=x'; calc '\r\n");
       expect((await installQuestion(pc)).self).toBeNull();
-      expect(asked).toEqual(["office-node"]);
+      expect(asked).toEqual(["office-node", "-office", "_office"]);
     });
 
     it("names how an administrator reads it when the service names no id", async () => {

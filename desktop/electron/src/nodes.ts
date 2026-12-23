@@ -232,6 +232,8 @@ export const windowsServiceCommand = (service: string) => powershell(
 const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 /** An account or host name that reads as one plain word in a shell. */
 const WORD = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/;
+/** The name of a node's service, as the supervisor takes it (`service_name_ok`, supervisor/src/firewall.rs). */
+const SERVICE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** The account a primary logs in to on a Windows node (`$NodeJobAccount` in install.ps1). */
 export const WINDOWS_JOB_ACCOUNT = "RagonJob";
 
@@ -252,7 +254,7 @@ function readWord(file: string): string {
  */
 async function advertisedId(record: string, serviceCommand: NonNullable<Machine["serviceCommand"]>): Promise<string> {
   const service = /^service=(.*)$/m.exec(readWord(record))?.[1].trim() ?? "";
-  if (!WORD.test(service)) return "";
+  if (!SERVICE_NAME.test(service)) return "";
   // Words as `quote_windows_arg` writes them (supervisor/src/cli.rs); those after `--` are the model server's.
   const words: string[] = (await serviceCommand(service))?.match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/g) ?? [];
   const own = words.includes("--") ? words.slice(0, words.indexOf("--")) : words;
