@@ -172,10 +172,17 @@ fn bound_peer<'a>(found: &'a Discovery, setup: &ragon_advise::setup::Setup, home
     (setup.url == url && Path::new(&setup.ca_file) == selected.pin).then_some(selected)
 }
 
-/// The Advisor that setup installed on this box, as a session and `--status` name it.
-fn this_box(setup: &ragon_advise::setup::Setup) -> resolve::Resolved {
-    let peer = Peer { name: "this box".to_string(), url: setup.url.clone(), advisor: true };
-    resolve::Resolved { peer, source: Source::Setup }
+/// The advisor that the setup recorded on this box gives its sessions: this box itself, or the
+/// recorded address. None when nothing is set up, when the record does not verify, or on half 1's box,
+/// which records no address: it only listens for the link, so there is nothing to ask.
+fn recorded_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup) -> Option<resolve::Resolved> {
+    if !env.set_up || !setup.installed || setup.pair.is_none() {
+        return None;
+    }
+    let address = ragon_advise::client::parse_url(&setup.url, None)?;
+    let name = if on_this_box(setup) { "this box".to_string() } else { address.host };
+    let peer = Peer { name, url: setup.url.clone(), advisor: true };
+    Some(resolve::Resolved { peer, source: Source::Setup })
 }
 
 /// `ragon advise --status`: the resolved advisor node, the level and whether a session here asks it.
@@ -184,27 +191,34 @@ fn this_box(setup: &ragon_advise::setup::Setup) -> resolve::Resolved {
 ///
 /// The Advisor set up on this box comes first; it needs no look at the network. At air-gap `on` it
 /// never browses: a browse is multicast DNS, and the desktop app runs this command by itself for its
-/// "Advisor" line, so nobody asked for those packets (#864). It then says what this machine
-/// remembers. A consult still looks for its paired node.
+/// "Advisor" line, so nobody asked for those packets (#864). It then names the recorded address, or
+/// else what this machine remembers. A consult still looks for its paired node.
+///
+/// It says that a session asks a node only when [`session_advisor`] would register the hooks for it.
 pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) -> String {
-    if env.set_up && on_this_box(setup) {
-        return resolve::status(Some(&this_box(setup)), env.level);
+    let recorded = recorded_advisor(env, setup);
+    if recorded.is_some() && on_this_box(setup) {
+        return resolve::status(recorded.as_ref(), env.level);
     }
     if env.airgap {
-        return resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level, env.set_up);
+        return match recorded {
+            Some(_) => resolve::unsearched(&resolve::status(recorded.as_ref(), env.level)),
+            None => resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level, env.set_up),
+        };
     }
     let found = discover();
+    let asked = recorded.is_some() && bound_peer(&found, setup, &env.home, config).is_some();
     let resolved = resolve_and_remember(&found, env, config).map(|(resolved, _)| resolved);
+    if asked {
+        return resolve::status(resolved.as_ref(), env.level);
+    }
     let suggestion = if resolved.is_none() {
         found.unpaired.iter().find(|advert| advert.advisor).map(peer)
     } else {
         None
     };
     // A node that resolves is only available: a hook asks the one this box's own setup recorded.
-    if !env.set_up {
-        return resolve::status_not_set_up(resolved.as_ref(), env.level, suggestion.as_ref());
-    }
-    resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
+    resolve::status_not_asked(resolved.as_ref(), env.level, suggestion.as_ref(), env.set_up)
 }
 
 /// The advisor among the paired nodes, remembered for the next session, and whether its name alone
@@ -227,17 +241,12 @@ fn resolve_and_remember(found: &Discovery, env: &ragon_advise::Env, config: Opti
 /// the network. Another box's must be the paired node that resolves now; nobody asked for a browse
 /// here, so at air-gap `on` none is sent, the recorded address names it, and the consult looks for it.
 fn session_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) -> Option<(resolve::Resolved, bool)> {
-    if env.level == ragon_advise::Level::Off || !env.set_up || !setup.installed || setup.pair.is_none() {
+    if env.level == ragon_advise::Level::Off {
         return None;
     }
-    // Half 1 records no address: it only listens for the link, so there is nothing to ask.
-    let address = ragon_advise::client::parse_url(&setup.url, None)?;
-    if on_this_box(setup) {
-        return Some((this_box(setup), false));
-    }
-    if env.airgap {
-        let peer = Peer { name: address.host, url: setup.url.clone(), advisor: true };
-        return Some((resolve::Resolved { peer, source: Source::Setup }, false));
+    let recorded = recorded_advisor(env, setup)?;
+    if env.airgap || on_this_box(setup) {
+        return Some((recorded, false));
     }
     let found = discover();
     bound_peer(&found, setup, &env.home, config)?;
@@ -448,6 +457,36 @@ mod tests {
         }
         env.level = ragon_advise::Level::Off;
         assert_eq!(session_advisor(&env, &setup, None, || panic!("nothing is looked for at off")), None);
+    }
+
+    #[test]
+    fn the_status_promises_a_consult_only_where_a_session_registers_its_hooks() {
+        let home = tempfile::tempdir().unwrap();
+        let mut env = ragon_advise::Env::new(home.path());
+        env.set_up = true;
+        let found = || Discovery { paired: vec![record(home.path(), "device-a", "advisor-box", "one.invalid", true)], unpaired: Vec::new() };
+        let bound = paired_setup(home.path(), "https://one.invalid:9443", "device-a");
+        let setups = [
+            bound.clone(),
+            paired_setup(home.path(), "https://two.invalid:9443", "device-a"),
+            paired_setup(home.path(), "https://one.invalid:9443", "device-b"),
+            ragon_advise::setup::Setup { pair: None, ..bound.clone() },
+            // Half 1 has no address to ask.
+            ragon_advise::setup::Setup { url: String::new(), ca_file: String::new(), ..bound.clone() },
+        ];
+        for airgap in [false, true] {
+            env.airgap = airgap;
+            for setup in &setups {
+                resolve::remember(home.path(), "advisor-box");
+                let asks = session_advisor(&env, setup, None, found);
+                let text = status(&env, setup, None, found);
+                assert_eq!(text.contains("a session consults it"), asks.is_some(), "{setup:?} airgap {airgap}: {text}");
+                assert_eq!(text.contains("a session does not consult it"), asks.is_none(), "{text}");
+                assert_eq!(text.contains("not searched"), airgap, "{text}");
+                let name = asks.map_or("advisor-box".to_string(), |(resolved, _)| resolved.peer.name);
+                assert!(text.starts_with(&format!("advisor node: {name} (")), "{text}");
+            }
+        }
     }
 
     #[test]

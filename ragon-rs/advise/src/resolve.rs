@@ -151,25 +151,38 @@ pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option
     lines.join("\n")
 }
 
-/// The status without a look at the network, which air-gap `on` asks for: the node remembered from the
-/// last session, which was paired when it was remembered, and a line that says it was not looked for.
-/// `set_up` is whether this box has a setup of its own, without which its hooks ask nobody.
+/// A status text with the line that says the network was not searched (air-gap `on`).
+pub fn unsearched(known: &str) -> String {
+    format!("{known}\nairgapped is on: the local network was not searched for nodes")
+}
+
+/// The status without a look at the network, which air-gap `on` asks for, when the setup of this box
+/// gives its sessions nobody to ask: the node remembered from the last session, which was paired when
+/// it was remembered. `set_up` is as in [`status_not_asked`].
 pub fn status_unsearched(remembered: Option<&str>, level: Level, set_up: bool) -> String {
     let resolved = remembered.map(|name| Resolved {
         peer: Peer { name: name.to_string(), url: String::new(), advisor: true },
         source: Source::Remembered,
     });
-    let known = if set_up { status(resolved.as_ref(), level) } else { status_not_set_up(resolved.as_ref(), level, None) };
-    format!("{known}\nairgapped is on: the local network was not searched for nodes")
+    unsearched(&status_not_asked(resolved.as_ref(), level, None, set_up))
 }
 
-/// [`status_with`] for a box without a setup of its own: its hooks ask nobody, also when a node resolves.
-pub fn status_not_set_up(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>) -> String {
+/// [`status_with`] for a node that resolves and that no session of this box asks: nothing is set up
+/// here, or (`set_up`) the setup recorded here does not name that node with its address and pin.
+pub fn status_not_asked(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>, set_up: bool) -> String {
     let Some(found) = resolved else { return status_with(None, level, suggestion) };
+    let (moot, why) = if set_up {
+        (
+            "the setup recorded on this box does not name this node",
+            "a session does not consult it; sessions ask only the advisor that ragon-admin advisor setup recorded on this box",
+        )
+    } else {
+        ("the advisor is not set up on this box", "a session does not consult it; set it up with ragon-admin advisor setup")
+    };
     [
         format!("advisor node: {} ({})", found.peer.name, found.source.label()),
-        format!("level: {} (moot: the advisor is not set up on this box)", level_name(level)),
-        "a session does not consult it; set it up with ragon-admin advisor setup".to_string(),
+        format!("level: {} (moot: {moot})", level_name(level)),
+        why.to_string(),
     ]
     .join("\n")
 }
