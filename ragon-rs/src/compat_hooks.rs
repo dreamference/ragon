@@ -1413,15 +1413,23 @@ mod tests {
         assert_eq!(outcome.block_reason.as_deref(), Some(if cfg!(windows) { "no" } else { "from the shell" }));
     }
 
-    /// A stand-in for Windows PowerShell 5.1 in the part that matters here: it begins in its own
-    /// folder when the name of the one it was started in has brackets, and it knows
-    /// `Set-Location -LiteralPath '<path>'`, a doubled quote in the path being one quote.
+    /// A stand-in for Windows PowerShell 5.1 in the parts that matter here: it begins in its own
+    /// folder when the name of the one it was started in has brackets, it knows the start of a line
+    /// of `windows_hook_line_in`, a doubled quote being one quote, and it refuses a script whose
+    /// `using` is not its first statement.
     #[cfg(unix)]
     const POWERSHELL_5: &str = r#"#!/bin/bash
 case "$PWD" in *[][]*) cd "$(dirname "$0")";; esac
-Set-Location() { [ "$1" = -LiteralPath ] && cd "$2"; }
-two="''" one="'\\''"
-eval "${3//$two/$one}"
+line=$3 before= two="''" one="'"
+case "$line" in "Set-Location -LiteralPath '"*)
+    path=${line#*"'"}; path=${path%%"'; "*}
+    cd "${path//$two/$one}"; line=${line#*"'; "} before="Set-Location; ";;
+esac
+case "$line" in '$ragon = '*)
+    line=${line#*"'"}; line=${line%%"'; "*}; line=${line//$two/$one} before=;;
+esac
+case "$before$line" in "using "*) line=${line#*; };; *"using "*) exit 1;; esac
+eval "$line"
 "#;
 
     /// A user's own deny hook that names a file relatively refuses the call in any folder,
@@ -1442,9 +1450,12 @@ eval "${3//$two/$one}"
         for name in ["b plain", "b [x]", "b's ü & [x]", "[ab]", "it''s [1]"] {
             let folder = root.path().join(name);
             refusing_program(&folder);
-            let outcome = run_hook(line.to_string(), (&shell, &["-NoProfile", "-Command"]), &folder);
-            assert!(outcome.should_block, "{name}: {outcome:?}");
-            assert_eq!(outcome.block_reason.as_deref(), Some("no"), "{name}");
+            // PowerShell takes a `using` only as the first statement of a script.
+            for line in [line.to_string(), format!("using namespace System.IO; {line}")] {
+                let outcome = run_hook(line.clone(), (&shell, &["-NoProfile", "-Command"]), &folder);
+                assert!(outcome.should_block, "{name}: {line}: {outcome:?}");
+                assert_eq!(outcome.block_reason.as_deref(), Some("no"), "{name}: {line}");
+            }
         }
     }
 
