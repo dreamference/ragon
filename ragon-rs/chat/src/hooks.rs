@@ -38,6 +38,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 
+#[cfg(windows)]
+mod windows;
+
 /// The default port on the node's loopback; the tunnel's second `-R` forwards to it.
 pub const DEFAULT_PORT: u16 = 3110;
 /// The one path prefix; the secret follows it.
@@ -91,7 +94,7 @@ impl std::fmt::Debug for HooksConfig {
 }
 
 impl HooksConfig {
-    /// A config with an explicit secret (tests; the loader checks the file's mode).
+    /// A config with an explicit secret (tests; the loader checks the file's permissions).
     pub fn new(port: u16, cert: PathBuf, key: PathBuf, secret: &str) -> Option<Self> {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string(), media_origin: None })
     }
@@ -117,7 +120,14 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
+        let secret_path = dir.join(SECRET_FILE);
+        let secret = read_regular(&secret_path, SECRET_LEN + 2, true)
+            .map_err(|err| {
+                if cfg!(windows) {
+                    eprintln!("Remote hooks: {err}");
+                }
+            })
+            .ok()?;
         let mut config = Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())?;
         config.media_origin = settings.get("name").and_then(serde_json::Value::as_str)
             .filter(|host| valid_media_host(host)).map(|host| format!("https://{host}"));
@@ -153,7 +163,13 @@ pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Resu
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if private {
+        windows::check_private(&file).map_err(|err| {
+            io::Error::other(format!("invalid private file {}: {err}", path.display()))
+        })?;
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = private;
     if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
     let mut bytes = Vec::new();
