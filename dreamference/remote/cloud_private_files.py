@@ -1,6 +1,7 @@
 """Small JSON files in an owner-only folder, reached without following a link (S24, S25)."""
 
 import contextlib
+import errno
 import json
 import os
 import stat
@@ -37,19 +38,34 @@ def open_private_dir(folder: Path, *, create: bool) -> int | None:
 
 def read_json_at(dfd: int, name: str, limit: int) -> Any | None:  # noqa: ANN401
     """Read one bounded regular JSON file inside `dfd` without following symlinks."""
+    try:
+        return load_json_at(dfd, name, limit)
+    except OSError:
+        return None
+
+
+def load_json_at(dfd: int, name: str, limit: int) -> Any | None:  # noqa: ANN401
+    """Read a file as `read_json_at` does, and tell one that cannot be read now from a bad one.
+
+    Returns:
+        Any | None: What it holds; None when it was read to its end and is no JSON, or is not a file
+            of this kind at all.
+
+    Raises:
+        OSError: When it could not be opened or read; what it holds is not known.
+    """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(name, flags, dir_fd=dfd)
-    except OSError:
-        return None
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                return None
-            raw = stream.read(limit + 1)
-    except OSError:
-        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return None  # a link
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        raw = stream.read(limit + 1)
     if len(raw) > limit:
         return None
     try:

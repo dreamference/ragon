@@ -28,8 +28,8 @@ from typing import Any, Final
 
 from dreamference.remote.cloud_private_files import (
     dir_names,
+    load_json_at,
     open_private_dir,
-    read_json_at,
     unlink_at,
     write_at,
 )
@@ -115,8 +115,12 @@ class TaskClaims:
         return False
 
     def _changed_at(self, name: str) -> float | None:
-        """When a file of the folder was last written; None when there is none."""
-        with contextlib.suppress(OSError):
+        """When a file of the folder was last written; None when there is none.
+
+        Raises:
+            OSError: When that cannot be told now.
+        """
+        with contextlib.suppress(FileNotFoundError):
             return (self.state_dir / CLAIMS_DIR / name).lstat().st_mtime
         return None
 
@@ -153,11 +157,14 @@ class TaskClaims:
         return False
 
     def held(self, task_id: str) -> dict[str, Any] | None:
-        """The result that waits here; None when there is none or it could not be written."""
-        with contextlib.suppress(OSError), self._opened() as dfd:
-            found = read_json_at(dfd, task_id + HELD_RESULT, REPORT_BODY_LIMIT)
-            return found if isinstance(found, dict) else None
-        return None
+        """The result that waits here; None when the file was read whole and holds none.
+
+        Raises:
+            OSError: When it cannot be read now; it may be complete.
+        """
+        with self._opened() as dfd:
+            found = load_json_at(dfd, task_id + HELD_RESULT, REPORT_BODY_LIMIT)
+        return found if isinstance(found, dict) else None
 
     def has_result(self, task_id: str) -> bool:
         """Whether the task has a result that is not stored or delivered, readable or not."""
@@ -210,7 +217,7 @@ class TaskClaims:
         return next((claim for claim in self.all() if claim.task_id == task_id), None)
 
     def all(self) -> list[Claim]:
-        """Every claim; a file that is none is removed."""
+        """Every claim that can be read now; a file that is none is removed."""
         dfd = open_private_dir(self.state_dir / CLAIMS_DIR, create=False)
         if dfd is None:
             return []
@@ -219,7 +226,10 @@ class TaskClaims:
             for name in dir_names(dfd):
                 if not name.endswith(SUFFIX):
                     continue
-                claim = self._claim(read_json_at(dfd, name, CLAIM_LIMIT))
+                try:
+                    claim = self._claim(load_json_at(dfd, name, CLAIM_LIMIT))
+                except OSError:
+                    continue  # the next pass tries again
                 if claim is None or claim.task_id + SUFFIX != name:
                     unlink_at(dfd, name)
                     continue

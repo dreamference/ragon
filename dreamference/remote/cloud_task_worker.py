@@ -216,17 +216,20 @@ class TaskWorker:
         Raises:
             ValueError: When there is none: nothing may run on the machine itself in its place.
         """
-        if self.runtime is None or self.relay_folder is None:
+        if self.runtime is None or self.relay is None or self.relay_folder is None:
             raise ValueError("The worker has not started.")
         return self.runtime, self.relay_folder
 
     def stop(self, name: str) -> bool:
         """Close the task's way out and end its container, if a step left one.
 
+        The relay's folder is mounted in the container, so it stays until that is gone; if this worker
+        never sees it go, the consumer's pass removes it (`Isolation.clear`).
+
         Returns:
             bool: True when the runtime has confirmed that the container is gone.
         """
-        self._close()
+        self._close_relay()
         runtime = self.runtime
         if runtime is None:
             return True
@@ -243,12 +246,20 @@ class TaskWorker:
         if not end_containers(runtime, f"name=^{name}$"):
             return False
         self.runtime = None
+        self._remove_folder()
         return True
 
     def _close(self) -> None:
+        """Undo a start that failed: no container has the folder yet."""
+        self._close_relay()
+        self._remove_folder()
+
+    def _close_relay(self) -> None:
         relay, self.relay = self.relay, None
         if relay is not None:
             relay.stop()
+
+    def _remove_folder(self) -> None:
         folder, self.relay_folder = self.relay_folder, None
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)

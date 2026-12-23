@@ -35,6 +35,7 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.remote.cloud_node_job import COMPLETED, FAILED, NodeJob
 from dreamference.remote.cloud_private_files import (
     dir_names,
+    load_json_at,
     open_private_dir,
     read_json_at,
     unlink_at,
@@ -214,12 +215,19 @@ def _envelope_ok(doc: object) -> bool:
 
 
 def _prune_reports_at(dfd: int, now: float) -> int:
-    """Drop expired or unreadable report files inside `dfd` and return the live count."""
+    """Drop expired or malformed report files inside `dfd` and return the live count.
+
+    One that cannot be read now may be a good one: it stays, and counts.
+    """
     live = 0
     for name in dir_names(dfd):
         if not name.endswith(JSON_SUFFIX):
             continue
-        doc = read_json_at(dfd, name, REPORT_BODY_LIMIT)
+        try:
+            doc = load_json_at(dfd, name, REPORT_BODY_LIMIT)
+        except OSError:
+            live += 1
+            continue
         if doc is None or not _envelope_ok(doc) or now - float(doc["created_at"]) > REPORT_KEEP_S:
             unlink_at(dfd, name)
             continue
@@ -490,7 +498,10 @@ class CloudJobConsumer:
 
     def _flush_one_report(self, dfd: int, name: str) -> bool:
         """Deliver one persisted report file; unlink on terminal outcome, True on `200 OK`."""
-        doc = read_json_at(dfd, name, REPORT_BODY_LIMIT)
+        try:
+            doc = load_json_at(dfd, name, REPORT_BODY_LIMIT)
+        except OSError:
+            return False  # the next pass tries again
         if doc is None or not _envelope_ok(doc):
             unlink_at(dfd, name)
             return False
@@ -520,6 +531,10 @@ class CloudJobConsumer:
         report = failed_report(error)
         return _keep_and_send(self.state_dir, task_id, secret, report, self.sender, self.clock())[0]
 
+    def _report_waits(self, task_id: str) -> bool:
+        """Whether the user cannot see yet how the task ended: its report is still on its way."""
+        return self.claims.has_result(task_id) or self._result_waits(task_id)
+
     def _result_waits(self, task_id: str) -> bool:
         """Whether the worker's own report is on this machine, still to be taken."""
         stores = {self.state_dir, CloudTasks(str(self.state_dir)).store_dir()}
@@ -543,6 +558,9 @@ class CloudJobConsumer:
 
         A result the worker did come to is stored or delivered as it is, never replaced. One for a
         task the primary has ended already is refused there and dropped.
+
+        Raises:
+            OSError: When a file of the task cannot be read now; nothing was given up.
         """
         task_id, oldest = claim.task_id, self.clock() - REPORT_KEEP_S
         since = self.claims.kept_since(task_id)
@@ -596,7 +614,10 @@ class CloudJobConsumer:
             if self._alive(claim):
                 continue
             ended = clear_containers(claim.task_id, claim.runtime)
-            settled = self._settle(claim)
+            try:
+                settled = self._settle(claim)
+            except OSError:
+                settled = False
             if ended and settled and folders.clear(claim.task_id):
                 self.claims.drop(claim.task_id)
                 cleared += 1
@@ -691,8 +712,9 @@ class CloudJobConsumer:
         with self._locked() as held:
             if not held:
                 return {"started": 0, "delivered": 0}
+            # First: a report that this pass delivers still waits here, and its diff's time starts now.
+            KeptDiffs(self.state_dir).prune(self.clock(), REPORT_KEEP_S, self._report_waits)
             delivered = self.flush_reports()
             self.recover()
-            KeptDiffs(self.state_dir).prune(self.clock() - REPORT_KEEP_S)
             started = self.claim_spool()
             return {"started": started, "delivered": delivered}
