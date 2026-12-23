@@ -189,7 +189,9 @@ describe.skipIf(!ragon || !ragonDocs)("local file index and project knowledge ag
       fs.writeFileSync(beta, betaText);
       await syncKnowledge(launcher, kFolder, kName, 2);
       await waitForIndexed(launcher, kName, 2);
-      await expect(locate(launcher, `${kName}/2`)).resolves.toBe(fs.realpathSync.native(beta));
+      // A rebuild numbers the documents anew, so only the pair is certain, not which number each file has.
+      const cited = await Promise.all([1, 2].map((id) => locate(launcher, `${kName}/${id}`)));
+      expect(cited.sort()).toEqual([alpha, beta].map((file) => fs.realpathSync.native(file)));
 
       await syncKnowledge(launcher, kFolder, kName, 0);
       expect((await docsStatus(launcher)).collections.map((c) => c.name)).not.toContain(kName);
