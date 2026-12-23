@@ -4,11 +4,12 @@
 // chooses the order of the answers. Reads {deviceJs, js, page, stored, numbers, steps, fail, abandoned} as
 // JSON on stdin. `numbers` are the sessions the service gives to the sign-ins in the order they arrive.
 // `steps`: [tab, "submit"], [tab, "signOut"], ["answer", tab, what] with "logins" or "session", ["renew"]
-// (another tab renews the stored sign-in). `fail` is the status, or "offline", of the first sign-outs, one
-// each; "lost" is one the node carried out whose answer never came. `failDrop` is the same for the requests
-// that name overtaken sign-ins. `abandoned` is a newer live sign-in that only the jar knows, `older` device
-// cookies from before, and `attached` a plain session the node holds. The rules are the node's own
-// (ragon-rs/web/src/server.rs, tested by ragon-rs/web/tests/auth_login.rs).
+// (another tab renews the stored sign-in), [tab, "replaces", then] (would a sign-in noted as `then` be
+// stored). `fail` is the status, or "offline", of the first sign-outs, one each; "lost" is one the node
+// carried out whose answer never came. `failDrop` is the same for the requests that name overtaken
+// sign-ins. `abandoned` is a newer live sign-in that only the jar knows, `older` device cookies from
+// before, `kept` more of the browser's storage. The rules are
+// the node's own (ragon-rs/web/src/server.rs, tested by ragon-rs/web/tests/auth_login.rs).
 const vm = require("vm");
 let raw = "";
 process.stdin.on("data", (c) => (raw += c));
@@ -17,7 +18,7 @@ process.stdin.on("end", async () => {
   const settle = () => new Promise((r) => setTimeout(r, 15));
   const token = (n, step = 1) => `at${step}.${Buffer.from(JSON.stringify({ "https://ragon.dev/auth": { sid: n } })).toString("base64url")}.s`;
   const number = (bearer) => JSON.parse(Buffer.from(bearer.split(".")[1], "base64url"))["https://ragon.dev/auth"].sid;
-  const store = {};
+  const store = { ...input.kept };
   const alive = new Set(), jar = new Set(); // sessions at the service; cookies in the browser
   let node = null; // the plain session the node holds
   const device = input.page === "device";
@@ -30,7 +31,6 @@ process.stdin.on("end", async () => {
     if (device) Object.assign(store, { "ragon.account.token": token(n), "ragon.account.refresh": `rt${n}-1` });
   }
   for (const n of input.older || []) { alive.add(n); jar.add(n); }
-  if (input.attached) { alive.add(input.attached); node = input.attached; }
   if (input.abandoned) { alive.add(input.abandoned); jar.add(input.abandoned); }
   const numbers = [...(input.numbers || [])], fail = [...(input.fail || [])], failDrop = [...(input.failDrop || [])], waiting = [];
   const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
@@ -102,6 +102,7 @@ process.stdin.on("end", async () => {
   const tabs = { a: load("a"), b: load("b"), c: load("c") };
   await settle();
   const account = input.page === "account";
+  let replaces;
   for (const [i, step] of input.steps.entries()) {
     const [who, act, what] = step;
     if (who === "answer") {
@@ -112,14 +113,15 @@ process.stdin.on("end", async () => {
     } else if (who === "renew") {
       const s = JSON.parse(store["ragon.session"]);
       store["ragon.session"] = JSON.stringify({ ...s, access_token: token(input.stored, 2), refresh_token: `rt${input.stored}-2` });
-    } else if (act === "submit") tabs[who].els[account ? "signin" : "signin-form"].listeners.submit({ preventDefault() {} });
+    } else if (act === "replaces") replaces = tabs[who].sandbox.ragonDeviceSession.replaces(what, ["session"]);
+    else if (act === "submit") tabs[who].els[account ? "signin" : "signin-form"].listeners.submit({ preventDefault() {} });
     else tabs[who].els[account ? "signout" : "do-logout"].listeners.click();
     await settle();
   }
   if (waiting.length) throw new Error("not delivered: " + waiting.map((w) => w.tab + " " + w.what));
   const held = account ? store["ragon.account.token"] : store["ragon.session"] && JSON.parse(store["ragon.session"]).access_token;
   const sorted = (set) => [...set].sort((x, y) => x - y);
-  console.log(JSON.stringify({ held: held ? number(held) : null, refresh: JSON.parse(store["ragon.session"] || "{}").refresh_token || null, cookies: sorted(jar), alive: sorted(alive), node,
+  console.log(JSON.stringify({ held: held ? number(held) : null, refresh: JSON.parse(store["ragon.session"] || "{}").refresh_token || null, cookies: sorted(jar), alive: sorted(alive), node, replaces,
     said: Object.fromEntries(Object.entries(tabs).map(([name, tab]) => [name, tab.els[account ? "status" : "message"]?.textContent || ""])),
     left: Object.fromEntries(Object.entries(tabs).map(([name, tab]) => [name, tab.left])) }));
 });

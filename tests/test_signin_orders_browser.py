@@ -183,3 +183,31 @@ def test_the_next_try_ends_what_a_failed_sign_out_left(failed, request_):
 def test_a_plain_sign_out_ends_the_older_cookies_and_the_nodes_session():
     out = run("plain", [["a", "signOut"]], stored=6, older=[4])
     assert (out["said"]["a"], out["cookies"], out["node"]) == ("Signed out.", [], None)
+
+
+OLD_CLICK = {"of": 6, "turn": 0.25}  # as the script before the list of clicks stored it
+
+
+def test_a_click_kept_by_the_previous_script_is_read():
+    kept = {"ragon.session.leaving": json.dumps(OLD_CLICK)}
+    out = run("plain", [["a", "submit"]], numbers=[7], kept=kept)
+    assert (out["held"], out["node"]) == (7, 7)
+    out = run("plain", [["a", "signOut"]], stored=6, kept=kept)
+    assert (out["said"]["a"], out["held"], out["node"]) == ("Signed out.", None, None)
+    # The old click is older than this sign-in, and a new one is newer.
+    steps = [["b", "submit"], ["a", "signOut"], ["answer", "b", "logins"]]
+    out = run("plain", steps, stored=6, numbers=[7], kept=kept)
+    assert (out["held"], out["node"]) == (None, None)
+
+
+@pytest.mark.parametrize("mark", [None, OLD_CLICK])
+@pytest.mark.parametrize("session", [None, 6])
+def test_what_a_sign_in_noted_with_the_previous_script_is_read(mark, session):
+    """A company sign-in was begun with the previous script and comes back to this one."""
+    then = {"session": session, "account": None, "mark": mark}
+    kept = {"ragon.session.leaving": json.dumps(OLD_CLICK)} if mark else {}
+    out = run("plain", [["a", "replaces", then]], stored=session, kept=kept)
+    assert out["replaces"] is True
+    newer = {"ragon.session.leaving": json.dumps([OLD_CLICK, {"of": 6, "turn": 0.5}])}
+    out = run("plain", [["a", "replaces", then]], stored=session, kept=newer)
+    assert out["replaces"] is False, "a click after it was sent"

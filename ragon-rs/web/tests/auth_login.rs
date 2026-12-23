@@ -1318,6 +1318,8 @@ struct Browsers {
     numbers: Mutex<Vec<u64>>,
     alive: Mutex<Vec<u64>>,
     over: Mutex<Vec<u64>>,
+    /// Sign-ins the service cannot end now.
+    stuck: Mutex<Vec<u64>>,
     down: std::sync::atomic::AtomicBool,
 }
 
@@ -1328,12 +1330,12 @@ fn device_secret(n: u64) -> String {
 async fn browsers(tag: &str, numbers: &[u64], alive: &[u64]) -> (Arc<Browsers>, Arc<Server>, Scratch) {
     use axum::http::HeaderMap;
     use axum::routing::post;
-    let service = Arc::new(Browsers { numbers: Mutex::new(numbers.to_vec()), alive: Mutex::new(alive.to_vec()), over: Mutex::default(), down: false.into() });
+    let service = Arc::new(Browsers { numbers: Mutex::new(numbers.to_vec()), alive: Mutex::new(alive.to_vec()), over: Mutex::default(), stuck: Mutex::default(), down: false.into() });
     let (tokens, asked, profile) = (service.clone(), service.clone(), service.clone());
     let ask = move |end: bool, headers: HeaderMap| {
         let secret = headers[header::AUTHORIZATION].to_str().unwrap().trim_start_matches("Bearer ").to_string();
         let mut alive = asked.alive.lock().unwrap();
-        if asked.down.load(Ordering::SeqCst) {
+        if asked.down.load(Ordering::SeqCst) || (end && asked.stuck.lock().unwrap().iter().any(|n| device_secret(*n) == secret)) {
             return (StatusCode::SERVICE_UNAVAILABLE, "{}".to_string());
         }
         if !alive.iter().any(|n| device_secret(*n) == secret) {
@@ -1550,6 +1552,41 @@ async fn a_sign_out_with_a_cookie_and_a_plain_session_ends_both() {
             assert_eq!(by.send(&server, leave_as(uri, &at(3, 6))).await.status(), StatusCode::OK, "{uri}");
             assert_eq!(server.login.has_session(), stays, "{uri}, session {session}");
         }
+    }
+}
+
+/// The service ends the sign-in but not an older one of the browser. The answer is an error and takes the
+/// cookie of the ended one, so the node lets its session go now: the next try could not name it.
+#[tokio::test]
+async fn a_sign_out_that_fails_on_an_older_cookie_leaves_no_session_at_the_node() {
+    for (n, uri) in SESSION_ROUTES.into_iter().enumerate() {
+        // A good token, and one that ran out.
+        for token in [at(1, 6), at(3, 6)] {
+            let (service, server, _dir) = browsers(&format!("partly-{n}-{token}"), &[], &[4, 6]).await;
+            let mut jar = Jar::with(&[4, 6]);
+            let attached = post_json(uri, Some(&at(1, 5)), json!({ "refresh_token": "rt1" }));
+            jar.arrives(&Jar::default().send(&server, attached).await);
+            assert!(server.login.has_session());
+            service.stuck.lock().unwrap().push(4);
+            let out = jar.send(&server, leave_as(uri, &token)).await;
+            jar.arrives(&out);
+            assert_eq!(out.status(), StatusCode::BAD_GATEWAY, "{uri}");
+            service.stuck.lock().unwrap().clear();
+            let out = jar.send(&server, leave_as(uri, &at(2, 6))).await;
+            jar.arrives(&out);
+            // The error of the second route carries no cookie, so that browser still brings the ended one.
+            let told = [StatusCode::UNAUTHORIZED, StatusCode::OK][n];
+            assert_eq!(out.status(), told, "{uri}: the token is over, nothing else is left");
+            assert!(!server.login.has_session(), "{uri}, {token}");
+            assert!(!jar.0.keys().any(|name| name.starts_with("ragon_browser_device")), "{uri}");
+            assert_eq!(*service.alive.lock().unwrap(), [0; 0]);
+        }
+        // The service ended none of it: the sign-in stands, at the node too.
+        let (service, server, _dir) = browsers(&format!("none-{n}"), &[], &[4]).await;
+        assert_eq!(hand_over(&server, uri, &at(1, 5), "").await.0, StatusCode::OK);
+        service.stuck.lock().unwrap().push(4);
+        assert_eq!(Jar::with(&[4]).send(&server, leave(uri, 5)).await.status(), StatusCode::BAD_GATEWAY, "{uri}");
+        assert!(server.login.has_session(), "{uri}");
     }
 }
 

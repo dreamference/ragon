@@ -60,16 +60,19 @@
   // person's newer word: the answer is not stored then, and `discard` ends it. `leaving` holds the clicks on
   // a sign-out, the latest last: of the session, or of the Account page's own sign-in (which it does not
   // name). Each click is an entry of its own, and one that failed takes back only itself.
+  // The script before this one kept the latest click alone, not a list, and called it `mark` in what
+  // `submitted` returned; an open tab or a sign-in on its way can still bring that.
+  const list = (kept) => [].concat(kept ?? []);
   function clicks() {
-    try { return JSON.parse(localStorage.getItem(leaving)) || []; } catch { return []; }
+    try { return list(JSON.parse(localStorage.getItem(leaving))); } catch { return []; }
   }
   const submitted = () => ({ ...held(), clicks: clicks() });
   function replaces(then, parts) {
-    const now = submitted();
+    const now = submitted(), before = then.clicks ?? list(then.mark);
     return parts.every((part) => {
       const of = part === "session" || then.account === then.session ? then[part] : "account";
       const mine = now.clicks.filter((click) => then[part] === null || click.of === of);
-      const known = mine.filter((click) => then.clicks.some((before) => before.turn === click.turn));
+      const known = mine.filter((click) => before.some(({ turn }) => turn === click.turn));
       return known.length === mine.length && (now[part] === then[part] || (now[part] === null && known.length > 0));
     });
   }
@@ -96,8 +99,8 @@
   // The click on a sign-out of `id`: `run` is what asks for it, and only its success ends the sign-in here.
   async function signOut(id, run) {
     const click = { of: id === held().session ? id : "account", turn: Math.random() };
-    // The last few are enough: a sign-in on its way is measured against the clicks since it was sent.
-    await exclusive(() => localStorage.setItem(leaving, JSON.stringify([...clicks(), click].slice(-9))));
+    // The last ones are enough: a sign-in on its way is measured against the clicks since it was sent.
+    await exclusive(() => localStorage.setItem(leaving, JSON.stringify([...clicks(), click].slice(-99))));
     try {
       await run();
       await exclusive(() => end([id]));

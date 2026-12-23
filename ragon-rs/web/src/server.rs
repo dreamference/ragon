@@ -2415,7 +2415,8 @@ async fn end_browsers(server: &Server, headers: &HeaderMap, chosen: impl Fn(u64)
 
 /// A sign-out: ends the browser sign-in the Bearer names with the older ones of this browser (all of them
 /// without a Bearer), and the session the node holds for it. Both are done before the answer, whichever
-/// of them the request brings. Ok(false): nothing was ended. The answer deletes the cookies of `.1`, each
+/// of them the request brings. Ok(false): nothing was ended. Err: something is left, and what a next try
+/// could no longer end, because the sign-in that names it is over, is ended all the same. The answer deletes the cookies of `.1`, each
 /// by its own name, so it takes no other sign-in's, whenever it arrives.
 pub(crate) async fn sign_out(server: &Server, headers: &HeaderMap) -> (Result<bool, String>, Vec<u64>) {
     let of = bearer_session(headers);
@@ -2425,19 +2426,16 @@ pub(crate) async fn sign_out(server: &Server, headers: &HeaderMap) -> (Result<bo
         Err(reason) => return (Err(reason), Vec::new()),
     };
     let (over, all) = end_browsers(server, headers, |session| of.is_none_or(|of| session <= of)).await;
-    if !all {
-        return (Err("The accounts service could not be reached.".into()), over);
-    }
     let own = of.map_or(!over.is_empty(), |of| over.contains(&of));
     let had = auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE);
     match crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) {
-        Some(token) if known => server.login.sign_out(token, had),
+        Some(token) if known && (all || own) => server.login.sign_out(token, had),
         // The token ran out, and a cookie's number is only what the client says: the hand-over's own
         // cookie tells what this browser brought.
         _ if own => server.login.leave(of, had),
         _ => {}
     }
-    (Ok(known || own), over)
+    (if all { Ok(known || own) } else { Err("The accounts service could not be reached.".into()) }, over)
 }
 
 /// The sign-in pages name here the sign-ins to end that another one of this browser overtook before they
