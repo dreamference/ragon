@@ -215,6 +215,30 @@ def test_the_owner_drives_their_linked_host_through_the_front_door():
     run(body)
 
 
+def test_a_new_controller_gets_the_paired_host_with_the_fewest_streams():
+    async def body(control, accounts, host, record, server, port):
+        owner = control_module.RelayAccount("u-owner", "owner")
+        listed = {"name": "desk", "os": "linux", "arch": "a", "app_server_version": "v"}
+        enrolled = control.hosts.enroll(owner, "inst-2", {**listed, "installation_id": "inst-2"})
+        other = control.hosts.hosts[enrolled["server_id"]]
+        desk = Host(control)
+        host.tasks.append(asyncio.create_task(control.hub.serve_host(other, desk, [])))
+        await asyncio.sleep(0)  # serve_host registers the socket before its first read
+        for row in (record, other):
+            code = control.hosts.pair(row, {})["pairing_code"]
+            control.hosts.claim(owner, {"pairing_code": code})
+        for busy, free in ((record, other), (other, record)):
+            # The busier host was seen last, so the tie-breaker alone would choose it.
+            busy.last_seen, free.last_seen = 200.0, 100.0
+            links = [control.hub.open_stream(row, owner.sub, "drive") for row in (busy, busy, free)]
+            assert control.paired_target(owner.sub)[0] is free
+            for link in links:
+                await link.close()
+            assert control.paired_target(owner.sub)[0] is busy  # equal again: seen last wins
+
+    run(body)
+
+
 def test_an_account_without_a_linked_host_is_placed_as_before():
     async def body(control, accounts, host, record, server, port):
         status, raw, _ = await attach(port, "tok-other")
