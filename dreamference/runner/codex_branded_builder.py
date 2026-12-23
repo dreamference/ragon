@@ -52,10 +52,11 @@ CODEX_PATCH_DIR: Final[str] = str(Path(REPO_ROOT, "codex-patches"))
 CODEX_LOCKFILE: Final[str] = str(Path(CODEX_PATCH_DIR) / "Cargo.lock")
 CODEX_LOCKFILE_COMMIT: Final[str] = "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3"
 
-# Generated from the patched app-server protocol for the CLI's experimental schema exports.
+# Generated from the patched app-server protocol for the CLI's schema exports.
 EXPERIMENTAL_PROTOCOL_EXPORT: Final[Path] = (
     Path(CODEX_PATCH_DIR) / "app-server-exports-experimental.json.zst"
 )
+STABLE_PROTOCOL_EXPORT: Final[Path] = Path(CODEX_PATCH_DIR) / "app-server-exports-stable.json.zst"
 
 # The launcher crate. It is Dreamference's own Rust, so it lives here as source rather than inside a
 # patch, and is copied into the exported tree where patch 0002's dependency line expects it.
@@ -363,6 +364,7 @@ class CodexBrandedBuilder:
                 digest.update(handle.read())
         digest.update(Path(CODEX_LOCKFILE).read_bytes())
         digest.update(EXPERIMENTAL_PROTOCOL_EXPORT.read_bytes())
+        digest.update(STABLE_PROTOCOL_EXPORT.read_bytes())
         for path in cls.launcher_files():
             digest.update(os.path.relpath(path, RAGON_CRATE_DIR).encode())
             with Path(path).open("rb") as handle:
@@ -563,10 +565,11 @@ class CodexBrandedBuilder:
                 )
                 return False
             cls.git_apply(source_dir, patch).check_returncode()
-        # The release gate verifies this snapshot against the patched Rust protocol.
+        # The release gate and Codex's own tests verify these against the patched Rust protocol.
         schema = Path(source_dir, "codex-rs", "app-server-protocol", "schema", "precomputed")
         schema.mkdir(parents=True, exist_ok=True)
         shutil.copy(EXPERIMENTAL_PROTOCOL_EXPORT, schema)
+        shutil.copy(STABLE_PROTOCOL_EXPORT, schema)
         return cls.stamp_version(
             str(Path(source_dir, "codex-rs", "Cargo.toml")), cls.ragon_version()
         )
