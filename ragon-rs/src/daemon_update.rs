@@ -1,0 +1,479 @@
+//! `ragon app-server daemon update` with `[features] remote_sessions` on (tracker #886).
+//!
+//! Codex updates a daemon by installing its own package. Ragon has one binary, which `ragon update`
+//! replaces, so the launcher answers the command itself: it asks the primary for its update script,
+//! runs it, drops a package selected by an older installation, so that the installed `ragon` is the
+//! daemon (patch 0053), and restarts a running daemon. A refusal by the primary runs nothing, and a
+//! daemon with a chat at work is left alone until it is next started. With the switch off, the
+//! command is Codex's.
+
+use std::fs::File;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::auth;
+
+#[cfg(not(windows))]
+const SCRIPT_PATH: &str = "/ragon/v1/install.sh";
+#[cfg(windows)]
+const SCRIPT_PATH: &str = "/ragon/v1/install.ps1";
+
+/// How long the daemon may take to say what it is doing.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// How long another `daemon` command may hold the lock.
+const LOCK_WITHIN: Duration = Duration::from_secs(10);
+/// In the daemon's state folder: a selection to drop before the daemon is next started.
+const DROP_LATER: &str = "drop-selection";
+/// What an installation in the legacy package folder calls the files Codex now calls `daemon…`.
+const LEGACY_STATE: [(&str, &str); 4] = [
+    ("app-server.pid", "daemon.pid"),
+    ("app-server.stderr.log", "daemon.stderr.log"),
+    ("app-server-updater.pid", "daemon-updater.pid"),
+    ("app-server-updater.stderr.log", "daemon-updater.stderr.log"),
+];
+
+/// Whether these words, from the subcommand on, are the command answered here. Codex's own
+/// `--from-cli` form installs the calling binary and stays Codex's.
+pub(crate) fn asked(words: &[String]) -> bool {
+    words == ["app-server", "daemon", "update"]
+}
+
+fn exists(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(err) if err.kind() == ErrorKind::NotFound)
+}
+
+fn state(home: &Path) -> PathBuf {
+    home.join("app-server-daemon")
+}
+
+fn packages(home: &Path) -> PathBuf {
+    home.join("packages").join("app-server-daemon")
+}
+
+/// Codex's own rule (`managed_install::package_root`): the daemon's folder once it has a selection
+/// or has run, otherwise the legacy one if that has run.
+fn legacy_selected(home: &Path) -> bool {
+    let state = state(home);
+    !exists(&packages(home).join("current"))
+        && !LEGACY_STATE.iter().any(|(_, new)| exists(&state.join(new)))
+        && LEGACY_STATE.iter().any(|(old, _)| exists(&state.join(old)))
+}
+
+/// Whether a package, and not the installed `ragon`, is the daemon.
+fn package_selected(home: &Path) -> bool {
+    exists(&packages(home).join("current")) || legacy_selected(home)
+}
+
+/// Codex's operation lock, so no other `daemon` command runs in between.
+async fn lock(home: &Path) -> anyhow::Result<File> {
+    let path = state(home).join("daemon.lock");
+    // Codex refuses a folder on Windows that it did not make private itself.
+    codex_uds::prepare_private_socket_directory(state(home)).await.context("could not prepare the daemon's folder")?;
+    let file = File::options().create(true).truncate(false).write(true).open(&path).with_context(|| format!("could not open {}", path.display()))?;
+    let deadline = Instant::now() + LOCK_WITHIN;
+    while let Err(err) = file.try_lock() {
+        if !matches!(err, std::fs::TryLockError::WouldBlock) || Instant::now() >= deadline {
+            bail!("another daemon command holds {}", path.display());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(file)
+}
+
+/// Makes the installed `ragon` the daemon. The packages stay on disk, and a running daemon keeps
+/// its record, under the name Codex looks for from now on.
+async fn drop_selection(home: &Path) -> anyhow::Result<()> {
+    let _lock = lock(home).await?;
+    let stamp = chrono::Utc::now().timestamp_millis();
+    for name in ["auto-update-version", "current"] {
+        let path = packages(home).join(name);
+        if exists(&path) {
+            std::fs::rename(&path, path.with_file_name(format!("{name}.dropped-{stamp}")))
+                .with_context(|| format!("could not drop {}", path.display()))?;
+        }
+    }
+    if legacy_selected(home) {
+        for (old, new) in LEGACY_STATE {
+            let path = state(home).join(old);
+            if exists(&path) {
+                std::fs::rename(&path, path.with_file_name(new)).with_context(|| format!("could not rename {}", path.display()))?;
+            }
+        }
+    }
+    match std::fs::remove_file(state(home).join(DROP_LATER)) {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(err).context("could not finish dropping the old daemon package"),
+        _ => Ok(()),
+    }
+}
+
+/// Before the daemon may be started: drops a selection an update had to leave because a chat was at
+/// work. A daemon that still runs keeps it, unless this command restarts it.
+pub(crate) async fn settle(home: &Path, words: &[String]) {
+    if !exists(&state(home).join(DROP_LATER)) {
+        return;
+    }
+    let restarts = words == ["app-server", "daemon", "restart"];
+    if (restarts || matches!(daemon(home).await, Daemon::Stopped))
+        && let Err(err) = drop_selection(home).await
+    {
+        eprintln!("ragon: the daemon still starts from its old package: {err:#}");
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Daemon {
+    Stopped,
+    Idle { version: String },
+    /// Chats at work.
+    Working { version: String, chats: usize },
+    /// It did not say: treated as working.
+    Silent(String),
+}
+
+/// What the daemon behind the control socket is doing.
+async fn daemon(home: &Path) -> Daemon {
+    let socket = home.join("app-server-control").join("app-server-control.sock");
+    let stream = match codex_uds::UnixStream::connect(&socket).await {
+        Ok(stream) => stream,
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Daemon::Stopped,
+        Err(err) => return Daemon::Silent(err.to_string()),
+    };
+    match tokio::time::timeout(ANSWER_WITHIN, ask(stream)).await {
+        Ok(Ok(daemon)) => daemon,
+        Ok(Err(err)) => Daemon::Silent(format!("{err:#}")),
+        Err(_) => Daemon::Silent("it did not answer in time".into()),
+    }
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<codex_uds::UnixStream>;
+
+async fn call(socket: &mut Socket, id: u64, method: &str, params: Value) -> anyhow::Result<Value> {
+    socket.send(Message::Text(json!({ "id": id, "method": method, "params": params }).to_string().into())).await?;
+    while let Some(message) = socket.next().await {
+        let Message::Text(text) = message? else { continue };
+        let mut answer: Value = serde_json::from_str(&text)?;
+        // Notifications have no id; a request of the server's own has a method.
+        if answer["id"] == json!(id) && answer.get("method").is_none() {
+            return match answer.get_mut("result") {
+                Some(result) => Ok(result.take()),
+                None => bail!("{method}: {}", answer["error"]["message"].as_str().unwrap_or("no result")),
+            };
+        }
+    }
+    bail!("it closed the connection")
+}
+
+async fn ask(stream: codex_uds::UnixStream) -> anyhow::Result<Daemon> {
+    let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/", stream).await?;
+    let client = json!({ "clientInfo": { "name": "ragon-daemon-update", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+    let hello = call(&mut socket, 0, "initialize", client).await?;
+    // `<client>/<version> (<system>) …`
+    let agent = hello["userAgent"].as_str().unwrap_or_default();
+    let version = agent.split_once('/').and_then(|(_, rest)| rest.split_whitespace().next()).context("it named no version")?.to_string();
+    socket.send(Message::Text(json!({ "method": "initialized" }).to_string().into())).await?;
+    let mut chats = 0;
+    let mut id = 0;
+    let mut cursor = Value::Null;
+    loop {
+        id += 1;
+        let page = call(&mut socket, id, "thread/loaded/list", json!({ "cursor": cursor })).await?;
+        for thread in page["data"].as_array().context("it listed no chats")? {
+            id += 1;
+            let read = call(&mut socket, id, "thread/read", json!({ "threadId": thread })).await?;
+            match read["thread"]["status"]["type"].as_str().context("a chat has no status")? {
+                "active" => chats += 1,
+                "idle" | "notLoaded" | "systemError" => {}
+                other => bail!("a chat has the unknown status {other}"),
+            }
+        }
+        cursor = page["nextCursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let _ = socket.close(None).await;
+    Ok(if chats == 0 { Daemon::Idle { version } } else { Daemon::Working { version, chats } })
+}
+
+/// `ragon app-server daemon update`: the process's exit code.
+pub(crate) async fn run_cli(home: &Path) -> i32 {
+    match run(home).await {
+        Ok(answer) => {
+            println!("{answer}");
+            0
+        }
+        Err(err) => {
+            eprintln!("ragon app-server daemon update: {err:#}");
+            1
+        }
+    }
+}
+
+/// The answer has the fields of Codex's own (`UpdateOutput`).
+async fn run(home: &Path) -> anyhow::Result<Value> {
+    // Before the update: a replaced binary's own path names the deleted file.
+    let ragon = std::env::current_exe().and_then(|exe| exe.canonicalize()).context("could not find the installed ragon")?;
+    if home.join("packages").canonicalize().is_ok_and(|packages| ragon.starts_with(packages)) {
+        bail!("run this with the installed ragon, not with the daemon's own copy");
+    }
+    let host = crate::node::resolve_host(false).await?;
+    let primary = auth::commands::connect(&host, home).await?;
+    if auth::plain_to_another_machine(&primary.gate) {
+        bail!("the update script is taken over https only, and this machine reached {} over plain http", primary.primary_name());
+    }
+    let Some(script) = primary.update_script(SCRIPT_PATH).await? else {
+        bail!("{} hands out no updates: they are switched off there. Nothing was changed.", primary.primary_name());
+    };
+    let before = version_of(&ragon);
+    run_script(&script, home, &ragon)?;
+    let installed = version_of(&ragon);
+
+    let selected = package_selected(home);
+    let answer = |status: &str, running: Option<String>, message: String| {
+        json!({ "status": status, "managedCodexPath": ragon, "installedVersion": installed, "runningVersion": running, "message": message })
+    };
+    let changed = |changed: bool| if changed { "updated" } else { "noUpdate" };
+    let left_alone = |running: Option<String>, why: String| -> anyhow::Result<Value> {
+        if selected {
+            crate::node_pairing::write_private(&state(home).join(DROP_LATER), "").context("could not note the old daemon package")?;
+        }
+        Ok(answer(
+            changed(selected || installed != before || running.is_some() && running != installed),
+            running,
+            format!("{why}, so the daemon was not restarted. It uses the installed ragon when it is next started."),
+        ))
+    };
+    match daemon(home).await {
+        Daemon::Working { version, chats } => {
+            left_alone(Some(version), if chats == 1 { "A chat is at work".into() } else { format!("{chats} chats are at work") })
+        }
+        Daemon::Silent(why) => left_alone(None, format!("The daemon did not say whether a chat is at work ({why})")),
+        Daemon::Stopped => {
+            if selected {
+                drop_selection(home).await?;
+            }
+            Ok(answer(changed(selected || installed != before), None, "The daemon is not running. Its next start uses the installed ragon.".into()))
+        }
+        Daemon::Idle { version } if !selected && installed == before && installed.as_ref() == Some(&version) => {
+            Ok(answer(changed(false), Some(version), "The daemon already runs the installed ragon.".into()))
+        }
+        Daemon::Idle { .. } => {
+            if selected {
+                drop_selection(home).await?;
+            }
+            let running = restart(&ragon).context("ragon is updated, but the daemon did not restart; `ragon app-server daemon restart` tries again")?;
+            Ok(answer(changed(true), running, "The daemon was restarted and runs the installed ragon.".into()))
+        }
+    }
+}
+
+/// The last word of `ragon --version`.
+fn version_of(ragon: &Path) -> Option<String> {
+    let output = Command::new(ragon).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&output.stdout).split_whitespace().last().map(str::to_string)
+}
+
+/// Runs the primary's script as the daemon's own updater does; what it prints goes to stderr.
+fn run_script(script: &[u8], home: &Path, ragon: &Path) -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-s");
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("powershell.exe");
+        command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
+        command.arg("try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }");
+        command
+    };
+    // The script looks for `ragon` in PATH: this one is found there last, if no other is.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let own = ragon.parent().map(Path::to_path_buf);
+    command.env("PATH", std::env::join_paths(std::env::split_paths(&path).chain(own)).unwrap_or(path));
+    let mut child = command
+        .env("CODEX_HOME", home)
+        .env("CODEX_INSTALL_IF_LATEST", "1")
+        .env("CODEX_INSTALL_DAEMON_ONLY", "1")
+        .stdin(Stdio::piped())
+        .stdout(std::io::stderr())
+        .spawn()
+        .context("could not start the update")?;
+    let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(script));
+    let status = child.wait().context("could not wait for the update")?;
+    if !status.success() {
+        bail!("the update failed ({status}); the daemon was left as it was");
+    }
+    written.context("could not hand the script to the shell")
+}
+
+/// A new process, so that the daemon is the updated binary and Codex takes its own lock. It has
+/// this terminal's environment, which decides who may share the daemon (daemon_env.rs).
+fn restart(ragon: &Path) -> anyhow::Result<Option<String>> {
+    let output = Command::new(ragon)
+        .args(["app-server", "daemon", "restart"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .context("could not start ragon")?;
+    if !output.status.success() {
+        bail!("`ragon app-server daemon restart` failed ({})", output.status);
+    }
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    Ok(answer["appServerVersion"].as_str().map(str::to_string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home(files: &[&str]) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        
+        for file in files {
+            let path = home.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+        }
+        home
+    }
+
+    fn words(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn only_the_plain_command_is_answered_here() {
+        assert!(asked(&words("app-server daemon update")));
+        for other in ["app-server daemon update --from-cli", "app-server daemon update --help", "app-server daemon restart", "app-server daemon", "update"] {
+            assert!(!asked(&words(other)), "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pinned_package_is_dropped_and_kept_on_disk() {
+        let home = home(&["packages/app-server-daemon/releases/1.0.0/bin/codex", "packages/app-server-daemon/auto-update-version", "app-server-daemon/daemon.pid"]);
+        let packages = packages(home.path());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("releases/1.0.0", packages.join("current")).unwrap();
+        #[cfg(not(unix))]
+        std::fs::create_dir(packages.join("current")).unwrap();
+        assert!(package_selected(home.path()));
+
+        drop_selection(home.path()).await.unwrap();
+
+        assert!(!package_selected(home.path()));
+        // Codex keeps an old updater alive while the marker is there.
+        assert!(!exists(&packages.join("auto-update-version")));
+        assert!(packages.join("releases/1.0.0/bin/codex").is_file());
+        assert!(state(home.path()).join("daemon.pid").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_legacy_daemon_keeps_its_record_under_the_new_name() {
+        // The log alone, left by a stopped daemon, selects the legacy package too.
+        for files in [&["app-server-daemon/app-server.stderr.log"][..], &["app-server-daemon/app-server.pid", "app-server-daemon/app-server-updater.pid"]] {
+            let home = home(files);
+            assert!(package_selected(home.path()));
+            drop_selection(home.path()).await.unwrap();
+            assert!(!package_selected(home.path()));
+            for file in files {
+                let new = file.rsplit('/').next().unwrap().replace("app-server-updater", "daemon-updater").replace("app-server", "daemon");
+                assert_eq!(std::fs::read_to_string(state(home.path()).join(new)).unwrap(), *file);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_legacy_record_beside_a_daemon_that_ran_is_left_alone() {
+        let home = home(&["app-server-daemon/app-server.pid", "app-server-daemon/daemon.pid"]);
+        assert!(!package_selected(home.path()));
+        drop_selection(home.path()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(state(home.path()).join("daemon.pid")).unwrap(), "app-server-daemon/daemon.pid");
+        assert!(state(home.path()).join("app-server.pid").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_selection_left_by_an_update_is_dropped_once_no_daemon_runs() {
+        let left = home(&["app-server-daemon/app-server.pid", "app-server-daemon/drop-selection"]);
+        settle(left.path(), &words("app-server daemon start")).await;
+        assert!(!package_selected(left.path()));
+        assert!(!exists(&state(left.path()).join(DROP_LATER)));
+
+        // Nothing was left by an update: the selection is the user's.
+        let own = home(&["app-server-daemon/app-server.pid"]);
+        settle(own.path(), &words("app-server daemon start")).await;
+        assert!(package_selected(own.path()));
+    }
+
+    /// A daemon that answers each request with what `answer` makes of its method.
+    #[cfg(unix)]
+    async fn answering(home: &Path, answer: fn(&str, &Value) -> Value) -> Daemon {
+        let socket = home.join("app-server-control/app-server-control.sock");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let Some(id) = request.get("id") else { continue };
+                let mut reply = answer(request["method"].as_str().unwrap(), &request["params"]);
+                reply["id"] = id.clone();
+                // Another client's traffic comes in between.
+                socket.send(Message::Text(json!({ "method": "turn/started", "params": {} }).to_string().into())).await.unwrap();
+                socket.send(Message::Text(reply.to_string().into())).await.unwrap();
+            }
+        });
+        let found = daemon(home).await;
+        server.abort();
+        found
+    }
+
+    #[cfg(unix)]
+    fn two_pages(second: &str, method: &str, params: &Value) -> Value {
+        json!({ "result": match method {
+            "initialize" => json!({ "userAgent": "ragon-daemon-update/0.9.11 (Linux) x" }),
+            "thread/loaded/list" if params["cursor"].is_null() => json!({ "data": ["a"], "nextCursor": "more" }),
+            "thread/loaded/list" => json!({ "data": ["b"], "nextCursor": null }),
+            _ => json!({ "thread": { "status": { "type": if params["threadId"] == "b" { second } else { "idle" } } } }),
+        } })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_daemon_says_whether_a_chat_is_at_work() {
+        let version = "0.9.11".to_string();
+        let idle = answering(home(&[]).path(), |method, params| two_pages("idle", method, params)).await;
+        assert_eq!(idle, Daemon::Idle { version: version.clone() });
+        // On the second page of the list.
+        let working = answering(home(&[]).path(), |method, params| two_pages("active", method, params)).await;
+        assert_eq!(working, Daemon::Working { version, chats: 1 });
+        assert_eq!(daemon(home(&[]).path()).await, Daemon::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_daemon_that_does_not_say_is_not_taken_for_idle() {
+        let refused = answering(home(&[]).path(), |method, params| match method {
+            "thread/read" => json!({ "error": { "code": -1, "message": "unknown method" } }),
+            _ => two_pages("idle", method, params),
+        })
+        .await;
+        assert!(matches!(&refused, Daemon::Silent(why) if why.contains("unknown method")), "{refused:?}");
+        let unknown = answering(home(&[]).path(), |method, params| match method {
+            "thread/read" => json!({ "result": { "thread": {} } }),
+            _ => two_pages("idle", method, params),
+        })
+        .await;
+        assert!(matches!(unknown, Daemon::Silent(_)), "{unknown:?}");
+    }
+}

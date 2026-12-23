@@ -40,6 +40,8 @@ codex-models-manager = { workspace = true }
 codex-protocol = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.
 codex-prompts = { workspace = true }
+# The daemon's control socket, on every platform (src/daemon_update.rs).
+codex-uds = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-cli = { workspace = true }
 codex-utils-home-dir = { workspace = true }
@@ -109,6 +111,7 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "signal", "sync", "time"] }
 # `ragon relay-forward` and `--watch`: TLS to the primary under its pin (src/relay_forward.rs).
 tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 
