@@ -68,6 +68,14 @@ class DoorNodeList:
         return rows
 
     @classmethod
+    def in_use(cls) -> bool:
+        """Tell whether this machine's gate forwards requests to nodes: a run calls none itself then."""
+        try:
+            return bool(cls.rows())
+        except ValueError:  # a newer release's list: there are nodes, whatever it says of them
+            return True
+
+    @classmethod
     def welcome(cls, node_id: str) -> None:
         """Note a node that was just paired: it may get the model from here if it serves none."""
 
