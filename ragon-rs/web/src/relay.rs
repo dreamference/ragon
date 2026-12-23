@@ -28,6 +28,8 @@ use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_log::telemetry::TraceContext;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -46,6 +48,9 @@ use crate::server::Server;
 
 /// Base of request ID range reserved for ragon web internal requests (steer, interrupt).
 pub const INTERNAL_REQUEST_ID_BASE: i64 = 9_000_000_000;
+
+/// A page that says it held a turn longer than this is not believed.
+const WAITED_MAX_MS: f64 = 10.0 * 60.0 * 1000.0;
 
 static NEXT_INTERNAL_ID: AtomicI64 = AtomicI64::new(INTERNAL_REQUEST_ID_BASE);
 static NEXT_SHARED_TAB_ID: AtomicU64 = AtomicU64::new(1_000_000);
@@ -107,6 +112,8 @@ pub struct Shared {
     /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
     /// internet session's tab closes because the session is gone.
     pub running_turns: Mutex<HashMap<String, String>>,
+    /// The traces of the turns this tab sent; `None` while telemetry is off (OBSERVABILITY O2).
+    pub traces: Mutex<Option<TurnTraces>>,
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
@@ -130,7 +137,15 @@ impl Shared {
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
             running_turns: Mutex::new(HashMap::new()),
+            traces: Mutex::new(None),
             bridge: false,
+        }
+    }
+
+    /// Tells the traces of this tab's turns what happened, if there are any.
+    fn trace(&self, happened: impl FnOnce(&mut TurnTraces)) {
+        if let Some(traces) = self.traces.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            happened(traces);
         }
     }
 
@@ -368,7 +383,13 @@ impl Tab {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
         match kind.as_str() {
             "work/start" => self.start().await,
-            "work/send" => self.send(message.get("message").cloned().unwrap_or(Value::Null)).await.map(|()| Value::Null),
+            "work/send" => {
+                // A trace beside the message counts only from a phone bridge: a program that signed in
+                // for this account. A page's is not read, whoever it names.
+                let parent = message.get("traceparent").filter(|_| self.bridge).and_then(Value::as_str).and_then(TraceContext::parse);
+                let waited_ms = message.get("waited_ms").and_then(Value::as_f64);
+                self.send(message.get("message").cloned().unwrap_or(Value::Null), waited_ms, parent).await.map(|()| Value::Null)
+            }
             "work/stop" => {
                 self.close(true).await;
                 Ok(Value::Null)
@@ -403,9 +424,11 @@ impl Tab {
     async fn start(&mut self) -> Result<Value, String> {
         self.drop_finished();
         if self.upstream_tx.is_some() {
-            return Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": false, "ask_root": self.ask_root() }));
+            return Ok(self.started(false));
         }
         let (upstream, started) = self.server.app_server.connect().await?;
+        *self.shared.traces.lock().unwrap_or_else(|p| p.into_inner()) =
+            self.server.telemetry.turns("web.submit", "web.turn");
         let (mut sink, mut stream) = upstream.split();
         let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
         let upstream_writer = tokio::spawn(async move {
@@ -465,10 +488,19 @@ impl Tab {
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.trace(TurnTraces::disconnected);
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
         }));
-        Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": started, "ask_root": self.ask_root() }))
+        Ok(self.started(started))
+    }
+
+    /// The answer to `work/start`. `telemetry` is there only while this tab's turns are traced: the
+    /// page then says how long it held each.
+    fn started(&self, started: bool) -> Value {
+        let mut answer = json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": started, "ask_root": self.ask_root() });
+        self.shared.trace(|_| answer["telemetry"] = json!(true));
+        answer
     }
 
     /// Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the UI
@@ -479,7 +511,7 @@ impl Tab {
         plain_path(root.canonicalize().unwrap_or(root).to_string_lossy().into_owned())
     }
 
-    async fn send(&mut self, message: Value) -> Result<(), String> {
+    async fn send(&mut self, message: Value, waited_ms: Option<f64>, parent: Option<TraceContext>) -> Result<(), String> {
         self.drop_finished();
         let Some(upstream_tx) = self.upstream_tx.as_ref() else {
             return Err("the agent's server is not running".to_string());
@@ -541,7 +573,7 @@ impl Tab {
             prompts.owned_thread = message.pointer("/params/threadId").and_then(Value::as_str)
                 .filter(|id| owned.contains_key(*id)).map(str::to_owned);
         }
-        let vetted = {
+        let mut vetted = {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
             policy.vet_outgoing(&message, &mut pending, &prompts)?
         };
@@ -584,9 +616,17 @@ impl Tab {
                 }
             }
         }
-        upstream_tx
-            .send(UpstreamMessage::Text(vetted.to_string().into()))
-            .map_err(|err| format!("could not reach the agent's server: {err}"))
+        // A duration, because a phone's clock is not this machine's.
+        let waited = waited_ms.filter(|ms| (0.0..=WAITED_MAX_MS).contains(ms)).unwrap_or_default();
+        self.shared.trace(|traces| {
+            if let Some(turn) = traces.begin(&vetted, Duration::from_secs_f64(waited / 1000.0), parent) {
+                vetted["trace"] = json!({ "traceparent": turn.header() });
+            }
+        });
+        upstream_tx.send(UpstreamMessage::Text(vetted.to_string().into())).map_err(|err| {
+            self.shared.trace(|traces| traces.unsent(&vetted["id"]));
+            format!("could not reach the agent's server: {err}")
+        })
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
@@ -624,6 +664,7 @@ impl Tab {
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.trace(TurnTraces::disconnected);
             self.server.forget_tab(self.id);
             if announce {
                 let _ = self.out.send(event("work://exit", Value::Null));
@@ -1038,10 +1079,12 @@ pub fn deliver(
             {
                 shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
             }
+            shared.trace(|traces| traces.notification(&method, value.get("params")));
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
         Incoming::Response => {
+            shared.trace(|traces| traces.response(&value));
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if let Some(folder) = folder

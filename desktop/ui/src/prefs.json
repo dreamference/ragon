@@ -278,6 +278,10 @@
       "type": "string",
       "nullable": true
     },
+    "browserFirstRunSeen": {
+      "default": [],
+      "type": "strings"
+    },
     "nightRead": {
       "default": [],
       "type": "strings"

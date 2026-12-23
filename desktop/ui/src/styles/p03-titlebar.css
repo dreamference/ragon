@@ -17,7 +17,7 @@ html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
 .title-row { display: flex; align-items: center; gap: 4px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--chrome); user-select: none; -webkit-app-region: drag; }
 .title-row button { -webkit-app-region: no-drag; }
 .title-row button.icon:not(:hover) { color: var(--faint); }
-.title-row button.icon { width: 28px; height: 28px; justify-content: center; }
+.title-row button.icon { width: 28px; height: 28px; padding: 0; justify-content: center; }
 /* Under the title row the chats and the pane are two cards on the window's darker frame. */
 @media (min-width: 761px) {
   .title-row + .work { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }

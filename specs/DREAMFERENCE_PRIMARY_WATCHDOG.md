@@ -32,6 +32,17 @@
 8. **W8 — Persistent counters.** Keep two bounded, generation-numbered records with integrity checks in protected machine state independent of release and cache directories, and a bounded action log on reserved space. Persist incident generation, active fault set, update generation, step attempt counts, failed-ladder count, model-attempt and reboot-reserved bits, next permitted action and recovery evidence. Keep W4 hardware evidence separate from software reservations. One writer holds the OS lock. Flush new record and directory/replacement metadata before side effects. A missing ledger on an established install, corrupt or ambiguous write, exhausted reserve, clock rollback or interrupted migration means alert-only. Only a verified first install initializes counters. A new boot, PID, update, second symptom or change in wording cannot start a fresh allowance. An uncertain side effect consumes its reservation.
 9. **W9 — Bound and clear.** Allow one try per eligible software step and one failed ladder. Use 15, 30, 60 and 120 seconds between successive applicable escalation actions. Probe before proceeding. A healthy probe immediately stops escalation. Clear the episode after ten minutes of verified passing checks with no missing or failed interval. Store recovery evidence across process restarts without counting gaps as healthy. The single model-start and software-reboot allowances survive reboot. Hardware resets retain their separate W4 streak and do not spend the software reboot reservation. Sender retries cannot trigger repair.
 
+   | Step, in order, where it applies | Tries per episode | Wait before the next step |
+   |---|---|---|
+   | Restart the failed service | 1 | 15 seconds |
+   | Restart the service group | 1 | 30 seconds |
+   | Reclaim caches | 1 | 60 seconds |
+   | Start the model | 1 | 15 seconds |
+   | Roll back the update | 1 | 120 seconds |
+   | Restart the computer | 1 | the ladder has ended |
+
+   The ten minutes that clear an episode allow at most 30 seconds between two samples. While a manual update runs, no step is requested, none is spent and no passing time counts: the due step follows once the update has ended, and the ten minutes start again.
+
 10. **W10 — Fixed scope.** The watchdog adds **no** forced-command verb. The only new fleet verb across these specs is `monitor-restart <service-key>`, with three remote service keys and no model key. The watchdog uses the following local manifest, subject to packaging and installation of each independent service. Disabled, missing or aggregate units cannot be restarted by substituting another name.
 
 | Platform | Local eligible service identities, in manager scope | Watchdog supervision and model exception |
@@ -84,6 +95,6 @@ the current incident and the alerts, without an account name.
 ## 4. Open design details
 
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
-- W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed.
+- W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed at 16,777,216 bytes. The ledger is fixed at 2,048 bytes: two records of 1,024.
 - W-D's key and recipient files have a format and no writer: the installer that ships the watchdog program sets up the key, and the accounts service refreshes the recipient snapshot.
 - W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback.

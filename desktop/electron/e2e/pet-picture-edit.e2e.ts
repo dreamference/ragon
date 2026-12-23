@@ -52,8 +52,8 @@ test("a pet picture chosen in Settings does not take away the open folder's edit
     await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Mini & Pets" }).click();
-    await settings.getByRole("radio", { name: /A picture of your own/ }).click();
-    await expect(settings.getByRole("radio", { name: /A picture of your own: pet\.svg/ })).toBeChecked();
+    await settings.locator(".pet-look", { hasText: "A picture of your own" }).click();
+    await expect(settings.getByRole("radio", { name: /A picture of your own.*pet\.svg/ })).toBeChecked();
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
 

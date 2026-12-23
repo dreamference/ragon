@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -566,6 +567,11 @@ pub struct Connection {
     sink: Sink,
     next_call: u64,
     next_request: u64,
+    /// The traces of the turns sent here (specs/DREAMFERENCE_OBSERVABILITY.md §2.1); `None` while
+    /// telemetry is off.
+    pub traces: Option<TurnTraces>,
+    /// The turns' requests by the call that carried each, until `ragon web` answered the call.
+    turn_calls: HashMap<u64, Value>,
 }
 
 /// What the reader task delivers.
@@ -616,7 +622,7 @@ impl Connection {
             }
             let _ = tx.send(Incoming::Closed);
         });
-        Ok((Connection { sink, next_call: 0, next_request: 100 }, rx))
+        Ok((Connection { sink, next_call: 0, next_request: 100, traces: None, turn_calls: HashMap::new() }, rx))
     }
 
     /// Sends one envelope call; returns its number (the answer arrives as [`Incoming::Answer`]).
@@ -638,6 +644,30 @@ impl Connection {
         let id = json!(self.next_request);
         self.send(json!({ "id": id, "method": method, "params": params })).await?;
         Ok(id)
+    }
+
+    /// [`Self::request`] for `turn/start`: `waited` ago the bridge accepted the message it answers. With
+    /// telemetry on, the envelope names the turn's trace beside the message, which stays as it is.
+    pub async fn start_turn(&mut self, params: Value, waited: std::time::Duration) -> Result<Value, String> {
+        self.next_request += 1;
+        let id = json!(self.next_request);
+        let mut envelope = json!({ "type": "work/send", "message": { "id": id, "method": "turn/start", "params": params } });
+        let forward = self.traces.as_mut().and_then(|traces| traces.begin(&envelope["message"], waited, None));
+        if let Some(forward) = forward {
+            envelope["traceparent"] = json!(forward.header());
+        }
+        let call = self.call(envelope).await?;
+        if forward.is_some() {
+            self.turn_calls.insert(call, id.clone());
+        }
+        Ok(id)
+    }
+
+    /// `ragon web` answered a call: a turn it refused gets no other answer.
+    pub fn answered(&mut self, call: u64, refused: bool) {
+        if let (Some(id), true, Some(traces)) = (self.turn_calls.remove(&call), refused, &mut self.traces) {
+            traces.refused(&id);
+        }
     }
 }
 

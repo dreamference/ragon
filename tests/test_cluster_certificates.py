@@ -23,6 +23,7 @@ from cryptography import x509
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import TIMER_UNIT, ClusterCertificateTimer
 from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
+from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
@@ -30,7 +31,9 @@ from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_settings import NodeSettings
+from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.host_root_helper import CLUSTER_CA_DIR, STATE_DIR, HostRootHelper
 from tests.test_node_pairing import Session, answer
 
@@ -104,10 +107,11 @@ def authority(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def primary(authority, monkeypatch):
+def primary(authority, tmp_path, monkeypatch):
     """This process is the primary; its timer's systemctl calls are recorded."""
     NodeIdentity.ensure()
     NodeSettings.set_self_primary()
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
     calls = []
 
     def systemctl(*arguments):
@@ -312,12 +316,42 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     [row] = NodeCertificate.nodes()
     assert row["problem"] == "" and row["not_after"] > time.time() + 800 * 86400
     assert ("enable", "--now", TIMER_UNIT) in primary
+    # Its self-test is due, and runs in the background.
+    assert DoorNodeList.read()["new"] == [NODE]
+    assert ("start", "--no-block", "ragon-cluster-nodes.service") in primary
     # The primary can call it at once.
     ClusterTls.primary_client_context()
 
     # Asked again, nothing is due: the same certificate stays.
     assert NodeCertificate.ensure(node.record) == ""
     assert (node.folder / "node.pem").read_text() == held
+
+
+def test_a_pairing_that_stops_at_its_success_message_leaves_the_node_marked_as_new(
+    nodes, primary, pairing_key, monkeypatch
+):
+    """Cut off there, the next look still gives the node its first model."""
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NodePairing, "_certify", stop)
+    with pytest.raises(KeyboardInterrupt):
+        NodePairing.pair_over_session(Session(answer(out=f"{NODE}\nspark-1\n")))
+    assert NodePairing.record_path(NODE).is_file()
+    assert DoorNodeList.read()["new"] == [NODE]
+    assert (NodeMonitorService.unit_dir() / NodePoolTimer.timer).is_file(), (
+        "the next look comes by itself"
+    )
+
+    found = {"node": OTHER, "name": "spark-2", "address": "spark-2.local"}
+    monkeypatch.setattr(NodePairing, "discover", classmethod(lambda cls, name: found))
+    monkeypatch.setattr(NodePairing, "ssh_config", classmethod(lambda cls, _: ("owner", Path())))
+    monkeypatch.setattr(NodePairing, "authorize_on_node", classmethod(lambda cls, *_: True))
+    with pytest.raises(KeyboardInterrupt):
+        NodePairing.add("spark-2")
+    assert NodePairing.record_path(OTHER).is_file()
+    assert DoorNodeList.read()["new"] == [NODE, OTHER]
 
 
 def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(

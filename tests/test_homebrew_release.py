@@ -57,9 +57,9 @@ esac
             "".join(f"{digest}  {name}\n" for name, digest in self.digests.items())
         )
 
-    def publish(self):
+    def publish(self, *flags):
         return subprocess.run(
-            ["bash", str(PUBLISHER), VERSION, self.sums.name],
+            ["bash", str(PUBLISHER), *flags, VERSION, self.sums.name],
             cwd=self.root,
             env=self.env,
             capture_output=True,
@@ -77,6 +77,29 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("HOMEBREW_TAP_TOKEN is not set", result.stdout)
         self.assertFalse(self.calls.exists())
+
+    def test_formula_only_prints_the_published_formula_without_token_or_tap(self):
+        self.publish()
+        published = base64.b64decode(self.read_payload()["content"]).decode()
+        self.calls.unlink()
+        for name in ("HOMEBREW_TAP_TOKEN", "RELEASE_READ_TOKEN"):
+            del self.env[name]
+        self.env["LATEST"] = "v0.9.13"
+        result = self.publish("--formula")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, published)
+        self.assertFalse(self.calls.exists())
+
+    def test_formula_only_fails_without_a_mac_client_or_with_a_broken_sum(self):
+        name = "ragon-search-x86_64-apple-darwin.gz"
+        broken = self.sums.read_text().replace(self.digests[name], "not-a-sum")
+        for sums in ("", broken):
+            with self.subTest(sums=sums[:10]):
+                self.sums.write_text(sums)
+                result = self.publish("--formula")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("::error::", result.stderr)
 
     def test_no_mac_client_skips_without_accessing_the_tap(self):
         self.sums.write_text("")

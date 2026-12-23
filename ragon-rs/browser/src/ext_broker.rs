@@ -9,13 +9,13 @@
 //! the route: the server never reaches another browser in its place for a conversation that
 //! used this one.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,14 @@ use crate::ext_tools::ExtTransport;
 
 const MAX_LINE: usize = 2 * 1024 * 1024;
 const CLIENT_WAIT: Duration = Duration::from_secs(40);
+/// How long a server waits to hear whether the extension has connected.
+const READY_WAIT: Duration = Duration::from_secs(5);
+/// The question a server asks first, before a conversation picks this route.
+const READY: &str = r#"{"ready":true}"#;
+/// How many conversations one pairing serves at a time.
+const MAX_THREADS: usize = 64;
+const TOO_MANY: &str = "this pairing already serves 64 conversations, the most it can. End one \
+    (close its Ragon session), or start `ragon browser pair` again";
 
 pub fn broker_dir(home: &Path) -> PathBuf {
     home.join("browser").join("ext")
@@ -185,6 +193,37 @@ impl Broker {
         Ok(Self { listener, path })
     }
 
+    /// Tells every server that asks that the extension has not connected yet, until `done`: the
+    /// socket exists from the start of `ragon browser pair`, the browser only once the code is
+    /// pasted.
+    pub fn answer_waiting(&self, done: &(dyn Fn() -> bool + Sync)) {
+        self.answer_waiting_with(done, &peer_is_ragon);
+    }
+
+    fn answer_waiting_with(
+        &self,
+        done: &(dyn Fn() -> bool + Sync),
+        peer_ok: &(dyn Fn(&UnixStream) -> bool + Sync),
+    ) {
+        while !done() {
+            let Ok((stream, _)) = self.listener.accept() else {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            };
+            if peer_ok(&stream) {
+                let _ = Self::say_waiting(stream);
+            }
+        }
+    }
+
+    fn say_waiting(mut stream: UnixStream) -> io::Result<()> {
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+        read_line_bounded(&mut BufReader::new(stream.try_clone()?))?;
+        writeln!(stream, "{}", json!({"paired": false}))
+    }
+
     /// Serves clients, each on its own thread, until the link closes or `stop` says so. Requests
     /// reach the link one at a time.
     pub fn serve(
@@ -215,31 +254,59 @@ impl Broker {
         thread_allowed: &(dyn Fn(&str) -> bool + Sync),
     ) -> io::Result<()> {
         let link = Mutex::new(link);
-        let threads = Mutex::new(BTreeSet::<String>::new());
+        // Each conversation with the number of connections that use it. One with none left makes
+        // room for a new one, so a pairing left open for long keeps serving; until then the air
+        // gap of an ended conversation still ends the pairing.
+        let threads = Mutex::new(BTreeMap::<String, usize>::new());
         let revoked = AtomicBool::new(false);
-        let allowed = |thread: &str| {
+        let allowed = |thread: &str, mine: &mut BTreeSet<String>| {
             let mut seen = threads.lock().unwrap_or_else(|p| p.into_inner());
-            if seen.len() >= 64 && !seen.contains(thread) {
-                return false;
+            if !mine.contains(thread) {
+                if seen.len() >= MAX_THREADS && !seen.contains_key(thread) {
+                    let ended = seen.iter().find(|(_, users)| **users == 0);
+                    let Some(ended) = ended.map(|(id, _)| id.clone()) else {
+                        return Admission::Full;
+                    };
+                    seen.remove(&ended);
+                }
+                *seen.entry(thread.to_owned()).or_default() += 1;
+                mine.insert(thread.to_owned());
             }
-            seen.insert(thread.to_owned());
             if !thread_allowed(thread) {
                 revoked.store(true, Ordering::SeqCst);
             }
-            !stop() && !revoked.load(Ordering::SeqCst)
+            if stop() || revoked.load(Ordering::SeqCst) {
+                Admission::Ended
+            } else {
+                Admission::Served
+            }
+        };
+        let disconnected = |mine: BTreeSet<String>| {
+            let mut seen = threads.lock().unwrap_or_else(|p| p.into_inner());
+            for thread in mine {
+                if let Some(users) = seen.get_mut(&thread) {
+                    *users -= 1;
+                }
+            }
         };
         let alive = || {
             if threads
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .iter()
+                .keys()
                 .any(|id| !thread_allowed(id))
             {
                 revoked.store(true, Ordering::SeqCst);
             }
             !stop()
                 && !revoked.load(Ordering::SeqCst)
-                && link.lock().unwrap_or_else(|p| p.into_inner()).is_open()
+                // A link in use by a call counts as open; waiting for it here would keep a new
+                // server waiting for as long as that call takes.
+                && match link.try_lock() {
+                    Ok(link) => link.is_open(),
+                    Err(TryLockError::Poisoned(link)) => link.into_inner().is_open(),
+                    Err(TryLockError::WouldBlock) => true,
+                }
         };
         std::thread::scope(|scope| {
             while alive() {
@@ -250,7 +317,11 @@ impl Broker {
                             continue; // dropped: not this user's ragon
                         }
                         scope.spawn(|| {
-                            let _ = Self::client(stream, &link, &alive, &allowed);
+                            let mut mine = BTreeSet::new();
+                            let _ = Self::client(stream, &link, &alive, &mut |thread| {
+                                allowed(thread, &mut mine)
+                            });
+                            disconnected(mine);
                         });
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -267,7 +338,7 @@ impl Broker {
         stream: UnixStream,
         link: &Mutex<&mut dyn ExtTransport>,
         alive: &(dyn Fn() -> bool + Sync),
-        allowed: &(dyn Fn(&str) -> bool + Sync),
+        allowed: &mut dyn FnMut(&str) -> Admission,
     ) -> io::Result<()> {
         let idle = Duration::from_millis(200);
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -298,6 +369,10 @@ impl Broker {
             let line = read_line_bounded(&mut reader)?;
             reader.get_ref().set_read_timeout(Some(idle))?;
             let Some(line) = line else { return Ok(()) };
+            if line.trim_end() == READY {
+                writeln!(writer, "{}", json!({"paired": true}))?;
+                continue;
+            }
             let reply = Self::relay(
                 &line,
                 &mut **link.lock().unwrap_or_else(|p| p.into_inner()),
@@ -308,7 +383,7 @@ impl Broker {
         }
     }
 
-    fn relay(line: &str, link: &mut dyn ExtTransport, allowed: &dyn Fn(&str) -> bool) -> Value {
+    fn relay(line: &str, link: &mut dyn ExtTransport, allowed: &mut dyn FnMut(&str) -> Admission) -> Value {
         let bad = |why: &str| json!({"ok": false, "kind": "bad", "error": why});
         let Ok(request) = serde_json::from_str::<Value>(line) else {
             return bad("not json");
@@ -331,8 +406,12 @@ impl Broker {
             Err(LinkError::BadCommand(why)) => return bad(why),
             Err(_) => return bad("bad command"),
         };
-        if !allowed(thread) {
-            return json!({"ok": false, "kind": "closed", "error": "browser pairing is unavailable"});
+        match allowed(thread) {
+            Admission::Served => {}
+            Admission::Full => return json!({"ok": false, "kind": "full"}),
+            Admission::Ended => {
+                return json!({"ok": false, "kind": "closed", "error": "browser pairing is unavailable"});
+            }
         }
         let result = link.call(thread, &command, Instant::now() + Duration::from_secs(30));
         let events = link.take_events();
@@ -349,6 +428,16 @@ impl Broker {
             }
         }
     }
+}
+
+/// Whether a conversation may use the link.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Served,
+    /// The pairing serves as many conversations as it can; those go on.
+    Full,
+    /// The pairing ended or its conversation may no longer use it.
+    Ended,
 }
 
 impl Drop for Broker {
@@ -409,6 +498,20 @@ impl BrokerClient {
         })
     }
 
+    /// Asks the pairing process whether the extension has connected: `false` while the code still
+    /// waits to be pasted. An error is a process that said nothing.
+    pub fn paired(&mut self) -> io::Result<bool> {
+        let stream = self.writer.try_clone()?;
+        stream.set_read_timeout(Some(READY_WAIT))?;
+        writeln!(self.writer, "{READY}")?;
+        let line = read_line_bounded(&mut self.reader)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+        stream.set_read_timeout(Some(CLIENT_WAIT))?;
+        serde_json::from_str::<Value>(&line)
+            .ok()
+            .and_then(|reply| reply.get("paired").and_then(Value::as_bool))
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
     fn shut(&mut self, why: &'static str) -> LinkError {
         self.open = false;
         let _ = self.writer.shutdown(std::net::Shutdown::Both);
@@ -467,6 +570,7 @@ impl ExtTransport for BrokerClient {
                 Some("bad") => Err(LinkError::BadCommand(
                     "the pairing process refused the command",
                 )),
+                Some("full") => Err(LinkError::BadCommand(TOO_MANY)),
                 _ => Err(self.shut("link closed")),
             },
             None => Err(self.shut("bad reply")),
@@ -565,6 +669,54 @@ mod tests {
                 "the pairing stayed open after the air gap went on"
             );
         });
+    }
+
+    /// The 65th conversation is told the limit, the 64 go on, and a conversation whose server
+    /// closed makes room: a pairing left open for long keeps serving new ones.
+    #[test]
+    fn closed_conversations_make_room_and_one_too_many_is_told_the_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let (handle, stop) = serve_in_thread(home.path(), Fake::default());
+        let open = |thread: &str| {
+            let mut client = BrokerClient::connect(home.path()).unwrap();
+            let answer = client.call(thread, &Command::Tabs, Instant::now());
+            (client, answer.map(drop))
+        };
+        // Two hundred conversations, one after the other.
+        for n in 0..200 {
+            let end = Instant::now() + Duration::from_secs(5);
+            while let (_, Err(error)) = open(&format!("past-{n}")) {
+                assert!(Instant::now() < end, "past-{n}: {error:?}");
+            }
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut held = Vec::new();
+        while held.len() < 64 {
+            let (client, answer) = open(&format!("now-{}", held.len()));
+            match answer {
+                Ok(()) => held.push(client),
+                Err(error) => assert!(Instant::now() < end, "{error:?}"),
+            }
+        }
+        // A second connection of a conversation it knows is not another conversation.
+        let (again, answer) = open("now-0");
+        answer.unwrap();
+        drop(again);
+        let (mut extra, answer) = open("one-more");
+        let error = answer.unwrap_err();
+        assert!(matches!(error, LinkError::BadCommand(why) if why.contains("64 conversations")), "{error:?}");
+        assert!(extra.is_open(), "the link did not end");
+        for (n, client) in held.iter_mut().enumerate() {
+            client.call(&format!("now-{n}"), &Command::Tabs, Instant::now()).unwrap();
+        }
+        held.pop();
+        let end = Instant::now() + Duration::from_secs(5);
+        while extra.call("one-more", &Command::Tabs, Instant::now()).is_err() {
+            assert!(Instant::now() < end, "a closed conversation did not make room");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
     }
 
     #[test]

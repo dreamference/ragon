@@ -12,6 +12,12 @@ use ragon_browser::attach::{
     AttachError, AttachOptions, Candidate, attach, check_root,
     session_is_interactive,
 };
+#[cfg(target_os = "linux")]
+use ragon_browser::{
+    choice::{Kind, Seams, Situation, attach_reason, choose_runtime},
+    policy::BrowserSetting,
+    status::{Inputs, Os, build},
+};
 use ragon_browser::turn::CHANNEL_ENV;
 use serde_json::{Value, json};
 use std::net::TcpStream;
@@ -538,6 +544,88 @@ fn a_declined_prompt_is_consent_denied_and_the_recorder_saw_only_get_version() {
     // Declining changed nothing: the same profile attaches after the person changes their mind.
     user.set_consent(Consent::Allow);
     assert!(attach(&options(&user, true)).is_ok());
+}
+
+/// `ragon browser status` and a session read one snap profile and must name the same browser,
+/// with its endpoint open and with it closed (the snap's confinement, or a browser that is gone).
+#[cfg(target_os = "linux")]
+#[test]
+fn status_and_the_session_agree_on_a_snap_browser() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::sync::{Arc, Mutex};
+
+    let sites = Sites::start();
+    let user = SimulatedUserBrowser::start_stand_in(Consent::Allow, &sites, enabled_recorder());
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("snap/chromium/common/chromium");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).unwrap();
+    for name in ["Local State", "DevToolsActivePort"] {
+        std::fs::copy(user.profile_root().join(name), root.join(name)).unwrap();
+        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut inputs = Inputs {
+        os: Os::Linux,
+        home: home.path().to_owned(),
+        system_root: home.path().join("no-system"),
+        application_dirs: Vec::new(),
+        user_setting: BrowserSetting::User,
+        managed_setting: BrowserSetting::User,
+        airgapped: false,
+        contains_when_airgapped: false,
+        unattended: false,
+        node: false,
+        screen: true,
+        clean_executable: None,
+        attach_test: None,
+    };
+    let situation = Situation {
+        attended: true,
+        screen: true,
+        airgapped: false,
+        setting: BrowserSetting::User,
+        unattended: false,
+    };
+    // The session's own candidates and choice; only the clean browser is a stand-in.
+    let session = || {
+        let options = AttachOptions { interactive: true, ..AttachOptions::for_home(home.path()) };
+        let attached = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&attached);
+        let mut seams = Seams {
+            attach: Box::new(move || {
+                let result = attach(&options);
+                *seen.lock().unwrap() = Some(match &result {
+                    Ok(browser) => Ok(browser.browser.clone()),
+                    Err(error) => Err(attach_reason(error)),
+                });
+                result
+            }),
+            start_browser: Box::new(|name| panic!("{name} is running")),
+            start_wait: Duration::ZERO,
+            clean: Box::new(|_, _| Err(std::io::Error::other("clean"))),
+        };
+        let chosen = choose_runtime(situation, home.path(), &mut seams).map(|chosen| chosen.kind);
+        let attached = attached.lock().unwrap().take().unwrap();
+        (chosen, attached)
+    };
+
+    let report = build(&inputs);
+    let (chosen, attached) = session();
+    assert_eq!(chosen.unwrap(), Kind::Attached);
+    assert_eq!(attached.as_deref(), Ok("Chromium (snap)"));
+    assert_eq!(report.selection.kind, "own", "{}", report.to_text());
+    assert_eq!(report.selection.browser.as_deref(), Some("Chromium (snap)"));
+
+    // Nothing answers at the endpoint: the session falls back, and `--test-attach` says the same.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let endpoint = format!("{closed}\n/devtools/browser/gone\n");
+    std::fs::write(root.join("DevToolsActivePort"), endpoint).unwrap();
+    let (chosen, attached) = session();
+    assert_eq!(chosen.unwrap_err().to_string(), "clean");
+    assert_eq!(attached, Err("confined browser".to_owned()));
+    inputs.attach_test = Some(Err(attached.unwrap_err()));
+    let report = build(&inputs);
+    assert_eq!(report.selection.kind, "clean");
+    assert_eq!(report.selection.reason.as_deref(), Some("confined browser"));
 }
 
 #[test]

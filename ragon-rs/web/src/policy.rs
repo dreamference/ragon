@@ -89,7 +89,12 @@ pub trait PromptSource: Send + Sync {
     fn owns_answers_thread(&self, _thread_id: &str) -> bool {
         false
     }
-
+    /// Whether the desktop app may switch browser use on for one thread: the user's own settings
+    /// have it off, the launcher declared its server switched off (so no managed requirement
+    /// forbids it), and the host says so. `ragon web` and the phone bridges never do.
+    fn browser_switchable(&self) -> bool {
+        false
+    }
     /// Whether `cwd` is a folder a Work thread may work in: an existing directory, named by an
     /// absolute path, outside the Ask folders' root. A fork of an Ask thread may move there (a
     /// project's primary folder, DESKTOP §16 B33). An implementation that cannot tell answers false.
@@ -191,6 +196,10 @@ pub struct Policy {
     /// policy, not the UI, writes their definitions as `dynamicTools`.
     pub window_tools_field: String,
     pub bridge_window_tools: BTreeSet<String>,
+    /// The thread-opening field with which the desktop app asks for browser use for the thread.
+    pub browser_field: String,
+    /// The `config` a thread gets when the host allows the switch and the field is `true`.
+    pub browser_thread_config: Map<String, Value>,
     pub window_tools: BTreeMap<String, Value>,
     /// The desktop window's account messages to its main process (`desktopAccount`), each with
     /// the fields it carries; `ragon web` has none, the desktop app vets them with the same cases.
@@ -450,6 +459,12 @@ impl Policy {
             },
             window_tools_field: string(&value, "windowToolsField")?,
             bridge_window_tools: strings(&value, "bridgeWindowTools")?.into_iter().collect(),
+            browser_field: string(&value, "browserField")?,
+            browser_thread_config: value
+                .get("browserThreadConfig")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| "policy.json: `browserThreadConfig` must be an object".to_string())?,
             window_tools: value
                 .get("windowTools")
                 .and_then(Value::as_object)
@@ -586,6 +601,9 @@ impl Policy {
         }
         let mut object = object.clone();
         object.remove("jsonrpc");
+        // A trace is made on this side of the policy (relay.rs), never taken from the caller, who may
+        // name one of another account.
+        object.remove("trace");
         // The app-server also reads a list of params, field by field in declaration order, so a
         // list would carry `sandbox` or `baseInstructions` past every rule below, which read only an
         // object's fields. Absent or null is left to the app-server, which refuses what needs params.
@@ -632,6 +650,13 @@ impl Policy {
                     .is_some_and(|params| params.contains_key(&self.window_tools_field));
                 if names_tools && !self.prompt_openers.contains(&method) {
                     return Err(format!("window tools can only be named when a thread is started, not by {method}"));
+                }
+                let names_browser = object
+                    .get("params")
+                    .and_then(Value::as_object)
+                    .is_some_and(|params| params.contains_key(&self.browser_field));
+                if names_browser && method != "thread/start" {
+                    return Err(format!("browser use can only be asked for when a thread is started, not by {method}"));
                 }
                 if opener {
                     if let Some(Value::Object(params)) = object.get("params") {
@@ -887,10 +912,19 @@ impl Policy {
                 params.insert("dynamicTools".to_string(), Value::Array(tools));
             }
         }
+        // `@Browser` in Work's composer (BROWSER_USE §10.3): the host's own word, not the page's,
+        // decides whether the switch exists; at `on` and for managed requirements it never does.
+        let browser = match params.remove(&self.browser_field) {
+            None => false,
+            Some(Value::Bool(asked)) => asked,
+            Some(_) => return Err(format!("`{}` must be true or false", self.browser_field)),
+        };
         // At `on` the thread starts without plugins, whatever the UI asked (`config` is dropped).
         let mut config = Map::new();
         if prompts.airgapped_on(None) {
             config.extend(self.airgapped_thread_config.clone());
+        } else if browser && !prompts.is_bridge() && !params.contains_key(&self.prompt_field) && prompts.browser_switchable() {
+            config.extend(self.browser_thread_config.clone());
         }
         // A resumed thread of a prompt with a config of its own is known by its folder's name.
         if let Some(prompt) = existing.as_deref().and_then(|folder| self.prompt_of_folder(folder)) {
@@ -1678,6 +1712,7 @@ mod tests {
         repo_full_access: Mutex<BTreeSet<String>>,
         bridge: std::sync::atomic::AtomicBool,
         answers: std::sync::atomic::AtomicBool,
+        browser: std::sync::atomic::AtomicBool,
         workspace: Mutex<WorkspaceSandbox>,
         automations: std::sync::atomic::AtomicBool,
     }
@@ -1714,6 +1749,9 @@ mod tests {
         }
         fn is_answers_only(&self) -> bool {
             self.answers.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn browser_switchable(&self) -> bool {
+            self.browser.load(std::sync::atomic::Ordering::Relaxed)
         }
         fn work_folder(&self, cwd: &str) -> bool {
             cwd.starts_with("WORK/")
@@ -1864,6 +1902,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             answers: Default::default(),
+            browser: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
             automations: std::sync::atomic::AtomicBool::new(true),
         };
@@ -1901,6 +1940,7 @@ mod tests {
             let automations = case.get("automations").and_then(Value::as_str).unwrap_or("on");
             assert!(matches!(automations, "on" | "off"), "{name}: automations is on or off");
             stub.automations.store(automations == "on", std::sync::atomic::Ordering::Relaxed);
+            stub.browser.store(case.get("browserSwitchable").and_then(Value::as_bool).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
             let workspace = case.get("workspaceSandbox");
             let flag = |key: &str| workspace.and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
@@ -2029,6 +2069,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             answers: Default::default(),
+            browser: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
             automations: std::sync::atomic::AtomicBool::new(true),
         };

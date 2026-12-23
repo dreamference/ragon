@@ -41,6 +41,11 @@ pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &
     };
     let (line, code) = match result {
         Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
+        Ok(Outcome::Restart) => (
+            "Update rollback is prepared. Restart this machine to finish.".into(),
+            0,
+        ),
+        Ok(Outcome::Adopted) => ("Done: update rollback is set up.".into(), 0),
         Ok(Outcome::Done) => ("Done: the previous version is installed.".into(), 0),
         Ok(Outcome::Returned(why)) => (
             format!("Went back to the version that was installed: {why}."),

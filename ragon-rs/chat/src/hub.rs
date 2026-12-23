@@ -16,6 +16,7 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::agent::Accepted;
 use crate::agent::AgentHandle;
 use crate::agent::CONNECTED;
 use crate::agent::LinkId;
@@ -887,6 +888,8 @@ pub struct Hub {
     airgap: Box<dyn Fn() -> bool + Send>,
     airgapped: bool,
     airgap_read: Instant,
+    /// When the message in hand was accepted, until a turn is started for it (telemetry).
+    accepted: Option<Instant>,
 }
 
 fn text_input(text: &str) -> Value {
@@ -976,6 +979,7 @@ impl Hub {
             airgap,
             airgapped,
             airgap_read: Instant::now(),
+            accepted: None,
         }
     }
 
@@ -1106,12 +1110,12 @@ impl Hub {
         loop {
             tokio::select! {
                 message = inbound.recv(), if legacy_open => match message {
-                    Some(message) => self.on_inbound(message).await,
+                    Some(message) => self.accept(message).await,
                     None if kakao.is_none() => break,
                     None => legacy_open = false,
                 },
                 message = async { kakao.as_mut()?.recv().await }, if kakao.is_some() => match message {
-                    Some(message) => self.on_inbound(message).await,
+                    Some(message) => self.accept(message).await,
                     None if !legacy_open => break,
                     None => kakao = None,
                 },
@@ -1144,6 +1148,12 @@ impl Hub {
     /// `touched_chat` the last topic when it is a Telegram topic (`Threads::save_keeping_topics`).
     fn save_threads(&mut self, touched_chat: Option<&str>) {
         let _ = self.threads.save_keeping_topics(&self.config.dir, touched_chat);
+    }
+
+    async fn accept(&mut self, message: Inbound) {
+        self.accepted = Some(Instant::now());
+        self.on_inbound(message).await;
+        self.accepted = None;
     }
 
     pub async fn on_inbound(&mut self, message: Inbound) {
@@ -1798,7 +1808,10 @@ impl Hub {
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
-        match agent.request("turn/start", json!({ "threadId": thread, "input": input })).await {
+        // A message that waited for another answer is timed from here, where its turn starts.
+        let component = if adapter_of(chat) == "matrix" { "matrix" } else { "chat" };
+        let accepted = Accepted { component, at: self.accepted.take().unwrap_or_else(Instant::now) };
+        match agent.start_turn(json!({ "threadId": thread, "input": input }), accepted).await {
             Ok(result) => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(thread), result.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id.get_or_insert_with(|| id.to_string());

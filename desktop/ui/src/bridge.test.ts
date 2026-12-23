@@ -5,9 +5,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  account, alwaysOnTop, applyOpenTarget, base64, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
+  account, alwaysOnTop, applyOpenTarget, base64, bridgeTransport, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
   incognito, knowledge, listenBridge, mcpBundles, memoryFiles, night, nodes, openDocument, openTarget, openWebLink,
-  parseOpenTarget, pathForFile, popOut, preview, prs, quitApp, readBoards, recall, relaunchApp, telegram, terminals,
+  parseOpenTarget, pathForFile, popOut, preview, prs, quitApp, readBoards, recall, relaunchApp, startServer, telegram, terminals,
   toggleFullScreen, transcribe, upload, windowControl, windows, workAttach, worktrees,
 } from "./bridge";
 import { recordCheckout, resetChatRepos, setActiveChatRepoCwd, setChatReposFetcher } from "./repos";
@@ -36,6 +36,44 @@ function stubWindow(type: string | undefined) {
 afterEach(() => {
   resetChatRepos();
   delete (globalThis as { window?: unknown }).window;
+});
+
+describe("the time a turn was held", () => {
+  const turn = { id: 1, method: "turn/start", params: { threadId: "t" } };
+  const start = async (telemetry: object) => {
+    const { sent } = stubWindow("electron");
+    window.electronBridge!.sendMessageFromView = async (message) => {
+      sent.push(message);
+      return (message as { type: string }).type === "work/start" ? { served_model: null, started: true, ...telemetry } : null;
+    };
+    await startServer();
+    sent.length = 0;
+    return sent;
+  };
+
+  it("goes with a turn, and with nothing else, when the host traces turns", async () => {
+    const sent = await start({ telemetry: true });
+    await bridgeTransport.send(turn, 5);
+    await bridgeTransport.send({ id: 2, method: "thread/list" }, 6);
+    expect(sent).toEqual([{ type: "work/send", message: turn, waited_ms: 5 }, { type: "work/send", message: { id: 2, method: "thread/list" } }]);
+  });
+
+  it("is on no message when the host does not", async () => {
+    await start({ telemetry: true });
+    const sent = await start({});
+    await bridgeTransport.send(turn, 5);
+    expect(sent).toEqual([{ type: "work/send", message: turn }]);
+  });
+
+  it("counts from the request, over the load of a thread it waits for", async () => {
+    const sent: (number | undefined)[] = [];
+    const client = new RpcClient({ send: async (_message, waited) => void sent.push(waited) });
+    client.beforeRequest = () => new Promise((resolve) => setTimeout(resolve, 60));
+    void client.request("turn/start", {} as never);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toBeGreaterThanOrEqual(55);
+  });
 });
 
 describe("the app's host", () => {

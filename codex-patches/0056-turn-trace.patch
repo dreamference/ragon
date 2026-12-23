@@ -1,0 +1,22 @@
+diff --git a/codex-rs/app-server/src/bespoke_event_handling.rs b/codex-rs/app-server/src/bespoke_event_handling.rs
+--- a/codex-rs/app-server/src/bespoke_event_handling.rs
++++ b/codex-rs/app-server/src/bespoke_event_handling.rs
+@@ -1330,2 +1330,5 @@ async fn emit_turn_completed_with_status(
+     };
++    ragon_launcher::turn_trace::ended(&event_turn_id, || {
++        serde_json::json!([turn_completion_metadata.status, turn_completion_metadata.error.as_ref().and_then(|e| e.codex_error_info.as_ref())])
++    });
+     let notification = TurnCompletedNotification {
+diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/codex-rs/app-server/src/request_processors/turn_processor.rs
+--- a/codex-rs/app-server/src/request_processors/turn_processor.rs
++++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
+@@ -650,2 +650,5 @@ impl TurnRequestProcessor {
+ 
++        // Ragon: the span of a turn that is traced; nothing while telemetry is off.
++        let trace = self.request_trace_context(&request_id).await;
++        let traced = ragon_launcher::turn_trace::received(&thread_id.to_string(), trace.as_ref().and_then(|t| t.traceparent.as_deref()));
+         let submission = thread
+@@ -685,2 +688,3 @@ impl TurnRequestProcessor {
+ 
++        traced.started(&turn_id);
+         if turn_has_input && started {

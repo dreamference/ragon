@@ -13,6 +13,9 @@ from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_route_record import PublicRouteRecord
+from dreamference.remote.remote_public_web_settings import PublicWebSettings
+from dreamference.remote.remote_public_web_switch import PublicWebSwitch
+from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
 
@@ -127,6 +130,10 @@ class RemotePublicSetup:
             return 0
         if not yes and not RemoteAccess._confirm(f"Take the public route off {route.box}?"):
             print("Nothing changed.")
+            return 1
+        # First: its tunnel would ask the box for ports it no longer allows, again and again.
+        page = PublicWebSettings().recorded_on() or PublicWebTunnel.enabled()
+        if page and PublicWebSwitch().disable():
             return 1
         if not box_gone and not RemotePublicRoute.remove(route.box, route.ssh):
             print(
