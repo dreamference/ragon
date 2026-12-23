@@ -354,13 +354,13 @@ def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
 def test_a_started_answer_is_not_called_continued_on_an_older_ragon_serve(gate):
     # It reads no `continue_final_message`: its model sees one more user message.
     assert gate.engine.server.owner == "ragon-engine"
-    gate.engine.server.tokenize = False
+    gate.engine.server.tokenize = 404
     turns = [{"role": "user", "content": "Give JSON"}, {"role": "assistant", "content": "{"}]
     asked, compat = gate.sent(messages=turns)
     assert asked["messages"] == turns
     assert compat == "ignored=prefill"
     gate.service.claude.found = None  # as a minute later, after an update of the engine
-    gate.engine.server.tokenize = True
+    gate.engine.server.tokenize = 200
     asked, compat = gate.sent(messages=turns)
     assert asked["continue_final_message"] is True
     assert compat == "mapped=prefill"

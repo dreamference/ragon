@@ -333,10 +333,10 @@ class ModelGateClaudeRoute:
             return False
         # An empty body is refused by the route itself; without it there is no such path.
         status, _ = await self.gate.adapters.engine_call(POST, TOKENIZE_PATH, {})
-        if status == 0:
-            return False  # Not an answer to go by.
-        self.found = (now, status == claude.STATUS[claude.INVALID])
-        return self.found[1]
+        has = status == claude.STATUS[claude.INVALID]
+        if has or status == claude.STATUS[claude.NOT_FOUND]:  # Else it is starting or in trouble.
+            self.found = (now, has)
+        return has
 
     async def chat(self, call: ClaudeCall, record: dict[str, Any], version: str) -> dict[str, Any]:
         """The engine's request for a Messages request; `call` learns its model and its thinking."""

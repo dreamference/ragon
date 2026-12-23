@@ -94,7 +94,7 @@ def test_thinking_and_effort_reach_the_engine(gate, fields, template, budget, co
 
 
 def test_an_engine_without_budgets_is_not_said_to_keep_one(gate):
-    gate.engine.server.tokenize = False
+    gate.engine.server.tokenize = 404
     asked, named = gate.sent(thinking=BUDGET, max_tokens=2000)
     assert asked["chat_template_kwargs"] == {"enable_thinking": True}
     assert named == "ignored=thinking.budget_tokens; mapped=thinking"
@@ -328,10 +328,18 @@ def test_a_count_checks_its_request_as_a_message_is(gate):
 
 
 def test_an_engine_that_cannot_count_says_so(gate):
-    gate.engine.server.tokenize = False
+    gate.engine.server.tokenize = 404
     status, _, body = count(gate)
     assert (status, body["error"]["type"]) == (404, "not_found_error")
     assert COUNT in body["error"]["message"]
+
+
+def test_an_engine_in_trouble_is_asked_again_and_not_called_unable(gate):
+    gate.engine.server.tokenize = 503
+    assert "ignored=thinking.budget_tokens" in gate.sent(thinking=BUDGET, max_tokens=2000)[1]
+    gate.engine.server.tokenize = 200
+    assert count(gate)[0] == 200
+    assert gate.sent(thinking=BUDGET, max_tokens=2000)[1] == "mapped=thinking"
 
 
 # -- versions and betas ----------------------------------------------------------------------------
