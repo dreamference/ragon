@@ -621,6 +621,9 @@ def test_the_patches_stay_small():
     # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
     # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    # 0059 hands ragon-rs/queue the wait for a model request (1,129 bytes; #1112). Its own allowance
+    # was asked of the coordinator on 2026-12-23 and is to be confirmed before it lands.
+    assert sizes.pop("0059-queue-place.patch") <= 1_129
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

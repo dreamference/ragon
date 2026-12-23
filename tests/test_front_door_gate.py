@@ -46,6 +46,7 @@ from tests.test_node_report import Rig, _free_port, _raw
 PRIMARY = "primary-node"
 RESPONSES = "/v1/responses"
 CHAT = "/v1/chat/completions"
+ASK = "GET /ragon/v1/queue HTTP/1.1\r\nHost: gate\r\nthread-id: {}\r\n\r\n"
 USAGE = {"input_tokens": 7, "output_tokens": 3}
 
 
@@ -433,6 +434,41 @@ def test_the_cap_on_a_user_that_admin_saves_counts_at_once(machines, admin):
             a.engine.free.set()
             b.engine.free.set()
             assert b"Hello" in b"".join(iter(lambda: waits.recv(65536), b""))
+
+
+def test_a_waiting_client_learns_its_place_and_nothing_else(machines):
+    front = machines[0]
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 9, "nodes": {}}')
+    body = {"model": "m", "input": "hi", "stream": True}
+
+    def running():
+        return sum(machine.engine.running for machine in machines)
+
+    def place(thread):
+        whole = _raw(front.port, ASK.format(thread).encode())
+        head, _, answer = whole.partition(b"\r\n\r\n")
+        assert b" 200 " in head.splitlines()[0], whole
+        return json.loads(answer)
+
+    front.turn("before")
+    for machine in machines:
+        machine.engine.free.clear()
+    seats = [front.send(body, f"thread-id: busy-{number}") for number in range(6)]
+    front.until(lambda: running() == 6)
+    assert place("busy-0") == {"position": None}, "it runs"
+    first = front.send(body, "thread-id: first")
+    front.until(lambda: place("first") == {"position": 1})
+    second = front.send(body, "thread-id: second")
+    front.until(lambda: place("second") == {"position": 2})
+    assert place("first") == {"position": 1}
+    assert place("nobody") == {"position": None}
+    seats.pop().close()  # its seat goes to the first
+    front.until(lambda: place("second") == {"position": 1})
+    assert place("first") == {"position": None}
+    seats.pop().close()
+    front.until(lambda: place("second") == {"position": None})
+    for link in (*seats, first, second):
+        link.close()
 
 
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
@@ -893,6 +929,15 @@ def test_a_running_request_counts_when_the_front_door_sees_the_first_cap_itself(
 
     asyncio.run(one())
     assert seats == ["alice", 7]
+
+
+def test_a_primary_without_nodes_has_no_queue(tmp_path, primary):  # noqa: F811
+    front = Machine(tmp_path, PRIMARY, Engine("m"))
+    try:
+        answer = _raw(front.port, ASK.format("s1").encode())
+        assert answer.startswith(b"HTTP/1.1 404 "), answer
+    finally:
+        front.close()
 
 
 def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):

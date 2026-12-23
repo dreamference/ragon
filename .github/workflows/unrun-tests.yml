@@ -98,7 +98,7 @@ jobs:
       - name: Old tool outputs are masked and dropped (tracker 738)
         id: old-outputs
         continue-on-error: true
-        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_old_outputs_built.py -q -rs
+        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_old_outputs_built.py tests/test_ragon_queue_place_built.py -q -rs
       # c-term, tracker #723: /night typed in the built ragon queues a task a later session lists.
       - name: /night typed in the built ragon (tracker 723)
         id: night-slash
