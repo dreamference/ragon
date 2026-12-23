@@ -1,6 +1,7 @@
 """The Ragon-branded Codex is built from a patched *copy* of the submodule, and is the only Codex the runner uses."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -326,6 +327,36 @@ def _third_party_dependencies(manifest):
             yield name
         elif "path" not in spec and not spec.get("workspace"):
             yield spec.get("package", name)
+
+
+def test_shipped_launcher_code_uses_no_codex_crate_that_only_its_tests_depend_on():
+    """A crate under dev-dependencies compiles in the tests and is unknown to the shipped library."""
+    crate = Path(RAGON_CRATE_DIR)
+    data = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+    tables = [data, *data.get("target", {}).values()]
+    shipped = {name.replace("-", "_") for table in tables for name in table.get("dependencies", {})}
+    test_only = {
+        name.replace("-", "_") for table in tables for name in table.get("dev-dependencies", {})
+    } - shipped
+    texts = {path: path.read_text(encoding="utf-8") for path in (crate / "src").rglob("*.rs")}
+    test_modules = {
+        name
+        for text in texts.values()
+        for name in re.findall(r"#\[cfg\(test\)\]\s*(?:pub(?:\(crate\))? )?mod (\w+);", text)
+    }
+    tests_start = re.compile(
+        r"^#\[cfg\((?:test|all\(test\b.*)\)\]\n(?:#\[.*\]\n)*mod \w+ \{", flags=re.M
+    )
+    used = {}
+    for path, text in texts.items():
+        if test_modules & {path.stem, *path.relative_to(crate / "src").parts[:-1]}:
+            continue
+        code = tests_start.split(text)[0]
+        code = re.sub(r"//.*", "", code)
+        for name in re.findall(r"\b(codex_\w+)::", code):
+            if name in test_only:
+                used.setdefault(name, set()).add(path.name)
+    assert not used
 
 
 def test_all_launcher_test_binaries_use_the_private_home_harness():
