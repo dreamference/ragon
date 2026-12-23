@@ -390,13 +390,14 @@ pub fn challenge_only_router(folder: PathBuf) -> Router {
     })
 }
 
-/// Serves `router` on `listener` until `shutdown` resolves, within the limits of §8 (`public_serve`).
+/// Serves `router` on `listener` until `shutdown` resolves, within `limits` (§8, `public_serve`).
 pub async fn serve_plain(
     listener: PlainListener,
     router: Router,
+    limits: crate::public_limits::Config,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    crate::public_serve::serve(listener, router, crate::public_serve::ServeLimits::default(), shutdown).await
+    crate::public_serve::serve(listener, router, limits.into(), shutdown).await
 }
 
 // -- the rules (PW-24) ------------------------------------------------------------------------
