@@ -1732,7 +1732,15 @@ impl ControlInfo {
             return native_input_value(session, session_id, self.backend_node_id)
                 .ok_or(ENTER_INPUT_VALUE_REFUSAL);
         }
-        self.enter_text().map(str::to_owned).ok_or(if self.is_contenteditable_attr() {
+        let held = self.enter_text().map(str::to_owned).or_else(|| {
+            // The DOM domain leaves out text nodes of white space alone, such as the line breaks
+            // of an editor that keeps white space. The snapshot has them.
+            self.contenteditable_text.as_ref()?;
+            let snapshot = capture_dom_snapshot(session, session_id)?;
+            snapshot_editor_text(&snapshot, self.backend_node_id)
+                .filter(|text| *text == self.ax_value.as_deref().unwrap_or_default())
+        });
+        held.ok_or(if self.is_contenteditable_attr() {
             ENTER_EDITOR_TEXT_REFUSAL
         } else {
             ENTER_INPUT_VALUE_REFUSAL
@@ -2342,17 +2350,54 @@ fn inspect_active_page(
     })
 }
 
+fn capture_dom_snapshot(session: &mut BrowserSession, session_id: &str) -> Option<Value> {
+    session.send_command(
+        "DOMSnapshot.captureSnapshot",
+        json!({"computedStyles": []}),
+        Some(session_id),
+    ).ok()
+}
+
+/// `editable_dom_text` of an editor in the top-level document of a DOM snapshot.
+fn snapshot_editor_text(snapshot: &Value, backend_id: u32) -> Option<String> {
+    let nodes = &snapshot["documents"][0]["nodes"];
+    let string = |index: &Value| {
+        usize::try_from(index.as_i64()?).ok().and_then(|index| snapshot["strings"][index].as_str())
+    };
+    let editor = nodes["backendNodeId"].as_array()?.iter()
+        .position(|id| id.as_u64() == Some(u64::from(backend_id)))?;
+    // A parent comes before its children, so its descendants are the run that follows it.
+    let parents = nodes["parentIndex"].as_array()?;
+    let end = (editor + 1..parents.len())
+        .find(|&index| parents[index].as_u64().is_none_or(|parent| parent < editor as u64))
+        .unwrap_or(parents.len());
+    let mut children = vec![Vec::new(); end - editor];
+    for index in (editor + 1..end).rev() {
+        let mut inner = std::mem::take(&mut children[index - editor]);
+        inner.reverse();
+        let attributes: Vec<&str> =
+            nodes["attributes"][index].as_array()?.iter().map(string).collect::<Option<_>>()?;
+        let parent = usize::try_from(parents[index].as_u64()?).ok()?;
+        children[parent - editor].push(json!({
+            "nodeType": nodes["nodeType"][index],
+            "localName": string(&nodes["nodeName"][index])?.to_ascii_lowercase(),
+            "nodeValue": string(&nodes["nodeValue"][index]),
+            "attributes": attributes,
+            "children": inner,
+        }));
+    }
+    let mut inner = std::mem::take(&mut children[0]);
+    inner.reverse();
+    editable_dom_text(&json!({"children": inner}))
+}
+
 /// Get one input's live value from the top-level document of the owned session.
 fn native_input_value(
     session: &mut BrowserSession,
     session_id: &str,
     backend_id: u32,
 ) -> Option<String> {
-    let snapshot = session.send_command(
-        "DOMSnapshot.captureSnapshot",
-        json!({"computedStyles": []}),
-        Some(session_id),
-    ).ok()?;
+    let snapshot = capture_dom_snapshot(session, session_id)?;
     let nodes = &snapshot["documents"][0]["nodes"];
     let index = nodes["backendNodeId"].as_array()?.iter()
         .position(|id| id.as_u64() == Some(u64::from(backend_id)))?;
@@ -7346,6 +7391,30 @@ pub(crate) mod tests {
         assert_eq!(editable_dom_text(&changed).as_deref(), Some("line one\n\nline two"));
         changed["children"][0]["children"][0]["attributes"] = json!(["contenteditable", "false"]);
         assert_eq!(editable_dom_text(&changed), None);
+    }
+
+    #[test]
+    fn an_editors_text_in_a_snapshot_keeps_the_white_space_nodes() {
+        // <body><div id=30>a<LF><LF><p hidden?>b<br></p></div>after</body>
+        let snapshot = |attributes: Value| {
+            json!({
+                "strings": ["BODY", "DIV", "#text", "P", "BR", "a", "\n", "b", "after", "hidden", ""],
+                "documents": [{"nodes": {
+                    "parentIndex": [-1, 0, 1, 1, 1, 1, 5, 5, 0],
+                    "nodeType": [1, 1, 3, 3, 3, 1, 3, 1, 3],
+                    "nodeName": [0, 1, 2, 2, 2, 3, 2, 4, 2],
+                    "nodeValue": [-1, -1, 5, 6, 6, -1, 7, -1, 8],
+                    "backendNodeId": [29, 30, 31, 32, 33, 34, 35, 36, 37],
+                    "attributes": [[], [], [], [], [], attributes, [], [], []],
+                }}],
+            })
+        };
+        let plain = snapshot(json!([]));
+        assert_eq!(snapshot_editor_text(&plain, 30).as_deref(), Some("a\n\n\n\nb\n"));
+        assert_eq!(snapshot_editor_text(&plain, 34).as_deref(), Some("b\n"));
+        assert_eq!(snapshot_editor_text(&plain, 99), None);
+        assert_eq!(snapshot_editor_text(&snapshot(json!([9, 10])), 30), None, "hidden text");
+        assert_eq!(snapshot_editor_text(&json!({}), 30), None);
     }
 
     #[test]
