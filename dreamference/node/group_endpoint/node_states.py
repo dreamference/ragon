@@ -146,11 +146,14 @@ class NodeStates:
         if node is None:
             return
         word = node.state.word
+        # Only the first failure starts a check. Requests that were sent before it fail a little
+        # later, and a check for each would make three good ones in no time.
+        if node.state.answers:
+            node.wake.set()
         if kind in GONE:
             node.state.request_failed(kind)
         elif kind == node_failed_error.REFUSED:
             node.state.request_refused(CERTIFICATE_REFUSED)
-        node.wake.set()
         self._apply(node, word)
 
     def follow_settings(self) -> None:
@@ -190,8 +193,11 @@ class NodeStates:
         while True:
             due = self._clock() + EVERY_S
             node.wake.clear()
-            self.follow_settings()
-            await self._check(node)
+            try:
+                self.follow_settings()
+                await self._check(node)
+            except Exception:  # a caller's `on_step` failed: the node must still be watched
+                LOG.exception("the states could not follow node %s", node.node_id)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(node.wake.wait(), max(0.0, due - self._clock()))
 

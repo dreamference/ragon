@@ -79,6 +79,7 @@ class ReportReader:
             lines.append(f"{SEEN_HEADER}: {self._seen[node_id]}")
         context = self._tls()
         writer = None
+        head = b""
         try:
             async with asyncio.timeout(limit_s):
                 reader, writer = await asyncio.open_connection(
@@ -92,7 +93,12 @@ class ReportReader:
         except ssl.SSLError as error:
             # In TLS 1.3 a refused primary learns it only when it reads.
             raise NodeReportError(REFUSED) from error
-        except (OSError, TimeoutError, asyncio.IncompleteReadError) as error:
+        except (ConnectionError, asyncio.IncompleteReadError) as error:
+            # The node proved who it is and then closed without a word: that is how its port turns
+            # away a certificate, because asyncio closes without the TLS alert.
+            turned_away = writer is not None and not head and not getattr(error, "partial", b"")
+            raise NodeReportError(REFUSED if turned_away else UNREACHABLE) from error
+        except (OSError, TimeoutError) as error:
             raise NodeReportError(UNREACHABLE) from error
         except asyncio.LimitOverrunError as error:
             raise NodeReportError(NOT_A_REPORT) from error

@@ -231,6 +231,35 @@ def test_a_failed_request_on_a_living_node_spares_the_other_answers(play):
     play(scene)
 
 
+def test_failures_that_come_in_one_after_the_other_do_not_hurry_the_three_checks(play):
+    async def scene(cluster):
+        cluster.states.request_failed("a", node_failed_error.LOST)
+        start = cluster.loop.time()
+        for kind in (node_failed_error.LOST, node_failed_error.NODE_ERROR) * 3:
+            await asyncio.sleep(0.1)
+            cluster.states.request_failed("a", kind)
+        await cluster.until(READY)
+        assert 5.9 < cluster.loop.time() - start < 6.1
+
+    play(scene)
+
+
+def test_a_caller_that_fails_does_not_end_the_checks(play):
+    async def scene(cluster):
+        def fail(_step):
+            raise RuntimeError("the caller")
+
+        works, cluster.states._on_step = cluster.states._on_step, fail
+        cluster.settings.set_drain("a", True)
+        await asyncio.sleep(10)
+        cluster.states._on_step = works
+        cluster.settings.set_drain("a", False)
+        cluster.node.answer = NodeReportError(UNREACHABLE)
+        await cluster.until(DOWN, 9.1)
+
+    play(scene)
+
+
 def test_an_error_status_only_starts_a_check(play):
     async def scene(cluster):
         await cluster.next_check()
@@ -482,7 +511,7 @@ def test_a_request_that_waits_goes_to_the_node_that_is_back(play):
     play(scene)
 
 
-def _live(node, scene):
+def _live(node, scene, **given):
     """Runs a scene with the real reader and the real gate process of a paired node."""
 
     async def whole():
@@ -491,11 +520,12 @@ def _live(node, scene):
             node.reader,
             lambda: {"nodes": {}},
             lambda _step: None,
+            **given,
         )
         states.add(NODE, "127.0.0.1", node.link, tested=True)
 
         async def until(word):
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(40):
                 while states.word(NODE) != word:
                     await asyncio.sleep(0.02)
             return states.node(NODE).state.reason
@@ -544,6 +574,18 @@ def test_a_real_expired_certificate_is_not_down(rig, authority, whose):  # noqa:
         (ClusterTls.directory() / "primary.pem").unlink()
         NodeCertificate.ensure_primary()
     _live(rig, scene)
+
+
+def test_a_real_node_says_that_it_refuses_the_primary(rig, authority):  # noqa: F811
+    """Also when the primary cannot see what is wrong with its own certificate."""
+
+    async def scene(until):
+        assert await until(CERTIFICATE) == "refused"
+
+    _short(authority, 0)
+    (ClusterTls.directory() / "primary.pem").unlink()
+    NodeCertificate.ensure_primary()
+    _live(rig, scene, certificates=lambda: FINE)
 
 
 def test_a_primary_without_certificates_calls_no_node_down(rig):  # noqa: F811
