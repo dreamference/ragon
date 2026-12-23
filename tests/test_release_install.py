@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import runpy
 import select
 import shlex
 import shutil
@@ -3879,7 +3880,6 @@ def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_pat
 # installed node's model gate. A deterministic backend behind the gate keeps this CPU-only.
 # The workflow sets the opt-in below via scripts/ci/node_update_container.py, using an ephemeral
 # release key and two test-only builds of the real updater. The normal release binary is the candidate.
-E2E_PREVIOUS_VERSION = "0.9.10.1"
 E2E_WINDOW = "01:30-06:45"
 
 
@@ -3889,6 +3889,7 @@ def update_container_inputs(request):
     binary_env = UPDATE_CONTAINER_BINARIES[request.node.originalname]
     variables = (
         binary_env,
+        "RAGON_E2E_UPDATE_BIN_VERSION",
         "RAGON_E2E_UPDATE_KEY",
         "RAGON_E2E_NODE_IMAGE",
         "RAGON_E2E_NODE_VERSION",
@@ -4149,7 +4150,9 @@ def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_m
     variables, _ = update_container_inputs
     out = run_update_in_container(tmp_path, update_container_inputs)
     assert_launcher_updated(
-        out, E2E_PREVIOUS_VERSION, variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"]
+        out,
+        variables["RAGON_E2E_UPDATE_BIN_VERSION"],
+        variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"],
     )
     assert_node_kept_and_serving(out, variables["RAGON_E2E_NODE_VERSION"])
     assert_night_migration_ran(out)
@@ -4162,7 +4165,9 @@ def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(
     variables, _ = update_container_inputs
     out = run_update_in_container(tmp_path, update_container_inputs)
     assert_launcher_updated(
-        out, E2E_PREVIOUS_VERSION, variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"]
+        out,
+        variables["RAGON_E2E_UPDATE_BIN_VERSION"],
+        variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"],
     )
     assert_node_kept_and_serving(out, variables["RAGON_E2E_NODE_VERSION"])
     with pytest.raises(AssertionError):
@@ -4170,6 +4175,16 @@ def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(
     after = _scenario_json(out, "state after: ")
     assert after["timer"] is True and after["templates"] == 1 and after["window"] is None, after
     assert not any("Night Shift migrated" in line for line in _scenario_lines(out, "update> ")), out
+
+
+@pytest.mark.parametrize("candidate", ["0.9.12", "0.9.12-rc.1", "0.9.0-dev.84"])
+def test_the_update_pair_starts_from_a_launcher_older_than_its_candidate(candidate):
+    """A dry run's candidate is numbered below the previous release; the pair must still update."""
+    from packaging.version import Version
+
+    pair = runpy.run_path(str(Path(__file__).parents[1] / "scripts/ci/node_update_container.py"))
+    assert Version(pair["prior_launcher_version"](candidate)) < Version(candidate)
+    assert pair["prior_launcher_version"]("0.9.12") == pair["PREVIOUS_VERSION"]
 
 
 def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatch, tmp_path):

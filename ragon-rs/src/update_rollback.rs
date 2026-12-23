@@ -1,19 +1,23 @@
 //! `ragon update --rollback` (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md, trackers #216 and #217), and
 //! what `ragon update` asks before it changes a file.
 //!
-//! On a Mac and on Windows both read the record of `ragon-rs/update-rollback`. Only
-//! `ragon update --set-up-rollback` creates one, when the switch is on and a person at a terminal agrees.
-//! This version still refuses it before that question, because it lacks
-//! [`ragon_update_rollback::machine::MISSING`]. Without a record a
-//! rollback is refused with one line and an update works as before. If a record is there, an
-//! update stops, and `--rollback` says why the record allows none. Where the record allows one, this
+//! Both read the record of `ragon-rs/update-rollback`. Only `ragon update --set-up-rollback` creates one,
+//! when the switch is on and a person at a terminal agrees. This version still refuses it before that
+//! question, because it lacks [`ragon_update_rollback::machine::MISSING`]. Without a record a
+//! rollback is refused with one line and an update works as before.
+//!
+//! With a record, `--rollback` says why the record allows none. Where the record allows one, this
 //! version still refuses, before the first service is held: it cannot read the live stores or tell
-//! whether every service starts through its guarded entry (§6 and §7 of the spec). On Linux nothing reads
-//! a record yet (#216).
+//! whether every service starts through its guarded entry (§6 and §7 of the spec). `ragon update` stops
+//! on a Mac and on Windows. On Linux it goes through the record: the release is put into a copy of the
+//! installed version ([`Here::stage`]), which then becomes the next one ([`Here::install`]). It is
+//! refused in the same place, for the same reason.
 
 use anyhow::Context;
 use ragon_update_rollback::machine::{Machine, Place};
-use ragon_update_rollback::{Adopt, Engine, Folders, Installed, Launch, Layout, NOT_SET_UP, OFF, cli};
+use ragon_update_rollback::{
+    Adopt, Engine, Folders, Host, Installed, Launch, Layout, OFF, Outcome, Stage, UpdateLock, cli,
+};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,10 +27,74 @@ const SET_UP: &str = "--set-up-rollback";
 const SET_UP_USAGE: &str = "usage: ragon update --set-up-rollback";
 
 /// One installation: its folders, what the set-up writes down for `ragon-rescue`, and its layout.
-struct Here {
+pub struct Here {
     folders: Folders,
     place: Place,
-    layout: Layout,
+    pub(crate) layout: Layout,
+    /// What stands in for the services, the fence and the restart in a test; otherwise [`Machine`].
+    pub(crate) host: Option<Box<dyn Host + Send>>,
+}
+
+impl Here {
+    fn new(folders: Folders, place: Place) -> Self {
+        let layout = place.layout(&folders);
+        Self { folders, place, layout, host: None }
+    }
+
+    pub(crate) fn with_engine<T>(&mut self, enabled: bool, work: impl FnOnce(&mut Engine<dyn Host + '_>) -> T) -> T {
+        let layout = &self.layout;
+        match &mut self.host {
+            Some(host) => work(&mut Engine { layout, host: host.as_mut(), enabled }),
+            None => work(&mut Engine { layout, host: &mut Machine::new(&self.folders, &self.place), enabled }),
+        }
+    }
+
+    /// Whether `ragon update` goes through the record. If not, [`Here::before_update`] says whether it
+    /// may go on at all.
+    pub fn updates_through_the_record(&self) -> anyhow::Result<bool> {
+        Ok(cfg!(target_os = "linux") && ragon_update_rollback::is_set_up(&self.layout).map_err(anyhow::Error::msg)?)
+    }
+
+    /// An unfinished update or rollback stops this one before anything is downloaded, and the shared
+    /// lock keeps the next one out until this one is over.
+    pub fn before_update(&self) -> anyhow::Result<Option<UpdateLock>> {
+        ragon_update_rollback::before_update(&self.layout).map_err(anyhow::Error::msg)
+    }
+
+    /// A copy of the installed version for the updater to work in, and the folder of its programs.
+    pub fn stage(&mut self) -> anyhow::Result<(Stage, PathBuf)> {
+        let stage = self.with_engine(self.place.enabled(), |engine| engine.stage_update()).map_err(anyhow::Error::msg)?;
+        let programs = stage.folder.join("client");
+        Ok((stage, programs))
+    }
+
+    /// `updated` says which version the updater put into `stage`; `None` if it had nothing to do.
+    pub fn install(&mut self, stage: Stage, updated: anyhow::Result<Option<String>>) -> anyhow::Result<()> {
+        let version = match updated {
+            Ok(Some(version)) => version,
+            nothing => {
+                self.with_engine(false, |engine| engine.discard(stage));
+                return nothing.map(|_| ());
+            }
+        };
+        let before = stage.installed().version.clone();
+        let enabled = self.place.enabled();
+        let done = self.with_engine(enabled, |engine| engine.install(stage, &version, "ragon update"));
+        match done.map_err(anyhow::Error::msg)? {
+            Outcome::Returned(why) => {
+                anyhow::bail!("Ragon {version} was not installed, and version {before} is back: {why}")
+            }
+            Outcome::Unhealthy(why) => println!("⚠️  Ragon {version} is installed, but {why}"),
+            _ => println!("✅ Ragon {version} is installed."),
+        }
+        if self.place.installed.app.is_some() {
+            println!("ℹ️  The desktop app stays as it is: it is not updated yet on a machine that keeps its previous version.");
+        }
+        if enabled && before != version {
+            println!("ℹ️  Version {before} is kept. `ragon update --rollback` goes back to it.");
+        }
+        Ok(())
+    }
 }
 
 /// Runs `ragon update <args>` and returns its exit code, or `None` when it is neither a rollback nor its
@@ -57,7 +125,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn set_up(
     args: &[String],
     enabled: bool,
-    here: anyhow::Result<Option<Here>>,
+    here: anyhow::Result<Here>,
     version: Option<&str>,
     io: &mut cli::Io,
 ) -> i32 {
@@ -68,9 +136,8 @@ fn set_up(
     let refused = match (here, version) {
         _ if !enabled => OFF.to_string(),
         (Err(why), _) => format!("{why:#}. Nothing was changed."),
-        (Ok(None), _) => "Update rollback can be set up only on a Mac and on Windows. Nothing was changed.".into(),
         (_, None) => "This ragon was built from source, and only a release can be kept. Nothing was changed.".into(),
-        (Ok(Some(here)), Some(version)) => {
+        (Ok(mut here), Some(version)) => {
             let adopt = Adopt {
                 id: version,
                 version,
@@ -78,15 +145,14 @@ fn set_up(
                 stores: BTreeMap::new(),
                 asked_by: "ragon update --set-up-rollback",
             };
-            let host = &mut Machine::new(&here.folders, &here.place);
-            return ragon_update_rollback::set_up(&mut Engine { layout: &here.layout, host, enabled }, &adopt, io);
+            return here.with_engine(enabled, |engine| ragon_update_rollback::set_up(engine, &adopt, io));
         }
     };
     let _ = writeln!(io.out, "{refused}");
     1
 }
 
-fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Option<Here>>, io: &mut cli::Io) -> i32 {
+pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here>, io: &mut cli::Io) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut rest: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--rollback").collect();
     rest.sort_unstable();
@@ -98,12 +164,9 @@ fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Option<Here>>, 
     let refused = match here {
         // Off is off, whatever else is wrong.
         _ if !enabled => OFF.to_string(),
-        Ok(Some(here)) => {
-            let host = &mut Machine::new(&here.folders, &here.place);
-            let mut engine = Engine { layout: &here.layout, host, enabled };
-            return cli::run(&args, &mut engine, "ragon update --rollback", io);
+        Ok(mut here) => {
+            return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
         }
-        Ok(None) => NOT_SET_UP.to_string(),
         Err(why) => format!("{why:#}. Nothing was changed."),
     };
     let line = if rest.contains(&"--json") {
@@ -115,11 +178,6 @@ fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Option<Here>>, 
     1
 }
 
-/// Where the installation of the running `ragon` keeps its record; `None` where none is read.
-pub fn layout() -> anyhow::Result<Option<Layout>> {
-    Ok(here()?.map(|here| here.layout))
-}
-
 /// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
 /// from other folders, so a removal would end halfway. No command undoes a finished set-up yet (#219).
 pub fn blocks_uninstall() -> Option<String> {
@@ -127,8 +185,8 @@ pub fn blocks_uninstall() -> Option<String> {
     if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
         return None;
     }
-    match layout() {
-        Ok(layout) => layout.and_then(|layout| set_up_there(&layout)),
+    match here() {
+        Ok(here) => set_up_there(&here.layout),
         Err(why) => Some(format!("{why:#}")),
     }
 }
@@ -140,37 +198,55 @@ fn set_up_there(layout: &Layout) -> Option<String> {
     })
 }
 
-fn here() -> anyhow::Result<Option<Here>> {
-    if !(cfg!(target_os = "macos") || cfg!(windows)) {
-        return Ok(None);
-    }
+/// The installation of the running `ragon`.
+pub fn here() -> anyhow::Result<Here> {
     let exe = std::env::current_exe()?.canonicalize()?;
-    let client = exe.parent().context("the running ragon has no folder")?;
     let folders = Folders::here().map_err(anyhow::Error::msg)?;
+    installation_of(&exe, folders, ragon_airgapped::user_config_file(), crate::node_command::admin_path())
+}
+
+/// The installation whose client has the program `exe`; `admin` is its user's `ragon-admin`.
+pub(crate) fn installation_of(
+    exe: &Path,
+    folders: Folders,
+    config: Option<PathBuf>,
+    admin: Option<PathBuf>,
+) -> anyhow::Result<Here> {
     if exe.starts_with(&folders.generations) {
-        let place = Place::of_generation(&folders, &exe).map_err(anyhow::Error::msg)?;
-        return Ok(place.map(|place| {
-            let layout = place.layout(&folders);
-            Here { folders, place, layout }
-        }));
+        let place = Place::of_generation(&folders, exe).map_err(anyhow::Error::msg)?;
+        let place = place.with_context(|| format!("{} belongs to no installation", exe.display()))?;
+        return Ok(Here::new(folders, place));
     }
+    let client = exe.parent().context("the running ragon has no folder")?;
     let node = if cfg!(windows) {
         crate::node_update::installed().map(|node| node.root)
     } else {
         crate::mac_node_update::installed().map(|node| node.prefix)
     };
-    let place = Place::new(installed(client, node)?, ragon_airgapped::user_config_file());
-    let layout = place.layout(&folders);
-    Ok(Some(Here { folders, place, layout }))
+    let installed = Installed {
+        client: Some(client.into()),
+        app: crate::update::recorded_app(client),
+        node,
+        venv: admin.filter(|_| cfg!(target_os = "linux")).and_then(|admin| environment(&admin)),
+        user: Some(owner(client)?),
+    };
+    Ok(Here::new(folders, Place::new(installed, config)))
 }
 
-/// The first thing `ragon` does on a Mac and on Windows: where rollback is set up, the programs at the
+/// The Python environment that a `ragon-admin` belongs to, through its links.
+fn environment(admin: &Path) -> Option<PathBuf> {
+    let venv = admin.canonicalize().ok()?.parent()?.parent()?.to_path_buf();
+    venv.join("pyvenv.cfg").is_file().then_some(venv)
+}
+
+/// The first thing `ragon` does: where rollback is set up, the programs at the
 /// old paths are not the installed version. This starts the installed one in its place, or nothing.
 pub fn hand_over_at_start() {
     let set_up = Folders::here().is_ok_and(|folders| folders.state.exists());
-    let Ok(Some(here)) = (if set_up { here() } else { Ok(None) }) else {
+    if !set_up {
         return;
-    };
+    }
+    let Ok(here) = here() else { return };
     let own = std::env::current_exe().and_then(|exe| exe.canonicalize());
     let Ok(own) = own else { return };
     let why = match ragon_update_rollback::hand_over(&here.layout, &own) {
@@ -197,16 +273,7 @@ fn become_program(program: &Path) -> io::Error {
     }
 }
 
-fn installed(client: &Path, node: Option<PathBuf>) -> anyhow::Result<Installed> {
-    Ok(Installed {
-        client: Some(client.into()),
-        app: crate::update::recorded_app(client),
-        user: Some(owner(client)?),
-        node,
-    })
-}
-
-/// Whose client this is: on a Mac the owner of its folder, also under `sudo`.
+/// Whose client this is: the owner of its folder, also under `sudo`.
 #[cfg(unix)]
 fn owner(client: &Path) -> anyhow::Result<String> {
     use std::os::unix::fs::MetadataExt;
@@ -223,13 +290,13 @@ fn owner(_client: &Path) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use ragon_update_rollback::machine::{MISSING, NOT_YET};
-    use ragon_update_rollback::{FORMAT, Generation, Record, State, atomic_write, build};
+    use ragon_update_rollback::{FORMAT, Generation, NOT_SET_UP, Record, State, atomic_write, build};
 
     const N: &str = "0.9.12";
     const N1: &str = "0.9.13";
 
     /// The exit code and what was printed.
-    fn asked(args: &[&str], enabled: bool, here: Option<Here>) -> (i32, String) {
+    fn asked(args: &[&str], enabled: bool, here: Here) -> (i32, String) {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let mut out = Vec::new();
         let mut io = cli::Io { input: &mut io::empty(), out: &mut out, terminal: false };
@@ -244,8 +311,8 @@ mod tests {
         std::fs::write(client.join("ragon"), N1).unwrap();
         let folders = Folders { generations: root.join("generations"), state: root.join("state") };
         let installed = Installed { client: Some(client), user: Some("501".into()), ..Installed::default() };
-        let layout = Layout { reserve_bytes: 0, ..Layout::mac(&folders, &installed) };
-        Here { folders, place: Place::new(installed, None), layout }
+        let layout = Layout { reserve_bytes: 0, ..Layout::unix(&folders, &installed) };
+        Here { layout, ..Here::new(folders, Place::new(installed, None)) }
     }
 
     /// The record of a machine that keeps both versions, as an update leaves it.
@@ -302,23 +369,20 @@ mod tests {
     fn a_machine_that_was_never_set_up_refuses_with_one_line() {
         let root = tempfile::tempdir().unwrap();
         test_install(root.path());
-        let nowhere = || None;
-        let mac_or_windows = || Some(test_install(root.path()));
         let before = files(root.path());
-        for here in [&nowhere as &dyn Fn() -> Option<Here>, &mac_or_windows] {
-            for (enabled, line) in [(false, OFF), (true, NOT_SET_UP)] {
-                for args in [vec!["--rollback"], vec!["--rollback", "--yes"], vec!["--check", "--rollback"]] {
-                    assert_eq!(asked(&args, enabled, here()), (1, format!("{line}\n")), "{args:?}");
-                }
-                let (code, out) = asked(&["--rollback", "--check", "--json"], enabled, here());
-                let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
-                assert_eq!((code, answer), (1, serde_json::json!({ "possible": false, "reason": line })));
+        for (enabled, line) in [(false, OFF), (true, NOT_SET_UP)] {
+            let here = || test_install(root.path());
+            for args in [vec!["--rollback"], vec!["--rollback", "--yes"], vec!["--check", "--rollback"]] {
+                assert_eq!(asked(&args, enabled, here()), (1, format!("{line}\n")), "{args:?}");
             }
+            let (code, out) = asked(&["--rollback", "--check", "--json"], enabled, here());
+            let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!((code, answer), (1, serde_json::json!({ "possible": false, "reason": line })));
         }
         assert_eq!(files(root.path()), before);
     }
 
-    fn asked_to_set_up(args: &[&str], enabled: bool, here: Option<Here>, version: Option<&str>) -> (i32, String) {
+    fn asked_to_set_up(args: &[&str], enabled: bool, here: Here, version: Option<&str>) -> (i32, String) {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let mut out = Vec::new();
         let mut io = cli::Io { input: &mut io::Cursor::new("yes\n"), out: &mut out, terminal: true };
@@ -329,12 +393,11 @@ mod tests {
     #[test]
     fn the_set_up_is_refused_before_its_question_and_leaves_no_record() {
         let root = tempfile::tempdir().unwrap();
-        let here = || Some(test_install(root.path()));
+        let here = || test_install(root.path());
         let layout = test_install(root.path()).layout;
         let before = files(root.path());
         for (enabled, here, version, words) in [
             (false, here(), Some(N), OFF),
-            (true, None, Some(N), "only on a Mac and on Windows"),
             (true, here(), None, "built from source"),
             (true, here(), Some(N), MISSING),
         ] {
@@ -359,13 +422,15 @@ mod tests {
 
     #[test]
     fn the_set_up_takes_no_answer_beforehand() {
+        let root = tempfile::tempdir().unwrap();
         for args in [vec![SET_UP, "--yes"], vec![SET_UP, "--rollback"], vec![SET_UP, SET_UP]] {
-            assert_eq!(asked_to_set_up(&args, true, None, Some(N)), (2, format!("{SET_UP_USAGE}\n")), "{args:?}");
+            assert_eq!(asked_to_set_up(&args, true, test_install(root.path()), Some(N)), (2, format!("{SET_UP_USAGE}\n")), "{args:?}");
         }
     }
 
     #[test]
     fn what_only_ragon_rescue_takes_is_not_an_argument_here() {
+        let root = tempfile::tempdir().unwrap();
         for args in [
             vec!["--rollback", "--watchdog=13"],
             vec!["--rollback", "--resume"],
@@ -373,7 +438,7 @@ mod tests {
             vec!["--rollback", "--yes", "--check"],
             vec!["--rollback", "extra"],
         ] {
-            assert_eq!(asked(&args, true, None), (2, format!("{USAGE}\n")), "{args:?}");
+            assert_eq!(asked(&args, true, test_install(root.path())), (2, format!("{USAGE}\n")), "{args:?}");
         }
     }
 
@@ -389,7 +454,7 @@ mod tests {
             keep_both(&test_install(root.path()).layout, state);
             let before = files(root.path());
             for args in [["--rollback", "--check"], ["--rollback", "--yes"]] {
-                let (code, out) = asked(&args, true, Some(test_install(root.path())));
+                let (code, out) = asked(&args, true, test_install(root.path()));
                 assert_eq!(code, 1);
                 assert!(out.contains(line), "{state:?} {args:?}: {out}");
             }
@@ -406,7 +471,7 @@ mod tests {
         keep_both(&here.layout, State::Stable);
         let kept = here.layout.generation(N).join("client/ragon");
         std::fs::write(&kept, "changed").unwrap();
-        let (code, out) = asked(&["--rollback", "--check"], true, Some(here));
+        let (code, out) = asked(&["--rollback", "--check"], true, here);
         assert_eq!(code, 1);
         assert!(!out.contains(NOT_YET) && out.contains("ragon"), "{out}");
     }

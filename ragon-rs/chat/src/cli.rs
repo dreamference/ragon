@@ -939,7 +939,7 @@ pub async fn serve_with_dirs(
         if options.front_url.is_none() && text.contains("discord_web_url") {
             eprintln!("ragon chat: Discord: `discord_web_url` is not a plain https:// address; no links are offered.");
         }
-        match discord::start(api, dir.clone(), inbound_tx.clone(), out_rx, options).await {
+        match discord::start(api, dir.clone(), inbound_tx.clone(), out_rx, options, airgapped_fn.clone()).await {
             Ok(username) => {
                 hub.add_adapter("discord", out_tx);
                 adapters += 1;

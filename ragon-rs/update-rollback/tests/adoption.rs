@@ -13,7 +13,8 @@ type Kind = (&'static str, fn(&Path) -> Machine);
 /// What an error says, and the fault that causes it.
 type Failure = (&'static str, fn(&mut Machine));
 
-const KINDS: [Kind; 4] = [
+const KINDS: [Kind; 5] = [
+    ("Linux node", linux_node),
     ("Mac client", mac_client),
     ("Mac node", mac_node),
     ("Windows client", windows_client),
@@ -44,6 +45,37 @@ fn at(
     machine
 }
 
+fn linux_node(root: &Path) -> Machine {
+    let share = "home/.local/share/dreamference";
+    let installed = Installed {
+        client: Some(root.join(share).join("ragon/bin")),
+        venv: Some(root.join(share).join("venv")),
+        user: Some("1000".into()),
+        ..Installed::default()
+    };
+    #[cfg(unix)]
+    {
+        let bin = root.join(share).join("venv/bin");
+        fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink("python3", bin.join("python")).unwrap();
+    }
+    let programs = [
+        (
+            "home/.local/share/dreamference/ragon/bin/ragon",
+            "client/ragon",
+        ),
+        (
+            "home/.local/share/dreamference/ragon/plugins-mirror.tar.zst",
+            "plugins-mirror.tar.zst",
+        ),
+        (
+            "home/.local/share/dreamference/venv/bin/python3",
+            "venv/bin/python3",
+        ),
+    ];
+    at(root, Layout::unix, &installed, &programs)
+}
+
 fn mac_client(root: &Path) -> Machine {
     let installed = Installed {
         client: Some(root.join("home/.local/share/dreamference/ragon")),
@@ -62,7 +94,7 @@ fn mac_client(root: &Path) -> Machine {
             "app/Contents/MacOS/Ragon",
         ),
     ];
-    at(root, Layout::mac, &installed, &programs)
+    at(root, Layout::unix, &installed, &programs)
 }
 
 fn mac_node(root: &Path) -> Machine {
@@ -86,7 +118,7 @@ fn mac_node(root: &Path) -> Machine {
         ),
         ("home/.local/share/dreamference/ragon/ragon", "client/ragon"),
     ];
-    at(root, Layout::mac, &installed, &programs)
+    at(root, Layout::unix, &installed, &programs)
 }
 
 fn windows_client(root: &Path) -> Machine {
@@ -415,7 +447,7 @@ fn a_client_only_install_keeps_its_versions_apart_from_other_users() {
         ..Installed::default()
     };
     assert_eq!(
-        Layout::mac(&Folders::mac(), &node).state,
+        Layout::unix(&Folders::mac(), &node).state,
         Path::new("/Library/Application Support/Ragon Update")
     );
 }

@@ -78,15 +78,6 @@ def test_a_hosted_record_is_graded_as_partial() -> None:
     assert "a hosted record is a partial proof" in HARNESS
 
 
-def test_a_build_the_installer_would_give_no_wsl_is_never_taken_silently() -> None:
-    steps = workflow()["jobs"]["artifacts"]["steps"]
-    collect = next(s["run"] for s in steps if s.get("id") == "collect")
-    installer = (ROOT / "install.ps1").read_text(encoding="utf-8")
-    assert '[version]"0.9.11"' in installer
-    assert 'sort -V | head -1)" != 0.9.11' in collect
-    assert "its installer has no WSL part" in collect and "built_as: $built_as" in collect
-
-
 def test_a_live_step_that_hangs_ends_and_leaves_its_output() -> None:
     live = HARNESS[HARNESS.index('if ($Mode -in @("run", "hosted"))') :]
     assert "Invoke-ProofCommand" not in live

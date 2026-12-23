@@ -1,6 +1,6 @@
 # The Windows node install and rollback proof on a runner that is thrown away (ragon-tracker#317):
-# real build artifacts, the real installer, the real service manager, accounts, firewall, sshd and
-# WSL. tests/windows/node-proof.ps1 -Mode hosted does the work and grades its own record; a missing
+# real build artifacts, the real installer, the real service manager, accounts, firewall and
+# sshd. tests/windows/node-proof.ps1 -Mode hosted does the work and grades its own record; a missing
 # result or a skipped check fails the job. The two control jobs break the installer's rollback on
 # purpose and must be caught.
 #
@@ -27,11 +27,6 @@ permissions:
   contents: read
   actions: read
 
-env:
-  # Stands in for ragon-wsl-amd64.tar.gz while the release carries none (its build has no pins yet).
-  STAND_IN: alpine-minirootfs-3.22.8-x86_64
-  STAND_IN_SHA256: 2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5
-
 jobs:
   artifacts:
     name: The artifacts under test
@@ -39,7 +34,6 @@ jobs:
     timeout-minutes: 15
     outputs:
       version: ${{ steps.collect.outputs.version }}
-      stand_in: ${{ steps.collect.outputs.stand_in }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Collect, check and sign
@@ -55,7 +49,7 @@ jobs:
           if [[ -n "$RELEASE" && -z "$BUILD_RUN" ]]; then
             [[ "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::not a release tag"; exit 1; }
             gh release download "$RELEASE" -D proof/assets -p SHA256SUMS -p SHA256SUMS.sig -p fit.ps1 \
-              -p "*-$target.gz" -p "ragon-$target.sha256sums" -p 'ragon-engine-*-windows-gfx1151.zip' -p 'ragon-wsl-amd64.tar.gz'
+              -p "*-$target.gz" -p "ragon-$target.sha256sums" -p 'ragon-engine-*-windows-gfx1151.zip'
             printf 'ragon-release %s\n' "$(grep -v '^#' ragon-rs/release-signing.pub | head -1)" > proof/keys/allowed
             ssh-keygen -Y verify -f proof/keys/allowed -I ragon-release -n ragon-release \
               -s proof/assets/SHA256SUMS.sig < proof/assets/SHA256SUMS
@@ -78,33 +72,18 @@ jobs:
           engine=(proof/assets/ragon-engine-*-windows-gfx1151.zip)
           [[ ${#engine[@]} -eq 1 && -f "${engine[0]}" ]] || { echo "::error::expected one engine archive"; exit 1; }
           version="${engine[0]##*/ragon-engine-}"; version="${version%-windows-gfx1151.zip}"
-          built_as="$version"
-          # install.ps1 takes WSL from 0.9.11 on. A dry run is numbered from setup.py (0.9.0-dev.N), so
-          # its engine archive gets a 0.9.11 name here, the bytes unchanged; an older release is refused.
-          if [[ "$(printf '%s\n' 0.9.11 "${version%%-*}" | sort -V | head -1)" != 0.9.11 ]]; then
-            [[ -n "$BUILD_RUN" && "$version" == *-dev.* ]] || { echo "::error::$version is older than 0.9.11: its installer has no WSL part"; exit 1; }
-            version="0.9.11-dev.${version##*-dev.}"
-            mv "${engine[0]}" "proof/assets/ragon-engine-$version-windows-gfx1151.zip"
-          fi
           cp install.ps1 proof/keys/install.ps1
-          stand_in=""
-          if [[ ! -f proof/assets/ragon-wsl-amd64.tar.gz ]]; then
-            stand_in="$STAND_IN"
-            curl -fsSL --retry 3 -o proof/assets/ragon-wsl-amd64.tar.gz \
-              "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/$STAND_IN.tar.gz"
-            echo "$STAND_IN_SHA256  proof/assets/ragon-wsl-amd64.tar.gz" | sha256sum -c
-          fi
-          if [[ -n "$BUILD_RUN" || -n "$stand_in" ]]; then
+          if [[ -n "$BUILD_RUN" ]]; then
             # Not what the release job signed: a key made here, and an installer copy that trusts it.
             python3 .github/scripts/sign_fake_release.py proof/assets proof/signing
             mv proof/signing/install.ps1 proof/keys/install.ps1
             rm -r proof/signing
           fi
-          jq -n --arg release "$RELEASE" --arg run "$BUILD_RUN" --arg version "$version" --arg built_as "$built_as" --arg stand_in "$stand_in" \
+          jq -n --arg release "$RELEASE" --arg run "$BUILD_RUN" --arg version "$version" \
             --arg commit "$(jq -r '.head_sha // ""' proof/run.json 2>/dev/null || true)" --arg harness "$GITHUB_SHA" \
-            '{release: $release, build_run: $run, build_commit: $commit, version: $version, built_as: $built_as, wsl_stand_in: $stand_in, harness_commit: $harness}' \
+            '{release: $release, build_run: $run, build_commit: $commit, version: $version, harness_commit: $harness}' \
             | tee proof/keys/source.json
-          { echo "version=$version"; echo "stand_in=$stand_in"; } >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: node-proof-input
@@ -113,7 +92,7 @@ jobs:
           retention-days: 3
 
   proof:
-    name: ${{ matrix.control == 'none' && 'Install, WSL import and rollback' || format('Control - {0}', matrix.control) }}
+    name: ${{ matrix.control == 'none' && 'Install and rollback' || format('Control - {0}', matrix.control) }}
     needs: artifacts
     runs-on: windows-2025
     timeout-minutes: 30
@@ -133,7 +112,6 @@ jobs:
         shell: powershell
         env:
           VERSION: ${{ needs.artifacts.outputs.version }}
-          STAND_IN: ${{ needs.artifacts.outputs.stand_in }}
           CONTROL: ${{ matrix.control }}
         run: |
           $ErrorActionPreference = "Continue"
@@ -141,7 +119,7 @@ jobs:
           Copy-Item proof\keys\source.json report\
           & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\node-proof.ps1 -Mode hosted `
             -Assets proof\assets -Installer proof\keys\install.ps1 -Version $env:VERSION `
-            "-WslStandIn:$env:STAND_IN" -Control $env:CONTROL -RecordPath report\node-proof.json 2>&1 |
+            -Control $env:CONTROL -RecordPath report\node-proof.json 2>&1 |
             ForEach-Object { "$_" } | Tee-Object -FilePath report\verdict.txt
           $Code = $LASTEXITCODE
           $Lines = @(Get-Content report\verdict.txt)
