@@ -3,7 +3,8 @@
 import asyncio
 import socket
 import ssl
-from collections.abc import AsyncIterator, Awaitable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Final
 
 from dreamference.node.cluster_tls import ClusterTls
@@ -38,13 +39,20 @@ PROBES: Final[tuple[tuple[str, int], ...]] = (
 class NodeLink:
     """A connection that serves one request and is then dropped."""
 
-    def __init__(self, node: ForwardNode, context: ssl.SSLContext | None, stall_s: float) -> None:
+    def __init__(
+        self,
+        node: ForwardNode,
+        context: ssl.SSLContext | None,
+        stall_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         """Prepare a connection without opening it.
 
         Args:
             node: The node.
             context: The primary's TLS context; None only for a local node.
             stall_s: How long the upload of the request may stand still.
+            clock: Seconds source that never goes back.
         """
         self._node = node
         self._context = context
@@ -54,6 +62,9 @@ class NodeLink:
         self._headers: dict[str, str] = {}
         # How long a read may wait; None for ever. The caller changes it as the answer goes on.
         self.limit: float | None = None
+        self._clock = clock
+        # When the last piece of the answer came, a token or a mark; before the first, the start.
+        self.moved = clock()
         # Whether HTTP itself says where the body ends.
         self.framed = True
 
@@ -132,6 +143,7 @@ class NodeLink:
             self.framed = False
             reader, _ = self._open_streams()
             while piece := await self._guard(reader.read(BUFFER), self.limit):
+                self.moved = self._clock()
                 yield piece
             if self._dropped:
                 raise NodeFailedError(LOST)
@@ -154,6 +166,7 @@ class NodeLink:
             if not piece:
                 raise NodeFailedError(LOST)
             size -= len(piece)
+            self.moved = self._clock()
             yield piece
 
     @staticmethod

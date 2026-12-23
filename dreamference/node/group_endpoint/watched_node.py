@@ -20,6 +20,8 @@ class WatchedNode:
         report: Its last report, also when it is out now; None before the first.
         lost: Set once it is dead or removed, for `ForwardNode.lost`. A node that is back has a new
             one, so take it anew for each request.
+        hung: Set while it answers its checks but its engine has not for 30 s, for `ForwardNode.hung`.
+            It stays the same one.
         room: Its seats and longest request while it is in the pool, else None.
         wake: Set to check it now.
         task: What checks it.
@@ -32,6 +34,7 @@ class WatchedNode:
     since: float
     report: NodeReport | None = None
     lost: asyncio.Event = field(default_factory=asyncio.Event)
+    hung: asyncio.Event = field(default_factory=asyncio.Event)
     room: tuple[int, int] | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None

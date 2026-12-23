@@ -272,6 +272,44 @@ def test_an_error_status_only_starts_a_check(play):
     play(scene)
 
 
+def test_two_error_statuses_in_a_row_take_a_node_with_good_checks_out(play):
+    async def scene(cluster):
+        error = node_failed_error.NODE_ERROR
+        lost = cluster.states.node("a").lost
+        cluster.states.request_failed("a", error)
+        await asyncio.sleep(10)  # the good checks in between do not see the fault
+        assert cluster.states.word("a") == READY and cluster.serves()
+        cluster.states.request_failed("a", error)
+        assert cluster.states.word("a") == DOWN and not cluster.serves()
+        assert cluster.states.node("a").state.reason == error
+        start = cluster.loop.time()
+        for _ in range(4):  # sent before it was out
+            await asyncio.sleep(0.1)
+            cluster.states.request_failed("a", error)
+        await cluster.until(READY)
+        assert 5.9 < cluster.loop.time() - start < 6.1  # three good checks
+        assert not lost.is_set() and not cluster.states.node("a").hung.is_set()
+        cluster.states.request_failed("a", error)  # the count began anew
+        assert cluster.states.word("a") == READY
+
+    play(scene)
+
+
+def test_a_good_answer_between_two_error_statuses_keeps_the_node(play):
+    async def scene(cluster):
+        for _ in range(3):
+            cluster.states.request_failed("a", node_failed_error.NODE_ERROR)
+            cluster.states.request_answered("a")
+            assert cluster.states.word("a") == READY and cluster.serves()
+        cluster.states.request_answered("gone")
+        for _ in range(2):
+            cluster.states.request_failed("a", node_failed_error.NODE_ERROR)
+        cluster.states.request_answered("a")  # sent before; only checks bring it back
+        assert cluster.states.word("a") == DOWN
+
+    play(scene)
+
+
 def test_a_failure_during_a_check_waits_for_that_check(play):
     async def scene(cluster):
         cluster.node.took = 1.0
@@ -405,16 +443,38 @@ def test_a_node_that_cannot_serve_is_down_and_says_why(play, answer, reason):
     play(scene)
 
 
-def test_a_node_whose_engine_is_slow_to_answer_keeps_its_running_answers_for_30_s(play):
+def test_a_node_whose_engine_does_not_answer_ends_no_answer_that_moves(play):
     async def scene(cluster):
-        lost = cluster.states.node("a").lost
+        node = cluster.states.node("a")
+        lost = node.lost
         cluster.node.answer = _report("unhealthy")
         await cluster.until(DOWN)
-        assert not lost.is_set() and not cluster.serves()
-        await asyncio.sleep(20)
-        assert not lost.is_set()
-        await asyncio.sleep(10)  # OP11: now it counts as stalled
-        assert lost.is_set()
+        assert not cluster.serves()
+        await asyncio.sleep(60)
+        assert not lost.is_set()  # that would end every answer, also one whose tokens arrive
+        assert node.hung.is_set()  # this ends only those that bring nothing (OP11)
+        cluster.node.answer = _report()
+        await cluster.next_check()
+        assert not node.hung.is_set()
+        cluster.node.answer = NodeReportError(UNREACHABLE)
+        await asyncio.sleep(9)
+        assert lost.is_set()  # a silent node ends all of them
+
+    play(scene)
+
+
+def test_a_node_hangs_after_30_s_and_not_after_a_number_of_checks(play):
+    async def scene(cluster):
+        node = cluster.states.node("a")
+        cluster.node.answer = _report("unhealthy")
+        await cluster.next_check()
+        start, asked = cluster.loop.time(), len(cluster.node.asked)
+        while not node.hung.is_set():
+            node.wake.set()  # as a failed request does
+            await asyncio.sleep(0.5)
+            assert cluster.loop.time() - start < 40
+        assert 29.9 < cluster.loop.time() - start < 31
+        assert len(cluster.node.asked) - asked > 30 and not node.lost.is_set()
 
     play(scene)
 

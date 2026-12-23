@@ -2,7 +2,8 @@
 
 Each node is asked for its report every 3 s, counted from start to start, with a limit of 2 s
 (OP41). So a node that falls silent right after a good check is Down 8 s later. A request that
-found no node there takes it out at once and starts a check.
+found no node there takes it out at once and starts a check. So do two requests in a row that it
+answered with a server error, which its report does not show.
 
 `NodeStates` is the only one that puts nodes into the pool of the placement policy and takes them
 out. Everything runs in one event loop; only the checks wait.
@@ -46,7 +47,7 @@ LIMIT_S: Final[float] = 2.0
 # SGLang and vLLM do not say how many requests they run at once. A node is never overfilled.
 SEATS_UNKNOWN: Final[int] = 1
 
-# The failures of a request that mean that nobody is there. After an error status
+# The failures of a request that mean that nobody is there. After one error status
 # (`node_failed_error.NODE_ERROR`) the node is only checked: it did answer, and one request that
 # every engine fails at must not take one node after the other out for everybody.
 GONE: Final[frozenset[str]] = frozenset(
@@ -152,9 +153,21 @@ class NodeStates:
             node.wake.set()
         if kind in GONE:
             node.state.request_failed(kind)
+        elif kind == node_failed_error.NODE_ERROR:
+            node.state.request_error(kind)
         elif kind == node_failed_error.REFUSED:
             node.state.request_refused(CERTIFICATE_REFUSED)
         self._apply(node, word)
+
+    def request_answered(self, node_id: str) -> None:
+        """A node gave a good answer, so its next server error is the first one again.
+
+        Call it for each request whose `ForwardResult.outcome` is `FINISHED` with a `status` below
+        400, with the result's `node_id`. An answer that was cut, or whose client left, says nothing.
+        """
+        node = self._nodes.get(node_id)
+        if node is not None:
+            node.state.request_answered()
 
     def follow_settings(self) -> None:
         """Take over the drains Admin saved.
@@ -224,14 +237,14 @@ class NodeStates:
 
     def _answered(self, node: WatchedNode, report: NodeReport) -> None:
         if self._room(report) is None:
-            node.state.missed(NOT_A_REPORT)
+            node.state.missed(NOT_A_REPORT, self._clock())
             return
         node.report = report
         hold = str(report.hold.get("kind")) if report.hold else ""
         if report.state == SERVING:
             node.state.good(hold)
         else:
-            node.state.missed(report.state, hold)
+            node.state.missed(report.state, self._clock(), hold)
 
     def _silent(self, node: WatchedNode, why: str, cause: BaseException | None) -> None:
         # The node may just close on a primary whose certificate ended, so silence is looked at too.
@@ -242,7 +255,7 @@ class NodeStates:
             code = cause.verify_code if isinstance(cause, ssl.SSLCertVerificationError) else 0
             node.state.refused(VERIFY_REASONS.get(code, CERTIFICATE_REFUSED))
         else:
-            node.state.missed(why, silent=why == UNREACHABLE)
+            node.state.missed(why, self._clock(), silent=why == UNREACHABLE)
 
     def _own_certificate(self) -> str:
         """What is wrong with the primary's own certificates, or an empty string."""
@@ -265,7 +278,7 @@ class NodeStates:
         return (seats, longest) if usable else None
 
     def _apply(self, node: WatchedNode, before: str) -> None:
-        """Bring the pool, `lost` and the log in line with a node's state."""
+        """Bring the pool, `lost`, `hung` and the log in line with a node's state."""
         word = node.state.word
         if word != before:
             node.since = self._clock()
@@ -282,3 +295,7 @@ class NodeStates:
             self._on_step(step)
         if node.state.dead:
             node.lost.set()
+        if node.state.hung(self._clock()):
+            node.hung.set()
+        else:
+            node.hung.clear()
