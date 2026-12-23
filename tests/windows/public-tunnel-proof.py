@@ -6,9 +6,10 @@ The generated install script runs as an administrator runs it, and the service i
 one job: keep the ssh tunnel up, under its own account and with its own key, so that what reaches the
 relay's loopback ports arrives at the node's. The relay is a real SSH server on this machine
 (asyncssh, port 22, the name in the hosts file) that lets in the service's key only and forwards the
-two public ports only. Behind the tunnel stand-in listeners take the place of `ragon web`: it does
-not serve the public page on Windows (`RestartPermit` in ragon-rs/web/src/public_restart.rs), so
-no page is requested here.
+two public ports only. Behind the tunnel stand-in listeners show first that every byte arrives; then
+`ragon web serve` takes their place and its sign-in page is requested through the relay's port, as
+the relay box's proxy asks for it. `ragon-admin web public enable` does not run on Windows yet, so the
+files it writes on Linux are made here, the start permission closed to all but this account.
 
 It makes and removes a real service, stops the machine's own sshd and edits the hosts file: only
 for a machine that is thrown away.
@@ -16,9 +17,13 @@ for a machine that is thrown away.
 
 import asyncio
 import contextlib
+import datetime
 import os
 import shutil
+import signal
 import socket
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,12 +31,16 @@ import time
 from pathlib import Path
 
 import asyncssh
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from dreamference.remote.remote_public_route import (
     NODE_HTTP_PORT,
     NODE_PUBLIC_PORT,
     PUBLIC_HTTP_TUNNEL_PORT,
     PUBLIC_TUNNEL_PORT,
+    RemotePublicRoute,
 )
 from dreamference.remote.remote_windows_service import ADMINS_SID, SERVICE_NAME, STATE_DIR_DEFAULT
 from dreamference.remote.remote_windows_service import RemoteWindowsService as Service
@@ -48,6 +57,13 @@ ROUTES = {PUBLIC_TUNNEL_PORT: NODE_PUBLIC_PORT, PUBLIC_HTTP_TUNNEL_PORT: NODE_HT
 # The service starts a tunnel that ended again after 10 seconds.
 UP_WITHIN = 45.0
 # What haproxy puts first on a connection, then more than one ssh packet of every byte value.
+CONFIG = Path.home() / ".config" / "dreamference"
+PAGE = "page.example.org"
+SECRET = "0123456789abcdef" * 4
+# `ROUTE_TLV` in ragon-rs/web/src/public.rs: where the relay's proxy puts the route's secret.
+ROUTE_TLV = 0x05
+PAGE_FILES = (CONFIG / "web-public.toml", CONFIG / "web-public.resume")
+PERMISSION = PAGE_FILES[1]
 PAYLOAD = b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c" + bytes(range(256)) * 512
 
 
@@ -128,6 +144,120 @@ async def through(port: int) -> bytes:
     return answer
 
 
+def close_to_others(path: Path) -> None:
+    """This account owns the file and stands alone in its access list."""
+    said = run("whoami.exe", "/user", "/fo", "csv", "/nh").stdout
+    me = "*" + said.strip().rsplit('"', 2)[1]
+    for words in (("/setowner", me), ("/inheritance:r", "/grant:r", f"{me}:F")):
+        check(run("icacls.exe", str(path), *words).returncode == 0, f"{path.name} {words[0]}")
+
+
+def make_page_files() -> str:
+    """What `ragon-admin web public enable --staging` leaves on Linux; the certificate's PEM."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, PAGE)])
+    now = datetime.datetime.now(datetime.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(hours=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(PAGE)]), critical=False)
+        .sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+        .decode()
+    )
+    private = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    for path, text in {
+        PAGE_FILES[0]: f'enabled = true\nname = "{PAGE}"\nstaging = true\n',
+        PERMISSION: "1",
+        CONFIG / "web-public" / "staging" / PAGE / "serving.pem": private + certificate,
+    }.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+        close_to_others(path)
+    check(RemotePublicRoute.write_route_secret(SECRET), "the route secret is written privately")
+    return certificate
+
+
+def remove_page_files() -> None:
+    for path in PAGE_FILES:
+        path.unlink(missing_ok=True)
+    shutil.rmtree(CONFIG / "web-public", ignore_errors=True)
+    shutil.rmtree(CONFIG / "remote", ignore_errors=True)
+
+
+def read_all(stream: ssl.SSLSocket) -> bytes:
+    """Everything up to the end; a server may close without a TLS goodbye."""
+    answer = b""
+    with contextlib.suppress(ssl.SSLError, ConnectionError):
+        while part := stream.recv(65536):
+            answer += part
+    return answer
+
+
+def sign_in_page(certificate: str) -> str:
+    """The answer of the relay's TLS port to a visitor, behind the header the relay's proxy sends."""
+    tag = SECRET.encode()
+    addresses = bytes([203, 0, 113, 7, 10, 0, 0, 1]) + struct.pack(">HH", 40000, 443)
+    body = addresses + struct.pack(">BH", ROUTE_TLV, len(tag)) + tag
+    header = b"\r\n\r\n\0\r\nQUIT\n\x21\x11" + struct.pack(">H", len(body)) + body
+    context = ssl.create_default_context(cadata=certificate)
+    with socket.create_connection((LOOPBACK, PUBLIC_TUNNEL_PORT), 10) as plain:
+        plain.sendall(header)
+        with context.wrap_socket(plain, server_hostname=PAGE) as stream:
+            stream.sendall(
+                f"GET /auth/signin HTTP/1.1\r\nHost: {PAGE}\r\nConnection: close\r\n\r\n".encode()
+            )
+            return read_all(stream).decode(errors="replace")
+
+
+async def prove_page(work: Path) -> None:
+    """The real web server behind the service's tunnel."""
+    certificate = make_page_files()
+    log = work / "web.log"
+    ragon_home = work / "ragon-home"
+    ragon_home.mkdir()
+    with log.open("wb") as out:
+        web = subprocess.Popen(
+            [str(PROGRAM), "web", "serve"],
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "HOME": str(Path.home()), "CODEX_HOME": str(ragon_home)},
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    try:
+
+        async def answers() -> bool:
+            if web.poll() is not None:
+                return True
+            return f"Public page for {PAGE}" in log.read_text(errors="replace")
+
+        await wait_for(answers, 60)
+        print(log.read_text(errors="replace"), flush=True)
+        check(web.poll() is None and await answers(), "ragon web serve opens the public page")
+        check(running(), "the service is still running")
+        page = await asyncio.to_thread(sign_in_page, certificate)
+        check(
+            page.startswith("HTTP/1.1 200 ") and "/auth/signin.js" in page,
+            "the public page answers through the service's tunnel",
+        )
+        web.send_signal(signal.CTRL_BREAK_EVENT)
+        check(await asyncio.to_thread(web.wait, 60) == 0, "the web server stops cleanly")
+        check(PERMISSION.read_bytes() == b"1", "a clean stop grants the next start")
+    finally:
+        if web.poll() is None:
+            web.kill()
+            web.wait()
+
+
 async def wait_for(ready, seconds: float) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -185,6 +315,12 @@ async def prove(work: Path) -> None:
         answer = await through(port)
         check(answer == b"%d:" % node_port + PAYLOAD, f"relay port {port} reaches {node_port}")
 
+    print("The page itself", flush=True)
+    for listener in listeners:
+        listener.close()
+        await listener.wait_closed()
+    await prove_page(work)
+
     print("Stopping the service", flush=True)
     check(run("sc.exe", "stop", SERVICE_NAME).returncode == 0, "the service takes the stop")
 
@@ -193,8 +329,6 @@ async def prove(work: Path) -> None:
 
     check(await wait_for(gone, 20), "the tunnel is down")
     relay.close()
-    for listener in listeners:
-        listener.close()
 
 
 def main() -> None:
@@ -213,6 +347,7 @@ def main() -> None:
         asyncio.run(prove(Path(tempfile.mkdtemp())))
     finally:
         HOSTS.write_bytes(hosts)
+        remove_page_files()
         purged = asyncio.run(script(Service.uninstall_script(purge_key=True)))
         SETTINGS.unlink()
         PROGRAM.unlink(missing_ok=True)
