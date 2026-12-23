@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import re
 import shlex
 import shutil
 import sqlite3
@@ -3696,7 +3697,8 @@ def test_a_retry_with_other_inputs_under_the_same_request_key_is_refused(monkeyp
     assert sum(args[0] == "start" for args in calls) == 1
     with AdminJobs.request_receipts() as db:
         stored = db.execute("SELECT intent, expires FROM start_receipts").fetchone()
-    assert "8000" not in stored[0] and len(stored[0]) == 64
+    # A digest, so no input stands in it; looking for "8000" itself is red by chance.
+    assert re.fullmatch(r"[0-9a-f]{64}", stored[0])
     assert stored[1] - AdminJobs.now().timestamp() > 23 * 60 * 60
 
 
