@@ -295,17 +295,11 @@ pub fn serve(
         Operation::Unpair => {
             // The tag is supplied by sshd's forced command for this key.
             let Some(tag) = node_pairing::serve_key(forced_args) else { return refuse(err) };
-            if paths
-                .authorized_keys
-                .as_deref()
-                .is_some_and(|path| node_pairing::unauthorize(path, tag))
-            {
-                let _ = writeln!(out, "unpaired");
-                0
-            } else {
-                let _ = writeln!(err, "Could not remove the pairing key from authorized_keys.");
-                1
-            }
+            let Some(path) = paths.authorized_keys.as_deref() else {
+                let _ = writeln!(err, "Could not locate authorized_keys; retry unpair.");
+                return 1;
+            };
+            node_pairing::answer_unpair(path, tag, out, err)
         }
         Operation::NotYet(op) => {
             let _ = writeln!(err, "{REFUSAL}");
@@ -419,6 +413,12 @@ mod tests {
         assert_eq!(out.as_slice(), b"unpaired\n");
         assert!(err.is_empty());
         assert_eq!(std::fs::read_to_string(&key_file).unwrap(), kept);
+
+        // A second request finds the key gone and says so.
+        out.clear();
+        assert_eq!(serve("unpair", &args, &paths, false, &mut out, &mut err), 1);
+        assert_eq!(out.as_slice(), b"no such key\n");
+        assert!(err.is_empty());
     }
 
     #[test]
@@ -437,7 +437,7 @@ mod tests {
 
         assert_eq!(serve("unpair", &args, &paths, false, &mut out, &mut err), 1);
         assert!(out.is_empty());
-        assert!(String::from_utf8_lossy(&err).contains("Could not remove the pairing key"));
+        assert!(String::from_utf8_lossy(&err).contains("Could not update authorized_keys; retry unpair."));
         assert!(key_file.is_dir());
     }
 
