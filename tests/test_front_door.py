@@ -442,3 +442,44 @@ def test_a_node_waits_for_its_self_test(cluster):
             await soon(made.ready(NODE, PRIMARY))
 
     run(scenario())
+
+
+def test_two_server_errors_in_a_row_take_a_node_out_and_a_good_answer_between_them_keeps_it(
+    cluster,
+):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            await soon(made.ready(NODE, PRIMARY))
+
+            async def turn(status):
+                made.a.status = status
+                async with Browser() as browser:
+                    work = made.ask(browser)
+                    assert (await browser.head())[0] == 200, "the primary's own model answers"
+                    await browser.body()
+                    return (await work).failures
+
+            failed = [(NODE, "node-error")]
+            assert [await turn(status) for status in (500, 200, 500)] == [failed, [], failed]
+            assert NODE in made.door._placement._pool
+            await turn(500)
+            assert NODE not in made.door._placement._pool
+
+    run(scenario())
+
+
+def test_a_node_that_hangs_ends_only_what_does_not_move(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            await soon(made.ready(NODE, PRIMARY))
+            made.door._forwarder._stall_s = 0.3
+            made.a.hold.clear()
+            async with Browser() as browser:
+                work = made.ask(browser)
+                while not made.a.running:
+                    await asyncio.sleep(0.01)
+                made.door._states.node(NODE).hung.set()
+                assert (await browser.head())[0] == 200
+                assert (await work).node_id == PRIMARY
+
+    run(scenario())

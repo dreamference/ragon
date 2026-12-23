@@ -26,7 +26,12 @@ from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.node.group_endpoint.forward import Forwarder
 from dreamference.node.group_endpoint.forward_client import ForwardClient
 from dreamference.node.group_endpoint.forward_node import ForwardNode
-from dreamference.node.group_endpoint.forward_result import CLIENT_GONE, REFUSED, ForwardResult
+from dreamference.node.group_endpoint.forward_result import (
+    CLIENT_GONE,
+    FINISHED,
+    REFUSED,
+    ForwardResult,
+)
 from dreamference.node.group_endpoint.node_state import UNCHECKED
 from dreamference.node.group_endpoint.node_states import EVERY_S, LIMIT_S, NodeStates
 from dreamference.node.group_endpoint.own_model import OwnModel
@@ -39,6 +44,7 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
 # The cap on a user's sessions comes with ragon-tracker #1105. Until then nobody waits for it.
 NO_CAP: Final[int] = sys.maxsize
+FIRST_ERROR: Final[int] = 400
 LOOK_S: Final[float] = 0.05
 # Where a request goes, or the error its client gets.
 Turn = asyncio.Future[ForwardNode | GroupEndpointError]
@@ -159,6 +165,8 @@ class FrontDoor:
             result = await self._forwarder.run(asked.forward, found, client, gone, another)
             for node_id, kind in result.failures[told:]:
                 self._failed(node_id, kind)
+            if result.outcome == FINISHED and result.status < FIRST_ERROR:
+                self._states.request_answered(result.node_id)
             return result
         finally:
             self._turns.pop(request_id, None)
@@ -208,7 +216,8 @@ class FrontDoor:
         node = self._states.node(node_id)
         if node is None or node.report is None:
             return None
-        return ForwardNode(node_id, node.host, node.port, node.report.marks_every_s, node.lost)
+        marks = node.report.marks_every_s
+        return ForwardNode(node_id, node.host, node.port, marks, lost=node.lost, hung=node.hung)
 
     def _failed(self, node_id: str, kind: str) -> None:
         if node_id == self._primary:

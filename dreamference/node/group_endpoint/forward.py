@@ -10,7 +10,8 @@ answered, for example a 503 with its `Retry-After`; without such an answer, a 50
 A running answer has no time limit (R30). A node counts as stalled after `STALL_S` without a mark
 or a token (OP11), but only a node that promises marks for the whole of a streamed answer
 (`ForwardNode.marks_every_s`). For any other a long prompt or a long tool call looks the same as a
-stall, so only a dead connection or `ForwardNode.lost` ends the wait.
+stall, so only a dead connection, `ForwardNode.lost` or `ForwardNode.hung` ends the wait. A node that is
+hung ends only the requests that brought nothing for `STALL_S`.
 """
 
 import asyncio
@@ -79,6 +80,7 @@ class Forwarder:
         connect_s: float = CONNECT_S,
         stall_s: float = STALL_S,
         hold_s: float = HOLD_S,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Create a forwarder; it opens nothing yet.
 
@@ -87,11 +89,13 @@ class Forwarder:
             connect_s: The limit on connecting to a node.
             stall_s: The time without a mark or a token after which a node counts as stalled.
             hold_s: How long an answer without a token is held back.
+            clock: Seconds source for the stall time on a hung node.
         """
         self._folder = folder
         self._connect_s = connect_s
         self._stall_s = stall_s
         self._hold_s = hold_s
+        self._clock = clock
         self._tls: tuple[Generation, ssl.SSLContext] | None = None
 
     async def run(
@@ -176,8 +180,11 @@ class Forwarder:
     async def _attempt(
         self, request: ForwardRequest, node: ForwardNode, client: ForwardClient, until: float
     ) -> None:
-        link = NodeLink(node, None if node.local else self._context(), self._stall_s)
-        watch = asyncio.ensure_future(self._drop_when_lost(node, link))
+        link = NodeLink(node, None if node.local else self._context(), self._stall_s, self._clock)
+        watches = [
+            asyncio.ensure_future(self._drop_when_lost(node, link)),
+            asyncio.ensure_future(self._drop_when_hung(node, link)),
+        ]
         try:
             await link.open(self._connect_s)
             await link.send(request)
@@ -195,7 +202,8 @@ class Forwarder:
                 await self._whole(link, client, (status, passed))
         finally:
             link.drop()
-            watch.cancel()
+            for watch in watches:
+                watch.cancel()
 
     @staticmethod
     async def _whole(
@@ -240,6 +248,15 @@ class Forwarder:
         if node.lost is not None:
             await node.lost.wait()
             link.drop()
+
+    async def _drop_when_hung(self, node: ForwardNode, link: NodeLink) -> None:
+        while node.hung is not None:
+            await node.hung.wait()
+            left = self._stall_s - link.quiet_s
+            if left <= 0:
+                link.drop()
+                return
+            await asyncio.sleep(left)
 
     def _context(self) -> ssl.SSLContext:
         """Return the primary's TLS context, a new one when its certificate or the trust changed."""

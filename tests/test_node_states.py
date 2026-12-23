@@ -19,6 +19,7 @@ from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
     REFUSED,
+    TURNED_AWAY,
     UNREACHABLE,
     NodeReportError,
 )
@@ -231,6 +232,60 @@ def test_a_failed_request_on_a_living_node_spares_the_other_answers(play):
     play(scene)
 
 
+def test_failures_that_come_in_one_after_the_other_do_not_hurry_the_three_checks(play):
+    async def scene(cluster):
+        cluster.states.request_failed("a", node_failed_error.LOST)
+        start = cluster.loop.time()
+        for kind in (node_failed_error.LOST, node_failed_error.NODE_ERROR) * 3:
+            await asyncio.sleep(0.1)
+            cluster.states.request_failed("a", kind)
+        await cluster.until(READY)
+        assert 5.9 < cluster.loop.time() - start < 6.1
+
+    play(scene)
+
+
+def test_a_node_that_closes_once_without_a_word_keeps_its_requests(play):
+    async def scene(cluster):
+        await cluster.next_check()
+        cluster.node.answer = NodeReportError(TURNED_AWAY)
+        await cluster.next_check()
+        assert cluster.states.word("a") == READY and cluster.serves()
+        await cluster.next_check()
+        assert cluster.states.word("a") == CERTIFICATE and not cluster.serves()
+
+    play(scene)
+
+
+@pytest.mark.parametrize("before", [UNREACHABLE, "starting"])
+def test_a_node_that_closes_while_it_stops_is_down_and_not_refused(play, before):
+    async def scene(cluster):
+        await cluster.next_check()
+        cluster.node.answer = _report(before) if before == "starting" else NodeReportError(before)
+        await cluster.next_check()
+        cluster.node.answer = NodeReportError(TURNED_AWAY)
+        await cluster.next_check()
+        assert cluster.states.word("a") == DOWN
+
+    play(scene)
+
+
+def test_a_caller_that_fails_does_not_end_the_checks(play):
+    async def scene(cluster):
+        def fail(_step):
+            raise RuntimeError("the caller")
+
+        works, cluster.states._on_step = cluster.states._on_step, fail
+        cluster.settings.set_drain("a", True)
+        await asyncio.sleep(10)
+        cluster.states._on_step = works
+        cluster.settings.set_drain("a", False)
+        cluster.node.answer = NodeReportError(UNREACHABLE)
+        await cluster.until(DOWN, 9.1)
+
+    play(scene)
+
+
 def test_an_error_status_only_starts_a_check(play):
     async def scene(cluster):
         await cluster.next_check()
@@ -239,6 +294,44 @@ def test_an_error_status_only_starts_a_check(play):
         await asyncio.sleep(0.01)
         assert len(cluster.node.asked) == asked + 1
         assert cluster.states.word("a") == READY and cluster.serves()
+
+    play(scene)
+
+
+def test_two_error_statuses_in_a_row_take_a_node_with_good_checks_out(play):
+    async def scene(cluster):
+        error = node_failed_error.NODE_ERROR
+        lost = cluster.states.node("a").lost
+        cluster.states.request_failed("a", error)
+        await asyncio.sleep(10)  # the good checks in between do not see the fault
+        assert cluster.states.word("a") == READY and cluster.serves()
+        cluster.states.request_failed("a", error)
+        assert cluster.states.word("a") == DOWN and not cluster.serves()
+        assert cluster.states.node("a").state.reason == error
+        start = cluster.loop.time()
+        for _ in range(4):  # sent before it was out
+            await asyncio.sleep(0.1)
+            cluster.states.request_failed("a", error)
+        await cluster.until(READY)
+        assert 5.9 < cluster.loop.time() - start < 6.1  # three good checks
+        assert not lost.is_set() and not cluster.states.node("a").hung.is_set()
+        cluster.states.request_failed("a", error)  # the count began anew
+        assert cluster.states.word("a") == READY
+
+    play(scene)
+
+
+def test_a_good_answer_between_two_error_statuses_keeps_the_node(play):
+    async def scene(cluster):
+        for _ in range(3):
+            cluster.states.request_failed("a", node_failed_error.NODE_ERROR)
+            cluster.states.request_answered("a")
+            assert cluster.states.word("a") == READY and cluster.serves()
+        cluster.states.request_answered("gone")
+        for _ in range(2):
+            cluster.states.request_failed("a", node_failed_error.NODE_ERROR)
+        cluster.states.request_answered("a")  # sent before; only checks bring it back
+        assert cluster.states.word("a") == DOWN
 
     play(scene)
 
@@ -376,16 +469,38 @@ def test_a_node_that_cannot_serve_is_down_and_says_why(play, answer, reason):
     play(scene)
 
 
-def test_a_node_whose_engine_is_slow_to_answer_keeps_its_running_answers_for_30_s(play):
+def test_a_node_whose_engine_does_not_answer_ends_no_answer_that_moves(play):
     async def scene(cluster):
-        lost = cluster.states.node("a").lost
+        node = cluster.states.node("a")
+        lost = node.lost
         cluster.node.answer = _report("unhealthy")
         await cluster.until(DOWN)
-        assert not lost.is_set() and not cluster.serves()
-        await asyncio.sleep(20)
-        assert not lost.is_set()
-        await asyncio.sleep(10)  # OP11: now it counts as stalled
-        assert lost.is_set()
+        assert not cluster.serves()
+        await asyncio.sleep(60)
+        assert not lost.is_set()  # that would end every answer, also one whose tokens arrive
+        assert node.hung.is_set()  # this ends only those that bring nothing (OP11)
+        cluster.node.answer = _report()
+        await cluster.next_check()
+        assert not node.hung.is_set()
+        cluster.node.answer = NodeReportError(UNREACHABLE)
+        await asyncio.sleep(9)
+        assert lost.is_set()  # a silent node ends all of them
+
+    play(scene)
+
+
+def test_a_node_hangs_after_30_s_and_not_after_a_number_of_checks(play):
+    async def scene(cluster):
+        node = cluster.states.node("a")
+        cluster.node.answer = _report("unhealthy")
+        await cluster.next_check()
+        start, asked = cluster.loop.time(), len(cluster.node.asked)
+        while not node.hung.is_set():
+            node.wake.set()  # as a failed request does
+            await asyncio.sleep(0.5)
+            assert cluster.loop.time() - start < 40
+        assert 29.9 < cluster.loop.time() - start < 31
+        assert len(cluster.node.asked) - asked > 30 and not node.lost.is_set()
 
     play(scene)
 
@@ -482,7 +597,7 @@ def test_a_request_that_waits_goes_to_the_node_that_is_back(play):
     play(scene)
 
 
-def _live(node, scene):
+def _live(node, scene, **given):
     """Runs a scene with the real reader and the real gate process of a paired node."""
 
     async def whole():
@@ -491,11 +606,12 @@ def _live(node, scene):
             node.reader,
             lambda: {"nodes": {}},
             lambda _step: None,
+            **given,
         )
         states.add(NODE, "127.0.0.1", node.link, tested=True)
 
         async def until(word):
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(40):
                 while states.word(NODE) != word:
                     await asyncio.sleep(0.02)
             return states.node(NODE).state.reason
@@ -544,6 +660,18 @@ def test_a_real_expired_certificate_is_not_down(rig, authority, whose):  # noqa:
         (ClusterTls.directory() / "primary.pem").unlink()
         NodeCertificate.ensure_primary()
     _live(rig, scene)
+
+
+def test_a_real_node_says_that_it_refuses_the_primary(rig, authority):  # noqa: F811
+    """Also when the primary cannot see what is wrong with its own certificate."""
+
+    async def scene(until):
+        assert await until(CERTIFICATE) == "refused"
+
+    _short(authority, 0)
+    (ClusterTls.directory() / "primary.pem").unlink()
+    NodeCertificate.ensure_primary()
+    _live(rig, scene, certificates=lambda: FINE)
 
 
 def test_a_primary_without_certificates_calls_no_node_down(rig):  # noqa: F811
