@@ -3827,7 +3827,8 @@
         "numSpeculativeTokens": "int:0..16",
         "numSchedulerSteps": "int:1..64",
         "enablePrefixCaching": "bool",
-        "enableChunkedPrefill": "bool"
+        "enableChunkedPrefill": "bool",
+        "maxAgentRuns": "int:0..64"
       },
       "web": {},
       "nightShift": {
