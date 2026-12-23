@@ -37,6 +37,11 @@ On Linux, `ragon automations enable` keeps that loop running as a user service; 
 what it would write and run. It is off until `config.toml` has `automations_wave2 = true` under
 `[features]`.
 
+The same switch makes `add` ask where a task runs. `--on computer` runs it on this computer while it
+is awake; a time that passes while it sleeps is skipped with a note. `--on node` lets the primary
+choose. A node that is not joined to others runs the task itself. On joined nodes, a task is skipped
+with the reason when no node can take it. Handing a task to another node is not finished yet.
+
 For work that should only happen while you sleep, use [Night Shift](overview.md). If you set up Night
 Shift repeats before and want to see them in Scheduled, run `ragon-admin night migrate`
 (`--undo` reverses it).

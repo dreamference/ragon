@@ -1567,3 +1567,41 @@ fn cli_run_uses_the_port_in_local_server_json() {
         [("POST".into(), format!("/api/automations/{id}/run"))]
     );
 }
+
+#[test]
+fn add_asks_where_it_runs_and_stores_the_answer() {
+    let h = Harness::new();
+    let base = ["add", "--name", "Ask", "--rrule", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "--cwd", ".", "--prompt", "hi", "--json"];
+    // Switch off: `add` works as before without the question, and an answer is refused by name.
+    let answered: Vec<&str> = base.iter().copied().chain(["--on", "node", "--id", "off"]).collect();
+    let off = h.run(&answered);
+    assert_eq!(off.exit_code, 1, "{}", off.stdout);
+    assert!(off.stderr.contains("automations_wave2"), "{}", off.stderr);
+    assert!(h.store().list().unwrap().is_empty());
+    let plain: Vec<&str> = base.iter().copied().chain(["--id", "plain"]).collect();
+    assert_eq!(h.run(&plain).exit_code, 0);
+    assert_eq!(h.store().load("plain").unwrap().sidecar.placement, None);
+    std::fs::write(h.env.codex_home.join("config.toml"), "[features]\nautomations_wave2 = true\n").unwrap();
+    // No answer: refused as a usage error, nothing stored.
+    let missing = h.run(&base);
+    assert_eq!(missing.exit_code, 2, "{}", missing.stdout);
+    assert!(missing.stderr.contains("--on"), "{}", missing.stderr);
+    assert_eq!(h.store().list().unwrap().len(), 1);
+    // An answer that is neither word is refused too.
+    let bad: Vec<&str> = base.iter().copied().chain(["--on", "cloud"]).collect();
+    assert_eq!(h.run(&bad).exit_code, 2);
+    // One of each is stored with the automation.
+    for (choice, name) in [("node", "ask-node"), ("computer", "ask-computer")] {
+        let args: Vec<&str> = base.iter().copied().chain(["--on", choice, "--id", name]).collect();
+        let made = h.run(&args);
+        assert_eq!(made.exit_code, 0, "{}", made.stderr);
+        let stored = h.store().load(name).unwrap();
+        assert_eq!(stored.sidecar.placement.map(|p| p.as_str()), Some(choice));
+        assert_eq!(stored.sidecar.node.as_deref(), Some("node-alpha"));
+    }
+    // A computer run belongs to this computer: another owner is refused.
+    let other: Vec<&str> = base.iter().copied().chain(["--on", "computer", "--node", "node-beta", "--id", "x"]).collect();
+    let refused = h.run(&other);
+    assert_eq!(refused.exit_code, 1);
+    assert!(refused.stderr.contains("computer"), "{}", refused.stderr);
+}

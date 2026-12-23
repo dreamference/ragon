@@ -515,6 +515,7 @@ fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output 
     let owner = args.node.clone().unwrap_or_else(|| env.machine.clone());
     let sidecar = Sidecar {
         node: Some(owner.clone()),
+        placement: args.placement,
         run_in: Some(args.run_in),
         catch_up: args.catch_up,
         catch_up_hours: args.catch_up_hours,
@@ -522,6 +523,19 @@ fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output 
         max_minutes: args.max_minutes,
         ..Sidecar::default()
     };
+    match (args.placement, ragon_automations_sched::service::wave2_enabled(&env.codex_home)) {
+        (Some(_), false) => {
+            let off = ragon_automations_sched::service::WAVE2_OFF;
+            return Output::err(1, format!("ragon automations add: `--on` is {off}\n"));
+        }
+        (None, true) => {
+            return Output::err(2, "ragon automations add: `--on node` or `--on computer` is required: node = a node chosen by the primary, computer = this computer while it is awake\n".to_string());
+        }
+        _ => {}
+    }
+    if args.placement == Some(ragon_automations::Placement::Computer) && owner != env.machine {
+        return Output::err(1, "ragon automations add: `--on computer` runs on this computer; drop `--node` or use `--on node`\n".to_string());
+    }
     if let Err(err) = sidecar.validate() {
         return Output::err(1, format!("ragon automations add: {err}\n"));
     }

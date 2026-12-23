@@ -3,7 +3,7 @@
 //! Every command rejects unknown flags, missing option values and extra positional arguments with
 //! exit code 2 (`AGENTS.md`).
 
-use ragon_automations::{CatchUpPolicy, NotifyPolicy, RunMode};
+use ragon_automations::{CatchUpPolicy, NotifyPolicy, Placement, RunMode};
 
 pub const USAGE: &str = "\
 Usage: ragon automations <command> [options]
@@ -16,10 +16,11 @@ Commands:
   add --name <name> --rrule <rrule> --cwd <dir> [--cwd <dir> ...]
       [--worktree | --local] [--model <id>] [--effort <level>]
       (--prompt-file <path> | --prompt <text>) [--id <id>] [--paused]
-      [--node <node>] [--notify <findings|always|never>]
+      [--on <node|computer>] [--node <node>] [--notify <findings|always|never>]
       [--catch-up <once|skip>] [--catch-up-hours <hours>]
       [--max-minutes <1..90>] [--json]
-      Create a standalone scheduled automation.
+      Create a standalone scheduled automation. With `automations_wave2` on, `--on` is
+      required: node = a node the primary chooses, computer = this one, while it is awake.
   edit <id>
       Open the automation's TOML in $VISUAL / $EDITOR and validate on close.
   pause <id> [--json]
@@ -69,6 +70,8 @@ pub struct AddArgs {
     pub prompt: PromptSource,
     pub paused: bool,
     pub node: Option<String>,
+    /// The answer to "node or own computer"; `add` requires it while `automations_wave2` is on.
+    pub placement: Option<Placement>,
     pub notify: Option<NotifyPolicy>,
     pub catch_up: Option<CatchUpPolicy>,
     pub catch_up_hours: Option<u32>,
@@ -233,6 +236,7 @@ fn parse_add(rest: &[String]) -> Result<AddArgs, String> {
     let mut prompt_file: Option<String> = None;
     let mut paused = false;
     let mut node: Option<String> = None;
+    let mut on: Option<String> = None;
     let mut notify: Option<NotifyPolicy> = None;
     let mut catch_up: Option<CatchUpPolicy> = None;
     let mut catch_up_hours: Option<u32> = None;
@@ -269,6 +273,7 @@ fn parse_add(rest: &[String]) -> Result<AddArgs, String> {
             "--prompt-file" => take_once(&mut prompt_file, "--prompt-file")?,
             "--paused" => paused = true,
             "--node" => take_once(&mut node, "--node")?,
+            "--on" => take_once(&mut on, "--on")?,
             "--notify" => {
                 if notify.is_some() {
                     return Err("ragon automations add: `--notify` given more than once".to_string());
@@ -352,6 +357,12 @@ fn parse_add(rest: &[String]) -> Result<AddArgs, String> {
         }
         (Some(_), Some(_)) => unreachable!(),
     };
+    let placement = on
+        .map(|text| {
+            Placement::parse(&text)
+                .ok_or_else(|| format!("ragon automations add: `--on` must be node or computer (got `{text}`)"))
+        })
+        .transpose()?;
     let run_in = if local_flag { RunMode::Local } else { RunMode::Worktree };
 
     Ok(AddArgs {
@@ -365,6 +376,7 @@ fn parse_add(rest: &[String]) -> Result<AddArgs, String> {
         prompt,
         paused,
         node,
+        placement,
         notify,
         catch_up,
         catch_up_hours,
