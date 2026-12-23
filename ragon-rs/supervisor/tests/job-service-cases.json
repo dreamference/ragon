@@ -1,0 +1,22 @@
+{
+  "about": "Which registered service is the job service of a node (tracker #1463, #1480). Read by src/job_service.rs and tests/windows/install-node.tests.ps1. Without `service`, `line` or `account`: ragon-node, the first line, its account. The node's program is C:\\Program Files\\Ragon\\current\\bin\\ragon.exe.",
+  "cases": [
+    {"case": "as installed", "ours": true, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
+    {"case": "asked for in other capitals", "ours": true, "service": "RAGON-Node"},
+    {"case": "registered in other capitals", "ours": true, "line": "\"c:\\PROGRAM FILES\\ragon\\Current\\bin\\RAGON.EXE\" server job runner --service Ragon-Node-Jobs --jobs-dir c:\\programdata\\ragon\\jobs", "account": "nt service\\RAGON-NODE-JOBS"},
+    {"case": "every word quoted", "ours": true, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" \"server\" \"job\" \"runner\" \"--service\" \"ragon-node-jobs\" \"--jobs-dir\" \"D:\\my jobs\\\\\""},
+    {"case": "the previous version's folder", "ours": true, "line": "\"C:\\Program Files\\Ragon\\previous\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir D:\\jobs"},
+    {"case": "the same words from another folder", "ours": false, "line": "D:\\Other\\Ragon\\current\\bin\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
+    {"case": "the same words from a folder with a longer name", "ours": false, "line": "\"C:\\Program Files\\Ragon-other\\current\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
+    {"case": "the same words, out of the install folder again", "ours": false, "line": "\"C:\\Program Files\\Ragon\\..\\Other\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
+    {"case": "another program in the install folder", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\agent.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
+    {"case": "a wrapper around our command line", "ours": false, "line": "C:\\tools\\wrap.exe \"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
+    {"case": "our program with more words", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs --once"},
+    {"case": "our program doing something else", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server run --name ragon-node-jobs --service"},
+    {"case": "another account", "ours": false, "account": "LocalSystem"},
+    {"case": "no account", "ours": false, "account": ""},
+    {"case": "another node's service", "ours": false, "service": "ragon-node-2"},
+    {"case": "another program with the name", "ours": false, "line": "\"C:\\Program Files\\Other\\agent.exe\" --service ragon-node-jobs"},
+    {"case": "no command line", "ours": false, "line": ""}
+  ]
+}

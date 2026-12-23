@@ -576,13 +576,26 @@ function Get-NodeAclShape([string]$Path) {
 # The processes that run as the job account or a sandbox account (the desktop clients share the
 # sandbox accounts): while one is alive it can write in the job folder and plant a link in it.
 function Get-NodeBusyProcesses {
-    $Names = @($NodeJobAccount) + $NodeSandboxAccounts
+    $Names = @($NodeJobAccount, "$NodeServiceName-jobs") + $NodeSandboxAccounts
     $Found = @()
     foreach ($Process in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
         $User = [string]$Process.UserName
         if ($User -and @($Names | Where-Object { $User -like "*\$_" }).Count) { $Found += "$($Process.ProcessName) ($User)" }
     }
     return $Found
+}
+
+# Whether a registered service is the one that runs this node's jobs: the supervisor's own command
+# line, with ragon.exe below the install folder, and the virtual account. The rule of job_service.rs
+# (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
+function Test-NodeJobService([string]$Service, [string]$Root, [string]$Line, [string]$Account) {
+    $Own = [regex]::Escape("$Service-jobs")
+    if ($Account -ne "NT SERVICE\$Service-jobs") { return $false }
+    $Words = '^\s*(?:"([^"]+)"|([^\s"]+))\s+"?server"?\s+"?job"?\s+"?runner"?\s+"?--service"?\s+"?' + $Own + '"?\s+"?--jobs-dir"?\s+(?:"[^"]*"|[^\s"]+)\s*$'
+    if ($Line -notmatch $Words) { return $false }
+    $Exe = "$($Matches[1])$($Matches[2])"
+    if (@($Exe -split '[\\/]') -contains "..") { return $false }
+    return $Exe.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase) -and ($Exe -split '\\')[-1] -eq "ragon.exe"
 }
 
 # Why a folder that exists already may not be adopted, judged on its access list, because an owner
@@ -862,7 +875,7 @@ function Remove-NodeNightTimer($Paths, $Tools, $Hooks) {
 }
 
 # Installs the node. $Tools: Ragon (the placed ragon.exe), Sc, Icacls, Sshd (paths of executables).
-# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters,
+# $Hooks: UserExists, NewUser, RemoveUser, AddPath, RemovePath, RestartSshd, OwnerSid, RevokeCounters, JobService,
 # RemoveNightTask, RemoveFirewall (scriptblocks).
 # Called only after every download has been checked. $ClientBinaries are the unpacked executables
 # to place next to ragon.exe; $Expect holds the SHA-256 each was checked with (Binaries, by file
@@ -1107,6 +1120,13 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
+        # The service that runs the jobs (ragon-rs/supervisor/src/job_service.rs), after the one that
+        # starts it, and only when it is that one: another program's service of the name stays.
+        $JobService = & $Hooks.JobService "$NodeServiceName-jobs"
+        if ($JobService -and (Test-NodeJobService $NodeServiceName $Paths.Root $JobService.Line $JobService.Account)) {
+            Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-jobs") | Out-Null
+            Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-jobs") | Out-Null
+        }
         # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
         & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
             "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
@@ -1529,6 +1549,11 @@ try {
             # so over ssh the script says so instead.
             OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
             RevokeCounters = { param($Service) Remove-NodeCounterGrant $Service }
+            JobService = {
+                param($Name)
+                $Found = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction SilentlyContinue
+                if ($Found) { @{ Line = [string]$Found.ImagePath; Account = [string]$Found.ObjectName } }
+            }
             # Only when ragon.exe cannot remove it (night_timer.rs): the same ownership check.
             RemoveNightTask = {
                 $Task = Get-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -ErrorAction SilentlyContinue

@@ -293,6 +293,7 @@ try {
     $Loose = New-Object Collections.ArrayList
     $Running = New-Object Collections.ArrayList
     $Users = New-Object Collections.ArrayList
+    $JobServices = @{}
     [void]$Users.Add("CodexSandboxOffline"); [void]$Users.Add("CodexSandboxOnline")
     $Hooks = @{
         UserExists = { param($Name) $Users -contains $Name }.GetNewClosure()
@@ -302,6 +303,8 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         RevokeCounters = { param($Service) [void]$Calls.Add("revokecounters $Service") }.GetNewClosure()
+        # What is registered as the job service: the entry in $JobServices, or none.
+        JobService = { param($Name) $JobServices[$Name] }.GetNewClosure()
         RemoveNightTask = { [void]$Calls.Add("removenighttask") }.GetNewClosure()
         # Never the machine's own firewall: a real node's rules carry the same names.
         RemoveFirewall = { param($Names) [void]$Calls.Add("removefirewall $($Names -join ',')") }.GetNewClosure()
@@ -775,8 +778,26 @@ try {
     Install-RagonNode $P6 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
     Reset-Log
     $env:FAKE_RAGON_EXIT = "5"
+    $JobServices["ragon-node-jobs"] = @{ Line = "C:\other\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
     Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_RAGON_EXIT
+    Check "the fallback uninstall leaves another program's ragon-node-jobs service alone" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 0
+    $PQ = New-Prefix "fallback-jobs"
+    Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    $env:FAKE_RAGON_EXIT = "5"
+    $JobServices["ragon-node-jobs"] = @{ Line = "`"$($PQ.Root)\current\bin\ragon.exe`" server job runner --service ragon-node-jobs --jobs-dir C:\j"; Account = "NT SERVICE\ragon-node-jobs" }
+    Uninstall-RagonNode $PQ $Tools $Hooks "" $true | Out-Null
+    Remove-Item Env:\FAKE_RAGON_EXIT
+    $JobServices.Clear()
+    Check "and stops and deletes the node's own" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 2
+    $JobTable = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "..\..\ragon-rs\supervisor\tests\job-service-cases.json") | ConvertFrom-Json
+    foreach ($Case in $JobTable.cases) {
+        $Has = @($Case.PSObject.Properties.Name)
+        $CaseService = if ($Has -contains "service") { $Case.service } else { "ragon-node" }
+        $CaseLine = if ($Has -contains "line") { $Case.line } else { $JobTable.cases[0].line }
+        $CaseAccount = if ($Has -contains "account") { $Case.account } else { "NT SERVICE\ragon-node-jobs" }
+        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService "C:\Program Files\Ragon" $CaseLine $CaseAccount) $Case.ours
+    }
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
     Check "and removes the five firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Reset-Log

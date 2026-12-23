@@ -4,8 +4,9 @@
 //! `dreamference/node/node_job.py`; platform-neutral, so the Mac node reuses it.
 //!
 //! The commands run in the node's job sandbox ([`Sandbox`]). On Windows that is the launcher's
-//! `ragon sandbox` at the UNELEVATED level (a restricted token of the job's own account, here the
-//! service's `NT SERVICE\ragon-node`): it never provisions the shared `CodexSandbox*` accounts,
+//! `ragon sandbox` at the UNELEVATED level (a restricted token of the account that runs it, here
+//! `NT SERVICE\ragon-node-jobs`, which owns none of the node's keys: src/job_service.rs; the token
+//! limits writing only): it never provisions the shared `CodexSandbox*` accounts,
 //! whose passwords every user's elevated setup resets, which is how W11 (the owner's sandbox and
 //! the job account's sandbox breaking each other) is avoided rather than fixed.
 //!
