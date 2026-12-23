@@ -208,7 +208,7 @@ async fn oauth_uses_the_verified_browsers_own_forge_session() {
         if ["Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
             .iter().any(|token| headers.get(header::AUTHORIZATION).is_some_and(|value| value == *token))
         {
-            axum::Json(serde_json::json!({"user_id": "7"})).into_response()
+            ([(header::CONTENT_TYPE, "application/json")], r#"{"user_id":"7"}"#).into_response()
         } else {
             StatusCode::UNAUTHORIZED.into_response()
         }
