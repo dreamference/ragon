@@ -10,6 +10,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import hashlib
 import importlib
 import json
 import platform
@@ -23,24 +24,29 @@ from typing import Any, Final
 try:
     claude = importlib.import_module("dreamference.vllm_server.model_gate_claude")
     claude_stream = importlib.import_module("dreamference.vllm_server.model_gate_claude_stream")
+    claude_access = importlib.import_module("dreamference.vllm_server.model_gate_claude_access")
     claude_keys = importlib.import_module("dreamference.vllm_server.model_gate_claude_keys")
     claude_thinking = importlib.import_module("dreamference.vllm_server.model_gate_claude_thinking")
     claude_betas = importlib.import_module("dreamference.vllm_server.model_gate_claude_betas")
     gate_pdf = importlib.import_module("dreamference.vllm_server.model_gate_pdf")
     gate_compat = importlib.import_module("dreamference.vllm_server.model_gate_compat")
     gate_adapters = importlib.import_module("dreamference.vllm_server.model_gate_adapters")
+    gate_auth = importlib.import_module("dreamference.vllm_server.model_gate_auth")
 except ImportError:
     claude = importlib.import_module("model_gate_claude")
     claude_stream = importlib.import_module("model_gate_claude_stream")
+    claude_access = importlib.import_module("model_gate_claude_access")
     claude_keys = importlib.import_module("model_gate_claude_keys")
     claude_thinking = importlib.import_module("model_gate_claude_thinking")
     claude_betas = importlib.import_module("model_gate_claude_betas")
     gate_pdf = importlib.import_module("model_gate_pdf")
     gate_compat = importlib.import_module("model_gate_compat")
     gate_adapters = importlib.import_module("model_gate_adapters")
+    gate_auth = importlib.import_module("model_gate_auth")
 Claude = claude.ModelGateClaude
 ClaudeError = claude.ClaudeError
 ClaudeStream = claude_stream.ModelGateClaudeStream
+ClaudeAccess = claude_access.ModelGateClaudeAccess
 ClaudeThinking = claude_thinking.ModelGateClaudeThinking
 ClaudeBetas = claude_betas.ModelGateClaudeBetas
 
@@ -80,6 +86,11 @@ BROKEN: Final[tuple[type[Exception], ...]] = (
     asyncio.LimitOverrunError,
     ValueError,
 )
+# Where a client names its session (CL-33): Claude Code in a header, others in `metadata`.
+SESSION_HEADER: Final[bytes] = b"x-claude-code-session-id"
+# What the primary's nodes know a session by (`group_endpoint/session_key.py`): the history's, then
+# the one a user's cap on sessions counts. Both get the same opaque value.
+SESSION_NAMES: Final[tuple[bytes, ...]] = (b"thread-id", b"session-id")
 # Request headers the engine needs of the client's: the job the usage line names, the cache scope.
 KEPT_HEADERS: Final[tuple[bytes, ...]] = (b"x-ragon-job", b"x-ragon-share-scope")
 PDF_TIMEOUT_S: Final[float] = 45.0
@@ -119,6 +130,9 @@ class ClaudeCall:
     subject: str | None = None
     status: int = HTTP_OK
     body_read: bool = False
+    counted: bool = False  # as one request of its key
+    session: str = ""  # an opaque name of the client's session, for the cluster's nodes
+    adapted: bool = False  # for an adapter, which only the own engine serves
     stream: Any = None  # the `ModelGateClaudeStream` of a streamed answer
     streaming: bool = False  # its head and first event are sent
 
@@ -189,10 +203,16 @@ class ModelGateClaudeRoute:
 
     async def serve(self, call: ClaudeCall) -> dict[str, Any] | None:
         """The answer's body; None when the client left before it, or its answer was streamed."""
+        if barred := await ClaudeAccess.barred(self.gate.auth, call.peer):
+            self.gate.log(f"refused {call.method} {call.path} from {call.peer} (air gap)")
+            raise ClaudeError(claude.PERMISSION, barred)
         if not self.gate.allows(call.state, call.peer, call.method, call.path):
             sentence = self.gate.refusal(call.state)["error"]["message"]
             self.gate.log(f"refused {call.method} {call.path} ({call.state.get('run')})")
             raise ClaudeError(claude.PERMISSION, sentence)
+        if ClaudeAccess.needs_https(self.gate, call):
+            self.gate.log(f"refused plain {call.method} {call.path} from {call.peer}")
+            raise ClaudeError(claude.PERMISSION, claude_access.PLAIN)
         await self.sign_in(call)
         call.betas = ClaudeBetas.names(call.headers)
         for name in ClaudeBetas.note(call.betas, call.notes):
@@ -211,12 +231,25 @@ class ModelGateClaudeRoute:
         return await self.messages(call)
 
     async def sign_in(self, call: ClaudeCall) -> None:
-        """The gate's own credential check, refused in the API's shape."""
-        outcome = await self.gate.auth.check(call.head, call.method, call.path, call.headers)
+        """The gate's own credential check, refused in the API's shape (CL-31).
+
+        Accounts that cannot be reached are the node's trouble, not the credential's: a client
+        tries again after an `overloaded_error` (CL-30).
+        """
+        headers = ClaudeAccess.for_check(call.headers)
+        outcome = await self.gate.auth.check(call.head, call.method, call.path, headers)
         if outcome["verdict"] != SERVE:
             kind = self.gate.auth.client_kind(call.headers)
             self.gate.log(f"auth refused {call.method} {call.path} kind={kind} from {call.peer}")
-            raise ClaudeError(claude.AUTHENTICATION, outcome["body"]["error"]["message"])
+            sentence = outcome["body"]["error"]["message"]
+            unreachable = sentence == gate_auth.UNREACHABLE_BODY["error"]["message"]
+            raise ClaudeError(claude.OVERLOADED if unreachable else claude.AUTHENTICATION, sentence)
+        if call.path.startswith(claude.MESSAGES_PATH) and not outcome.get("credentialed"):
+            # The grace for older clients (AUTH §5) is the OpenAI routes': nothing older calls this.
+            self.gate.log(
+                f"auth refused {call.method} {call.path} (no credential) from {call.peer}"
+            )
+            raise ClaudeError(claude.AUTHENTICATION, gate_auth.SIGN_IN_BODY["error"]["message"])
         call.user, call.subject = self.gate.note_caller(
             outcome, (call.method, call.path, call.peer, call.headers)
         )
@@ -305,7 +338,7 @@ class ModelGateClaudeRoute:
         ragon_serve = Claude.is_ragon_serve(self.gate.listed)
         status, body = 0, b""
         if not ragon_serve or await self.counts_tokens():
-            refusal, data = await self.adapted(chat)
+            refusal, data = await self.adapted(call, chat)
             if refusal is not None:
                 raise Claude.engine_error(*refusal)
             status, body = await self.gate.adapters.engine_call(
@@ -370,11 +403,22 @@ class ModelGateClaudeRoute:
 
         None when the message was streamed.
         """
+        call.session = self.session(call.headers, record)
         chat = await self.chat(call, record, version)
         if chat["stream"]:
             await self.stream(call, chat)
             return None
         return Claude.message(await self.generate(call, chat), chat, call.model, call.thinking)
+
+    @classmethod
+    def session(cls, headers: list[tuple[bytes, bytes]], record: dict[str, Any]) -> str:
+        """An opaque name of the session a client names (CL-33); empty when it names none."""
+        named = dict(headers).get(SESSION_HEADER, b"").strip()
+        metadata = record.get("metadata")
+        user = metadata.get("user_id") if isinstance(metadata, dict) else None
+        if not named and isinstance(user, str):
+            named = user.strip().encode("utf-8", "replace")
+        return hashlib.sha256(b"messages:" + named).hexdigest() if named else ""
 
     async def body(self, call: ClaudeCall) -> bytes:
         """The request's body, the client told to send it when it asks first."""
@@ -428,6 +472,7 @@ class ModelGateClaudeRoute:
         try:
             async with self.sent(call, wire) as (reader, tap):
                 status, headers = await self.read_head(reader)
+                self.note_status(tap, status)
                 return status, await self.read_all(self.pieces(reader, headers, tap))
         except BROKEN:
             return 0, b""
@@ -437,22 +482,30 @@ class ModelGateClaudeRoute:
     ) -> tuple[tuple[int, bytes] | None, bytes]:
         """The bytes of a generation request, or the adapters' refusal of it (status and body)."""
         gate = self.gate
-        refusal, data = await self.adapted(chat)
+        refusal, data = await self.adapted(call, chat)
         if refusal is not None:
             return refusal, b""
         lines = [f"POST {CHAT_PATH} HTTP/1.1".encode(), b"Content-Type: application/json"]
         lines.append(f"Host: {gate.upstream[0]}:{gate.upstream[1]}".encode("latin-1"))
         lines += [name + b": " + value for name, value in call.headers if name in KEPT_HEADERS]
+        if call.session:
+            lines += [name + b": " + call.session.encode("ascii") for name in SESSION_NAMES]
         head = gate.scope_head(b"\r\n".join([*lines, b"", b""]), call.subject)
         key = gate.adapters.key() if gate.adapters.listing() is not None else None
         return None, gate.rewrite_head(head, key, len(data)) + data
 
-    async def adapted(self, chat: dict[str, Any]) -> tuple[tuple[int, bytes] | None, bytes]:
-        """A request's body after the adapters' rules, or their refusal (status and body)."""
+    async def adapted(
+        self, call: ClaudeCall, chat: dict[str, Any]
+    ) -> tuple[tuple[int, bytes] | None, bytes]:
+        """A request's body after the adapters' rules, or their refusal (status and body).
+
+        `call` learns whether it is for an adapter.
+        """
         data = json.dumps(chat).encode("utf-8")
         listing = self.gate.adapters.listing()
         if listing is not None:
-            refusal, data, _ = await self.gate.adapters.rewrite(data, listing)
+            refusal, data, swapped = await self.gate.adapters.rewrite(data, listing)
+            call.adapted = swapped is not None
             if refusal is not None:
                 return (refusal[0], json.dumps(refusal[1]).encode("utf-8")), b""
         return None, data
@@ -465,19 +518,49 @@ class ModelGateClaudeRoute:
 
         Leaving it closes the connection, which ends a request that still runs, and logs the usage.
         """
+        async with self.connected(call, wire) as reader:
+            tap = self.gate.answer_tap(
+                POST, CHAT_PATH, call.headers, wire.partition(b"\r\n\r\n")[2]
+            )
+            if tap is not None and call.counted:
+                tap["requests"] = 0  # A later answer of the engine for the same request.
+            call.counted = True
+            left = False
+            try:
+                yield reader, tap
+            except asyncio.CancelledError:
+                left = True
+                raise
+            finally:
+                if tap is not None and call.user not in ("", NO_USER):
+                    tap["user"] = call.user
+                self.gate.end_tap(tap, left=left)
+
+    @contextlib.asynccontextmanager
+    async def connected(self, call: ClaudeCall, wire: bytes) -> AsyncIterator[asyncio.StreamReader]:
+        """The answer to a request, from one of the cluster's nodes when it has any (CL-33)."""
+        nodes = self.gate.nodes
+        if nodes is not None and not call.adapted:
+            asked = nodes.asked_by_gate(wire, (call.subject, call.peer))
+            if asked is not None:
+                async with nodes.opened(asked) as answer:
+                    yield answer
+                return
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(*self.gate.upstream), CONNECT_TIMEOUT_S
         )
-        tap = self.gate.usage_tap(POST, CHAT_PATH, call.headers)
         try:
             writer.write(wire)
             await writer.drain()
-            yield reader, tap
+            yield reader
         finally:
             writer.close()
-            if tap is not None and call.user not in ("", NO_USER):
-                tap["user"] = call.user
-            self.gate.log_usage(tap)
+
+    @classmethod
+    def note_status(cls, tap: dict[str, Any] | None, status: int) -> None:
+        """Keeps the engine's status: what it refused used no tokens."""
+        if tap is not None:
+            tap["status"] = status
 
     @classmethod
     async def read_head(cls, reader: asyncio.StreamReader) -> tuple[int, list[tuple[bytes, bytes]]]:
@@ -512,6 +595,8 @@ class ModelGateClaudeRoute:
                 return
             if tap is not None:
                 self.gate.feed_usage(tap, piece)
+                if tap.get("meter") is not None:
+                    tap["meter"].feed(piece)
             yield piece
 
     @classmethod
@@ -561,6 +646,7 @@ class ModelGateClaudeRoute:
             raise Claude.engine_error(*refusal)
         async with self.sent(call, wire) as (reader, tap):
             status, headers = await self.patiently(call, self.read_head(reader))
+            self.note_status(tap, status)
             pieces = self.pieces(reader, headers, tap)
             if status != HTTP_OK:
                 return self.refused(call, chat, status, await self.read_all(pieces))

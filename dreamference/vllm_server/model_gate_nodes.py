@@ -15,8 +15,10 @@ Runs inside the gate's container beside `model_gate_service.py`, with a copy of 
 """
 
 import asyncio
+import contextlib
 import importlib
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -151,23 +153,63 @@ class ModelGateNodes:
         asked = self.asked(path, head, body, (subject, address))
         if asked is None:
             return None
-        tap = self.gate.usage_tap(method, path, headers)
+        tap = self.gate.answer_tap(method, path, headers)
         tagged = tap is not None
         if tap is not None and subject is not None:
             tap["user"] = user
         tap = tap or {"carry": b"", "usage": None}  # the routing log counts every request's tokens
+        meter = tap.get("meter")
         client = self.module("tapped_client").TappedClient(
             writer,
             self.gate.answer_headers(method, path, headers),
             lambda piece: self.gate.feed_usage(tap, piece),
+            meter if meter is not None and meter.stream else None,
         )
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
         try:
             return await self.front.run(asked, client, gone, tap)
         finally:
+            tap["status"], left = client.status or None, gone.done()
             gone.cancel()
             await asyncio.gather(gone, return_exceptions=True)
-            self.gate.log_usage(tap if tagged else None)
+            self.gate.end_tap(tap if tagged else None, left=left)
+
+    def asked_by_gate(self, wire: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
+        """A request the gate made itself, in the FrontDoor's terms; None when no node may answer it.
+
+        Args:
+            wire: The request as the own engine would get it.
+            caller: The account's subject and the client's address.
+        """
+        head, _, body = wire.partition(b"\r\n\r\n")
+        head += b"\r\n\r\n"
+        method, path, _ = self.gate.parse_head(head)
+        return (
+            self.asked(path, head, body, caller)
+            if self.takes(method, path, ("", len(body)))
+            else None
+        )
+
+    @contextlib.asynccontextmanager
+    async def opened(self, asked: Any) -> AsyncIterator[asyncio.StreamReader]:  # noqa: ANN401
+        """The answer to a request of `asked_by_gate`, read as one from the own engine.
+
+        Leaving it before the answer's end is what a client's leaving is: the node stops its work.
+        """
+        tap: dict[str, Any] = {"carry": b"", "usage": None}  # for the routing log
+        end = self.module("gate_answer").GateAnswer()
+        client = self.module("tapped_client").TappedClient(
+            end, (), lambda piece: self.gate.feed_usage(tap, piece)
+        )
+        gone: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        run = asyncio.ensure_future(self.front.run(asked, client, gone, tap))
+        run.add_done_callback(lambda _: end.reader.feed_eof())
+        try:
+            yield end.reader
+        finally:
+            if not end.ended:
+                gone.set_result(None)
+            await asyncio.gather(run, return_exceptions=True)
 
     def asked(self, path: str, head: bytes, body: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
         """The request in the FrontDoor's terms; None when no node could answer it."""

@@ -14,6 +14,16 @@ WINDOW = 4096
 REPLY = "pong"
 
 
+def with_accounts(folder, port):
+    """The gate's file as it runs on its own, with the accounts service at another port."""
+    return (
+        f"import functools, sys; sys.path.insert(0, {str(folder)!r}); "
+        "import model_gate_service as gate; gate.ModelGateService = "
+        f"functools.partial(gate.ModelGateService, accounts=('127.0.0.1', {port})); "
+        "sys.exit(gate.main(sys.argv[1:]))"
+    )
+
+
 def completion(message=None, finish="stop", usage=None, **choice):
     """A chat completion as ragon-serve writes one."""
     return {
@@ -95,7 +105,9 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
         self.server.seen.append((self.path, dict(self.headers), body))
-        if self.path == "/v1/responses" and self.server.responses is not None:
+        if self.path == "/v1/responses" and (
+            self.server.responses is not None or self.server.play_responses is not None
+        ):
             self.answer_response(body)
             return
         if self.path == "/tokenize":
@@ -127,6 +139,9 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
 
     def answer_response(self, body):
         """A Responses answer: `server.responses(body)` gives its output items."""
+        if self.server.play_responses is not None:
+            self.stream(self.server.play_responses)
+            return
         items = self.server.responses(body)
         answer = {
             "id": "resp_1",
@@ -203,6 +218,7 @@ class RecordedEngine:
         self.server.owner = "ragon-engine"
         self.server.tokenize = 200  # 404: a build of the engine without the route
         self.server.responses = None  # (body) -> output items, for a test of /v1/responses
+        self.server.play_responses = None  # the parts of a streamed /v1/responses answer, as is
         self.server.chat = None  # (body) -> chunks, in place of the queue
         self.server.left = threading.Event()
         self.server.stopping = threading.Event()

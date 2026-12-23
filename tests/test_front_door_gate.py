@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
@@ -24,6 +25,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
     OTHER,
@@ -160,6 +162,7 @@ class Machine(Rig):
         self.folder, self.engine, self.certificates = folder, engine, certificates
         self.port, self.link = _free_port(), _free_port()
         self.process = None
+        self.accounts = None  # the port of an accounts service of the test, never this machine's
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(model_gate, "GATE_DIR", folder)
             for name in ("stage_tls", "app_server_launcher"):
@@ -175,6 +178,8 @@ class Machine(Rig):
         # `-S`: without the packages installed here. The container has none of them, and a gate that
         # finds Ragon's own package would run that and not its copied files.
         command = [sys.executable, "-I", "-S", str(self.folder / "model_gate_service.py")]
+        if self.accounts is not None:
+            command[3:] = ["-c", with_accounts(self.folder, self.accounts)]
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(self.folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         if self.certificates is not None:
@@ -532,3 +537,142 @@ def test_a_client_that_leaves_has_its_line(machines):
     front.until(lambda: len(routed(front)) == 1)
     (row,) = routed(front)
     assert (row["outcome"], row["tokens_out"]) == ("client-gone", None)
+
+
+MESSAGES = "/v1/messages"
+COUNTS = {"prompt_tokens": 11, "completion_tokens": 2, "total_tokens": 13}
+
+
+class ChatEngine(Engine):
+    """An engine of chat completions, which reports a stream's usage only when it is asked to."""
+
+    def answer(self, call, body):
+        asked = json.loads(body)
+        head = {"id": "c", "object": "chat.completion", "created": 1, "model": self.model}
+        text = {"role": "assistant", "content": f"I am {self.model}"}
+        if not asked.get("stream"):
+            choice = {"index": 0, "message": text, "finish_reason": "stop"}
+            call.reply(200, json.dumps({**head, "choices": [choice], "usage": COUNTS}).encode())
+            return
+        rows = [
+            {"choices": [{"index": 0, "delta": text, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        if (asked.get("stream_options") or {}).get("include_usage"):
+            rows.append({"choices": [], "usage": COUNTS})
+        first, *rest = [f"data: {json.dumps({**head, **row})}\n\n".encode() for row in rows]
+        call.send_response(200)
+        call.send_header("Content-Type", "text/event-stream")
+        call.end_headers()
+        call.wfile.write(first)
+        call.connection.settimeout(0.05)
+        while not self.free.is_set():
+            try:
+                if call.connection.recv(1) == b"":
+                    self.left += 1
+                    return
+            except TimeoutError:
+                pass
+        call.wfile.write(b"".join([*rest, b"data: [DONE]\n\n"]))
+
+
+@pytest.fixture
+def messages(machines, tmp_path):
+    """The machines with the Messages API on, and a key of an account of the primary."""
+    front, *others = machines
+    for machine in machines:
+        model = machine.engine.model
+        machine.stop()
+        machine.engine.stop()
+        machine.engine = ChatEngine(model)
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    user = store.create_user("t-alice", "correct horse battery")
+    front.key = store.mint_key("t-alice", "work")
+    front.reference = store.key_references(user["user_id"])["work"]
+    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    front.accounts = accounts.server_address[1]
+    settings = json.loads((front.folder / "node.json").read_text())
+    (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
+    for machine in machines:
+        machine.start()
+    for machine in others:
+        machine.until(lambda machine=machine: machine.is_open(machine.link))
+    yield machines
+    accounts.shutdown()
+    accounts.server_close()
+
+
+def ask(front, *headers, **fields):
+    """A Messages request: its body and its headers."""
+    turn = {"role": "user", "content": "hi"}
+    body = {"model": "m", "max_tokens": 64, "messages": [turn], **fields}
+    return body, (f"x-api-key: {front.key}", "anthropic-version: 2023-06-01", *headers)
+
+
+def answered_by(front, *headers, **fields):
+    """The model that answered one Messages request."""
+    body, sent = ask(front, *headers, **fields)
+    answer = front.post(body, *sent, path=MESSAGES)
+    assert answer.startswith(b"HTTP/1.1 200 "), answer
+    assert b"message_stop" in answer or not fields.get("stream"), answer
+    return re.search(rb"I am (\w)", answer)[1].decode()
+
+
+NAMED = {
+    "header": lambda name: ((f"x-claude-code-session-id: {name}",), {}),
+    "metadata": lambda name: ((), {"metadata": {"user_id": name}}),
+}
+
+
+@pytest.mark.parametrize("names", NAMED.values(), ids=NAMED)
+def test_a_messages_session_keeps_its_node_and_one_without_a_name_has_none(messages, names):
+    """CL-33: the node of a session's first turn answers its later ones, though it has more work."""
+    front, a, b = messages
+
+    def turn(name, stream=False):
+        headers, fields = names(name)
+        return answered_by(front, *headers, **fields, stream=stream)
+
+    home = turn("RAWNAME1")
+    assert home in "ab", "a node of the cluster answers before the primary"
+    first, second = (a, b) if home == "a" else (b, a)
+    first.engine.free.clear()
+    body, sent = ask(front, "x-claude-code-session-id: busy", stream=True)
+    headers, fields = names("RAWNAME1")
+    with front.send({**body, **fields}, *sent[:2], *headers, path=MESSAGES):
+        front.until(lambda: first.engine.running == 1)
+        assert [turn("RAWNAME1") for _ in range(3)] == [home] * 3
+        assert [answered_by(front) for _ in range(3)] == [second.engine.model] * 3
+        assert turn("RAWNAME2", stream=True) == second.engine.model
+    front.until(lambda: first.engine.left == 1)  # the client left, so its node stops
+    first.engine.free.set()
+    assert turn("RAWNAME1", stream=True) == home
+    assert turn("RAWNAME2") == second.engine.model
+    assert front.engine.bodies == []
+
+    seen = "".join(first.engine.heads + second.engine.heads)
+    seen += b"".join(first.engine.bodies + second.engine.bodies).decode()
+    seen += (front.folder / "runtime" / "routing.jsonl").read_text() + front.log
+    assert "RAWNAME" not in seen and front.key not in seen
+
+
+def test_what_a_key_uses_on_the_nodes_is_counted(messages):
+    """CL-47 with nodes: both kinds of client, and a stream whose client did not ask for usage."""
+    front, *_ = messages
+    answered_by(front)
+    answered_by(front, stream=True)
+    bearer = f"Authorization: Bearer {front.key}"
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    assert front.post(body, bearer, path=CHAT).startswith(b"HTTP/1.1 200 ")
+    streamed = front.post({**body, "stream": True}, bearer, path=CHAT)
+    assert b"[DONE]" in streamed and b"prompt_tokens" not in streamed
+    used = front.folder / "runtime" / "key-usage.json"
+
+    def counted():
+        days = json.loads(used.read_text())["days"] if used.exists() else {}
+        assert len(days) < 2 and all(set(rows) == {front.reference} for rows in days.values())
+        return [rows[front.reference] for rows in days.values()]
+
+    front.until(lambda: counted() and counted()[0]["requests"] == 4)
+    assert counted() == [{"requests": 4, "input_tokens": 44, "output_tokens": 8}]
