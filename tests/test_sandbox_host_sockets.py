@@ -338,7 +338,6 @@ def _run_probe_at_level(
 def _assert_socket_probe_results(
     results: dict[str, dict[str, Any]],
     hit_counts: dict[str, dict[str, int]],
-    proxy_unix_sockets_allowed: bool,
 ) -> None:
     # At `/airgapped off`, every user-reachable socket connects and exchanges bytes.
     for name in ("docker", "systemd", "unmasked"):
@@ -349,12 +348,9 @@ def _assert_socket_probe_results(
     assert results["off"]["seal_readable"] is True
 
     # At `/airgapped on`, the host control sockets (`docker.sock` and `systemd/private`) are masked
-    # by bubblewrap (mode 000 file/tmpfs, not a socket) and connect() is refused with 0 hits.
-    allowed_errnos = (
-        (errno.errorcode[errno.EACCES],)
-        if proxy_unix_sockets_allowed
-        else (errno.errorcode[errno.EACCES], errno.errorcode[errno.EPERM])
-    )
+    # by bubblewrap (mode 000 file/tmpfs, not a socket: `is_socket` proves the mask on its own) and
+    # connect() is refused with 0 hits, by the mask (EACCES) or by seccomp before it (EPERM).
+    allowed_errnos = (errno.errorcode[errno.EACCES], errno.errorcode[errno.EPERM])
     for name in ("docker", "systemd"):
         assert results["on"][name]["connected"] is False, results["on"]
         assert hit_counts["on"][name] == 0
@@ -366,15 +362,11 @@ def _assert_socket_probe_results(
     assert results["on"]["seal_readable"] is True
     assert results["on"]["unmasked"]["is_socket"] is True
 
-    # When seccomp permits AF_UNIX connect(), the unmasked peer socket still connects at `on`
-    # while the host control sockets are denied by bubblewrap socket masking alone.
-    if proxy_unix_sockets_allowed:
-        assert results["on"]["unmasked"]["connected"] is True, results["on"]
-        assert results["on"]["unmasked"]["reply"] == "SYNTHETIC-ACK:unmasked"
-        assert hit_counts["on"]["unmasked"] == 1
-    else:
-        assert results["on"]["unmasked"]["connected"] is False
-        assert hit_counts["on"]["unmasked"] == 0
+    # No managed network proxy is given to a command started at `on` (patch 0058, #389), so its
+    # `dangerously_allow_all_unix_sockets` opens nothing there: seccomp refuses the unmasked peer too.
+    assert results["on"]["unmasked"]["connected"] is False, results["on"]
+    assert results["on"]["unmasked"]["errno"] == errno.errorcode[errno.EPERM]
+    assert hit_counts["on"]["unmasked"] == 0
 
 
 def test_the_host_control_sockets_are_listed():
@@ -614,10 +606,10 @@ def test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on(
     Two configurations are exercised:
     - `proxy_unix_sockets_allowed=False`: standard default session (`ragon exec -s workspace-write`).
     - `proxy_unix_sockets_allowed=True`: managed network proxy with
-      `dangerously_allow_all_unix_sockets = true`, where seccomp permits AF_UNIX `connect()` even
-      when `NetworkSandboxPolicy::Restricted` is forced at `on`. In this configuration an unmasked
-      peer socket stays connectable at `on`, so the refusal of `docker.sock` and `systemd/private`
-      comes exclusively from patch 0019's `seal_file_system` / bubblewrap socket masking.
+      `dangerously_allow_all_unix_sockets = true`. At `on` the proxy is withheld (patch 0058), so
+      that setting opens no socket. That `docker.sock` and `systemd/private` are masked by patch
+      0019's `seal_file_system` shows in their inode, which is no socket any more, while the
+      unmasked peer's still is.
     """
     ragon_bin = _resolve_sandbox_prereqs()
     with _short_runtime_dir() as scratch:
@@ -636,4 +628,4 @@ def test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on(
         )
         assert any(p.startswith("/v1/models") for p in seen_paths)
         assert any(p.startswith("/v1/responses") for p in seen_paths)
-        _assert_socket_probe_results(results, hit_counts, proxy_unix_sockets_allowed)
+        _assert_socket_probe_results(results, hit_counts)
