@@ -26,6 +26,7 @@ from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.pool_state import STATE_FILE
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.removed_nodes import CANNOT, LIST, NODE, PIN, RemovedNodes
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL, GateSettings
 
@@ -147,6 +148,32 @@ def test_a_gate_that_says_nothing_leaves_the_state_unknown(primary: Primary) -> 
             assert (rows[name]["state"], rows[name]["detail"]) == ("unknown", TEXT["no_state"])
             assert rows[name]["sessions"] is None and rows[name]["seats"] is None
         assert (rows["gamma"]["state"], rows["gamma"]["detail"]) == ("testing", waits["detail"])
+
+
+@pytest.mark.parametrize(
+    ("node", "entry", "detail"),
+    [
+        (STRANGER, {"open": [LIST, NODE], "why": "it did not answer"}, ""),
+        (STRANGER, {"open": [PIN], "why": CANNOT}, CANNOT.replace("its", "Its", 1)),
+        (STRANGER, {"open": [PIN], "why": CANNOT, "read": True}, None),
+        (STRANGER, {"open": [PIN], "why": ""}, None),
+        (BETA, {"open": [NODE], "why": ""}, None),  # cut off: the node is still paired
+    ],
+)
+def test_a_removed_node_is_shown_while_the_secrets_are_on_it(
+    primary: Primary, node: str, entry: dict, detail: str | None
+) -> None:
+    path = RemovedNodes.path(node)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"node": node, "name": "theta", **entry}))
+    primary.tell()
+    rows = primary.show()
+    assert not rows["beta"]["secretsLeft"]
+    if detail is None:
+        assert set(rows) == {"own", "beta", "gamma"}
+        return
+    example = next(row for row in CONTRACT["answer"]["nodes"] if row["state"] == "unpaired")
+    assert rows["theta"] == {**example, "id": node, "detail": detail}
 
 
 def test_the_caps_and_the_drains_are_saved_where_the_gate_reads_them(primary: Primary) -> None:

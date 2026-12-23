@@ -1,10 +1,11 @@
 """Admin mode Nodes page: the cluster's nodes, their drains and the caps (FRONTDOOR R42, R54, R55).
 
-`fleet.nodes` joins four sources, each with one owner: the pairings (which nodes there are), the
-primary's list of them (`node/door_node_list.py`: what their self-tests found), the states the
-running gate wrote (`group_endpoint/pool_state.py`) and Admin's settings (`GateSettings`). The
-writes go to those settings, which the gate reads before each request. The keys and words of the
-answer are in `contracts/admin-api/nodes-page.json`, which the page's tests use too.
+`fleet.nodes` joins five sources, each with one owner: the pairings (which nodes there are), the
+removals that are not finished (`node/removed_nodes.py`, R44), the primary's list of its nodes
+(`node/door_node_list.py`: what their self-tests found), the states the running gate wrote
+(`group_endpoint/pool_state.py`) and Admin's settings (`GateSettings`). The writes go to those
+settings, which the gate reads before each request. The keys and words of the answer are in
+`contracts/admin-api/nodes-page.json`, which the page's tests use too.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS
 from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.removed_nodes import NODE, READ, REASON, STEPS, RemovedNodes
 from dreamference.vllm_server.model_gate_settings import GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -32,6 +34,8 @@ NODE_DRAIN: Final[str] = "node.drain"
 NODE_UNDRAIN: Final[str] = "node.undrain"
 # The gate says nothing about the node: it is stopped, or it has no nodes to look after.
 UNKNOWN: Final[str] = "unknown"
+# The node is removed, but the cluster's secrets are still on it.
+UNPAIRED: Final[str] = "unpaired"
 
 # English source of every sentence the page shows.
 TEXT: Final[dict[str, str]] = {
@@ -117,6 +121,7 @@ class FleetNodes:
             row = cls._row(node, str(record["name"]), seen, saved["nodes"].get(node, {}))
             cls._add_verdict(row, listed.get(node, {}), judged.get(node), seen is None)
             rows.append(row)
+        rows += cls._removed_rows({row["id"] for row in rows})
         return {
             "summary": TEXT["nodes"].format(count=len(rows)),
             "fields": {
@@ -125,6 +130,21 @@ class FleetNodes:
                 "nodes": rows,
             },
         }
+
+    @classmethod
+    def _removed_rows(cls, paired: set[str]) -> list[Row]:
+        """The removed nodes that still have the cluster's secrets (R44)."""
+        rows = []
+        for removal in RemovedNodes.all():
+            asked = NODE in removal[STEPS]  # every minute, until it confirms that it deleted them
+            by_hand = "" if asked or removal.get(READ) else str(removal[REASON])
+            if removal["node"] in paired or not (asked or by_hand):
+                continue
+            gone = {"state": UNPAIRED, "reason": ""}
+            row = cls._row(str(removal["node"]), removal["name"], gone, {})
+            detail = by_hand[:1].upper() + by_hand[1:]
+            rows.append({**row, "detail": detail, "secretsLeft": True})
+        return rows
 
     @classmethod
     def _own_row(cls, live: Mapping[str, Any], saved: Mapping[str, Any]) -> Row:
