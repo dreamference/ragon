@@ -13,36 +13,51 @@ consumer runs on the host outside the gate container:
   folder, where the gate takes it (the gate is the only writer of the task store);
 * if the primary is down or unreachable, the finished report waits on the node in `cloud-reports/`
   and `flush_reports` retries delivery on later ticks until the primary accepts it (or gives a
-  terminal refusal, or the retention window expires).
+  terminal refusal, or the retention window expires);
+* a claim (`cloud-claims/`) is kept from before a unit starts until nothing of its task is left. When
+  a unit has died, `recover` ends the task's container, removes its folders and reports it as failed.
 """
 
 import asyncio
 import contextlib
-import importlib
 import json
 import os
 import secrets
-import stat
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.admin.jobs import STATE_FAILED, AdminJobs
+from dreamference.admin.jobs import FINAL_STATES, STATE_FAILED, AdminJobs
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.forge.forge_bind import ForgeBind
 from dreamference.node.node_serve import NodeServe
 from dreamference.remote.cloud_node_job import COMPLETED, FAILED, NodeJob
+from dreamference.remote.cloud_private_files import (
+    dir_names,
+    load_json_at,
+    open_private_dir,
+    read_json_at,
+    unlink_at,
+    write_at,
+)
+from dreamference.remote.cloud_task_check import before_claim
+from dreamference.remote.cloud_task_claim import Claim
+from dreamference.remote.cloud_task_claims import TaskClaims
+from dreamference.remote.cloud_task_diffs import KeptDiffs
 from dreamference.remote.cloud_task_isolation import Isolation
-from dreamference.remote.cloud_task_result import Result
-from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
-from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.remote.cloud_task_rules import ID_RE
+from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, TASK_ENDPOINT, Sandbox
+from dreamference.remote.cloud_task_step import subprocess_step
+from dreamference.remote.cloud_task_storage import DISK_FULL, Storage
+from dreamference.remote.cloud_task_worker import TaskWorker, clear_containers
 from dreamference.vllm_server.model_gate_cloud import (
     JOB_KEYS,
+    JOB_LIMIT_S,
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
+    MODEL_TOKEN,
+    OPTIONAL_JOB_KEYS,
     REPORT_BODY_LIMIT,
     REPORT_PATH,
     SPOOL_DIR,
@@ -53,16 +68,26 @@ from dreamference.vllm_server.model_gate_placement import PRIMARY, SECONDARY, Co
 
 REPORTS_DIR: Final[str] = LOCAL_REPORTS_DIR
 SPACES_DIR: Final[str] = "cloud-spaces"
+LOOPBACK: Final[str] = "127.0.0.1"
 CONSUMER_DIR: Final[str] = "cloud-consumer"
 CONSUMER_LOCK: Final[str] = "lock"
 JSON_SUFFIX: Final[str] = ".json"
 POST_METHOD: Final[str] = "POST"
 HTTP_OK: Final[int] = 200
 REPORTS_MAX: Final[int] = 64
-REPORT_KEEP_S: Final[float] = 7 * 86400.0
+KEEP_DAYS: Final[int] = 7
+REPORT_KEEP_S: Final[float] = KEEP_DAYS * 86400.0
 JOB_DOC_LIMIT: Final[int] = 256 * 1024
 TERMINAL_STATUSES: Final[frozenset[int]] = frozenset({200, 400, 404, 409})
 SYSTEM_ADMIN: Final[dict[str, str]] = {"id": "system", "username": "cloud-task"}
+# How long a finished task's worker holds a result it can neither store nor deliver: until the
+# primary has ended the task for its time.
+HANDOVER_LIMIT_S: Final[float] = JOB_LIMIT_S
+HANDOVER_RETRY_S: Final[float] = 10.0
+WORKER_DIED: Final[str] = (
+    "The task's worker stopped before it finished: the primary restarted, or the task reached its "
+    "memory or time limit. Start the task again."
+)
 ENVELOPE_KEYS: Final[frozenset[str]] = frozenset({"task_id", "secret", "report", "created_at"})
 
 ReportSender = Callable[[Path, dict[str, Any]], int]
@@ -87,42 +112,6 @@ def set_unit_seams(
     _UNIT_REPORT_SENDER = report_sender
 
 
-def subprocess_step(
-    argv: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    stdin: str = "",
-    timeout: float = 60.0,
-) -> Result:
-    """Run one bounded subprocess step for `NodeJob` without a shell.
-
-    Args:
-        argv: Command and arguments.
-        cwd: Working directory.
-        env: Scrubbed environment dictionary.
-        stdin: Standard input text.
-        timeout: Step timeout in seconds.
-
-    Returns:
-        Result: Exit code, stdout and stderr.
-    """
-    try:
-        ran = subprocess.run(
-            argv,
-            cwd=str(cwd),
-            env=env,
-            input=stdin,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return Result(1, "", type(error).__name__)
-    return Result(ran.returncode, ran.stdout, ran.stderr)
-
-
 def _placement(state_dir: Path) -> tuple[str | None, Config | None]:
     """This machine's role and placement; no file is a primary with no nodes, a bad one is None."""
     placement = GatePlacement(str(state_dir))
@@ -132,48 +121,33 @@ def _placement(state_dir: Path) -> tuple[str | None, Config | None]:
     return config.role, config
 
 
-def _model_address(state_dir: Path) -> tuple[str, int] | None:
-    """The one address a task may reach: the primary's gate, on the primary its own LAN address."""
-    role, config = _placement(state_dir)
-    if role == PRIMARY:
-        own = ForgeBind.lan_addresses()
-        return (own[0], DEFAULT_MODEL_PORT) if own else None
-    if role != SECONDARY or config is None or config.primary is None:
-        return None
-    return config.primary.host, config.primary.port
+def _gate_address(state_dir: Path) -> tuple[str, int] | None:
+    """The gate a task's model calls go to: this machine's own, which only a primary may use."""
+    return (LOOPBACK, DEFAULT_MODEL_PORT) if _placement(state_dir)[0] == PRIMARY else None
 
 
-def _linux_egress_seams(
-    state_dir: Path,
-) -> tuple[Callable[[str], bool], Callable[[str], None]]:
-    """Build the Linux per-task network namespace seams; fail closed when unavailable."""
-    address = _model_address(state_dir)
-    if address is None:
-        return (lambda _name: False), (lambda _name: None)
-    try:
-        module = importlib.import_module("dreamference.remote.cloud_task_egress")
-        egress = module.TaskEgress(*address)
-    except (ImportError, ValueError):
-        return (lambda _name: False), (lambda _name: None)
-    return egress.make, egress.drop
-
-
-def default_node_job(state_dir: Path, jobs_root: Path) -> NodeJob:
+def default_node_job(state_dir: Path, jobs_root: Path, runtime: str = "") -> NodeJob:
     """Construct the node's isolated `NodeJob` runner for `state_dir` and `jobs_root`.
 
     Args:
         state_dir: The gate's state folder (`placement.json`).
         jobs_root: Root directory where per-task spaces are created.
+        runtime: The container runtime the task was claimed with; empty for any.
 
     Returns:
         NodeJob: Isolated runner failing closed where network or host isolation is missing.
     """
-    sandbox = Sandbox()
-    if sandbox.linux:
-        make_ns, drop_ns = _linux_egress_seams(state_dir)
-    else:
-        make_ns, drop_ns = (lambda _name: True), (lambda _name: None)
-    return NodeJob(Isolation(str(jobs_root), make_ns, drop_ns), sandbox, subprocess_step)
+    if not sys.platform.startswith("linux"):
+        isolation = Isolation(str(jobs_root), lambda _name: True, lambda _name: None)
+        return NodeJob(isolation, Sandbox(), subprocess_step)
+    gate = _gate_address(state_dir)
+    if gate is None:
+        nowhere = Isolation(str(jobs_root), lambda _name: False, lambda _name: None)
+        return NodeJob(nowhere, Sandbox(), subprocess_step)
+    worker = TaskWorker(gate, jobs_root, runtime)
+    sandbox = Sandbox(model_env={MODEL_ENDPOINT: TASK_ENDPOINT}, worker=worker)
+    isolation = Isolation(str(jobs_root), worker.start, worker.stop)
+    return NodeJob(isolation, sandbox, subprocess_step)
 
 
 def default_report_sender(state_dir: Path, envelope: dict[str, Any]) -> int:
@@ -226,53 +200,6 @@ def default_report_sender(state_dir: Path, envelope: dict[str, Any]) -> int:
     return int(status)
 
 
-def _open_private_dir(folder: Path, *, create: bool) -> int | None:
-    """Open an owner-only real directory as a descriptor without following symlinks."""
-    if create:
-        with contextlib.suppress(OSError):
-            folder.parent.mkdir(parents=True, exist_ok=True)
-            folder.mkdir(mode=0o700, exist_ok=True)
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        dfd = os.open(folder, flags)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(dfd)
-        owned = not hasattr(os, "geteuid") or info.st_uid == os.geteuid()
-        private = sys.platform == WINDOWS or not (info.st_mode & (stat.S_IRWXG | stat.S_IRWXO))
-        if stat.S_ISDIR(info.st_mode) and owned and private:
-            return dfd
-    except OSError:
-        os.close(dfd)
-        return None
-    os.close(dfd)
-    return None
-
-
-def _read_json_at(dfd: int, name: str, limit: int) -> Any | None:  # noqa: ANN401
-    """Read one bounded regular JSON file inside `dfd` without following symlinks."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(name, flags, dir_fd=dfd)
-    except OSError:
-        return None
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                return None
-            raw = stream.read(limit + 1)
-    except OSError:
-        return None
-    if len(raw) > limit:
-        return None
-    try:
-        return json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-
-
 def _envelope_ok(doc: object) -> bool:
     """True when `doc` is a well-formed persisted report envelope."""
     if not isinstance(doc, dict) or set(doc) != ENVELOPE_KEYS:
@@ -287,27 +214,22 @@ def _envelope_ok(doc: object) -> bool:
     )
 
 
-def _dir_names(dfd: int) -> list[str]:
-    """List sorted entry names from an open directory descriptor (`os.scandir`)."""
-    with os.scandir(dfd) as entries:
-        return sorted(entry.name for entry in entries)
-
-
-def _unlink_at(dfd: int, name: str) -> None:
-    """Remove `name` inside `dfd`, ignoring missing-file or permission errors."""
-    with contextlib.suppress(OSError):
-        os.unlink(name, dir_fd=dfd)
-
-
 def _prune_reports_at(dfd: int, now: float) -> int:
-    """Drop expired or unreadable report files inside `dfd` and return the live count."""
+    """Drop expired or malformed report files inside `dfd` and return the live count.
+
+    One that cannot be read now may be a good one: it stays, and counts.
+    """
     live = 0
-    for name in _dir_names(dfd):
+    for name in dir_names(dfd):
         if not name.endswith(JSON_SUFFIX):
             continue
-        doc = _read_json_at(dfd, name, REPORT_BODY_LIMIT)
+        try:
+            doc = load_json_at(dfd, name, REPORT_BODY_LIMIT)
+        except OSError:
+            live += 1
+            continue
         if doc is None or not _envelope_ok(doc) or now - float(doc["created_at"]) > REPORT_KEEP_S:
-            _unlink_at(dfd, name)
+            unlink_at(dfd, name)
             continue
         live += 1
     return live
@@ -322,6 +244,8 @@ def persist_report(
 ) -> bool:
     """Persist a finished task's signed report (mode 0600) so it survives a primary outage.
 
+    On a full disk the result its worker holds is moved here, which needs no room (`TaskClaims`).
+
     Args:
         state_dir: The secondary gate's state folder.
         task_id: Checked task identifier.
@@ -334,7 +258,7 @@ def persist_report(
     """
     if not ID_RE.fullmatch(task_id):
         return False
-    dfd = _open_private_dir(state_dir / REPORTS_DIR, create=True)
+    dfd = open_private_dir(state_dir / REPORTS_DIR, create=True)
     if dfd is None:
         return False
     stamp = time.time() if now is None else now
@@ -342,37 +266,56 @@ def persist_report(
     temp = f".{task_id}.{secrets.token_hex(4)}.tmp"
     try:
         live = _prune_reports_at(dfd, stamp)
-        if live >= REPORTS_MAX and target not in _dir_names(dfd):
+        if live >= REPORTS_MAX and target not in dir_names(dfd):
             return False
         payload = json.dumps(
             {"task_id": task_id, "secret": secret, "report": report, "created_at": stamp}
         ).encode()
         if len(payload) > REPORT_BODY_LIMIT:
             return False
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dfd)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
+        saved = False
+        with contextlib.suppress(OSError):
+            write_at(dfd, temp, payload)
             os.replace(temp, target, src_dir_fd=dfd, dst_dir_fd=dfd)
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(temp, dir_fd=dfd)
+            saved = True
+        if not saved:
+            unlink_at(dfd, temp)
+            saved = TaskClaims(state_dir).move_result(task_id, payload, dfd)
     except OSError:
         return False
     finally:
         os.close(dfd)
-    return True
+    return saved
 
 
 def _delete_report(state_dir: Path, task_id: str) -> None:
     """Delete one persisted report file from `cloud-reports/` when present."""
-    dfd = _open_private_dir(state_dir / REPORTS_DIR, create=False)
+    dfd = open_private_dir(state_dir / REPORTS_DIR, create=False)
     if dfd is None:
         return
     try:
-        _unlink_at(dfd, task_id + JSON_SUFFIX)
+        unlink_at(dfd, task_id + JSON_SUFFIX)
     finally:
         os.close(dfd)
+
+
+def _keep_and_send(
+    state_dir: Path,
+    task_id: str,
+    secret: str,
+    report: dict[str, Any],
+    sender: ReportSender | None,
+    now: float | None,
+) -> tuple[bool, int]:
+    """Persist a report, then try to deliver it: whether it is safe, and the primary's answer."""
+    stamp = time.time() if now is None else now
+    saved = persist_report(state_dir, task_id, secret, report, stamp)
+    deliver = sender or _UNIT_REPORT_SENDER or default_report_sender
+    envelope = {"task_id": task_id, "secret": secret, "report": report, "created_at": stamp}
+    status = deliver(state_dir, envelope)
+    if saved and status in TERMINAL_STATUSES:
+        _delete_report(state_dir, task_id)
+    return saved or status in TERMINAL_STATUSES, status
 
 
 def save_and_send_report(
@@ -397,14 +340,51 @@ def save_and_send_report(
     Returns:
         bool: True when the primary accepted the report (`200 OK`).
     """
-    stamp = time.time() if now is None else now
-    saved = persist_report(state_dir, task_id, secret, report, stamp)
-    deliver = sender or _UNIT_REPORT_SENDER or default_report_sender
-    envelope = {"task_id": task_id, "secret": secret, "report": report, "created_at": stamp}
-    status = deliver(state_dir, envelope)
-    if saved and status in TERMINAL_STATUSES:
-        _delete_report(state_dir, task_id)
-    return status == HTTP_OK
+    return _keep_and_send(state_dir, task_id, secret, report, sender, now)[1] == HTTP_OK
+
+
+def failed_report(error: str) -> dict[str, Any]:
+    """The report of a task that has no result."""
+    return {"status": FAILED, "turns": [], "diff": "", "error": error}
+
+
+def hand_over_report(
+    state_dir: Path, task_id: str, secret: str, report: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Hold a finished task's report until it is stored here or taken by the primary.
+
+    Meanwhile it is on the disk beside the task's claim as well, for the timer's pass to go on with
+    if this worker ends first.
+
+    Args:
+        state_dir: The gate's state folder.
+        task_id: Checked task identifier.
+        secret: The task's report secret.
+        report: The report payload. The diff of one too large to be stored is kept as a file, and a
+            failure that says where is reported.
+
+    Returns:
+        dict[str, Any] | None: The report that is safe; None when none was until the task's own time
+            was over.
+    """
+    claims = TaskClaims(state_dir)
+    claims.begin_result(task_id)
+    stamp = time.time()
+    fits = len(json.dumps(report).encode()) <= REPORT_BODY_LIMIT - JOB_DOC_LIMIT
+    held = False
+    end = time.monotonic() + HANDOVER_LIMIT_S
+    while True:
+        if not fits and KeptDiffs(state_dir).keep(task_id, str(report["diff"])):
+            report, fits = failed_report(KeptDiffs.said(task_id, KEEP_DAYS)), True
+        if fits:
+            envelope = {"task_id": task_id, "secret": secret, "report": report, "created_at": stamp}
+            held = held or claims.hold(task_id, envelope)
+            if _keep_and_send(state_dir, task_id, secret, report, None, stamp)[0]:
+                claims.forget_result(task_id)
+                return report
+        if time.monotonic() >= end:
+            return None
+        time.sleep(HANDOVER_RETRY_S)
 
 
 def run_unit_job(
@@ -425,8 +405,7 @@ def run_unit_job(
     """
     del progress, log
     job = {key: inputs.get(key) for key in JOB_KEYS}
-    if STARTING_DIFF in inputs:
-        job[STARTING_DIFF] = inputs[STARTING_DIFF]
+    job.update({key: inputs[key] for key in OPTIONAL_JOB_KEYS if key in inputs})
     raw_state = inputs.get("state_dir")
     raw_root = inputs.get("jobs_root")
     if (
@@ -439,15 +418,28 @@ def run_unit_job(
         return {"ok": False, "status": FAILED}
     state_dir = Path(raw_state)
     jobs_root = Path(raw_root)
-    factory = _UNIT_JOB_FACTORY or default_node_job
-    runner = factory(state_dir, jobs_root)
     task_id = str(job["task_id"])
     secret = str(job["report_secret"])
-    outcome = runner.run(
-        job,
-        lambda report_doc: save_and_send_report(state_dir, task_id, secret, report_doc),
-    )
-    return {"ok": outcome.status == COMPLETED, "status": outcome.status}
+    claims = TaskClaims(state_dir)
+    if _UNIT_JOB_FACTORY is not None:
+        runner = _UNIT_JOB_FACTORY(state_dir, jobs_root)
+    else:
+        claim = claims.one(task_id)
+        runner = default_node_job(state_dir, jobs_root, "" if claim is None else claim.runtime)
+    reported: dict[str, Any] | None = None
+
+    def send(report: dict[str, Any]) -> bool:
+        nonlocal reported
+        reported = hand_over_report(state_dir, task_id, secret, report)
+        return reported is not None
+
+    runner.run(job, send)
+    # The folders only go once the runtime has confirmed that the container is gone (`Isolation`).
+    if reported is not None and not (jobs_root / task_id).exists():
+        claims.drop(task_id)
+    # What the primary was told, which is not always what the task came to.
+    status = FAILED if reported is None else str(reported["status"])
+    return {"ok": status == COMPLETED, "status": status}
 
 
 class CloudJobConsumer:
@@ -476,11 +468,12 @@ class CloudJobConsumer:
         self.admin_bin = admin_bin or NodeServe.admin_executable()
         self.sender = sender or default_report_sender
         self.clock = clock
+        self.claims = TaskClaims(self.state_dir)
 
     @contextlib.contextmanager
     def _locked(self) -> Any:  # noqa: ANN401
         """Serialize consumer ticks on this node when `fcntl` is available."""
-        dfd = _open_private_dir(self.state_dir / CONSUMER_DIR, create=True)
+        dfd = open_private_dir(self.state_dir / CONSUMER_DIR, create=True)
         if dfd is None:
             yield False
             return
@@ -505,35 +498,142 @@ class CloudJobConsumer:
 
     def _flush_one_report(self, dfd: int, name: str) -> bool:
         """Deliver one persisted report file; unlink on terminal outcome, True on `200 OK`."""
-        doc = _read_json_at(dfd, name, REPORT_BODY_LIMIT)
+        try:
+            doc = load_json_at(dfd, name, REPORT_BODY_LIMIT)
+        except OSError:
+            return False  # the next pass tries again
         if doc is None or not _envelope_ok(doc):
-            _unlink_at(dfd, name)
+            unlink_at(dfd, name)
             return False
         status = self.sender(self.state_dir, doc)
         if status in TERMINAL_STATUSES:
-            _unlink_at(dfd, name)
+            unlink_at(dfd, name)
         return status == HTTP_OK
 
     def flush_reports(self) -> int:
         """Retry every waiting report in `cloud-reports/`; return how many reached `200 OK`."""
-        dfd = _open_private_dir(self.state_dir / REPORTS_DIR, create=False)
+        dfd = open_private_dir(self.state_dir / REPORTS_DIR, create=False)
         if dfd is None:
             return 0
         delivered = 0
         now = self.clock()
         try:
             _prune_reports_at(dfd, now)
-            for name in _dir_names(dfd):
+            for name in dir_names(dfd):
                 if name.endswith(JSON_SUFFIX) and self._flush_one_report(dfd, name):
                     delivered += 1
         finally:
             os.close(dfd)
         return delivered
 
-    def _claim_one(self, dfd: int, name: str, node_id: str) -> bool:
-        """Start one spooled job as an `AdminJobs` unit and remove its spool entry."""
+    def _fail(self, task_id: str, secret: str, error: str) -> bool:
+        """Report a task that will not run, or has died; True when the report is safe."""
+        report = failed_report(error)
+        return _keep_and_send(self.state_dir, task_id, secret, report, self.sender, self.clock())[0]
+
+    def _report_waits(self, task_id: str) -> bool:
+        """Whether the user cannot see yet how the task ended: its report is still on its way."""
+        return self.claims.has_result(task_id) or self._result_waits(task_id)
+
+    def _result_waits(self, task_id: str) -> bool:
+        """Whether the worker's own report is on this machine, still to be taken."""
+        stores = {self.state_dir, CloudTasks(str(self.state_dir)).store_dir()}
+        return any((store / REPORTS_DIR / (task_id + JSON_SUFFIX)).exists() for store in stores)
+
+    @staticmethod
+    def _alive(claim: Claim) -> bool:
+        """Whether a claim's unit still runs or may still start; a doubt counts as yes."""
+        try:
+            if AdminJobs.worker_running(claim.job_id):
+                return True
+            record = AdminJobs.status(claim.job_id)
+        except OSError:
+            return True
+        except ValueError:
+            return False  # no job has such an id
+        return record is not None and record.get("state") not in FINAL_STATES
+
+    def _settle(self, claim: Claim) -> bool:
+        """Bring a dead worker's task to its end; True when its checkout is not needed any more.
+
+        A result the worker did come to is stored or delivered as it is, never replaced. One for a
+        task the primary has ended already is refused there and dropped.
+
+        Raises:
+            OSError: When a file of the task cannot be read now; nothing was given up.
+        """
+        task_id, oldest = claim.task_id, self.clock() - REPORT_KEEP_S
+        since = self.claims.kept_since(task_id)
+        if since is not None:
+            return since < oldest
+        if self._result_waits(task_id):
+            self.claims.forget_result(task_id)
+            return True
+        if not self.claims.has_result(task_id):
+            if not self.claims.unfinished(task_id):
+                return True  # stored or delivered before
+            died = {
+                "task_id": task_id,
+                "secret": claim.secret,
+                "report": failed_report(WORKER_DIED),
+            }
+            if not self.claims.hold(task_id, {**died, "created_at": self.clock()}):
+                return False
+        held = self.claims.held(task_id)
+        if held is None or not _envelope_ok(held):
+            self.claims.keep_checkout(task_id)
+            if not self._fail(task_id, claim.secret, self._checkout_kept(task_id)):
+                self.claims.keep_checkout(task_id, told=False)
+            return False
+        stamp = float(held["created_at"])
+        if stamp < oldest:
+            stamp = self.clock()  # the reports folder would drop it as an old one
+        safe, _ = _keep_and_send(
+            self.state_dir, task_id, claim.secret, held["report"], self.sender, stamp
+        )
+        if safe:
+            self.claims.forget_result(task_id)
+        return safe
+
+    def _checkout_kept(self, task_id: str) -> str:
+        """What is reported of a result that could not be written anywhere."""
+        return (
+            "The task finished, but its result could not be stored. Its checkout stays on the primary "
+            f"for {KEEP_DAYS} days in the gate's state folder, as {self.jobs_root.name}/{task_id}."
+        )
+
+    def recover(self) -> int:
+        """Clear up after every task whose unit has ended and left something; return how many.
+
+        A claim stays, for the next pass, until the runtime has confirmed that the container is gone,
+        nothing is left that only this machine has, and the folders are removed, in that order.
+        """
+        cleared = 0
+        folders = Isolation(str(self.jobs_root), lambda _name: False, lambda _name: None)
+        for claim in self.claims.all():
+            if self._alive(claim):
+                continue
+            ended = clear_containers(claim.task_id, claim.runtime)
+            try:
+                settled = self._settle(claim)
+            except OSError:
+                settled = False
+            if ended and settled and folders.clear(claim.task_id):
+                self.claims.drop(claim.task_id)
+                cleared += 1
+        return cleared
+
+    def _claim_one(self, dfd: int, name: str, node_id: str, asked: tuple[str, str | None]) -> bool:
+        """Start one spooled job as an `AdminJobs` unit and remove its spool entry.
+
+        Args:
+            dfd: The open spool folder.
+            name: The job's file in it.
+            node_id: This machine's id.
+            asked: What `before_claim` said: the runtime, and why no task can start now.
+        """
         task_id = name.removesuffix(JSON_SUFFIX)
-        job = _read_json_at(dfd, name, JOB_DOC_LIMIT)
+        job = read_json_at(dfd, name, JOB_DOC_LIMIT)
         if (
             job is None
             or not ID_RE.fullmatch(task_id)
@@ -542,6 +642,12 @@ class CloudJobConsumer:
         ):
             with contextlib.suppress(OSError):
                 os.unlink(name, dir_fd=dfd)
+            return False
+        secret = str(job["report_secret"])
+        runtime, problem = asked
+        if problem is not None:
+            if self._fail(task_id, secret, f"This task was not started. {problem}"):
+                unlink_at(dfd, name)
             return False
         request = {
             "node": node_id,
@@ -552,32 +658,24 @@ class CloudJobConsumer:
                 "jobs_root": str(self.jobs_root),
             },
             "admin": SYSTEM_ADMIN,
-            "secret_fields": ("report_secret", STARTING_DIFF),
+            "secret_fields": ("report_secret", STARTING_DIFF, MODEL_TOKEN),
             "cancellable": False,
         }
+
+        def claim(record: Mapping[str, Any]) -> None:
+            self.claims.write(Claim(task_id, str(record["id"]), secret, runtime))
+            os.unlink(name, dir_fd=dfd)
+
         try:
-            record = AdminJobs.start(
-                request,
-                self.admin_bin,
-                before_unit=lambda _rec: os.unlink(name, dir_fd=dfd),
-            )
-        except OSError:
+            record = AdminJobs.start(request, self.admin_bin, before_unit=claim)
+        except OSError as error:
+            self.claims.drop(task_id)
+            if Storage.full_error(error) and self._fail(task_id, secret, DISK_FULL):
+                unlink_at(dfd, name)
             return False
         if record.get("state") == STATE_FAILED:
-            failed_report = {
-                "status": FAILED,
-                "turns": [],
-                "diff": "",
-                "error": "The node could not start the job unit.",
-            }
-            save_and_send_report(
-                self.state_dir,
-                task_id,
-                str(job["report_secret"]),
-                failed_report,
-                sender=self.sender,
-                now=self.clock(),
-            )
+            if self._fail(task_id, secret, "The node could not start the job unit."):
+                self.claims.drop(task_id)
             return False
         return True
 
@@ -590,20 +688,23 @@ class CloudJobConsumer:
         if not CloudTasks(str(self.state_dir)).enabled() or role not in (PRIMARY, SECONDARY):
             return 0
         node_id = LOCAL_NODE if config is None else config.node_id
-        dfd = _open_private_dir(self.state_dir / SPOOL_DIR, create=False)
+        dfd = open_private_dir(self.state_dir / SPOOL_DIR, create=False)
         if dfd is None:
             return 0
         started = 0
         try:
-            for name in _dir_names(dfd):
-                if name.endswith(JSON_SUFFIX) and self._claim_one(dfd, name, node_id):
-                    started += 1
+            names = [name for name in dir_names(dfd) if name.endswith(JSON_SUFFIX)]
+            # Only a primary's tasks run in a container; asked once for all of them.
+            contained = names and role == PRIMARY and sys.platform.startswith("linux")
+            asked = before_claim() if contained else ("", None)
+            for name in names:
+                started += self._claim_one(dfd, name, node_id, asked)
         finally:
             os.close(dfd)
         return started
 
     def tick(self) -> dict[str, int]:
-        """Run one consumer pass: flush waiting reports, then claim spooled jobs into units.
+        """Run one pass: flush waiting reports, clear up after dead units, then claim spooled jobs.
 
         Returns:
             dict[str, int]: Counts of `"started"` units and `"delivered"` held reports.
@@ -611,6 +712,9 @@ class CloudJobConsumer:
         with self._locked() as held:
             if not held:
                 return {"started": 0, "delivered": 0}
+            # First: a report that this pass delivers still waits here, and its diff's time starts now.
+            KeptDiffs(self.state_dir).prune(self.clock(), REPORT_KEEP_S, self._report_waits)
             delivered = self.flush_reports()
+            self.recover()
             started = self.claim_spool()
             return {"started": started, "delivered": delivered}

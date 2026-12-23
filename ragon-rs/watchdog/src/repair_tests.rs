@@ -548,6 +548,49 @@ fn the_monitor_is_asked_as_the_account_and_its_words_are_understood() {
     );
 }
 
+/// The web server hangs and a bridge dies with it. Until the hang is proven the web server reads as
+/// starting; that must not end the ladder before its first step.
+#[test]
+fn a_bridge_that_dies_before_the_web_servers_hang_is_proven_waits_and_both_come_back() {
+    for platform in PLATFORMS {
+        let bench = Bench::new(platform);
+        let set = |service, unit| {
+            let mut computer = bench.computer.borrow_mut();
+            computer.units.insert(index(service), unit);
+        };
+        set(Service::Web, Unit::Starting);
+        set(Service::Chat, Unit::Dead);
+        assert_eq!(bench.run(60), Outcome::Waiting);
+        assert!(bench.calls().is_empty());
+        set(Service::Web, Unit::Hung);
+        bench.run(60);
+        let name = |service| manifest::identity(platform, service).name;
+        assert_eq!(
+            bench.calls(),
+            [
+                format!("restart {}", name(Service::Web)),
+                format!("restart {}", name(Service::Chat)),
+            ]
+        );
+    }
+}
+
+/// One that never finishes starting holds nobody back for good: the alert comes.
+#[test]
+fn a_dead_bridge_waits_for_a_starting_web_server_only_for_a_time() {
+    for platform in PLATFORMS {
+        let bench = Bench::new(platform);
+        {
+            let mut computer = bench.computer.borrow_mut();
+            computer.units.insert(index(Service::Web), Unit::Starting);
+            computer.units.insert(index(Service::Chat), Unit::Dead);
+        }
+        assert_eq!(bench.run(60), Outcome::Waiting);
+        assert_eq!(bench.run(600), Outcome::AlertOnly);
+        assert!(bench.calls().is_empty());
+    }
+}
+
 #[cfg(unix)]
 mod caches {
     use super::*;

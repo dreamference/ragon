@@ -59,6 +59,8 @@ def test_windows_files_filters_by_pattern_and_stays_flat_unless_recursive(
 
 def test_is_entry_directory_falls_back_when_the_entry_cannot_be_stat(tmp_path: Path) -> None:
     class Entry:
+        path = "gone"
+
         def __init__(self, link: bool) -> None:
             self.link = link
 
@@ -67,9 +69,6 @@ def test_is_entry_directory_falls_back_when_the_entry_cannot_be_stat(tmp_path: P
 
         def is_symlink(self) -> bool:
             return self.link
-
-        def is_junction(self) -> bool:
-            return False
 
     assert SweBenchScratch._is_entry_directory(Entry(False)) is True  # type: ignore[arg-type]
     assert SweBenchScratch._is_entry_directory(Entry(True)) is False  # type: ignore[arg-type]

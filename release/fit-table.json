@@ -49,18 +49,29 @@
       },
       "engine": true,
       "min_os": "27.2",
-      "speed": "full"
+      "speed": "full",
+      "warn_memory_gb": 48
     },
     {
       "id": "apple-silicon",
       "match": {
         "os": "macos",
-        "cpu_brand_re": "^Apple M[0-9]"
+        "cpu_brand_re": "^Apple M[34]"
       },
       "engine": true,
       "min_os": "27.2",
       "speed": "slower",
-      "min_memory_gb": 48
+      "min_memory_gb": 48,
+      "warn_memory_gb": 48
+    },
+    {
+      "id": "apple-m1-m2",
+      "match": {
+        "os": "macos",
+        "cpu_brand_re": "^Apple M[12]"
+      },
+      "engine": false,
+      "reason": "needs_m3"
     },
     {
       "id": "amd-gfx1151",
@@ -240,8 +251,7 @@
       "family": "apple-silicon",
       "memory_gb": 128,
       "os": "macos",
-      "tier": "full",
-      "source": "release/fit-measurements/2026-11-30-apple-m2-ultra.md"
+      "tier": "full"
     }
   ]
 }

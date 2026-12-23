@@ -117,9 +117,16 @@ export async function appWindow(browser: Browser, ms: number): Promise<Page> {
   return page;
 }
 
-/** The app's first `--version` line (`Ragon <version>`, what the About panel shows). */
+/** The first line with text in what `--version` printed (on Windows an empty line comes before it); throws when there is none. */
+export function versionLine(output: string): string {
+  const line = output.split(/\r?\n/).map((text) => text.trim()).find((text) => text !== "");
+  if (line === undefined) throw new Error(`the app printed no version: ${JSON.stringify(output)}`);
+  return line;
+}
+
+/** The app's own `--version` line (`Ragon <version>`, what the About panel shows). */
 export function appVersionLine(exe: string): string {
-  return execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }).split(/\r?\n/)[0].trim();
+  return versionLine(execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }));
 }
 
 export interface DrivenApp {

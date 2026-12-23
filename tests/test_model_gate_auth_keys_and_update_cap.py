@@ -149,3 +149,53 @@ def test_other_paths_are_not_capped_at_8k():
     body = json.dumps({"pad": "x" * 9000}).encode()
     status, parsed = asyncio.run(serve_once(b"HTTP/1.1 200 OK\r\n\r\n" + body)("/other"))
     assert status == 200 and len(parsed["pad"]) == 9000
+
+
+@pytest.mark.parametrize("path", ["/oauth/userinfo", "/.well-known/jwks.json"])
+def test_an_answer_over_the_accounts_limit_is_refused_as_an_unreachable_service(path):
+    big = b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * (600 * 1024)
+    with pytest.raises(OSError, match="too large"):
+        asyncio.run(serve_once(big)(path))
+
+
+@pytest.mark.parametrize(
+    ("path", "limit"),
+    [(UPDATE_PATH, 8192), ("/oauth/userinfo", 512 * 1024), ("/.well-known/jwks.json", 512 * 1024)],
+)
+def test_an_answer_over_its_limit_is_refused_while_the_service_holds_the_connection_open(
+    path, limit
+):
+    head = b"HTTP/1.1 200 OK\r\n\r\n"
+    full = head + b"null".rjust(limit - len(head))
+    assert asyncio.run(serve_once(full)(path)) == (200, None), "the limit itself is taken"
+
+    async def go():
+        done, left = asyncio.Event(), asyncio.Event()
+
+        async def handle(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(full + b" ")
+            await reader.read()  # the gate hangs up first
+            left.set()
+            await done.wait()
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        try:
+            auth = ModelGateAuth("/x", server.sockets[0].getsockname())
+            with pytest.raises(OSError, match="too large"):  # not "timed out"
+                await auth.fetch(path)
+            await asyncio.wait_for(left.wait(), 5)
+        finally:
+            done.set()
+            server.close()
+
+    asyncio.run(go())
+
+
+def test_an_answer_nested_too_deep_is_no_document_not_a_crash():
+    deep = b"[" * 200_000
+    assert asyncio.run(serve_once(b"HTTP/1.1 200 OK\r\n\r\n" + deep)("/oauth/userinfo")) == (
+        200,
+        None,
+    )

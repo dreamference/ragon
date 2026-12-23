@@ -116,7 +116,10 @@ def test_pairing_over_a_session_pins_the_host_key_authorises_the_key_and_saves_t
         "name": "spark-1",
         "user": "owner",
         "ssh_port": 22,
+        "old_way": False,
+        "membership": record["membership"],
     }
+    assert len(bytes.fromhex(record["membership"])) == 16
     assert json.loads(NodePairing.record_path(NODE).read_text(encoding="utf-8")) == record
     assert f"ragon-node-{NODE} ssh-ed25519 AAAAone" in NodePairing.known_hosts().read_text(
         encoding="utf-8"

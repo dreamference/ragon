@@ -1,14 +1,14 @@
 import type { Inputs } from "../../../transport";
 
 /** The states of a node, in the words of the primary (dreamference/node/group_endpoint/node_state.py). */
-export const nodeStates = ["ready", "testing", "held-out", "draining", "down", "certificate", "unpaired", "unknown"] as const;
+export const nodeStates = ["ready", "testing", "held-out", "draining", "down", "certificate", "unpaired", "old-way", "unknown"] as const;
 export type NodeStateWord = typeof nodeStates[number];
 
 /** One row of `fleet.nodes`; contracts/admin-api/nodes-page.json says what each field means. */
 export interface NodeRow {
   id: string; name: string; primary: boolean; state: NodeStateWord; reason: string; detail: string; drained: boolean;
   version: string | null; sessions: number | null; seats: number | null; cap: number | null;
-  lastError: { when: string; text: string } | null; secretsLeft: boolean;
+  lastError: { when: string; text: string } | null; secretsLeft: boolean; addCommand: string | null;
 }
 export interface NodesView { nodes: NodeRow[]; userCap: number | null; userCapDefault: number | null }
 
@@ -27,7 +27,7 @@ function isRow(value: unknown): value is NodeRow {
   return row !== null && ["id", "name", "reason", "detail"].every(key => typeof row[key] === "string") && row.id !== ""
     && ["primary", "drained", "secretsLeft"].every(key => typeof row[key] === "boolean")
     && (nodeStates as readonly unknown[]).includes(row.state)
-    && (row.version === null || typeof row.version === "string")
+    && ["version", "addCommand"].every(key => row[key] === null || typeof row[key] === "string")
     && ["sessions", "seats", "cap"].every(key => count(row[key])) && isError(row.lastError);
 }
 

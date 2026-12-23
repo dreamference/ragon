@@ -258,9 +258,11 @@ are kept in `~/.config/dreamference/node-power.json`.
 
 `ragon cloud` runs background coding tasks as isolated jobs on your own primary rather than on
 a vendor's servers. The other nodes only compute the model and refuse a task. Tasks need a Linux
-primary: one on macOS or Windows refuses a task when you submit it, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
+primary: one on macOS or Windows refuses a task when you submit it, because the sandbox there is not proven yet. See [what the primary needs](#what-the-primary-needs-for-cloud-tasks) first. Then build
+the image tasks run in, turn cloud tasks on and register an environment on the primary:
 
 ```bash
+ragon-admin cloud image
 ragon-admin cloud on
 ragon-admin cloud environments add my-app https://forge.local/team/my-app.git
 ragon-admin cloud status
@@ -301,10 +303,44 @@ finished tasks are dropped to make room; a result too large to fit ends the task
 No task starts while the primary is under maintenance. A task that a node still held when the primary
 was upgraded finishes there and is reported as before.
 
-On a Linux primary each task gets a network namespace whose only way out is the primary's gate. It
-needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the install sets) and IPv6
-available in the kernel: the host side of each task's link has IPv6 switched off, and a primary where
-either switch cannot be set or read back refuses the task rather than running it unfenced.
+### What the primary needs for cloud tasks
+
+A task runs in a container, started by the account Ragon runs under: no root, no system service and
+no sudo rule. The primary needs:
+
+- a container runtime that account can use. Ragon takes `podman` when it answers, and otherwise the
+  Docker that Ragon's own containers use, so a DGX Spark needs nothing more. Where neither is usable,
+  an administrator installs podman once with `sudo apt install podman`; it runs without root.
+  Ubuntu 24.04 lets a program make user namespaces only with an AppArmor profile for it
+  (`kernel.apparmor_restrict_unprivileged_userns` is `1`). Podman's profile comes with Ubuntu, and
+  Docker needs none: leave that setting on;
+- the task image. `ragon-admin cloud image` builds it from the installed `ragon`, and downloads
+  Ubuntu 24.04 and a few packages for it. This is the only step that uses the internet; `--base`
+  names another base image, for example one from your own registry. Build it again after an update of
+  Ragon, so that tasks run the new version.
+
+`ragon-admin cloud on` tries all of this with a trial container. If something is missing, it says what
+and leaves cloud tasks off. While they are on, `ragon-admin cloud status` does the same check and
+lists what is missing under `missing`; while they are off it starts nothing, and `missing` is `null`.
+If the runtime or the image is gone when a task arrives, the task ends at once and says what to do.
+
+Each task gets a container of its own, with no network at all: it cannot reach the internet, your
+network or the primary's other services, so a setup script cannot download packages. Its only way
+out is a relay to the primary's gate, and there only the model calls. The relay signs them in with a
+token made for that one task: the token stops working when the task ends or reaches its time limit,
+and works for nothing but model calls. The task itself gets neither that token nor the primary's own
+credentials. Where its container cannot be started, the task fails: it never runs on the primary
+itself.
+
+A step of a task may take 30 minutes and print 16 MB. If the primary restarts during a task, the timer
+ends what is left of it, removes its files and marks the task as failed. Each running task keeps 16 MB
+of disk space free for its result, so that a full disk does not lose a finished diff. If there is no
+room for that, the task does not start and says that the disk is full. A task's files stay until its
+container is gone and its result is stored; the timer tries again until then. A diff of up to 8 MB can
+still be too large for the task's report: the task then ends as failed, and the primary keeps the diff
+as a file for 7 days from the moment the task shows as failed. If a result cannot even be written to
+the disk, the task ends as failed too, and its checkout stays for 7 days. The task's error message
+names the file or the checkout.
 
 ### From a phone
 

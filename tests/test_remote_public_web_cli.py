@@ -3,6 +3,7 @@
 `ragon-rs/web/tests/public_deny_cli.rs` runs the same commands against the node's sign-in.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,10 @@ from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
 
 NAME = "node.example.test"
+
+NEEDS_PAGE = pytest.mark.skipif(
+    sys.platform == "win32", reason="only a node that runs Linux or macOS serves the page"
+)
 
 
 def run(*args: str) -> int:
@@ -37,6 +42,7 @@ def test_status_and_renew_with_the_page_off(capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
+@NEEDS_PAGE
 def test_status_with_the_page_on(capsys, monkeypatch) -> None:
     monkeypatch.setattr(PublicWebTimer, "state", classmethod(lambda cls: "installed"))
     PublicWebSettings().write(NAME, staging=True)
@@ -47,6 +53,7 @@ def test_status_with_the_page_on(capsys, monkeypatch) -> None:
     assert "renewal timer: installed" in out
 
 
+@NEEDS_PAGE
 def test_renew_with_the_page_on_renews_the_recorded_name(capsys, monkeypatch) -> None:
     from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 

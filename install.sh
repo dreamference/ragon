@@ -38,7 +38,8 @@
 # refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M3 and M4
 # with at least 48 GB: supported, slower, expected, not proven; less memory is refused; M1 and M2
 # are refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
-# recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
+# recipes (36 GB and more as they are, 48 GB with the fit check's little-room warning, less than
+# 36 GB with the recipes' warning; the install goes on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
 # against SHA256SUMS) unpacked root-owned under /usr/local/lib/ragon, the hidden role account
@@ -358,6 +359,8 @@ MAC_MODES="standard older slower slower-fp8"
 MAC_OLDER_LABEL="Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context"
 MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a second one waits for the first)"
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
+MAC_TIGHT_GB=48         # a Mac of this size starts with the fit check's little-room warning (its warn_memory_gb)
+MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -498,7 +501,7 @@ MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault batt iface wifi_dev chip
+    local value major gb cap filevault batt iface wifi_dev chip too_old=0
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -509,6 +512,7 @@ mac_node_checks() {
             "Apple M"[0-9]*)
                 value="${chip#Apple M}"; value="${value%%[!0-9]*}"
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
+                    too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
@@ -536,14 +540,16 @@ mac_node_checks() {
     case "$value" in ''|*[!0-9]*) value=0 ;; esac
     gb=$((value / 1073741824))
     MAC_MEM_GB="$gb"
-    # The launcher's rule (ragon-rs/src/metal_recipe.rs): from MAC_SMALL_BELOW_GB up no warning, below
-    # it the same warning and the install goes on; only a size the Mac does not report is refused.
+    # The launcher's rule (ragon-rs/src/metal_recipe.rs): below MAC_SMALL_BELOW_GB its warning, and the
+    # install goes on; only a size the Mac does not report is refused. MAC_TIGHT_GB: the fit check's warning.
     if [ "$gb" -le 0 ]; then
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
     elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
     elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
+    elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
+        say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
     else
         say "  ✅ memory: $gb GB"
     fi
@@ -1043,6 +1049,7 @@ ASK_CHOOSE="Choose 1 or 2 [1]: "
 GROW_NOTE="Add another machine to go faster"
 
 INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
+UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
 NODE_CONFIG="$HOME/.config/dreamference"
 # There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
@@ -1062,7 +1069,13 @@ joins_cluster() {
 # for its primary goes on waiting. `node push` and provisioning pair it themselves.
 ask_install_kind() {
     local answer
-    if has_role; then rm -f "$JOINING"; fi
+    if [ -e "$JOINING" ]; then
+        # The request records a first-machine answer before returning to remove the marker.
+        if has_role || { [ -s "$NODE_CONFIG/node-id" ] &&
+            grep -Eq '"unpaired":[[:space:]]*false([[:space:],}]|$)' "$NODE_CONFIG/node-advertise.json" 2>/dev/null; }; then
+            rm -f "$JOINING"
+        fi
+    fi
     if [ -e "$JOINING" ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ]; then
         INSTALL_KIND="join"
         NEW_MACHINE=1
@@ -1075,6 +1088,8 @@ ask_install_kind() {
     fi
     if [ "${RAGON_JOINS_CLUSTER:-0}" = 1 ] || [ "$HOST_SETUP" = 0 ]; then return 0; fi
     NEW_MACHINE=1
+    # A regular output file would hide the question. Keep asking when piped through tee.
+    [ ! -f /dev/stdout ] || return 0
     have_terminal || return 0
     say "❓ $ASK_QUESTION"
     say "   1. $ASK_FIRST: $ASK_FIRST_NOTE"
@@ -1175,7 +1190,9 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
         say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
         if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
         if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
-        if have_terminal; then
+        if [ -f /dev/stdout ]; then
+            say "   System updates skipped because output goes to a file."
+        elif have_terminal; then
             printf '❓ Install them after Ragon (a reboot is needed afterwards; this script never reboots)? [y/N] '
             answer=""
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
@@ -1548,7 +1565,7 @@ fi
 # -- the node --------------------------------------------------------------------------------
 
 if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
-    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.10 or newer) and it was not found."
+    command -v python3 >/dev/null 2>&1 || fail "the node needs python3 (3.11 or newer) and it was not found."
     command -v docker >/dev/null 2>&1 \
         || say "⚠️  docker was not found. The model server runs in Docker; install it before \`ragon-admin server start\`."
 
@@ -1570,6 +1587,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
         existing_admin=1
     fi
+    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
+    UNFINISHED="$VENV_DIR/first-install-unfinished"
+    set_up_before="$existing_admin"
+    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
     if [ ! -x "$VENV_DIR/bin/python" ]; then
         say "🐍 Creating $VENV_DIR ..."
         if ! python3 -m venv "$VENV_DIR" > "$WORK/venv.log" 2>&1; then
@@ -1589,6 +1610,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             step done "python3-venv installed (this system's python3 lacked it)"
         fi
     fi
+    if [ "$existing_admin" = 0 ]; then : > "$UNFINISHED"; fi
     say "📦 Installing ragon-admin and what it depends on (about 6 GB with PyTorch; a few minutes) ..."
     pip_index=()
     if [ -n "$FROM" ] && [ -d "$FROM/wheelhouse" ]; then
@@ -1700,6 +1722,14 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # machine's own model server and never looks for another one on the network
     # (specs/DREAMFERENCE_RAGON_NODE.md §6.1, §9).
     admin node id > /dev/null || true
+    # A machine that was set up before: the one with the accounts is the primary, one that follows a
+    # primary works as before and opens no door (4), any other is a primary with no nodes (R56, R57).
+    # One that joins or waits for its primary was set up by this release: nothing to take over.
+    upgraded=0 role=0
+    if [ "$set_up_before" = 1 ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ] && [ "$INSTALL_KIND" != join ]; then
+        upgraded=1
+        admin node upgrade || role=$?
+    fi
 
     # The door: the web page, sign-in and the models at https://ragon.local (port 443, which only
     # root can open: a system socket, handed to a service of this user). What the command prints is
@@ -1713,14 +1743,18 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     }
     open_door() {
         local door=0 joins="${RAGON_JOINS_CLUSTER:-0}" name hint
+        if [ "$role" = 4 ]; then
+            step off "the cluster's door: not opened on this machine"
+            return 0
+        fi
         if [ "$NODE_ROOT" != 1 ]; then
             step off "the cluster's door: --no-host-setup (\`ragon-admin node door --install\` opens it)"
             return 0
         fi
         say ""
         install_door || door=$?
-        # 3: another machine has the name (FRONTDOOR OP20). Ask for another one, if somebody is there.
-        while [ "$door" = 3 ] && [ "$joins" != 1 ] && have_terminal; do
+        # 3: another machine has the name (FRONTDOOR OP20). Ask only when the question can be seen.
+        while [ "$door" = 3 ] && [ "$joins" != 1 ] && [ ! -f /dev/stdout ] && have_terminal; do
             printf '   Another name for this cluster, for example office (Enter if this machine joins the one that has it): '
             name=""
             if [ -t 0 ]; then read -r name || true; else read -r name < /dev/tty || true; fi
@@ -2070,6 +2104,8 @@ if [ "$ROLE" = "node" ]; then
         say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
     fi
     say ""
+    if [ "${upgraded:-0}" = 1 ]; then admin node upgrade --notice || true; fi
+    if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
     elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then

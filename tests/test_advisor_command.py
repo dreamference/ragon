@@ -31,7 +31,6 @@ from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
 from dreamference.advisor.ssh_reply import SshReply
-from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -2266,13 +2265,18 @@ def test_windows_setup_checks_the_pairing_again_after_the_download(
 def test_a_node_paired_again_while_it_was_asked_keeps_its_new_pairing(
     env, watch, path, monkeypatch, capsys
 ):
-    new = {**PEER_RECORD, "pairing": "the new one", "wipe_token": "new"}
+    new = {
+        **PEER_RECORD,
+        "pairing": "the new one",
+        "membership": "the new one",
+        "wipe_token": "new",
+    }
     watch.on, watch.on_ask = True, lambda: NodePairing._save(new)
     assert not ENDS[path][0](monkeypatch)
     assert json.loads(NodePairing.record_path("a" * 32).read_text()) == new
     assert watch.scm.image is not None and AdvisorState.read(env.root).installed
     if path == "node unpair":
-        assert "was paired again meanwhile" in capsys.readouterr().out
+        assert "paired again meanwhile" in capsys.readouterr().out
 
 
 def test_a_windows_wipe_holds_no_file_open_that_it_deletes(env, watch, monkeypatch):
@@ -2318,7 +2322,12 @@ def test_a_new_pairing_is_saved_only_after_the_removal_of_the_old_one(
     env, watch, path, monkeypatch
 ):
     """Else the stage and its link files go, and the check then finds the pairing of somebody new."""
-    new = {**PEER_RECORD, "pairing": "the new one", "wipe_token": "new"}
+    new = {
+        **PEER_RECORD,
+        "pairing": "the new one",
+        "membership": "the new one",
+        "wipe_token": "new",
+    }
     end, seen, threads = LinkAuthorization._end, [], []
 
     def publish_meanwhile(root, removed, recorded, *, wipe):
@@ -2326,7 +2335,7 @@ def test_a_new_pairing_is_saved_only_after_the_removal_of_the_old_one(
         thread.start()
         thread.join(0.3)
         threads.append(thread)
-        seen.append(NodePairing.stored(PEER_RECORD) == new)
+        seen.append(NodePairing.stored(PEER_RECORD["node"]) == new)
         end(root, removed, recorded, wipe=wipe)
 
     monkeypatch.setattr(LinkAuthorization, "_end", publish_meanwhile)
@@ -2335,11 +2344,11 @@ def test_a_new_pairing_is_saved_only_after_the_removal_of_the_old_one(
         thread.join(30)
     assert seen == [False], "a new pairing was saved while the old one's stage ended"
     assert watch.scm.image is None and AdvisorState.read(env.root) == AdvisorState()
-    assert NodePairing.stored(PEER_RECORD) == new
+    assert NodePairing.stored(PEER_RECORD["node"]) == new
 
 
 def test_a_detach_holds_the_pairing_when_its_stage_ends(watch, monkeypatch):
-    removal, held = NodePairing.stored(PEER_RECORD), []
+    removal, held = NodePairing.stored(PEER_RECORD["node"]), []
     monkeypatch.setattr(RemovedNodes, "_stored", lambda _: removal)
     monkeypatch.setattr(
         LinkAuthorization,
@@ -2352,22 +2361,25 @@ def test_a_detach_holds_the_pairing_when_its_stage_ends(watch, monkeypatch):
 
 def test_a_removal_that_another_pairing_overtook_says_so(watch, monkeypatch):
     """Else it says that another command holds the lock, and is repeated for nothing."""
-    removal = NodePairing.stored(PEER_RECORD)
+    removal = NodePairing.stored(PEER_RECORD["node"])
     monkeypatch.setattr(RemovedNodes, "_stored", lambda _: None)
     with pytest.raises(OSError, match="paired again meanwhile"):
         RemovedNodes.detach(removal)
-    NodePairing.publish({**PEER_RECORD, "pairing": "the new one", "wipe_token": "new"})
-    with pytest.raises(StageStopError, match="paired again"), NodePairing.stage_stopped(removal):
+    NodePairing.publish(
+        {**PEER_RECORD, "pairing": "the new one", "membership": "the new one", "wipe_token": "new"}
+    )
+    with pytest.raises(OSError, match="paired again"), NodePairing.stage_stopped(removal):
         pass
 
 
 @pytest.mark.parametrize("path", [*ENDS, *COMMANDS])
 def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup, path, monkeypatch):
-    """The pin, the box, the profile, the pairing: two paths never wait for each other."""
+    """The pin, the member, the box, the profile, the pairing: two paths never wait for each other."""
     if path == "set up":
         assert run(env, "remove") == 0
     with NodeAdminRuntime.pin_lock() as pin:
-        order = [pin.with_suffix(".lock"), WindowsServiceManager.machine_folder() / "stage.lock"]
+        order = [pin.with_suffix(".lock"), NodePairing.nodes_dir() / f".{'a' * 32}.member.lock"]
+    order += [WindowsServiceManager.machine_folder() / "stage.lock"]
     order += [env.root / "link.lock", *(NodePairing.nodes_dir() / f".{n * 32}.lock" for n in "ab")]
     lock, unlock, held = FileLock.lock, FileLock.unlock, threading.local()
     wrong, taken = [], []
@@ -2479,8 +2491,13 @@ def test_a_failed_confirmation_leaves_what_is_not_its_own(
     env, windows_scm, windows_pair, meanwhile, monkeypatch, capsys
 ):
     """#1450: the rollback took the record and the stage of whichever pairing was there by then."""
-    attempt = {**windows_pair, "pairing": "the attempt", "wipe_token": "first"}
-    kept = {**windows_pair, "pairing": "another", "wipe_token": "second"}
+    attempt = {
+        **windows_pair,
+        "pairing": "the attempt",
+        "membership": "the attempt",
+        "wipe_token": "first",
+    }
+    kept = {**windows_pair, "pairing": "another", "membership": "another", "wipe_token": "second"}
     removal = NodePairing.removal_path(windows_pair["node"])
     removal.parent.mkdir(parents=True, exist_ok=True)
     if meanwhile == "removal open":  # so the attempt is not saved, and the older record stays
@@ -2498,7 +2515,7 @@ def test_a_failed_confirmation_leaves_what_is_not_its_own(
     monkeypatch.setattr(NodePairing, "run", no_answer)
     before = _contents(env.root)
     assert not NodePairing._confirm_pairing(attempt, "host")
-    stored = NodePairing.stored(windows_pair)
+    stored = NodePairing.stored(windows_pair["node"])
     expected = attempt if meanwhile == "removal opened" else kept
     assert stored["wipe_token"] == expected["wipe_token"]
     assert windows_scm.running and _contents(env.root) == before
@@ -2537,13 +2554,18 @@ def test_a_pairing_leaves_alone_what_a_cut_off_end_left_here(
     monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
     _cut_off_after_the_deregistration(monkeypatch, lambda: NodePairing.remove("stage-peer"))
     assert windows_scm.image is None
-    later = {**windows_pair, "pairing": "a later one", "wipe_token": "later"}
+    later = {
+        **windows_pair,
+        "pairing": "a later one",
+        "membership": "a later one",
+        "wipe_token": "later",
+    }
     if asker == "another node":
         later = {**later, "name": "bystander", "node": "b" * 32}
     NodePairing.publish(later)  # nothing holds up a new pairing
     left = _contents(env.root)
     capsys.readouterr()
-    assert NodePairing.remove(later["name"]) and NodePairing.stored(later) is None
+    assert NodePairing.remove(later["name"]) and NodePairing.stored(later["node"]) is None
     assert _contents(env.root) == left
     assert FINISH in capsys.readouterr().err
     assert run(env, "status") == 3 and FINISH in capsys.readouterr().out
@@ -2751,7 +2773,12 @@ def test_no_pairing_touches_what_a_cut_off_request_left(
         assert box.stage() == before
         assert (FINISH in capsys.readouterr().err) or not left
         if left:
-            later = {**PEER_RECORD, "pairing": "a later one", "wipe_token": "later"}
+            later = {
+                **PEER_RECORD,
+                "pairing": "a later one",
+                "membership": "a later one",
+                "wipe_token": "later",
+            }
             with NodePairing.stage_ended(later, lambda: None):
                 assert box.stage() == before
         if not _cannot_be_asked_again(path, box):

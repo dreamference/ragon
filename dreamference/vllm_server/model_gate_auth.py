@@ -28,12 +28,17 @@ NODE_FILE: Final[str] = "node.json"
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
 KEY_PREFIX: Final[str] = "sk-ragon-"
+# A cloud task's own token (`model_gate_cloud.MODEL_TOKEN_PREFIX`): no account's credential. The
+# gate knows it on the model calls only, before this check; here it is always invalid.
+TASK_TOKEN_PREFIX: Final[str] = "ragon-task-"
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 JWT_PARTS: Final[int] = 3
 ALGORITHM: Final[str] = "RS256"
 OPENAI_AUTH_CLAIM: Final[str] = "https://api.openai.com/auth"
 RAGON_AUTH_CLAIM: Final[str] = "https://ragon.dev/auth"
 LOOKUP_TIMEOUT_S: Final[float] = 5.0
+UPDATE_LIMIT: Final[int] = 8192
+ANSWER_LIMIT: Final[int] = 512 * 1024
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
 # SHA-256's DigestInfo prefix (RFC 8017 §9.2, note 1).
@@ -271,15 +276,13 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
-                if target == UPDATE_PATH:
-                    # The gate needs just the small status response, including its headers.
-                    limit = 8192
-                    try:
-                        await reader.readexactly(limit + 1)
-                    except asyncio.IncompleteReadError as end:
-                        return end.partial
-                    raise OSError("update switch response too large")
-                return await reader.read(-1)
+                # The update switch's answer is a small status, headers included.
+                limit = UPDATE_LIMIT if target == UPDATE_PATH else ANSWER_LIMIT
+                try:
+                    await reader.readexactly(limit + 1)
+                except asyncio.IncompleteReadError as end:
+                    return end.partial
+                raise OSError("accounts service answer too large")
             finally:
                 writer.close()
 
@@ -294,7 +297,7 @@ class ModelGateAuth:
             raise OSError("accounts service answered nothing usable") from error
         try:
             return status, json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     @classmethod
@@ -452,7 +455,9 @@ class ModelGateAuth:
     async def check_credential(
         self, bearer: str, headers: list[tuple[bytes, bytes]], *, placement_group: bool = False
     ) -> dict[str, Any]:
-        """Decides a request that carries a credential."""
+        """Decides a request that carries a credential; a cloud task's token never is one here."""
+        if bearer.startswith(TASK_TOKEN_PREFIX):
+            return self.refusal(401, INVALID_BODY)
         try:
             user = (
                 await self.lookup(bearer, placement_group=True)

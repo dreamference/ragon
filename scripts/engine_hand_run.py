@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Iterable
@@ -38,51 +39,90 @@ REQUIRED = frozenset(
 )
 # One hold of the GPU lock lasts at most ten minutes. A run cut here is a partial record.
 HOLD_SECONDS = 570
-# CTest keeps 1,024 bytes of a passing test by default, which cuts pytest's closing summary.
+# CTest keeps 1,024 bytes of a passing test by default, too few to see what a contract did.
 OUTPUT_BYTES = 10_000_000
 # The words of CTest's JUnit report: a passed test is "run".
 CTEST_PASSED, CTEST_FAILED = "run", "fail"
+# Everything CTest writes into that report, by element. Anything else could hide a result from the check.
+SUITE = "testsuite"
+REPORT = {
+    SUITE: {"testcase"},
+    "testcase": {"properties", "failure", "skipped", "system-out"},
+    "properties": {"property"},
+}
+# CTest puts this at the end of an output it cut. The same words elsewhere are the test's own.
 CUT = re.compile(
-    r"\[This part of the test output was removed since it exceeds the threshold of \d+ bytes\.\]"
+    r"\[This part of the test output was removed since it exceeds the threshold of \d+ bytes\.\]\s*\Z"
 )
-COUNT = r"\d+ [a-z]+(?: passed)?"
-SUMMARY = re.compile(
-    rf"^(?:=+ )?({COUNT}(?:, {COUNT})*) in \d+(?:\.\d+)?s(?: \([\d:]+\))?(?: =+)?$", re.MULTILINE
-)
-# Pytest's list of outcomes (-r) stands under this title, after everything a test printed.
-OUTCOMES = "short test summary info"
-PASSED = re.compile(r"^PASSED (.+)$", re.MULTILINE)
-CLEAN = re.compile(r"\d+ (?:passed|warnings?|subtests passed)")
+# What CTest counts in a run that passed.
+TOTALS = {"tests": str(len(REQUIRED)), "failures": "0", "disabled": "0", "skipped": "0"}
+# Pytest reports each of these once for a case that ran.
+PHASES = ("setup", "call", "teardown")
+PASSED = "passed"
+# Makes every pytest write down its cases. It has its own folder, so that nothing else gets on the import path.
+PLUGIN = Path(__file__).resolve().with_name("engine_hand_run_plugin") / "hand_run_cases.py"
 
 
-def contracts(registered: Path) -> set[str]:
-    """The tiny_ tests in CTest's own inventory of a configured engine."""
+def contracts(registered: Path) -> list[str]:
+    """The tiny_ tests in CTest's own inventory of a configured engine, one entry per registration."""
     tests = json.loads(registered.read_text(encoding="utf-8"))["tests"]
-    return {test["name"] for test in tests if test["name"].startswith("tiny_")}
+    return sorted(test["name"] for test in tests if test["name"].startswith("tiny_"))
 
 
 def differences(names: Iterable[str], where: str) -> list[str]:
-    """Contracts that are required but not in `names`, and the other way round."""
-    found = set(names)
+    """Where `names` are not exactly the required contracts, each once."""
+    found = Counter(names)
     problems = []
-    if missing := sorted(REQUIRED - found):
+    if missing := sorted(REQUIRED - found.keys()):
         problems.append(f"missing in {where}: {', '.join(missing)}")
-    if unknown := sorted(found - REQUIRED):
+    if repeated := sorted(name for name, count in found.items() if count > 1):
+        problems.append(f"more than once in {where}: {', '.join(repeated)}")
+    if unknown := sorted(found.keys() - REQUIRED):
         problems.append(
             f"in {where} but not required by scripts/engine_hand_run.py: {', '.join(unknown)}"
         )
     return problems
 
 
-def plain_environment() -> dict[str, str]:
-    """This environment without what could make pytest find or run fewer cases."""
-    return {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
+def environment(output: Path) -> dict[str, str]:
+    """This environment, in which every pytest writes to `output` and nothing makes it find or run fewer cases."""
+    kept = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
+    path = [str(PLUGIN.parent), *filter(None, [kept.get("PYTHONPATH")])]
+    return kept | {
+        "PYTEST_ADDOPTS": f"-p {PLUGIN.stem}",
+        "PYTHONPATH": os.pathsep.join(path),
+        "HAND_RUN_CASES": str(output.resolve()),
+    }
+
+
+def processes(output: Path, engine: Path) -> list[tuple[list[str], int | None, list[list[str]]]]:
+    """The command, exit status and [case, phase, outcome] reports of every pytest that wrote to `output`.
+
+    A case is named from the engine's root, or as outside of it. Without an exit status pytest did not finish.
+    """
+    root = engine.resolve()
+    found = []
+    for file in sorted(output.iterdir()):
+        try:
+            command, *lines = map(json.loads, file.read_text(encoding="utf-8").splitlines())
+        except ValueError:  # cut within a line
+            command, lines = [], []
+        code = lines.pop() if lines and isinstance(lines[-1], int) else None
+        reports = []
+        for name, node, phase, outcome in lines:
+            path = Path(name)
+            inside = path.is_relative_to(root)
+            shown = path.relative_to(root) if inside else f"outside the engine: {path.name}"
+            reports.append([f"{shown}::{node}", phase, outcome])
+        found.append((command, code, reports))
+    return found
 
 
 def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
     """Every contract's cases as pytest node IDs from the engine's root, from its own files at `commit`.
 
-    pytest's default discovery finds them, whatever a configuration file says. Exits when they cannot be read.
+    pytest's default discovery finds them, whatever a configuration file says; a deselected case is one too.
+    Exits when they cannot be read.
     """
     git = ["git", "-C", str(engine)]
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
@@ -96,70 +136,93 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
         sys.exit(f"::error::engine {commit} has no tests/server file for: {', '.join(missing)}")
     command = [
         sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
-        "-c", os.devnull, "--rootdir", str(engine), *map(str, files),
+        "-c", os.devnull, "--rootdir", str(engine), "--confcutdir", str(engine), *map(str, files),
     ]  # fmt: skip
-    listed = subprocess.run(
-        command, env=plain_environment(), capture_output=True, text=True, check=False
-    )
-    if listed.returncode:
+    with tempfile.TemporaryDirectory() as output:
+        listed = subprocess.run(
+            command, env=environment(Path(output)), capture_output=True, text=True, check=False
+        )
+        found = processes(Path(output), engine)
+    if listed.returncode or len(found) != 1:
         sys.exit(f"::error::pytest cannot list the engine's cases:\n{listed.stdout}{listed.stderr}")
-    cases: dict[str, list[str]] = {name: [] for name in sorted(REQUIRED)}
-    for line in listed.stdout.splitlines():
-        file, separator, _ = line.partition("::")
-        if separator:
-            cases[Path(file).stem].append(line)
-    return cases
+    names = [case for case, _, _ in found[0][2]]
+    return {
+        name: [case for case in names if case.startswith(f"tests/server/{name}.py::")]
+        for name in sorted(REQUIRED)
+    }
 
 
-def summary_problem(output: str) -> str | None:
-    """What pytest's closing summary counts besides passed cases, or None."""
-    summaries = SUMMARY.findall(output)
-    if not summaries:
-        return "missing pytest summary"
-    for counts in summaries:
-        if bad := [part for part in counts.split(", ") if not CLEAN.fullmatch(part)]:
-            return f"pytest reports {', '.join(bad)}"
-    return None
-
-
-def case_problem(output: str, expected: list[str]) -> str | None:
-    """Where the cases that pytest names as passed differ from the `expected` ones, or None."""
+def case_problem(runs: list[dict], expected: list[str]) -> str | None:
+    """Why a contract's pytest `runs` are not one that passed each `expected` case once, or None."""
     if not expected:
         return "the engine has no cases for it"
-    _, title, outcomes = output.rpartition(OUTCOMES)
-    passed, wanted = Counter(PASSED.findall(outcomes) if title else []), Counter(expected)
+    if len(runs) != 1:
+        return f"{len(runs)} pytest processes recorded, not 1"
+    code, reports = runs[0]["exit"], runs[0]["reports"]
+    if code is None:
+        return "its pytest did not finish"
+    if type(code) is not int or code != 0:
+        return f"pytest's exit was {code!r}, not 0"
+    if bad := [
+        f"{case} {outcome} in {phase}" for case, phase, outcome in reports if outcome != PASSED
+    ]:
+        return ", ".join(bad)
+    passed = Counter((case, phase) for case, phase, _ in reports)
+    wanted = Counter((case, phase) for case in expected for phase in PHASES)
     problems = []
-    if lost := sorted((wanted - passed).elements()):
+    if lost := sorted({case for case, _ in wanted - passed}):
         problems.append(f"no pass of {', '.join(lost)}")
-    if extra := sorted((passed - wanted).elements()):
+    if extra := sorted({case for case, _ in passed - wanted}):
         problems.append(f"passed, but not one of its cases: {', '.join(extra)}")
     return "; ".join(problems) or None
 
 
-def judge(case: ET.Element, expected: list[str]) -> str | None:
-    """Why this CTest result is not a pass, or None. Exactly the `expected` cases must have passed."""
+def judge(case: ET.Element) -> str | None:
+    """Why this CTest result is not a pass, or None."""
     status = case.get("status")
     if status == CTEST_FAILED or case.find("failure") is not None:
         return "failed"
     if status != CTEST_PASSED or case.find("skipped") is not None:
         return "CTest did not run it"
-    output = case.findtext("system-out", "")
-    if CUT.search(output):
-        return "truncated CTest output"
-    return summary_problem(output) or case_problem(output, expected)
+    if (named := case.get("classname")) != case.get("name"):
+        return f"its classname is {named!r}"
+    if (outputs := len(case.findall("system-out"))) > 1:
+        return f"{outputs} outputs"
+    return "truncated CTest output" if CUT.search(case.findtext("system-out", "")) else None
 
 
-def verdict(results: bytes, cases: dict[str, list[str]]) -> list[str]:
-    """What keeps a CTest report from proving every case of every required contract."""
+def foreign(root: ET.Element) -> str | None:
+    """What a report holds that CTest does not write there, or None."""
+    if root.tag != SUITE:
+        return f"it starts with {root.tag}"
+    for parent in root.iter():
+        for child in parent:
+            if child.tag not in REPORT.get(parent.tag, ()):
+                return f"{child.tag} in {parent.tag}"
+    return None
+
+
+def verdict(results: bytes, runs: list[dict], cases: dict[str, list[str]]) -> list[str]:
+    """What keeps a CTest report and its pytest `runs` from proving every case of every required contract."""
     try:
-        reported = ET.fromstring(results).findall("testcase")
+        report = ET.fromstring(results)
     except ET.ParseError as error:
         return [f"results.xml cannot be read: {error}"]
-    problems = differences([case.get("name", "") for case in reported], "the results")
-    for case in reported:
+    if other := foreign(report):
+        return [f"results.xml is not a CTest report: {other}"]
+    # The rows come first: a contract that ran twice has two rows, each with all its cases passed.
+    if problems := differences([case.get("name", "") for case in report], "the results"):
+        return problems
+    for case in report:
         name = case.get("name", "")
-        if reason := judge(case, cases.get(name, [])):
+        own = [run for run in runs if run["test"] == name]
+        if reason := judge(case) or case_problem(own, cases[name]):
             problems.append(f"{name}: {reason}")
+    if strays := [run for run in runs if run["test"] not in REQUIRED]:
+        problems.append(f"{len(strays)} pytest processes that no contract registers")
+    counted = {name: report.get(name) for name in TOTALS}
+    if not problems and counted != TOTALS:
+        problems.append(f"CTest's totals are {counted}, not {TOTALS}")
     return problems
 
 
@@ -168,36 +231,50 @@ def check(
 ) -> list[str]:
     """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start.
 
-    The cases that pytest names in the results are compared one for one with those of `engine`, a checkout of `pin`.
+    The cases that pytest itself recorded are compared one for one with those of `engine`, a checkout of `pin`.
     """
     if named is not None and named != pin:
         return [f"stale: the hand run named is of engine {named!r}, this commit pins {pin}"]
     folder = records / pin
     try:
         record = json.loads((folder / "record.json").read_text(encoding="utf-8"))
-        results = (folder / "results.xml").read_bytes()
+        results, pytests = ((folder / name).read_bytes() for name in ("results.xml", "pytest.json"))
         commit, tests, recorded, code = (
             record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
-        listed = {str(name) for name in tests}
+        listed = [str(name) for name in tests]
+        runs = [
+            {
+                "test": str(ran["test"]),
+                "exit": ran["exit"],
+                "reports": [
+                    tuple(map(str, (case, phase, end))) for case, phase, end in ran["reports"]
+                ],
+            }
+            for ran in json.loads(pytests)
+        ]
     except FileNotFoundError as error:
         return [
             f"no hand run on a GB10 is recorded for engine {pin}: {Path(error.filename).name} is missing"
         ]
     except (KeyError, TypeError, ValueError) as error:
-        return [f"record.json of engine {pin} cannot be read: {error!r}"]
+        return [f"the record of engine {pin} cannot be read: {error!r}"]
     problems = []
     if commit != pin:
         problems.append(f"stale: the record is of engine {commit}, this commit pins {pin}")
-    actual = hashlib.sha256(results).hexdigest()
+    actual = hashlib.sha256(results + pytests).hexdigest()
     if recorded != actual:
-        problems.append(f"results.xml has SHA-256 {actual}, the record says {recorded}")
+        problems.append(
+            f"results.xml and pytest.json have SHA-256 {actual}, the record says {recorded}"
+        )
     if digest is not None and digest != actual:
-        problems.append(f"results.xml has SHA-256 {actual}, the manual start names {digest!r}")
+        problems.append(
+            f"results.xml and pytest.json have SHA-256 {actual}, the manual start names {digest!r}"
+        )
     if type(code) is not int or code != 0:
         problems.append(f"CTest's exit was {code!r}, not 0")
     problems += differences(listed, "the record's test list")
-    return problems + verdict(results, source_cases(engine, pin))
+    return problems + verdict(results, runs, source_cases(engine, pin))
 
 
 def run(engine: Path, build: Path, records: Path) -> list[str]:
@@ -234,30 +311,43 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         "--stop-time", datetime.fromtimestamp(datetime.now().timestamp() + HOLD_SECONDS).strftime("%H:%M:%S"),
         "-R", "^tiny_", "--output-junit", str(report),
     ]  # fmt: skip
-    # CTest reports a contract by its registered name only. Pytest itself has to say which cases of which file ran.
-    root, server = engine.resolve(), (build / "server").resolve()
-    environment = plain_environment() | {"PYTEST_ADDOPTS": "-rap"}
+    output = attempts / "pytest"
+    output.mkdir()
+    server = build / "server"
     started = datetime.now(UTC)
-    code = subprocess.run(command, cwd=server, env=environment, check=False).returncode
+    code = subprocess.run(command, cwd=server, env=environment(output), check=False).returncode
     finished = datetime.now(UTC)
+    # CTest tells a test neither its name nor its row, so the registered command says whose pytest it was. Two
+    # contracts with one command both get its process, and case_problem refuses both.
+    inventory = subprocess.check_output(
+        ["ctest", "--show-only=json-v1", "-R", "^tiny_"], cwd=server
+    )
+    commands = [(test["name"], test.get("command", [])) for test in json.loads(inventory)["tests"]]
+    runs = []
+    for argv, exit_status, reports in processes(output, engine):
+        # CMake's env may stand before Python, and Python's own path may be a link: compare what follows it.
+        own = argv[1:]
+        names = {name for name, words in commands if own and words[-len(own) :] == own}
+        runs += [
+            {"test": name, "exit": exit_status, "reports": reports}
+            for name in sorted(names) or [""]
+        ]
     # The record is public: it names neither the machine nor its user.
     text = report.read_text(encoding="utf-8", errors="replace")
-    # Pytest names a file from CTest's directory; the record names it from the engine's root.
-    here = re.escape(os.path.relpath(root, server))
-    text = re.sub(rf"^PASSED {here}/", "PASSED ", text, flags=re.MULTILINE)
+    pytests = json.dumps(runs, indent=1) + "\n"
     home = Path.home()
     for private, public in (
         (str(home), "~"),
         (f"pytest-of-{home.name}", "pytest-of-user"),
         (socket.gethostname(), "gb10"),
     ):
-        text = text.replace(private, public)
-    results = text.encode()
-    (folder / "results.xml").write_bytes(results)
+        text, pytests = text.replace(private, public), pytests.replace(private, public)
+    (folder / "results.xml").write_text(text, encoding="utf-8")
+    (folder / "pytest.json").write_text(pytests, encoding="utf-8")
     record = {
         "engine_commit": commit,
-        "tests": sorted(contracts(build / "registered.json")),
-        "results_sha256": hashlib.sha256(results).hexdigest(),
+        "tests": contracts(build / "registered.json"),
+        "results_sha256": hashlib.sha256((text + pytests).encode()).hexdigest(),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
         "ctest_exit": code,
         "started": started.isoformat(timespec="seconds"),

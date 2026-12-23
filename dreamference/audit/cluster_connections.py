@@ -11,6 +11,7 @@ pass says that none was seen, not that there was none, and `lines` prints that. 
 audit is.
 """
 
+import asyncio
 import contextlib
 import ipaddress
 import json
@@ -50,10 +51,12 @@ class ClusterConnections:
         self._thread = threading.Thread(target=self._watch, daemon=True)
         self.primary = self._is_primary()
         if self.primary:
-            try:
-                self.declared = self._declared()
-            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-                self.unproven = f"the list of the cluster's nodes cannot be read: {error}"
+            # Each on its own: a damaged file says nothing about the nodes in the other one.
+            for places in (self._door_places, self._session_places):
+                try:
+                    self.declared |= places()
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                    self._doubt(f"the list of the cluster's nodes cannot be read: {error}")
 
     @staticmethod
     def _is_primary() -> bool:
@@ -62,34 +65,52 @@ class ClusterConnections:
         return NodeCertificate.is_primary()
 
     @classmethod
-    def _declared(cls) -> dict[str, str]:
-        """Return `addr:port` of each paired node, with its id.
+    def _door_places(cls) -> dict[str, str]:
+        """Return `addr:port` of each paired node in the gate's list of nodes, with its id.
 
-        The model requests go to the addresses in the gate's list of nodes, remote sessions to the
-        ones in `placement.json`. A machine in either file that is not paired is not declared.
+        The model requests go there. A machine in the list that is not paired is not declared.
 
         Raises:
-            ValueError: One of the files is damaged. A missing one is an empty list.
+            ValueError: The list is damaged. A missing one is an empty list.
         """
         from dreamference.node.door_node_list import DoorNodeList
         from dreamference.node.node_pairing import NodePairing
-        from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE
 
         with contextlib.suppress(FileNotFoundError):
             json.loads(DoorNodeList.path().read_text(encoding="utf-8"))  # `rows` takes it as empty
-        places = [(name, row["host"], row["port"]) for name, row in DoorNodeList.rows().items()]
-        with contextlib.suppress(FileNotFoundError):
-            text = DoorNodeList.path().with_name(PLACEMENT_FILE).read_text(encoding="utf-8")
-            places += [
-                (peer["node_id"], peer["host"], peer["port"])
-                for peer in json.loads(text).get("peers", [])
-            ]
         return {
-            cls._target(address, port): name
-            for name, host, port in places
+            cls._target(address, row["port"]): name
+            for name, row in DoorNodeList.rows().items()
             if NodePairing.record_path(name).is_file()
-            for address in cls._addresses(host)
+            for address in cls._addresses(row["host"])
         }
+
+    @classmethod
+    def _session_places(cls) -> dict[str, str]:
+        """Return `addr:port` of each paired node that `placement.json` names, with its id.
+
+        The gate's own code reads the file and looks each node up, so what the gate would refuse,
+        a file or an address, is not declared. A machine that is not paired is not looked up.
+
+        Raises:
+            ValueError: The gate cannot use the file. A missing one names no node.
+        """
+        from dreamference.node.node_pairing import NodePairing
+        from dreamference.vllm_server import model_gate
+        from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE, GatePlacement
+
+        placement = GatePlacement(str(model_gate.GATE_DIR))
+        config = placement.config()
+        if placement.unusable:
+            raise ValueError(f"the gate cannot use {PLACEMENT_FILE} and its settings")
+        found = {}
+        for name, peer in config.peers.items() if config else ():
+            if not NodePairing.record_path(name).is_file():
+                continue
+            with contextlib.suppress(OSError):  # the gate does not reach it either
+                for address in asyncio.run(peer.target.addresses()):
+                    found[cls._target(address.partition("%")[0], peer.target.port)] = name
+        return found
 
     @staticmethod
     def _addresses(host: str) -> set[str]:
@@ -104,8 +125,9 @@ class ClusterConnections:
 
     @staticmethod
     def _target(address: str, port: int) -> str:
-        shown = f"[{address}]" if ipaddress.ip_address(address).version == IPV6 else address
-        return f"{shown}:{port}"
+        read = ipaddress.ip_address(address)
+        read = getattr(read, "ipv4_mapped", None) or read  # as `_address` shows it
+        return f"[{read}]:{port}" if read.version == IPV6 else f"{read}:{port}"
 
     # -- looking at the gate -------------------------------------------------------------------
 

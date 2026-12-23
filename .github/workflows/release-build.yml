@@ -767,6 +767,8 @@ jobs:
           python -m pip install pytest
           export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest -q tests/test_codex_daemon_lifecycle.py
+          export RAGON_REQUIRE_CONFORM=1 RAGON_CONFORM_RAGON="$RAGON_DAEMON_TEST_BINARY"
+          python -m pytest -q tests/test_daemon_update.py
       - name: Experimental export matches the patched Rust protocol
         run: |
           sudo apt-get install -y --no-install-recommends zstd
@@ -844,6 +846,18 @@ jobs:
           export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_TEST_BINARY"
           python -m pytest -q tests/test_node_uninstall.py
+      # Tracker #119: a node really switched on, in a container with systemd and Avahi: another
+      # computer finds it and gets its web page, and neither after `node disable`.
+      - name: Test node enable and disable with Avahi
+        if: runner.os == 'Linux'
+        env:
+          RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends avahi-daemon avahi-utils
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_enable_container.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
@@ -856,6 +870,11 @@ jobs:
           RAGON_REQUIRE_BUILT=1 python -m pytest -q -rs tests/test_ragon_no_vendor_contact.py tests/test_ragon_compaction_tools_built.py
       - name: Test the web commands
         working-directory: ragon-web-rs
+        run: ~/.cargo/bin/cargo test --release --locked
+      # Symbol, text and graph queries through the router, the index and submodules (tracker #134).
+      # Windows runs only the library's tests.
+      - name: Test the code index router
+        working-directory: ragon-code-rs
         run: ~/.cargo/bin/cargo test --release --locked
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
@@ -969,11 +988,13 @@ jobs:
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-queue -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
-      - name: Test the cluster certificates against the Rust node
+      # #1118: the same for its report and its two ports.
+      - name: Test the cluster certificates and the ports against the Rust node
         run: |
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
-            python -m pytest -q -rs tests/test_cluster_certificates.py
+            python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \
+            tests/test_node_primary_ports.py
           # Tracker #369: the same node asks the real primary to pair.
           RAGON_PAIRING_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request" \
             python -m pytest -q -rs tests/test_secondary_pairing_native.py
@@ -991,9 +1012,9 @@ jobs:
       - name: Test the automations CLI against the real implementation
         run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
       # Tracker #159: Telegram and Signal answer a real app-server's command approvals;
-      # #1201: a web link that may only ask gets its answer from one. Where no ragon was built
-      # these three tests return ok having run nothing; the release gate turns that into a failure, and
-      # a filter that matches no test (cargo exits 0) fails on the count.
+      # #1201, #614: a web link that may only ask, and the Signal bridge on it, get answers from one.
+      # Where no ragon was built these four tests return ok having run nothing; the release gate turns
+      # that into a failure, and a filter that matches no test (cargo exits 0) fails on the count.
       - name: Bridge approval tests against the built ragon
         run: |
           set -o pipefail
@@ -1009,6 +1030,7 @@ jobs:
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
           run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
+          run_one -p ragon-web-server --test answers_real the_signal_bridge_answers_a_stranger_through_the_built_app_server
       # #1286: Exercise the phone's browser through the built app-server with sandboxed Chromium.
       - name: Phone browser approvals against the built ragon
         env:
@@ -1272,6 +1294,8 @@ jobs:
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
           # `/usage` typed in the terminal UI shows what a stand-in model server counted.
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_slash_commands.py -k usage_shows_the_tokens -q -rs
+          # `/apps` lists the three apps, and one switched off there is gone from the next session's request.
+          RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_apps_slash.py -q -rs
       - name: Test web sign-in in all browser engines
         timeout-minutes: 20
         run: |
@@ -1375,6 +1399,15 @@ jobs:
             python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
       - name: Check signed update of a prior node in Docker
         run: python scripts/ci/node_update_container.py
+      # The built watchdog and node monitor against services of their own, in a computer of their own.
+      - name: Test the primary's watchdog against real services
+        run: |
+          ~/.cargo/bin/cargo build --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/Cargo.toml" \
+            --target-dir "$HOME/.cache/dreamference/ragon-codex/target" -p ragon-primary-watchdog
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          mkdir "$RUNNER_TEMP/watchdog"
+          cp "$bin/ragon-node-monitor" "$HOME/.cache/dreamference/ragon-codex/target/release/ragon-primary-watchdog" "$RUNNER_TEMP/watchdog/"
+          sudo python3 scripts/ci/primary_watchdog_container.py "$RUNNER_TEMP/watchdog"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

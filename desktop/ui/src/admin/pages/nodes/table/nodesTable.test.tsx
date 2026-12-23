@@ -17,7 +17,7 @@ import { tableText as text } from "./text";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "admin1", role: "admin", apiKey: false };
 const nodes: NodeInfo[] = contract.answer.nodes.filter(row => row.state !== "unpaired").map(({ id, name }) => ({ id, name, state: "online" }));
-const everything = ["fleet.nodes", "fleet.cap.set", "fleet.user-cap.set", "node.drain", "node.undrain"];
+const everything = ["fleet.nodes", "fleet.cap.set", "fleet.user-cap.set", "node.drain", "node.undrain", "node.upgrade"];
 const answer = () => structuredClone(contract.answer);
 
 let host: HTMLDivElement;
@@ -46,8 +46,8 @@ function primary(offered = everything, extra: Partial<AdminTransport> = {}) {
   return { transport, run, read };
 }
 
-async function open(transport: AdminTransport, session = admin) {
-  await act(async () => root.render(<AdminPage area="nodes" node={nodes[0]} session={session} transport={transport} openJob={() => {}} />));
+async function open(transport: AdminTransport, session = admin, openJob = (_id: string) => {}) {
+  await act(async () => root.render(<AdminPage area="nodes" node={nodes[0]} session={session} transport={transport} openJob={openJob} />));
 }
 const row = (name: string) => [...host.querySelectorAll("tbody tr")].find(each => each.querySelector("th")?.textContent?.startsWith(name))!;
 const button = (label: string, within: Element = host) => [...within.querySelectorAll("button")].find(each =>
@@ -252,6 +252,59 @@ describe("caps", () => {
     await save(text.userCap, "1025", text.capSave);
     expect(run).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain(text.capRange("1024"));
+  });
+});
+
+describe("a node that an older release paired", () => {
+  it("is not paired yet, and one click pairs it", async () => {
+    const { transport, run, read } = primary();
+    run.mockResolvedValueOnce({ summary: "", job: "job-1" });
+    const openJob = vi.fn();
+    await open(transport, admin, openJob);
+    expect(row("kappa").querySelector("[data-node-state]")?.textContent).toBe(text.states["old-way"] + text.oldWay);
+    expect(row("kappa").querySelectorAll("input")).toHaveLength(0);
+    expect(row("kappa").querySelectorAll("button")).toHaveLength(1);
+    const before = read.mock.calls.length;
+    await click(button(text.pairNode("kappa")));
+    expect(run).toHaveBeenCalledExactlyOnceWith({ node: "node-a", action: "node.upgrade", inputs: { name: "node-j" } });
+    expect(openJob).toHaveBeenCalledExactlyOnceWith("job-1");
+    expect(host.textContent).toContain(text.pairStarted("kappa"));
+    expect(read.mock.calls.length).toBe(before + 1);
+  });
+
+  it("is the only one with that button, which is off where the primary does not offer it", async () => {
+    await open(primary().transport);
+    expect(host.querySelectorAll("[data-admin-control='nodes.pair']")).toHaveLength(1);
+    await open(primary(everything.filter(id => id !== "node.upgrade")).transport);
+    expect((button(text.pairNode("kappa")) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("is added again, not paired, when its pairing does not name the primary", async () => {
+    const command = "ragon-admin node add kappa --user ana";
+    const nodes = answer().nodes.map(each =>
+      each.name === "kappa" ? { ...each, reason: "no-primary-id", detail: "In English.", addCommand: command } : each);
+    const { transport, run } = primary(everything, { read: async () => ({ ...answer(), nodes }) });
+    await open(transport);
+    expect(host.querySelectorAll("[data-admin-control='nodes.pair']")).toHaveLength(0);
+    expect(row("kappa").querySelector("[data-node-state]")?.textContent).toBe(text.states["old-way"] + text.oldWayAgain);
+    expect(row("kappa").querySelectorAll("button")).toHaveLength(1);
+    await click(button(text.addAgainNode("kappa")));
+    const dialog = host.querySelector("dialog")!;
+    expect(dialog.querySelector("output")?.textContent).toBe(command);
+    expect(dialog.textContent).toContain(text.addAgainHow("kappa", "alpha"));
+    await click(dialog.querySelector("[data-admin-control='nodes.add-again-close']")!);
+    expect(host.querySelector("dialog")).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("says that nothing was done when the primary refuses", async () => {
+    const { transport, run } = primary();
+    run.mockResolvedValueOnce({ summary: "no", ok: false });
+    const openJob = vi.fn();
+    await open(transport, admin, openJob);
+    await click(button(text.pairNode("kappa")));
+    expect([...host.querySelectorAll("[role=alert]")].map(each => each.textContent)).toContain(text.notSaved);
+    expect(openJob).not.toHaveBeenCalled();
   });
 });
 

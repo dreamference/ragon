@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.remote import cloud_task_check, cloud_task_image
 from dreamference.remote.cloud_job_consumer import REPORTS_DIR, CloudJobConsumer
+from dreamference.runner.codex_installer import CodexInstaller
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_cloud import (
     CLOUD_FILE,
@@ -117,8 +119,40 @@ def set_cloud_enabled(enabled: bool, state_dir: Path | None = None) -> tuple[int
     return 0, {"ok": True, "enabled": bool(enabled), "state_dir": str(root)}
 
 
+def missing_for_tasks(state_dir: Path | None, platform: str = sys.platform) -> list[str]:
+    """What this machine lacks to run a cloud task; off Linux the gate itself refuses tasks."""
+    if not platform.startswith("linux"):
+        return []
+    return cloud_task_check.problems(_target_dir(state_dir))
+
+
+def turn_on(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
+    """`cloud on`: refuse, and change nothing, while a task could only fail here."""
+    missing = missing_for_tasks(state_dir)
+    if missing:
+        text = "Cloud tasks cannot run on this machine yet. " + " ".join(missing)
+        return 1, {"ok": False, "missing": missing, "error": text}
+    return set_cloud_enabled(True, state_dir)
+
+
+def build_image(base: str | None = None) -> tuple[int, dict[str, Any]]:
+    """`cloud image`: build the image tasks run in from this machine's own `ragon`."""
+    if not sys.platform.startswith("linux"):
+        return 1, {"ok": False, "error": "Cloud tasks run on a Linux primary only."}
+    ragon = CodexInstaller.get_codex_executable()
+    if ragon is None:
+        return 1, {"ok": False, "error": "ragon is not installed on this machine."}
+    wrong = cloud_task_image.build(Path(ragon), base)
+    if wrong is not None:
+        return 1, {"ok": False, "error": wrong}
+    return 0, {"ok": True, "image": cloud_task_image.IMAGE}
+
+
 def cloud_status(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
     """Inspect this node's cloud-task switch, role, environments, tasks and local queues.
+
+    While cloud tasks are off nothing is started, and `missing` is None: it was not looked for.
+    `cloud on` looks before it turns them on.
 
     Args:
         state_dir: Optional override for the gate state folder.
@@ -138,9 +172,11 @@ def cloud_status(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
         key: sum(t.get("status") == key for t in tasks)
         for key in (PENDING, RUNNING, COMPLETED, FAILED)
     }
+    enabled = cloud.enabled()
     return 0, {
         "ok": True,
-        "enabled": cloud.enabled(),
+        "enabled": enabled,
+        "missing": missing_for_tasks(state_dir) if enabled else None,
         "role": config.role if config is not None else "standalone",
         "node_id": config.node_id if config is not None else None,
         "environments": len(state["environments"]),

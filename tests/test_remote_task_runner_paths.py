@@ -60,67 +60,27 @@ def _placement(monkeypatch, config, *, unusable=False):
     monkeypatch.setattr(cloud_job_consumer, "GatePlacement", Fake)
 
 
-def _own_addresses(monkeypatch, *addresses):
-    monkeypatch.setattr(
-        cloud_job_consumer.ForgeBind, "lan_addresses", classmethod(lambda _cls: list(addresses))
-    )
-
-
-@pytest.mark.parametrize("config", [None, _Config(SECONDARY, None), _Config("primary", None)])
-def test_seams_fail_closed_without_the_primarys_address(monkeypatch, tmp_path, config):
-    """An unusable file, a node that names no primary, and a primary on no network."""
-    _placement(monkeypatch, config, unusable=config is None)
-    _own_addresses(monkeypatch)
-    make, drop = cloud_job_consumer._linux_egress_seams(tmp_path)
-    assert make("ragon-task-x") is False
-    assert drop("ragon-task-x") is None
-
-
-def test_seams_fail_closed_when_the_egress_module_refuses_its_primary(monkeypatch, tmp_path):
-    _placement(monkeypatch, _Config(SECONDARY, _Primary()))
-
-    class Refuses:
-        @staticmethod
-        def TaskEgress(host, port):  # noqa: N802
-            raise ValueError("bad primary")
-
-    monkeypatch.setattr(cloud_job_consumer.importlib, "import_module", lambda _n: Refuses())
-    make, _drop = cloud_job_consumer._linux_egress_seams(tmp_path)
-    assert make("ragon-task-x") is False
-
-
 @pytest.mark.parametrize(
-    ("config", "reached"),
-    [
-        (_Config(SECONDARY, _Primary()), "10.0.0.5"),
-        (_Config("primary", None), "10.0.0.9"),
-        (None, "10.0.0.9"),  # a single box: no placement file
-    ],
+    ("config", "unusable"),
+    [(None, True), (_Config(SECONDARY, None), False), (_Config(SECONDARY, _Primary()), False)],
 )
-def test_seams_reach_the_primary_from_a_node_and_on_the_primary_itself(
-    monkeypatch, tmp_path, config, reached
+def test_only_a_primary_gives_a_task_a_network_and_its_gate(
+    monkeypatch, tmp_path, config, unusable
 ):
+    """An unusable file and a node that has a primary elsewhere: no space, no relay, no gate."""
+    _placement(monkeypatch, config, unusable=unusable)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert cloud_job_consumer._gate_address(tmp_path) is None
+    job = cloud_job_consumer.default_node_job(tmp_path, tmp_path / "jobs")
+    assert job.sandbox.worker is None
+    assert job.isolation.create("task_x") is None
+
+
+@pytest.mark.parametrize("config", [_Config("primary", None), None])
+def test_the_primarys_own_gate_is_asked_on_loopback(monkeypatch, tmp_path, config):
+    """A cluster's primary, and a single box, which has no placement file."""
     _placement(monkeypatch, config)
-    _own_addresses(monkeypatch, "10.0.0.9", "10.0.0.10")
-    made = []
-
-    class Egress:
-        def __init__(self, host, port):
-            made.append((host, port))
-
-        def make(self, name):
-            return True
-
-        def drop(self, name):
-            return None
-
-    class Module:
-        TaskEgress = Egress
-
-    monkeypatch.setattr(cloud_job_consumer.importlib, "import_module", lambda _n: Module())
-    make, _drop = cloud_job_consumer._linux_egress_seams(tmp_path)
-    assert make("ragon-task-x") is True
-    assert made == [(reached, 8000)]
+    assert cloud_job_consumer._gate_address(tmp_path) == ("127.0.0.1", 8000)
 
 
 def _answer(address):

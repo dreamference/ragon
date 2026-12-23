@@ -1599,9 +1599,10 @@ async fn a_step_up_token_dies_after_two_minutes() {
     let inputs = json!({});
     let late = token_for(&env, "node.disable", N1, &inputs).await;
     let fresh = token_for(&env, "node.disable", N1, &inputs).await;
-    env.server.admin.clock.advance(119);
+    // The clock counts whole seconds on top of the real one: a second may tick over in between.
+    env.server.admin.clock.advance(118);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 1, &fresh)).await.0, StatusCode::OK);
-    env.server.admin.clock.advance(2);
+    env.server.admin.clock.advance(3);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &late)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 1);
 }
@@ -3085,7 +3086,7 @@ async fn rest_peer_info_answers_its_declared_fields_and_keeps_nulls() {
     let fields = json!({
         "node": N1, "name": "node-a", "user": "someone", "version": "0.0.0", "linger": null,
         "model_port": 8000, "model_probe_leaf": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-        "mem_available": null, "mem_total": 1024, "runner": null
+        "mem_available": null, "mem_total": 1024, "runner": null, "follows": null
     });
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({ "ok": true, "summary": "described", "fields": fields.clone() }),
@@ -5428,6 +5429,14 @@ async fn citation_policy_needs_a_fact_for_what_the_node_has_even_with_a_referenc
         ("What is a group?", "A group is a set of people. Dozens exist.", json!(["node.group.set"])),
         ("What is a group?", "A group is a set of people. You have no groups.", json!(["node.group.set"])),
         ("What is a group?", "A group is a set of people. There aren't any groups.", json!(["node.group.set"])),
+        ("What is a group?", "There's one group.", json!(["node.group.set"])),
+        ("What is a group?", "There is just one group.", json!(["node.group.set"])),
+        ("What is a group?", "Only one exists.", json!(["node.group.set"])),
+        ("What is a group?", "You've one group.", json!(["node.group.set"])),
+        ("What is a group?", "There's no group yet.", json!(["node.group.set"])),
+        ("What is a group?", "You don't have any groups.", json!(["node.group.set"])),
+        ("What is a group?", "No groups have been made.", json!(["node.group.set"])),
+        ("What is a group?", "There are plenty of groups.", json!(["node.group.set"])),
         ("What is a group, and how many are there?", "A set of people; you have a couple.", json!(["node.group.set"])),
         ("What is a group?", "A group is a set of people who share the same limits.", json!([])),
     ].into_iter().enumerate() {

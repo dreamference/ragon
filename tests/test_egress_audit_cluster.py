@@ -23,7 +23,12 @@ from dreamference.node.group_endpoint.door_nodes import NODES_FILE
 from dreamference.node.group_endpoint.request_length import MOST_BYTES_PER_TOKEN
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server import model_gate
-from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE
+from dreamference.vllm_server.model_gate_placement import (
+    PLACEMENT_FILE,
+    SETTINGS_FILE,
+    STATE_LIMIT,
+    GatePlacement,
+)
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
     OTHER,
@@ -275,16 +280,122 @@ def test_a_docker_that_does_not_answer_is_no_pass_without_nodes_too(
     assert "Docker does not say where the primary's gate runs" in out and "✅" not in out
 
 
+def place(folder, *peers, **fields):
+    """Writes a `placement.json` that the gate takes, with these peers: node id to its host."""
+    document = {
+        "node_id": "primary-node",
+        "role": "primary",
+        "peers": [
+            {
+                "node_id": name,
+                "host": host,
+                "port": 8000,
+                "ca_file": "ca.pem",
+                "key": f"{at:02x}" * 32,
+            }
+            for at, (name, host) in enumerate(peers, 1)
+        ],
+        **fields,
+    }
+    (folder / PLACEMENT_FILE).write_text(json.dumps(document))
+
+
+@pytest.fixture
+def placed(tmp_path, monkeypatch):
+    """A primary's state folder with NODE paired, and what was looked up; names have the `answers`."""
+    monkeypatch.setattr(ClusterConnections, "_is_primary", staticmethod(lambda: True))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path)
+    monkeypatch.setattr(NodePairing, "nodes_dir", classmethod(lambda _cls: tmp_path / "nodes"))
+    NodePairing.record_path(NODE).parent.mkdir()
+    NodePairing.record_path(NODE).write_text("{}")
+    answers, asked = {}, []
+
+    def look_up(host, port, *_args, **_named):
+        asked.append(host)
+        if not answers.get(host, [host]):
+            raise socket.gaierror(socket.EAI_NONAME, "no such name")
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", (address, port))
+            for address in answers.get(host, [host])
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", look_up)
+    return tmp_path, answers, asked
+
+
 def test_machines_for_remote_sessions_are_declared_when_they_are_paired(cluster):
     front, _, _ = cluster
-    peers = [
-        {"node_id": NODE, "host": AWAY, "port": 8000},
-        {"node_id": "stranger", "host": "127.0.0.3", "port": 8000},
-    ]
-    (front.folder / PLACEMENT_FILE).write_text(json.dumps({"peers": peers}))
-    declared = ClusterConnections().declared
-    assert declared[f"{AWAY}:8000"] == NODE
-    assert "127.0.0.3:8000" not in declared
+    place(front.folder, (NODE, AWAY), ("stranger", "127.0.0.3"))
+    found = ClusterConnections()
+    assert found.declared[f"{AWAY}:8000"] == NODE and not found.unproven
+    assert "127.0.0.3:8000" not in found.declared
+
+
+@pytest.mark.parametrize(
+    ("host", "addresses", "declared"),
+    [
+        ("8.8.8.8", None, []),
+        ("away.example", ["192.168.1.20", "8.8.8.8"], []),
+        ("nowhere.example", [], []),
+        ("near.example", ["192.168.1.21"], ["192.168.1.21:8000"]),
+        ("two.example", ["192.168.1.21", "fe80::1"], ["192.168.1.21:8000", "[fe80::1]:8000"]),
+        ("100.64.0.1", None, ["100.64.0.1:8000"]),
+        ("::ffff:10.0.0.4", None, ["10.0.0.4:8000"]),
+    ],
+)
+def test_a_place_the_gate_refuses_to_dial_is_not_declared(placed, host, addresses, declared):
+    folder, answers, _ = placed
+    if addresses is not None:
+        answers[host] = addresses
+    place(folder, (NODE, host))
+    found = ClusterConnections()
+    assert found.declared == dict.fromkeys(declared, NODE) and not found.unproven
+
+
+def test_a_paired_node_is_looked_up_once_and_an_unpaired_one_never(placed):
+    folder, answers, asked = placed
+    answers.update({"near.example": ["192.168.1.21"], "other.example": ["192.168.1.22"]})
+    place(folder, (NODE, "near.example"), (OTHER, "other.example"))
+    assert ClusterConnections().declared == {"192.168.1.21:8000": NODE}
+    assert asked == ["near.example"]
+    NodePairing.record_path(NODE).unlink()
+    asked.clear()
+    assert ClusterConnections().declared == {}
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["capacity", "no key", "too large", "a link", "no JSON", "settings"],
+)
+def test_a_placement_file_the_gate_refuses_declares_no_place_and_is_no_pass(placed, damage):
+    folder, _, _ = placed
+    file = folder / PLACEMENT_FILE
+    rows = {NODE: {"host": "192.168.1.30", "port": 18200, "tested": True}}
+    (folder / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
+    door = {"192.168.1.30:18200": NODE}
+    place(folder, (NODE, "192.168.1.21"))
+    assert ClusterConnections().declared == {**door, "192.168.1.21:8000": NODE}
+    if damage == "capacity":
+        place(folder, (NODE, "192.168.1.21"), capacity=2**31)
+    elif damage == "no key":
+        file.write_text(file.read_text().replace('"key"', '"kee"'))
+    elif damage == "too large":
+        file.write_text(file.read_text() + " " * STATE_LIMIT)
+    elif damage == "a link":
+        file.symlink_to(file.rename(folder / "elsewhere.json"))
+    elif damage == "no JSON":
+        file.write_text("{")
+    else:
+        (folder / SETTINGS_FILE).write_text("{")
+    assert GatePlacement(str(folder)).config() is None, "the gate dials nobody then"
+    found = ClusterConnections()
+    assert found.declared == door, "the front door reads its own list"
+    assert "cannot be read" in found.unproven
+    file.unlink()
+    (folder / SETTINGS_FILE).unlink(missing_ok=True)
+    missing = ClusterConnections()
+    assert (missing.declared, missing.unproven) == (door, "")
 
 
 def test_a_machine_that_is_no_primary_is_audited_as_before(monkeypatch):

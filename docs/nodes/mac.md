@@ -20,6 +20,7 @@ Then run `ragon` on another computer on your network; it finds the Mac. To use a
 | --- | --- |
 | Chip | **M5 Max** or **M5 Pro** for full speed. **M3** or **M4** with at least 48 GB also works, slower ([Older Macs](#slower-mode)). M1 and M2 Macs can only be clients |
 | Memory | **64 GB** (entry tier) or **128 GB** (full tier) |
+| 48 GB Macs (M3 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
 | macOS | 27.2 or newer |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning: expect one short conversation at a time, and refused requests while other apps use memory |
 
@@ -47,7 +48,7 @@ If you enabled Remote Login through the installer, run `bash install.sh --role n
 
 The model listens on port 8000 on your local network. The node announces itself with Bonjour, so `ragon` on your other computers finds it, or you name it as `http://<mac-name>.local:8000`.
 
-Unlike a DGX Spark node, a Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS and no per-person request count. It stays open on a network marked public. On a network you do not trust, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`), or turn on the macOS firewall with incoming connections blocked and install with `--no-advertise`.
+Unlike a DGX Spark node, a Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS and no per-person request count. It stays open on a network marked public. The exception is a Mac node that was paired with a cluster's primary: its model then answers only the Mac itself and that primary, and any other computer gets an error that names the primary. Pair it with an account that is an administrator of the Mac. On a network you do not trust, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`), or turn on the macOS firewall with incoming connections blocked and install with `--no-advertise`.
 
 ## What works
 

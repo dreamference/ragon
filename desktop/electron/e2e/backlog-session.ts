@@ -46,7 +46,7 @@ export async function open(options: OpenOptions = {}): Promise<Session> {
   const app = await launch({
     // E2E_HEADLESS=1 (with any DISPLAY value) runs without a window: nothing opens on a desktop.
     args: [main, ...(process.env.E2E_HEADLESS ? ["--ozone-platform=headless"] : []), ...(options.args ?? [])],
-    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_ADMIN: ragon, RAGON_HIDDEN: "1", ...options.env },
+    env: { ...process.env, ...homeEnv(home), XDG_CONFIG_HOME: path.join(home, ".config"), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_ADMIN: ragon, RAGON_HIDDEN: "1", ...options.env },
   });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");

@@ -146,7 +146,7 @@ export function StartRow(props: {
       </span>
       <span className="picker-anchor">
         <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => { if (menu === "location") close(); else { setMenu("location"); props.onLocation(); } }}>
-          <Icon name={activeMode === "worktree" ? "gitFork" : activeMode === "cloud" ? "globe" : "monitor"} size={16} /><span className="chip-label">{activeMode === "local" ? text("local") : locationLabel(activeMode, props.cloudEnvironment)}</span><Icon name="chevronDown" size={12} />
+          <Icon name={activeMode === "worktree" ? "gitFork" : activeMode === "cloud" ? "globe" : "monitor"} size={16} /><span className="chip-label">{activeMode === "local" ? text("local") : activeMode === "worktree" ? text("worktree") : locationLabel(activeMode, props.cloudEnvironment)}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "location" ? (
           <div className="picker location-menu" role="menu" aria-label={text("workIn")} onKeyDown={(event) => event.key === "Escape" && close()}>
@@ -165,7 +165,7 @@ export function StartRow(props: {
                     props.onMode(row.id as "local" | "worktree");
                   }
                 }}>
-                <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.id === "local" ? text("local") : row.label}<PickerCheck on={row.id === activeRowId} /></button>
+                <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.id === "local" ? text("local") : row.id === "worktree" ? text("worktree") : row.label}<PickerCheck on={row.id === activeRowId} /></button>
             ))}
             {props.cloudTasks?.length || props.onMoreCloudTasks ? (
               <>

@@ -67,7 +67,7 @@ vi.mock("electron", () => ({
   shell: { openExternal: desktop.openExternal, openPath: desktop.openPath, showItemInFolder: desktop.reveal },
   Menu: {
     buildFromTemplate: () => ({ popup: desktop.popup }),
-    getApplicationMenu: () => ({ items: [{ label: "File", submenu: { popup: desktop.popup } }] }),
+    getApplicationMenu: () => ({ items: [{ id: "File", label: "File", submenu: { popup: desktop.popup } }] }),
   },
   Notification: class {
     static isSupported() { return true; }
@@ -682,6 +682,7 @@ const cases = {
   "recall/prune": () => [{ keep: [thread] }, value(0)],
   "monitor/status": () => [{}, value({ state: "unknown", lines: [] })],
   "voice/transcribe": () => [{ mime: "audio/webm", data }, value({ text: "fixture transcript" })],
+  "app/language": () => [{ locale: null }, value(null)],
   "app/menu": ({ own }) => [{ name: "File", x: 1, y: 2 }, value(null, () => {
     expect(desktop.popup).toHaveBeenCalledWith({ window: own, x: 2, y: 4 });
   })],

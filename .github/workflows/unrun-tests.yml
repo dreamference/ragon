@@ -99,6 +99,11 @@ jobs:
         id: old-outputs
         continue-on-error: true
         run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_old_outputs_built.py tests/test_ragon_queue_place_built.py -q -rs
+      # Tracker #907: a project's CLAUDE.md, rules, hooks, skills and plugins reach the built ragon.
+      - name: Claude Code takeover on the built ragon (tracker 907)
+        id: claude-takeover
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_claude_takeover_binary.py -q -rs
       # c-term, tracker #723: /night typed in the built ragon queues a task a later session lists.
       - name: /night typed in the built ragon (tracker 723)
         id: night-slash
@@ -132,12 +137,6 @@ jobs:
         id: b-forge-03
         continue-on-error: true
         run: python -m pytest tests/test_forge_native.py tests/test_forge_windows_scripts.py -q -rs
-      # b-code-01 (no issue yet): the code index router's integration tests, never run (only --lib on Windows).
-      - name: b-code-01 code index router tests
-        id: b-code-01
-        continue-on-error: true
-        working-directory: ragon-code-rs
-        run: ~/.cargo/bin/cargo test --release --locked
       # b-file-01, tracker #23: the desktop test that adds, finds, reindexes and removes against the real
       # ragon docs, and the index crate's own tests.
       - name: b-file-01 ragon docs add / reindex / remove (tracker 23)

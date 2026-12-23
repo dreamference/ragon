@@ -3,9 +3,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ BrowserWindow: class {}, Menu: {}, Notification: class {}, Tray: class {}, app: {}, nativeImage: {}, powerSaveBlocker: {} }));
+const drawn = vi.hoisted(() => ({ tooltip: "", items: [] as { label?: string; role?: string; type?: string }[] }));
+vi.mock("electron", () => ({
+  BrowserWindow: class {}, Menu: { buildFromTemplate: (items: unknown) => items }, Notification: class {}, app: {}, powerSaveBlocker: {},
+  Tray: class {
+    isDestroyed = () => false;
+    setToolTip = (text: string) => { drawn.tooltip = text; };
+    setContextMenu = (items: typeof drawn.items) => { drawn.items = items; };
+  },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => false, resize: () => ({}) }) },
+}));
 
-import { trayIconFile, trayStatus } from "./shell";
+import { desktopMessages } from "../../ui/src/i18n/desktopMessages";
+import { installTray, setMenuLanguage, trayIconFile, trayStatus, updateTray } from "./shell";
 
 describe("the tray", () => {
   it("says how many threads wait for you and how many work, or nothing", () => {
@@ -16,6 +26,29 @@ describe("the tray", () => {
     expect(trayStatus({ working: 0, waiting: 0, night: 0 })).toBeNull();
     expect(trayStatus({ working: 1, waiting: 0, night: 1 })).toBe("1 working, 1 night result unread");
     expect(trayStatus({ working: 0, waiting: 0, night: 3 })).toBe("3 night results unread");
+  });
+
+  it("says it in the chosen language, right for one and for many (tracker #939)", () => {
+    expect(trayStatus({ working: 2, waiting: 1, night: 1 }, "pt")).toBe("Esperando por você: 1, Trabalhando: 2, Resultados da noite não lidos: 1");
+    for (const locale of [null, "en", "xx"]) expect(trayStatus({ working: 2, waiting: 1, night: 1 }, locale)).toBe("1 waiting for you, 2 working, 1 night result unread");
+    for (const locale of Object.keys(desktopMessages).filter((name) => name !== "en")) {
+      const status = trayStatus({ working: 21, waiting: 34, night: 55 }, locale)!;
+      expect(status, locale).toMatch(/34.*21.*55/);
+      expect(status, locale).not.toMatch(/[{}]/);
+    }
+  });
+
+  it("is drawn again with its counts when the language changes (tracker #939)", () => {
+    const labels = () => drawn.items.filter((item) => item.type !== "separator").map((item) => item.label ?? `role:${item.role}`);
+    installTray("icons", { openAsk: () => {}, openWork: () => {}, newWindow: () => {}, command: () => {}, showLogs: () => {}, quickQuestion: () => {} });
+    expect([drawn.tooltip, ...labels()]).toEqual(["Ragon", "Ask", "Work", "New question…", "role:quit"]);
+    updateTray({ working: 2, waiting: 0 });
+    setMenuLanguage("pt");
+    expect([drawn.tooltip, ...labels()]).toEqual(["Ragon: Trabalhando: 2", "Trabalhando: 2", "Ask", "Work", "Nova pergunta…", "Sair do Ragon"]);
+    updateTray({ working: 0, waiting: 1 });
+    expect(labels()[0]).toBe("Esperando por você: 1");
+    setMenuLanguage(null);
+    expect([drawn.tooltip, ...labels()]).toEqual(["Ragon: 1 waiting for you", "1 waiting for you", "Ask", "Work", "New question…", "role:quit"]);
   });
 
   it("has an image drawn for each Windows scaling, which nativeImage finds beside tray.png", () => {

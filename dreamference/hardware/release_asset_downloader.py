@@ -4,7 +4,8 @@ The registry names such a model's files, each with its release asset's URL and S
 (RELEASE_HOSTED_MODELS). They land as a download from the Hub would put them: the file in
 `blobs/<sha256>`, linked from `snapshots/<revision>/<name>`, so the launch builders' snapshot
 paths, the memory gates and `node sync-model`, which checks every blob against its name, need
-nothing of their own. A file is streamed to `<sha256>.<id>.incomplete` (which node sync never sends),
+nothing of their own. On a Windows account that may not make symbolic links the snapshot's file is a
+hard link to the blob, or a copy of it. A file is streamed to `<sha256>.<id>.incomplete` (which node sync never sends),
 hashed on the way, and moved into place only when the hash matches its pin.
 """
 
@@ -18,6 +19,7 @@ from typing import Any, Final
 
 from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+from dreamference.link_or_copy import link_or_copy
 
 CHUNK_BYTES: Final[int] = 8 * 1024 * 1024
 TIMEOUT_SECONDS: Final[int] = 60
@@ -55,12 +57,22 @@ class ReleaseAssetDownloader:
         folder = cls.folder(ModelMatrixRegistry.resolve_hf_repo(model_key))
         snapshot = folder / "snapshots" / source["revision"]
         for name, pin in source["files"].items():
-            link = snapshot / name
-            if not link.is_symlink() or link.readlink().name != pin["sha256"]:
-                return False
-            if not (folder / "blobs" / pin["sha256"]).is_file():
+            blob = folder / "blobs" / pin["sha256"]
+            if not blob.is_file() or not cls._leads_to(snapshot / name, blob):
                 return False
         return True
+
+    @staticmethod
+    def _leads_to(placed: Path, blob: Path) -> bool:
+        """Whether a snapshot's file is a link to its blob, the same file, or a whole copy of it."""
+        if placed.is_symlink():
+            return placed.readlink().name == blob.name
+        if not placed.is_file():
+            return False
+        if placed.samefile(blob):
+            return True
+        with placed.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == blob.name
 
     @classmethod
     def ensure(cls, model_key: str) -> bool:
@@ -108,8 +120,8 @@ class ReleaseAssetDownloader:
             # the same time cannot make it in between, and a reader never finds it missing.
             staged = link.with_name(f".{link.name}.{os.getpid()}.{id(source)}.link")
             staged.unlink(missing_ok=True)
-            staged.symlink_to(Path("..") / ".." / "blobs" / pin["sha256"])
             try:
+                link_or_copy(staged, Path("..") / ".." / "blobs" / pin["sha256"])
                 staged.replace(link)
             finally:
                 staged.unlink(missing_ok=True)

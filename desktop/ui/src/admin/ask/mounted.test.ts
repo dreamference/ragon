@@ -43,10 +43,10 @@ function loadedFleet(): AdminTransport {
     "placement.show": { recent: [], nodes: [
       { node: "one", accepts: true, reservedFor: null, drained: false }, { node: "two", accepts: true, reservedFor: null, drained: true },
     ] },
-    // The same two nodes in the Nodes table, beside the primary, which has no drain.
-    "fleet.nodes": { userCap: null, userCapDefault: 4, nodes: [["one", false], ["two", true]].map(([id, drained]) => ({
-      id, name: id, primary: false, state: drained ? "draining" : "ready", reason: "", detail: "", drained, version: "0.9.12",
-      sessions: 0, seats: 12, cap: null, lastError: null, secretsLeft: false,
+    // The same two nodes in the Nodes table, and one that an older release paired.
+    "fleet.nodes": { userCap: null, userCapDefault: 4, nodes: [["one", false, "ready"], ["two", true, "draining"], ["three", false, "old-way"]].map(([id, drained, state]) => ({
+      id, name: id, primary: false, state, reason: "", detail: "", drained, version: "0.9.12",
+      sessions: 0, seats: 12, cap: null, lastError: null, secretsLeft: false, addCommand: null,
     })) },
     "node.group.list": { groups: [{ name: "eng", members: ["ana"], sessions: 4, tokensPerDay: 50000 }], fleet: { sessions: 8, tokensPerDay: 100000 } },
     // Required with a ready preview, one link waiting for review and one deny record: every control of the section renders.

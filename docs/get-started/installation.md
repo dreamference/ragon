@@ -33,14 +33,24 @@ What happens next:
 
 The client is the terminal app, with the desktop app beside it. It finds your node on the network.
 
+A fresh Ubuntu or Debian lacks some of the programs Ragon needs. Install them first:
+
+```bash
+sudo apt install curl git bubblewrap ripgrep
+```
+
+`curl` downloads the installer, `git` shows you what changed, `bubblewrap` is the sandbox for the agent's
+commands (without it, each command asks to run outside the sandbox), and `ripgrep` searches your code.
+
 ``` { .bash .install-cmd }
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client
 ```
 
 What happens next:
 
-1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out.)
-2. Then run this in a project: `cd ~/project && ragon`
+1. The installer installs the terminal client and the desktop app. (`--no-app` leaves the desktop app out.) It ends with a line about a node: if you have one, `ragon` finds it.
+2. If it says that `~/.local/bin` is not on your `PATH`, run the line it prints and open a new terminal.
+3. Then run this in a project: `cd ~/project && ragon`
 
 ### macOS: the client and desktop app {#install-macos}
 
@@ -52,7 +62,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 What happens next:
 
-1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out.)
+1. The installer installs the terminal client and the desktop app. (`--no-app` leaves the desktop app out.) It ends with a line about a node: if you have one, `ragon` finds it.
 2. Then run this in a project: `cd ~/project && ragon`
 
 ### Windows: the client and desktop app {#install-windows}
@@ -94,6 +104,13 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 ```
 
 The order of the two does not matter, and each is safe to repeat. A client has no `ragon-admin`, so `ragon update` is all it needs.
+
+## From 0.9.11 to 0.9.12 on a Linux node {#from-0911}
+
+- **One machine** becomes a primary by itself. The web page, sign-in and the models get one new address, `https://ragon.local`; the installer says so at the end. The old addresses still answer.
+- **Several machines:** the one with the accounts becomes the primary. The others work as before for as long as you like. The installer names them at the end, on the primary. Take each one into the cluster with `ragon-admin node upgrade <name>` on the primary, once both machines have the new release. From then on that machine's model port and web search serve only itself and the primary, and a program that still uses its address gets an error that names the primary.
+
+The installer opens the new address, which needs your password once. If it could not, everything still works at the old addresses, and `ragon-admin node door --install` opens the new one.
 
 ## Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
 
@@ -262,8 +279,9 @@ out; ships the `amd64` Linux `.deb` alongside `arm64`). On Windows 11, the same 
 irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
 ```
 
-Without `--role node` (or `-Role node`), the installers set up the client. `ragon` finds your node on the network by itself and asks before
-it uses a node it has not used before; `ragon node list` shows what it found. To name one yourself:
+Without `--role node` (or `-Role node`), the installers set up the client. `ragon` finds your node on the network by itself and
+remembers it. If several nodes answer, each session uses the one that answers first, until you pick one with
+`ragon node use <name>`; it asks before it leaves a node it remembers. `ragon node list` shows what it found. To name one yourself:
 `RAGON_NODE=<host> ragon`.
 
 On Windows, `install.ps1` installs the client into `%LOCALAPPDATA%\Programs\Ragon\bin` and

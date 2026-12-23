@@ -13,8 +13,11 @@ URL_RE: Final[re.Pattern[str]] = re.compile(
     r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?\Z"
 )
 KEPT_ENV: Final[tuple[str, ...]] = ("PATH", "LANG", "LC_ALL", "TZ")
-IMAGE: Final[str] = "ragon-task-base"
+IMAGE: Final[str] = "localhost/ragon-task-base"
 TASK_HOME: Final[str] = "/task"  # the task's home inside the container
+TASK_LABEL: Final[str] = "ragon.task"  # the container's label with the id of its task
+# What a task's `ragon` signs in with: no credential. The relay puts the task's own token in its place.
+PLACEHOLDER: Final[str] = "ragon-task-placeholder"
 STEP_TIMEOUT_S: Final[float] = 1800.0
 SETUP_LIMIT: Final[int] = 16 * 1024
 PROMPT_LIMIT: Final[int] = 64 * 1024

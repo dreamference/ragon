@@ -161,7 +161,7 @@ def test_the_installer_offers_a_first_machine_when_it_finds_no_primary(
     assert _cli("--installer") == code
     assert next(prompts, None) is None
     assert NONE_FOUND in capsys.readouterr().out
-    assert NodeSettings.read_value("unpaired") is (None if code == FIRST_MACHINE else True)
+    assert NodeSettings.read_value("unpaired") is (code != FIRST_MACHINE)
 
 
 @pytest.mark.parametrize(
@@ -371,6 +371,7 @@ def test_a_machine_without_an_ssh_server_sends_no_request(secondary, primary, mo
         (HTTPStatus.NOT_FOUND, None, "no longer accepts this approval", False),
         (HTTPStatus.OK, HTTPStatus.CONFLICT, "could not log in to this machine over SSH", True),
         (HTTPStatus.OK, HTTPStatus.INTERNAL_SERVER_ERROR, "status 500", True),
+        (HTTPStatus.OK, HTTPStatus.SERVICE_UNAVAILABLE, "status 503", True),
         (HTTPStatus.OK, None, "not finished (connection lost)", True),
     ],
 )

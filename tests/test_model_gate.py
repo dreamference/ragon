@@ -14,6 +14,7 @@ import http.client
 import io
 import itertools
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from conftest import REAL_GATE_PROBE
 from dreamference.hardware import get_model_launch_overrides
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_guard import ModelGateGuard as GateGuard
 from dreamference.vllm_server.model_gate_service import (
     PAUSE_FILE,
@@ -1638,6 +1640,87 @@ def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, ena
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(url, timeout=5)
         assert refused.value.code == 403
+
+
+@pytest.mark.parametrize(
+    "switch,updates,expected",
+    [
+        pytest.param({"remote_sessions": True}, True, 200, id="allowed"),
+        pytest.param({"remote_sessions": True}, False, 403, id="updates-off"),
+        pytest.param({"remote_sessions": False}, True, 403, id="switch-off"),
+        pytest.param({"remote_sessions": "true"}, True, 403, id="switch-not-a-boolean"),
+        pytest.param(None, True, 403, id="switch-absent"),
+    ],
+)
+def test_the_windows_updater_script_needs_both_switches(
+    live, monkeypatch, tmp_path, switch, updates, expected
+):
+    state = live["state"]
+    write(state, "placement.json", {"role": "primary", "node_id": "P"})
+    if switch is not None:
+        write(state, FEATURE_FILE, switch)
+
+    async def lookup(self, path, bearer=None):
+        assert path == "/ragon/v1/update-policy"
+        return 200, {"enabled": updates}
+
+    monkeypatch.setattr(model_gate_service.GateAuth, "fetch", lookup)
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/install.ps1"
+    if expected == 403:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(url, timeout=5)
+        assert refused.value.code == 403
+        assert refused.value.read() == b""
+    else:
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert response.headers["Content-Type"] == "text/plain; charset=utf-8"
+            script = response.read()
+        assert script == model_gate_service.POWERSHELL_INSTALL_SCRIPT
+        # The Windows updater looks for these words before it runs a script.
+        assert b"CODEX_INSTALL_IF_LATEST" in script and b"CODEX_INSTALL_DAEMON_ONLY" in script
+        if sys.platform == "win32":
+            run_daemon_powershell_update(script, tmp_path)
+    assert StandIn.seen == []
+
+
+def run_daemon_powershell_update(script, tmp_path):
+    """Run the fetched script as the daemon does, with a scratch launcher and no release access."""
+    marker = tmp_path / "ran"
+    launcher = tmp_path / "ragon.cmd"
+    launcher.write_text(
+        '@echo off\n> "%RAGON_TEST_MARKER%" echo %*\nexit /b 0\n',
+        encoding="ascii",
+    )
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    env = {
+        **os.environ,
+        "PATH": str(tmp_path),
+        "PATHEXT": ".CMD",
+        "CODEX_HOME": str(tmp_path / "home"),
+        "CODEX_INSTALL_IF_LATEST": "1",
+        "CODEX_INSTALL_DAEMON_ONLY": "1",
+        "RAGON_TEST_MARKER": str(marker),
+    }
+    result = subprocess.run(
+        [
+            str(powershell),
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }",
+        ],
+        input=script,
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text(encoding="ascii").strip() == "update"
 
 
 def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatch, tmp_path):

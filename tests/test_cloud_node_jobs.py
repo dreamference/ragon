@@ -27,9 +27,10 @@ from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_outcome import Outcome
 from dreamference.remote.cloud_task_result import Result
 from dreamference.remote.cloud_task_rules import IMAGE, repo_url_ok
-from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, Sandbox
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
+EXEC = ["ragon", "exec", "--sandbox", "danger-full-access", "-"]
 REPO = "https://forge.example/acme/repo.git"
 DIFF = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+y\n"
 
@@ -99,7 +100,7 @@ def node(tmp_path, platform="linux", runner=None, namespaces=None):
     runner = runner or Runner()
     sandbox = Sandbox(
         platform,
-        {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
+        {MODEL_ENDPOINT: "https://primary:8000", "AWS_TOKEN": "x"},
         ragon="C:/tools/ragon.exe" if platform == "win32" else "ragon",
         exists=lambda path: True,
         which=lambda tool: f"/bin/{tool}",
@@ -167,7 +168,7 @@ def test_a_shared_or_foreign_jobs_root_is_refused(tmp_path):
     assert jobs.isolation.create("task_a")
 
 
-def test_the_container_gets_only_the_task_folders_and_its_own_namespace(tmp_path):
+def test_the_container_gets_only_the_task_folders_and_no_network(tmp_path):
     jobs, runner, spaces = node(tmp_path)
     jobs.run(job("task_a"), lambda doc: True)
     jobs.run(job("task_b"), lambda doc: True)
@@ -180,10 +181,10 @@ def test_the_container_gets_only_the_task_folders_and_its_own_namespace(tmp_path
             m.startswith((f"{jobs.isolation.root}/", f"{jobs.isolation.root}\\")) for m in mounts
         )
         assert "--cap-drop=all" in argv and "--rm" in argv
-        assert any(a.startswith("--network=ns:/run/netns/ragon-task-") for a in argv)
-        assert "--privileged" not in argv and "--network=host" not in argv
-    nets = {a for argv in boxed for a in argv if a.startswith("--network=")}
-    assert len(nets) == 2 and spaces.made == ["ragon-task-task_a", "ragon-task-task_b"]
+        assert [a for a in argv if a.startswith("--net")] == ["--network=none"]
+        assert "--privileged" not in argv
+    names = {argv[argv.index("--name") + 1] for argv in boxed}
+    assert len(names) == 2 and spaces.made == ["ragon-task-task_a", "ragon-task-task_b"]
     assert spaces.live == set()
     assert not list(jobs.isolation.root.iterdir())
 
@@ -198,7 +199,7 @@ def test_the_environment_is_scrubbed_and_homes_differ(tmp_path, monkeypatch):
     assert len(homes) == 2 and "/the/nodes/home" not in homes
     for call in runner.calls:
         assert "RAGON_NODE_TOKEN" not in call["env"] and "AWS_TOKEN" not in call["env"]
-        assert call["env"]["RAGON_API_BASE"] == "https://primary:8000"
+        assert call["env"][MODEL_ENDPOINT] == "https://primary:8000"
         assert "node-secret" not in json.dumps(call["argv"])
         assert "s3cret" not in json.dumps(call)  # the report secret never reaches a task process
 
@@ -236,11 +237,7 @@ def test_the_job_clones_sets_up_runs_and_reports_the_diff(tmp_path):
     assert clone[0] == "git" and clone[-3:] == ["--", REPO, "."] and "--no-local" in clone
     assert "core.hooksPath=/dev/null" in clone
     assert runner.calls[2]["stdin"] == "make deps"  # the script goes on stdin, never into an argv
-    assert runner.calls[3]["stdin"] == "add y" and runner.calls[3]["argv"][-3:] == [
-        "ragon",
-        "exec",
-        "-",
-    ]
+    assert runner.calls[3]["stdin"] == "add y" and runner.calls[3]["argv"][-5:] == EXEC
 
 
 @pytest.mark.parametrize("fail_on", ["clone", "sh -s", "ragon exec", "add -A", "diff"])
@@ -700,6 +697,9 @@ def test_diff_includes_committed_and_pending_changes(tmp_path):
     import subprocess
 
     def runner(argv, *, cwd, **kwargs):
+        if argv[0] == "podman":
+            cwd = Path(cwd) / "work"  # what the container has as its folder
+
         def git(*args):
             ran = subprocess.run(
                 [
@@ -938,7 +938,7 @@ FAKE_CLOUD_TASK: Final[str] = (
     "assert 'AWS_TOKEN' not in os.environ\n"
     "(pathlib.Path(os.environ['HOME'])/'.task_home_ok').write_text('ok\\n',encoding='utf-8')\n"
     "targets=json.loads(sys.stdin.read())\n"
-    "api=urllib.parse.urlsplit(os.environ['RAGON_API_BASE'])\n"
+    "api=urllib.parse.urlsplit(os.environ['DREAMFERENCE_VLLM_HOST'])\n"
     "seen={\n"
     "    'gate':run_probe(api.hostname,api.port,'gate'),\n"
     "    'non-gate':run_probe(targets['non_gate'][0],targets['non_gate'][1]),\n"
@@ -1370,11 +1370,11 @@ def _run_fenced_node_job(
         nonlocal tampered
         assert stat.S_IMODE(Path(cwd).stat().st_mode) == 0o700
         assert stat.S_IMODE(Path(env["HOME"]).stat().st_mode) == 0o700
-        assert "AWS_TOKEN" not in env and env.get("RAGON_API_BASE") == api_base
+        assert "AWS_TOKEN" not in env and env.get(MODEL_ENDPOINT) == api_base
         if argv[0] != "podman":
             assert "clone" in argv
             return _clone_fixture_repo(fixture_repo, cwd, env, timeout)
-        assert f"--network=ns:/run/netns/{expected_netns}" in argv
+        assert "--network=none" in argv and expected_netns in argv
         slot = egress.slots[expected_netns]
         if not observed:
             handle = _nft_table_handles()[("ip", f"ragon_task_{slot}")]
@@ -1385,11 +1385,11 @@ def _run_fenced_node_job(
             tampered = True
             tamper(expected_netns, slot)
         inner = list(argv[argv.index(IMAGE) + 1 :])
-        if inner == ["ragon", "exec", "-"]:
+        if inner == EXEC:
             inner = [sys.executable, str(task_script)]
         ran = subprocess.run(
             ["ip", "netns", "exec", expected_netns, *inner],
-            cwd=cwd,
+            cwd=Path(cwd) / "work",  # what the container has as its folder
             env=env,
             input=stdin,
             capture_output=True,
@@ -1402,7 +1402,7 @@ def _run_fenced_node_job(
     isolation = Isolation(str(jobs_root), egress.make, drop_and_hook)
     sandbox = Sandbox(
         "linux",
-        {"RAGON_API_BASE": api_base, "AWS_TOKEN": "host-secret"},
+        {MODEL_ENDPOINT: api_base, "AWS_TOKEN": "host-secret"},
         which=lambda tool: shutil.which("ip") if tool == "podman" else shutil.which(tool),
     )
     sent: list[dict[str, object]] = []

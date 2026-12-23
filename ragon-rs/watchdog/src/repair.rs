@@ -4,7 +4,8 @@
 //! for the sample and once more right before the action. The switch and the primary's role are
 //! [`crate::tick`]'s: with either missing, nothing in here is called.
 //!
-//! Nothing implements [`Machine`] outside the tests yet: the program (`program`) alerts only.
+//! `linux` implements [`Machine`] for Linux. On a Mac and on Windows nothing does yet: the program
+//! alerts only and says so.
 
 use crate::service::Platform;
 use crate::status::service_name;
@@ -12,11 +13,13 @@ use crate::{
     Action, ModelSafety, Observation, Probes, Readiness, RecoveryWindow, RequestResult, Role,
     SERVICES, Service, ServiceManager, manifest, reclaim,
 };
-use std::cell::{RefCell, RefMut};
+use std::cell::{Cell, RefCell, RefMut};
 use std::path::PathBuf;
 
 /// A pressure reading older than this proves nothing about a load that starts now.
 pub const PRESSURE_FRESH_S: u64 = 10;
+/// A bridge waits this long for a web server that starts. Longer than it takes to prove a hang.
+const WEB_START_S: u64 = 120;
 
 /// One service as its manager and its own readiness check describe it, together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +126,8 @@ pub enum Skip {
 /// Fixed words only: the status page shows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Ragon has no repairs for this system yet, so nothing was read.
+    pub unsupported: bool,
     pub unmanaged: Vec<Service>,
     pub unavailable: Vec<Control>,
     pub skipped: Vec<(Step, Skip)>,
@@ -135,9 +140,13 @@ impl Report {
     }
 
     pub(crate) fn unavailable(&self) -> Vec<String> {
+        let reason = "every repair: Ragon cannot repair services on this system yet";
         let controls = self.unavailable.iter();
-        controls
-            .map(|control| control_text(*control).to_owned())
+        let controls = controls.map(|control| control_text(*control).to_owned());
+        self.unsupported
+            .then(|| reason.to_owned())
+            .into_iter()
+            .chain(controls)
             .collect()
     }
 
@@ -221,6 +230,8 @@ pub struct Repairs<M> {
     report: RefCell<Report>,
     /// The web server failed in this incident, so what needs it may have failed with it.
     web_failed: RefCell<bool>,
+    /// Since when the web server has been starting without an end.
+    web_starting: Cell<Option<u64>>,
 }
 
 impl<M: Machine> Repairs<M> {
@@ -229,6 +240,7 @@ impl<M: Machine> Repairs<M> {
             machine: RefCell::new(machine),
             report: RefCell::default(),
             web_failed: RefCell::default(),
+            web_starting: Cell::default(),
         }
     }
 
@@ -356,6 +368,13 @@ impl<M: Machine> Probes for &Repairs<M> {
         };
         let mut web_failed = self.web_failed.borrow_mut();
         *web_failed &= units.iter().any(|unit| unit.failed());
+        let starting = SERVICES
+            .into_iter()
+            .zip(units)
+            .any(|found| found == (Service::Web, Unit::Starting));
+        let since = self.web_starting.get().unwrap_or(sample.now);
+        self.web_starting.set(starting.then_some(since));
+        let web_may_come = starting && sample.now.saturating_sub(since) < WEB_START_S;
         for (index, (service, unit)) in SERVICES.into_iter().zip(units).enumerate() {
             if unit == Unit::Unmanaged {
                 report.unmanaged.push(service);
@@ -366,7 +385,11 @@ impl<M: Machine> Probes for &Repairs<M> {
             }
             *web_failed |= service == Service::Web;
             sample.group_restart_allowed |= manifest::needs(service).is_some() && *web_failed;
-            if machine.has(Control::ServiceManager) && machine.turn(service, unit) == Turn::Later {
+            // The web server that it needs is still coming up, or not proven hung yet: no verdict.
+            if web_may_come && manifest::needs(service) == Some(Service::Web)
+                || machine.has(Control::ServiceManager)
+                    && machine.turn(service, unit) == Turn::Later
+            {
                 if sample.window == RecoveryWindow::Ready {
                     sample.window = RecoveryWindow::OrdinaryRecovery;
                 }

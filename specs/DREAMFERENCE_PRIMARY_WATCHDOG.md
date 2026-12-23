@@ -71,10 +71,15 @@ install does nothing. The program exists (W-D), but no release ships it yet, so 
 
 W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
 `Repairs` decides what may be done, for the sample and once more right before the action. A
-`Machine` reads and acts. Nothing implements it yet; the tests use a stand-in on every platform.
+`Machine` reads and acts. The `linux` module is the one for Linux; a Mac and Windows have none yet, so
+there the program alerts only and the page says that Ragon cannot repair services on this system.
 
 - **Services.** The names of W10 and no others. A service that is off is left off. A name that is
   taken by something Ragon did not install in this form is reported and never touched.
+- **Hangs.** On Linux only the web server's can be told: it takes connections and answers none for 60
+  seconds. A closed port proves nothing. Chat, Signal and the node monitor are repaired once dead.
+- **Not on Linux yet.** The model is watched and alerted on, but not started: the manual start has no
+  way to ask for its safety check alone. A rollback (#198) and a reboot are refused.
 - **Shared tries.** On Linux the account's services are looked at and restarted by
   `ragon-node-monitor watchdog-repair`, run as the installation's account. It answers one word and
   keeps the three tries of NODE_HEALTH N3, also for a service that runs and does not answer, which
@@ -99,9 +104,9 @@ status page. The page shows the last outcome, the last probe, the ledger's actio
 the current incident and the alerts, without an account name.
 
 - **Program.** `ragon-primary-watchdog` (the crate's `program` module). `run` is what the service
-  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. It alerts
-  only. Every reading is `Unknown`, so the page says "waiting", never "healthy", and every repair is
-  refused until W-C's `Machine` exists. A role file that cannot be read is an unknown role: no page and
+  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. On Linux it
+  reads and repairs through W-C's `Machine`. Elsewhere it alerts only: every reading is `Unknown`, so
+  the page says "waiting", never "healthy", and every repair is refused. A role file that cannot be read is an unknown role: no page and
   no alert. `test-alert` leaves a request in the watchdog's folder, and the running program sends it.
 - **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
   standard input, each part in the form of its file below. It refuses what the sender would refuse,

@@ -2,12 +2,13 @@
 
 A node that takes a job clones the environment's repository into a fresh worktree, runs the setup
 script and the prompt with `ragon exec`, collects the diff, reports it to the primary and removes
-everything it made.
+everything it made. The container ends before the report, the folders are removed after it: until the
+report is stored or delivered they are the only other copy of the result.
 
 RS-1 (isolation): two tasks never share a worktree, a home directory or a network namespace. Each
 task gets its own folder under the node's jobs root (made with `mkdir`, never reused, mode 0700), its
 own `home`, and its own network namespace name. On Linux the commands run in a fresh container
-(`podman run --rm`, nothing of the node mounted but the task's two folders); on macOS and Windows
+(podman's or docker's, with no network and nothing of the node but the task's two folders); on macOS and Windows
 they run in the node's own sandbox, with the same folders and the same scrubbed environment.
 
 The processes and the namespace are behind seams (`Runner`, the namespace callables) so the flow runs
@@ -39,9 +40,19 @@ from dreamference.remote.cloud_task_rules import (
 )
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.remote.cloud_task_space import Space
-from dreamference.vllm_server.model_gate_cloud import STARTING_DIFF, STARTING_DIFF_LIMIT
+from dreamference.remote.cloud_task_step import OUTPUT_LIMIT, TIMED_OUT, TOO_MUCH_OUTPUT
+from dreamference.remote.cloud_task_storage import DISK_FULL, NOT_STORED, Storage
+from dreamference.vllm_server.model_gate_cloud import (
+    MODEL_TOKEN,
+    STARTING_DIFF,
+    STARTING_DIFF_LIMIT,
+    model_token_ok,
+)
 
+STATUS_HINT: Final[str] = "`ragon-admin cloud status` on the primary says what is missing."
 OBJECT_ID: Final[str] = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
+NOT_STARTED: Final[int] = 125  # podman's and docker's own code for a container that did not start
+RUNTIME_SAID: Final[tuple[str, ...]] = ("Error:", "docker:", "Unable to find image")
 Runner = Callable[..., Result]  # (argv, *, cwd, env, stdin, timeout) -> Result
 
 
@@ -71,6 +82,8 @@ class NodeJob:
             return "Bad prompt."
         if not isinstance(setup, str) or not bounded_text(setup, SETUP_LIMIT):
             return "Bad setup script."
+        if MODEL_TOKEN in job and not model_token_ok(job[MODEL_TOKEN]):
+            return "Bad model sign-in."
         if STARTING_DIFF in job:
             patch = job[STARTING_DIFF]
             if (
@@ -88,49 +101,93 @@ class NodeJob:
         try:
             # Wrapping is inside the try: a platform with no sandbox fails the step, it never runs bare.
             argv = self.sandbox.wrap(space, command) if sandboxed else command
+            # On Linux a wrapped command is the container runtime's, which needs the node's own home.
+            contained = sandboxed and self.sandbox.linux
             return self.runner(
                 argv,
-                cwd=str(space.work),
-                env=self.sandbox.environment(space),
+                cwd=str(space.root if contained else space.work),
+                env=self.sandbox.runtime_environment(space)
+                if contained
+                else self.sandbox.environment(space),
                 stdin=stdin,
                 timeout=STEP_TIMEOUT_S,
             )
         except Exception as error:  # noqa: BLE001
             return Result(1, "", f"{type(error).__name__}")
 
+    def failed(self, result: Result, what: str, error: str) -> str:
+        """Why a step failed, in words that say what to do where that is known.
+
+        Args:
+            result: What the step did.
+            what: The step, as a sentence starts.
+            error: What is said of a failure of the step itself.
+        """
+        if result.err == TIMED_OUT:
+            return f"{what} did not finish within {STEP_TIMEOUT_S / 60:.0f} minutes."
+        if result.err == TOO_MUCH_OUTPUT:
+            return f"{what} was ended: it printed more than {OUTPUT_LIMIT >> 20} MB."
+        if Storage.full_at(self.isolation.root):
+            return DISK_FULL
+        if (
+            self.sandbox.linux
+            and result.code == NOT_STARTED
+            and result.err.startswith(RUNTIME_SAID)
+        ):
+            return f"The task's container did not start. {STATUS_HINT}"
+        return error
+
     def run(self, job: object, send: Callable[[dict[str, Any]], bool]) -> Outcome:
-        """Run the job and `send` the report; the space is always removed.
+        """Run the job and `send` the report; the space is removed once the report is safe.
 
         Args:
             job: The job document the primary handed over.
-            send: Delivers the report document to the primary; True when it accepted it.
+            send: Stores the report document or delivers it to the primary; True when it is safe.
 
         Returns:
-            Outcome: What was reported (a failure outcome when the job was refused or a step failed).
+            Outcome: What the task came to (a failure when the job was refused or a step failed).
         """
         reason = self.valid(job)
         if reason is None and not self.sandbox.ready():
             # Fail closed before any clone: no sandbox here means no task on the node's folders.
-            reason = "This node cannot isolate a task yet."
+            reason = f"This node cannot isolate a task yet. {STATUS_HINT}"
         document: dict[str, Any] = job if isinstance(job, dict) else {}
         outcome = Outcome(FAILED, error=reason) if reason else None
         space = None if reason else self.isolation.create(document["task_id"])
         if not reason and space is None:
-            outcome = Outcome(FAILED, error="No isolated space could be made.")
+            full = Storage.full_at(self.isolation.root)
+            unmade = f"No isolated space could be made. {STATUS_HINT}"
+            outcome = Outcome(FAILED, error=DISK_FULL if full else unmade)
         try:
             if outcome is None and space is not None:
                 outcome = self.execute(space, document)
-        finally:
-            if space is not None:
-                # a tree that cannot be removed must not lose the finished task's report
-                with contextlib.suppress(OSError):
-                    self.isolation.release(space)
+        except BaseException:
+            self.remove(space)
+            raise
         assert outcome is not None
-        send(outcome.document())
+        if space is not None:
+            with contextlib.suppress(OSError):
+                self.isolation.end(space)
+        if not send(outcome.document()):
+            # The folders stay: the node's next pass clears them (`CloudJobConsumer.recover`).
+            return Outcome(FAILED, outcome.turns, error=NOT_STORED)
+        self.remove(space)
         return outcome
 
+    def remove(self, space: Space | None) -> None:
+        """Remove a task's space; a tree that cannot be removed must not lose the task's report."""
+        if space is not None:
+            with contextlib.suppress(OSError):
+                self.isolation.release(space)
+
     def execute(self, space: Space, job: dict[str, Any]) -> Outcome:
-        """Clone, set up, run the prompt, take the diff."""
+        """Sign in, clone, set up, run the prompt, take the diff."""
+        try:
+            self.sandbox.prepare(space, job.get(MODEL_TOKEN))
+        except (OSError, ValueError) as refused:
+            full = Storage.full_error(refused)
+            unwritten = "The task's sign-in could not be written."
+            return Outcome(FAILED, error=DISK_FULL if full else unwritten)
         clone = [
             *GIT_SAFE,
             "clone",
@@ -142,14 +199,19 @@ class NodeJob:
             job["repo_url"],
             ".",
         ]
-        if self.step(space, clone, sandboxed=False).code != 0:
-            return Outcome(FAILED, error="The clone failed.")
+        cloned = self.step(space, clone, sandboxed=False)
+        if cloned.code != 0:
+            full = Storage.full_text(cloned.err)
+            error = DISK_FULL if full else self.failed(cloned, "The clone", "The clone failed.")
+            return Outcome(FAILED, error=error)
         # The clone ran on the node's side of the container (it needs the forge); everything after
         # runs in the task's sandbox.
         revision = self.step(space, [*GIT_SAFE, "rev-parse", "--verify", "HEAD^{commit}"])
         baseline = revision.out.removesuffix("\n")
         if revision.code or re.fullmatch(OBJECT_ID, baseline) is None:
-            return Outcome(FAILED, error="The initial checkout could not be verified.")
+            unverified = "The initial checkout could not be verified."
+            error = self.failed(revision, "The check of the initial checkout", unverified)
+            return Outcome(FAILED, error=error)
         if patch := job.get(STARTING_DIFF):
             applied = self.apply_starting_diff(space, patch)
             if applied is None:
@@ -160,16 +222,21 @@ class NodeJob:
     def run_prompt(self, space: Space, job: dict[str, Any], baseline: str) -> Outcome:
         """Run the setup and prompt, then collect changes since the task's starting tree."""
         setup = job.get("setup_script", "")
-        if setup and self.step(space, ["sh", "-s"], setup).code != 0:
-            return Outcome(FAILED, error="The setup script failed.")
-        run = self.step(space, ["ragon", "exec", "-"], job["prompt"])
+        ready = self.step(space, ["sh", "-s"], setup) if setup else Result(0)
+        if ready.code != 0:
+            error = self.failed(ready, "The setup script", "The setup script failed.")
+            return Outcome(FAILED, error=error)
+        # On Linux the container is the sandbox: it has no network, no rights and only the task's
+        # folders, and `ragon` cannot make its own inside one (docker allows no namespaces there).
+        inside = ["--sandbox", "danger-full-access"] if self.sandbox.linux else []
+        run = self.step(space, ["ragon", "exec", *inside, "-"], job["prompt"])
         turns = [{"role": "user", "text": job["prompt"]}]
         if not bounded_text(run.out, TURN_LIMIT):
             return Outcome(FAILED, turns, error="The command output is too large or invalid.")
         if run.out.strip():
             turns.append({"role": "assistant", "text": run.out})
         if run.code != 0:
-            return Outcome(FAILED, turns, error="ragon exec failed.")
+            return Outcome(FAILED, turns, error=self.failed(run, "The task", "ragon exec failed."))
         return self.collect_diff(space, baseline, turns)
 
     def apply_starting_diff(self, space: Space, patch: str) -> str | None:
@@ -184,7 +251,8 @@ class NodeJob:
         """Stage the final tree and compare it with the original checkout."""
         staged = self.step(space, [*GIT_SAFE, "add", "-A"])
         if staged.code:
-            return Outcome(FAILED, turns, error="The changes could not be staged.")
+            error = self.failed(staged, "Taking the diff", "The changes could not be staged.")
+            return Outcome(FAILED, turns, error=error)
         shown = self.step(
             space,
             [
@@ -200,7 +268,10 @@ class NodeJob:
             ],
         )
         if shown.code != 0:
-            return Outcome(FAILED, turns, error="The diff could not be taken.")
+            if shown.err == TOO_MUCH_OUTPUT:
+                return Outcome(FAILED, turns, error="The diff is too large.")
+            error = self.failed(shown, "Taking the diff", "The diff could not be taken.")
+            return Outcome(FAILED, turns, error=error)
         if not bounded_text(shown.out, DIFF_LIMIT):
             return Outcome(FAILED, turns, error="The diff is too large.")
         return Outcome(COMPLETED, turns, shown.out)

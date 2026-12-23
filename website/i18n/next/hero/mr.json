@@ -1,10 +1,12 @@
 {
-  "hero.title": "तुमच्या स्वतःच्या हार्डवेअरवर फ्रंटियर AI. Claude आणि OpenAI शी पूर्णपणे सुसंगत.",
+  "hero.title": "तुमच्या स्वतःच्या हार्डवेअरवर Anthropic आणि OpenAI च्या बरोबरीचे AI.",
   "hero.lede": "काहीही मशीनबाहेर जात नाही.",
   "hero.install": "इंस्टॉल करा",
   "hero.docs": "दस्तऐवज",
   "hero.demo_pill": "थेट डेमो",
   "hero.requirements": "तुमच्या संगणकावर Ragon चालू शकते का ते तपासा",
   "hero.intro": "Ragon तुमच्या स्वतःच्या मशीनवर AI चालवते, क्लाउड खात्याशिवाय.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "लगेच वापरण्यास तयार लोकल AI इंजिन. Claude आणि Codex शी पूर्णपणे सुसंगत.",
+  "hero.platforms": "पूर्णपणे तुमच्या स्वतःच्या DGX Spark, Apple silicon Mac किंवा AMD Ryzen AI Max PC वर चालते."
 }

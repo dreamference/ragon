@@ -7,7 +7,7 @@ Enabling does three things: it installs the Avahi service file that advertises t
 publishes the web UI and SearXNG beyond loopback, and it records that it did so, so that a later
 `searxng start` keeps that address. Disabling undoes all three. The web UI the advert names is
 `ragon web` on port 3100 (specs/DREAMFERENCE_RAGON_ASK.md §4.2, §8), which serves a device only
-once it is paired.
+once somebody has signed in on it.
 Root is needed once, for the file under `/etc/avahi`; the command is printed before it
 runs and sudo prompts on the terminal. With no terminal it still runs when sudo needs no password,
 and `--yes` (what `install.sh` passes) never waits for input: `sudo -n` or nothing.
@@ -55,7 +55,8 @@ SHARING_NOTICE = (
 )
 WEB_NOTICE = (
     f"🌐 The Ragon web UI (`ragon web`, port {WEB_PORT}) is on the local network: a phone or another\n"
-    "   computer opens it once paired, with the code `ragon web pair` prints on this node.\n"
+    "   computer opens it and signs in with a Ragon username and password. `ragon login` on this\n"
+    "   node makes the first account.\n"
     "   `ragon-admin node enable --no-web` keeps it on this machine."
 )
 
@@ -598,11 +599,15 @@ class NodeAdvertiser:
         """Return SearXNG's host port.
 
         Returns:
-        Optional[int]: SearXNG's host port when its container exists, else None.
+        Optional[int]: SearXNG's host port when its container exists, else None. None too on a
+            node that accepts only its primary: no other machine can use it.
         """
         from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SEARXNG_HOST_PORT
         from dreamference.chat.sidecar_network import SidecarNetwork
+        from dreamference.node.node_primary_only import NodePrimaryOnly
 
+        if NodePrimaryOnly.on():
+            return None
         return SEARXNG_HOST_PORT if SidecarNetwork.network_mode(SEARXNG_CONTAINER_NAME) else None
 
     @classmethod

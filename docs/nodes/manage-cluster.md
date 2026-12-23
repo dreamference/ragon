@@ -28,6 +28,7 @@ Only a node that is **Ready** gets new requests.
 | **Down** | It does not answer, or its model server does not | Check that it is on and connected, then run `ragon-admin status` on it |
 | **Certificate not accepted** | The node or the primary refuses the other's certificate | See [A certificate is not accepted](#certificate) |
 | **Not paired** | You removed it, but it still has the cluster's keys | Switch it on and connect it, so that the primary can delete them. If the row names files instead, delete those on the node yourself |
+| **Not paired yet** | An older release paired it. It works as it did before the update | Update Ragon on it, then select **Pair**. A Mac or Windows node may show **Add again** instead: its old pairing does not name this primary. Select it, and run the command that it shows on the primary |
 | **Unknown** | The primary's model server does not report the nodes | Run `ragon-admin status` on the primary |
 
 The primary checks each node every 3 seconds. A node that stops answering is **Down** after two failed

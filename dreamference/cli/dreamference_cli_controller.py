@@ -83,6 +83,7 @@ _CLOUD_ON: Final[str] = "on"
 _CLOUD_OFF: Final[str] = "off"
 _CLOUD_STATUS: Final[str] = "status"
 _CLOUD_TICK: Final[str] = "tick"
+_CLOUD_IMAGE: Final[str] = "image"
 _CLOUD_ENVS: Final[str] = "environments"
 _CLOUD_ADD: Final[str] = "add"
 _CLOUD_LIST: Final[str] = "list"
@@ -220,6 +221,7 @@ _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
 _ARG_WAIT: Final[str] = "wait"
+_ARG_UPGRADE: Final[str] = "upgrade"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
@@ -3130,6 +3132,20 @@ class DreamferenceCLIController:
             _ARG_WAIT,
             help="Make this machine a node that waits for a primary: it serves nothing until paired",
         )
+        node_upgrade = node_subparsers.add_parser(
+            _ARG_UPGRADE,
+            help="Settle what this machine is after an update, or take a node into the cluster",
+        )
+        node_upgrade.add_argument(
+            "name",
+            nargs="?",
+            help="(On the primary) a node paired before 0.9.12: from now on it accepts only this one",
+        )
+        node_upgrade.add_argument(
+            "--notice",
+            action="store_true",
+            help="Only say what the update changed and what is left",
+        )
         node_check = node_subparsers.add_parser(
             _ARG_CHECK,
             help="(On the primary) find the paired nodes, test those that are due, and show their state",
@@ -3680,7 +3696,7 @@ class DreamferenceCLIController:
         cls,
         subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     ) -> argparse.ArgumentParser:
-        """Add `ragon-admin cloud` subcommands (`on`, `off`, `status`, `tick`, `environments`).
+        """Add `ragon-admin cloud` subcommands (`on`, `off`, `status`, `image`, `tick`, ...).
 
         Args:
             subparsers: Top-level subparsers action.
@@ -3701,6 +3717,9 @@ class DreamferenceCLIController:
         ):
             sub = subs.add_parser(verb, help=desc)
             sub.add_argument("--json", action="store_true", help="Emit JSON output")
+        image_p = subs.add_parser(_CLOUD_IMAGE, help="Build the image cloud tasks run in")
+        image_p.add_argument("--base", default=None, help="Base image instead of Ubuntu 24.04")
+        image_p.add_argument("--json", action="store_true", help="Emit JSON output")
         env_parser = subs.add_parser(_CLOUD_ENVS, help="Manage primary cloud-task environments")
         env_subs = env_parser.add_subparsers(dest="cloud_env_command")
         add_p = env_subs.add_parser(_CLOUD_ADD, help="Register a named git repository environment")
@@ -3724,7 +3743,11 @@ class DreamferenceCLIController:
 
         verb = getattr(args, "cloud_command", None) or ""
         if verb in (_CLOUD_ON, _CLOUD_OFF):
-            code, doc = cloud_actions.set_cloud_enabled(verb == _CLOUD_ON)
+            code, doc = (
+                cloud_actions.turn_on()
+                if verb == _CLOUD_ON
+                else cloud_actions.set_cloud_enabled(False)
+            )
             if code == 0:
                 timer = cloud_actions.ConsumerTimer.switch(verb == _CLOUD_ON)
                 doc["consumer_timer"] = timer
@@ -3739,12 +3762,14 @@ class DreamferenceCLIController:
                     )
         elif verb == _CLOUD_STATUS:
             code, doc = cloud_actions.cloud_status()
+        elif verb == _CLOUD_IMAGE:
+            code, doc = cloud_actions.build_image(args.base)
         elif verb == _CLOUD_TICK:
             code, doc = cloud_actions.consumer_tick()
         elif verb == _CLOUD_ENVS:
             code, doc = cls._run_cloud_env_cli(args)
         else:
-            print("usage: ragon-admin cloud {on,off,status,tick,environments}")
+            print("usage: ragon-admin cloud {on,off,status,image,tick,environments}")
             return 2
         if getattr(args, "json", False):
             print(json.dumps(doc))
@@ -5927,6 +5952,10 @@ class DreamferenceCLIController:
                 if args.close_model_port:
                     sys.exit(ClusterDoorSetup.close_model_port())
                 sys.exit(ClusterDoorSetup.status())
+            if args.node_command == _ARG_UPGRADE:
+                from dreamference.node.cluster_upgrade import ClusterUpgrade
+
+                sys.exit(ClusterUpgrade.run(notice=args.notice, name=args.name))
             if args.node_command == _ARG_CHECK:
                 from dreamference.node.node_pool_check import NodePoolCheck
 
@@ -6351,6 +6380,20 @@ class DreamferenceCLIController:
                 console.print("\n[yellow]Stopping Web Canvas UI...[/yellow]")
 
 
+def _utf8_output() -> None:
+    """Makes redirected output UTF-8 on Windows, where its code page cannot carry every message.
+
+    A console there takes UTF-8 already; a pipe (a command run over SSH) or a file does not.
+    """
+    if sys.platform != _WINDOWS:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Standalone CLI main function.
 
@@ -6360,6 +6403,7 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
+    _utf8_output()
     try:
         with command_span():
             DreamferenceCLIController.run_cli(argv, log_startup=True)
