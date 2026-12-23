@@ -686,6 +686,21 @@ mod tests {
     }
 
     #[test]
+    fn wechat_and_kakao_groups_are_never_allowed_even_from_a_hand_edited_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        for chat in ["wechat:~g1", "wechat:g1", "kakao:g1", "kakao:~g1"] {
+            assert!(!Groups::apply(dir, &Change::Allow { chat, name: "x" }).unwrap(), "{chat}");
+            assert!(!Groups::tell_unknown(dir, chat), "no line is said in {chat}");
+            std::fs::write(path(dir), json!({"allowed":{chat:{"name":"x","members":["u"]}},"told":[]}).to_string()).unwrap();
+            let groups = Groups::load(dir);
+            assert!(!groups.is_allowed(chat) && groups.group(chat).is_none(), "a hand-edited entry is not an allowance: {chat}");
+            assert_eq!(groups.role(chat, "u", true), Role::AnswersOnly);
+            std::fs::remove_file(path(dir)).unwrap();
+        }
+    }
+
+    #[test]
     fn interrupted_audit_is_recovered_before_policy_use_and_never_duplicated() {
         let dir = scratch("recover");
         let chat = "matrix:!a";
