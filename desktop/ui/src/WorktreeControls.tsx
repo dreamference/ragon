@@ -12,32 +12,47 @@ import type { WorktreeLink } from "./prefs";
 import { formatBudgetLeft, type ChatRepoState } from "./repos";
 import { shortcutLabel } from "./keymap";
 
+export interface CloudEnvironmentOption {
+  id: string;
+  label: string;
+}
+
 export interface NewThreadChoice {
-  mode: "local" | "worktree";
-  /** The branch to start from; null for the current one. */
+  mode: "local" | "worktree" | "cloud";
+  /** The branch a worktree starts from; null for the current one. */
   base: string | null;
+  /** The branch of the cloud environment's own repository, as typed; unset for the current one's name. */
+  cloudBranch?: string | null;
   /** With the current branch: apply its uncommitted changes to the worktree. */
   withChanges: boolean;
   /** The environment (its file) whose setup runs, or null. */
   environment: string | null;
+  /** When `mode === "cloud"`, the selected cloud execution environment. */
+  cloudEnvironment?: CloudEnvironmentOption | null;
 }
 
 export function NewThreadOptions(props: {
   choice: NewThreadChoice;
   onChange: (choice: NewThreadChoice) => void;
-  branches: { current: string | null; branches: string[] };
+  branches: { current: string | null; branches: string[] } | null;
   environments: bridge.LocalEnvironment[];
-  /** The Local / Worktree choice is made in the start row's location menu; only the worktree's details show here. */
+  cloudEnvironments?: CloudEnvironmentOption[];
+  /** The Local / Worktree / Cloud choice is made in the start row's location menu; only the details show here. */
   hideMode?: boolean;
 }) {
   const { choice, onChange, branches } = props;
+  const cloudList = props.cloudEnvironments?.length
+    ? props.cloudEnvironments
+    : choice.cloudEnvironment
+      ? [choice.cloudEnvironment]
+      : [];
   return (
     <div className="new-thread-options" aria-label="Where the new chat works">
       {props.hideMode ? null : <span className="segmented" role="radiogroup" aria-label="Checkout">
         <button role="radio" aria-checked={choice.mode === "local"} className={choice.mode === "local" ? "selected" : ""} onClick={() => onChange({ ...choice, mode: "local" })}>Local</button>
         <button role="radio" aria-checked={choice.mode === "worktree"} className={choice.mode === "worktree" ? "selected" : ""} onClick={() => onChange({ ...choice, mode: "worktree" })}><Icon name="gitFork" size={12} /> Worktree</button>
       </span>}
-      {choice.mode === "worktree" ? (
+      {choice.mode === "worktree" && branches ? (
         <>
           <label>from
             <select aria-label="Base branch" value={choice.base ?? ""} onChange={(event) => onChange({ ...choice, base: event.target.value || null })}>
@@ -56,6 +71,35 @@ export function NewThreadOptions(props: {
               </select>
             </label>
           ) : null}
+        </>
+      ) : null}
+      {choice.mode === "cloud" ? (
+        <>
+          {cloudList.length > 0 ? (
+            <label>environment
+              <select
+                aria-label="Cloud environment"
+                value={choice.cloudEnvironment?.id ?? cloudList[0]?.id ?? ""}
+                onChange={(event) => {
+                  const picked = cloudList.find((entry) => entry.id === event.target.value) ?? null;
+                  onChange({ ...choice, cloudEnvironment: picked });
+                }}
+              >
+                {cloudList.map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.label}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label>branch
+            <input
+              aria-label="Branch"
+              value={choice.cloudBranch ?? branches?.current ?? "main"}
+              placeholder="main"
+              spellCheck={false}
+              onChange={(event) => onChange({ ...choice, cloudBranch: event.target.value })}
+            />
+          </label>
         </>
       ) : null}
     </div>
