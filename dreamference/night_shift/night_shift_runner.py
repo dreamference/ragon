@@ -179,7 +179,8 @@ class NightShiftRunner:
             auto_ctx, final, admission_refusal if not sent else None, summary
         )
         print(  # noqa: T201 - CLI output
-            f"✅ Night Shift finished: {summary}. Report: {path or f'not written, see {night_dir / "tasks"}'}"
+            f"✅ Night Shift finished: {summary}. "
+            f"Report: {path or 'not written, see ' + str(night_dir / 'tasks')}"
         )
         return 0 if path else 1
 

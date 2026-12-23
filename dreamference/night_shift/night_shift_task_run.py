@@ -43,6 +43,7 @@ from dreamference.night_shift.refine_prompt import NIGHT_WRITES, RefinePrompt
 from dreamference.night_shift.strategy_hints import StrategyHints
 from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.service_key import ServiceKey
+from dreamference.remove_tree import remove_tree
 from dreamference.runner.codex_installer import ADAPTER_ENV
 from dreamference.runner.safe_git import SafeGit
 
@@ -552,7 +553,7 @@ class NightShiftTaskRun:
                     func(target)
 
         with contextlib.suppress(OSError):
-            shutil.rmtree(folder, onexc=_onexc)
+            remove_tree(folder, _onexc)
 
     def _run_tests(self, test_command: str) -> dict[str, Any]:
         output_path = self.test_log_path
