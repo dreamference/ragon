@@ -147,18 +147,16 @@ async fn relay_client(
     };
     let (base, builder) = if base.scheme() == "https" {
         // Read here and not with the account: a call on this machine over plain HTTP needs no CA.
-        let ca_pem = Host::current()
+        let pin = Host::current()
             .and_then(|host| load_pin(host, &account.home, &account.primary))
-            .map_err(|refusal| refusal.to_string())?
-            .pem
-            .into_bytes();
-        let pin =
-            reqwest::Certificate::from_pem(&ca_pem).map_err(|_| "Cannot load the primary CA.")?;
+            .map_err(|refusal| refusal.to_string())?;
+        let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes())
+            .map_err(|_| "Cannot load the primary CA.")?;
         let bound = crate::relay_forward::overlay_primary(
             resolver,
             &account.home,
             base.as_str(),
-            &account.primary,
+            (&account.primary, &pin),
         )
         .await?;
         if let Some(bound) = bound {
@@ -166,7 +164,7 @@ async fn relay_client(
             let port = base.port_or_known_default().unwrap_or(443);
             let addresses = bound.addresses.iter();
             let bound = crate::proxy::OverlayBinding {
-                ca_pem,
+                ca_pem: pin.pem.into_bytes(),
                 addresses: addresses
                     .map(|address| std::net::SocketAddr::new(address.ip(), port))
                     .collect(),
@@ -181,7 +179,7 @@ async fn relay_client(
             let builder = direct()?
                 .apply(builder)
                 .tls_built_in_root_certs(false)
-                .add_root_certificate(pin);
+                .add_root_certificate(ca);
             (base, builder)
         }
     } else if base.host_str() == Some("localhost") {
@@ -220,8 +218,7 @@ pub fn error_line(status: u16, document: &Value) -> String {
         (401, _) => {
             "Not signed in, or the sign-in is no longer valid. Run ragon login.".to_string()
         }
-        (404, Some(message)) => message,
-        (429, Some(message)) => message,
+        (404 | 409 | 429, Some(message)) => message,
         (503, Some(message)) => format!("The node's relay is not available: {message}"),
         (404, None) => NOT_SERVED.to_string(),
         (code, Some(message)) => format!("The node answered {code}: {message}"),
@@ -229,7 +226,9 @@ pub fn error_line(status: u16, document: &Value) -> String {
     }
 }
 
-/// The lines `list` prints. `None` when the answer is not the documented shape.
+/// The lines `list` prints. `None` when the answer is not the documented shape. A desktop that takes
+/// its own devices only is said to be one: `claim` cannot pair it. A primary older than that field
+/// has no `device_only`.
 pub fn host_lines(document: &Value) -> Option<Vec<String>> {
     let rows = document.get("hosts")?.as_array()?;
     let mut lines = Vec::new();
@@ -238,7 +237,15 @@ pub fn host_lines(document: &Value) -> Option<Vec<String>> {
         let name = clean(row.get("name")?.as_str()?);
         let paired = row.get("paired")?.as_bool()?;
         let linked = row.get("linked")?.as_bool()?;
+        let device_only = match row.get("device_only") {
+            Some(value) => value.as_bool()?,
+            None => false,
+        };
         let state = match (paired, linked) {
+            (_, true) if device_only => {
+                "linked, pairs with a device only (enter its code on the device)"
+            }
+            (_, false) if device_only => "not linked, pairs with a device only",
             (true, true) => "paired, linked",
             (true, false) => "paired, not linked",
             (false, true) => "linked, not paired (ragon relay claim <code>)",
@@ -273,22 +280,15 @@ async fn call(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let mut response = request
+    let response = request
         .send()
         .await
         .map_err(|error| format!("Could not reach the primary: {}", clean(&error.to_string())))?;
     let status = response.status().as_u16();
-    let mut raw = Vec::new();
-    while let Some(piece) = response
-        .chunk()
+    let raw = crate::auth::read_capped(response, ANSWER_MAX)
         .await
         .map_err(|error| format!("The node's answer broke off: {}", clean(&error.to_string())))?
-    {
-        if piece.len() > ANSWER_MAX - raw.len() {
-            return Err("The node's answer is too large.".to_string());
-        }
-        raw.extend_from_slice(&piece);
-    }
+        .ok_or("The node's answer is too large.")?;
     Ok((status, serde_json::from_slice(&raw).unwrap_or(Value::Null)))
 }
 
@@ -620,11 +620,26 @@ mod tests {
         let doc = json!({"hosts": [
             {"server_id": "a", "name": "devbox", "paired": true, "linked": true},
             {"server_id": "b", "name": "old", "paired": true, "linked": false},
-            {"server_id": "c", "name": "new", "paired": false, "linked": true}]});
+            {"server_id": "c", "name": "new", "paired": false, "linked": true},
+            {"server_id": "d", "name": "desk", "paired": true, "linked": true, "device_only": true},
+            {"server_id": "e", "name": "away", "paired": false, "linked": false, "device_only": true},
+            {"server_id": "f", "name": "host", "paired": true, "linked": true, "device_only": false}]});
         let lines = host_lines(&doc).unwrap();
         assert_eq!(lines[0], "a  devbox  paired, linked");
         assert_eq!(lines[1], "b  old  paired, not linked");
         assert!(lines[2].contains("ragon relay claim"));
+        // A desktop that pairs with devices only is never recommended for a claim.
+        for (line, linked) in [(&lines[3], "  linked,"), (&lines[4], "  not linked,")] {
+            assert!(
+                line.contains(linked) && line.contains("a device only"),
+                "{line}"
+            );
+            assert!(!line.contains("relay claim"), "{line}");
+        }
+        assert_eq!(lines[5], "f  host  paired, linked");
+        let odd = json!({"hosts": [{"server_id": "a", "name": "x", "paired": true,
+            "linked": true, "device_only": "yes"}]});
+        assert!(host_lines(&odd).is_none());
         assert_eq!(host_lines(&json!({"hosts": []})).unwrap().len(), 1);
         assert!(host_lines(&json!({"hosts": [{"server_id": "a"}]})).is_none());
         assert!(host_lines(&json!({"hosts": "x"})).is_none());
@@ -822,6 +837,50 @@ mod tests {
         assert!(error.contains("your primary P"), "{error}");
         assert!(seen.recv().unwrap().starts_with("GET /ragon/v1/info "));
         assert!(seen.try_recv().is_err(), "the gate got a second call");
+    }
+
+    /// The primary's own info with too much behind it is refused, whether or not the answer says
+    /// its length first; the same info padded to the limit is taken.
+    #[test]
+    async fn an_identity_larger_than_the_limit_is_not_taken_for_the_primary() {
+        let info = |size: usize| {
+            let room = size - PRIMARY_INFO.len() - r#","pad":"""#.len();
+            let end = format!(r#","pad":"{}"}}"#, "x".repeat(room));
+            PRIMARY_INFO.replace('}', &end)
+        };
+        const LIMIT: usize = 1 << 20;
+        for (size, taken) in [(LIMIT, true), (LIMIT + 1, false)] {
+            let body = info(size);
+            assert_eq!(body.len(), size);
+            let chunked = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{size:x}\r\n{body}\r\n0\r\n\r\n"
+            );
+            for answer in [with_length(&body), chunked] {
+                let gate = raw_gate(answer);
+                let base = primary_base("P", Some(gate.clone()), |_| None).await;
+                assert_eq!(base.ok(), taken.then_some(gate), "{size}");
+            }
+        }
+    }
+
+    fn with_length(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A gate on loopback that gives one request this whole answer.
+    fn raw_gate(answer: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(answer.as_bytes());
+        });
+        base
     }
 
     #[test]
@@ -1107,6 +1166,9 @@ mod tests {
         let node = json!({"address": "10.1.2.4", "node": OTHER, "remote": remote});
         let error = list_at(remote, gate, node).await.unwrap_err();
         assert!(error.contains("not the primary"), "{error}");
+        // It is refused by its id: its pin is not opened (a pipe there would hold the command up)
+        // and nothing is sent to it.
+        assert!(seen.lock().unwrap().is_empty(), "the other node was asked");
         // The primary's overlay name answered under another CA.
         let (squatter, asked) = https_gate(&other, &[OVERLAY], PRIMARY).await;
         let node = json!({"address": "10.1.2.3", "node": PRIMARY, "remote": OVERLAY});
