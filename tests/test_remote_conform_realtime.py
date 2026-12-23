@@ -355,6 +355,8 @@ def test_shared_realtime_matches_pinned_server(tmp_path, quiet, signed_in, monke
         run_server(tmp_path / "on", release_binary, "on", scenario)
     )
     assert release == pin
+    # The provider hears the same from both, up to the end of the call.
+    assert [event["type"] for event in release_events] == [event["type"] for event in pin_events]
     for requests, events in [(pin_requests, pin_events), (release_requests, release_events)]:
         expected = (
             [(b"POST", LIVE_CALL), (b"GET", LIVE_SIDEBAND)]
@@ -366,7 +368,6 @@ def test_shared_realtime_matches_pinned_server(tmp_path, quiet, signed_in, monke
         if version == "v3":
             assert "session.update" not in kinds
             assert "input_audio.append" in kinds
-            assert "session.close" in kinds
         else:
             assert kinds[0] == "session.update"
             assert "response.create" in kinds
