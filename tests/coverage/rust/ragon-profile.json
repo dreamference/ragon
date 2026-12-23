@@ -1,0 +1,16 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/profile/src/cli.rs", "summary": {"lines": {"count": 112, "covered": 79}, "regions": {"count": 182, "covered": 137}}},
+    {"filename": "ragon-rs/profile/src/compare.rs", "summary": {"lines": {"count": 258, "covered": 214}, "regions": {"count": 467, "covered": 389}}},
+    {"filename": "ragon-rs/profile/src/figures.rs", "summary": {"lines": {"count": 115, "covered": 110}, "regions": {"count": 215, "covered": 207}}},
+    {"filename": "ragon-rs/profile/src/gemm.rs", "summary": {"lines": {"count": 191, "covered": 89}, "regions": {"count": 363, "covered": 176}}},
+    {"filename": "ragon-rs/profile/src/http.rs", "summary": {"lines": {"count": 233, "covered": 213}, "regions": {"count": 442, "covered": 406}}},
+    {"filename": "ragon-rs/profile/src/machine.rs", "summary": {"lines": {"count": 144, "covered": 116}, "regions": {"count": 235, "covered": 178}}},
+    {"filename": "ragon-rs/profile/src/main.rs", "summary": {"lines": {"count": 3, "covered": 0}, "regions": {"count": 9, "covered": 0}}},
+    {"filename": "ragon-rs/profile/src/metrics.rs", "summary": {"lines": {"count": 67, "covered": 55}, "regions": {"count": 128, "covered": 110}}},
+    {"filename": "ragon-rs/profile/src/output.rs", "summary": {"lines": {"count": 170, "covered": 169}, "regions": {"count": 318, "covered": 307}}},
+    {"filename": "ragon-rs/profile/src/reqline.rs", "summary": {"lines": {"count": 72, "covered": 70}, "regions": {"count": 154, "covered": 137}}},
+    {"filename": "ragon-rs/profile/src/run.rs", "summary": {"lines": {"count": 658, "covered": 604}, "regions": {"count": 1383, "covered": 1290}}},
+    {"filename": "ragon-rs/profile/src/trace.rs", "summary": {"lines": {"count": 162, "covered": 130}, "regions": {"count": 333, "covered": 261}}},
+    {"filename": "ragon-rs/profile/src/window.rs", "summary": {"lines": {"count": 254, "covered": 196}, "regions": {"count": 421, "covered": 316}}},
+    {"filename": "ragon-rs/profile/src/workload.rs", "summary": {"lines": {"count": 30, "covered": 28}, "regions": {"count": 52, "covered": 51}}}
+]}]}
