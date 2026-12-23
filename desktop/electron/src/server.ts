@@ -19,7 +19,7 @@ import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
-import { BusyTracker, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
@@ -53,6 +53,7 @@ export class AppServer {
   /** What each thread's approval policy was before "Approve for me"; kept with the switch off too, for a thread left in the mode. */
   private approvalPolicies: ApprovalPolicies | null = null;
   private readonly pending = new Set<string>();
+  private heartbeatTurns = new HeartbeatTurns();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
@@ -110,6 +111,7 @@ export class AppServer {
       // login shell must not get one (the app-server's default is a login shell).
       flags.push("-c", "features.guardian_approval=false", "-c", "allow_login_shell=false");
     }
+    this.heartbeatTurns = new HeartbeatTurns();
     const child = new ChildProcess(
       { file: ragon, args: [...flags, "app-server"], env },
       {
@@ -255,11 +257,14 @@ export class AppServer {
         this.events.deliver({ channel: "work://protocol-error", payload: line });
         return;
       case "serverRequest":
+        // A heartbeat turn's automation_update is the run's to answer, never a window's.
+        if (this.heartbeatTurns.withholds(value)) return;
         this.pending.add(kind.key);
         break;
       case "notification": {
         const params = (value as { params?: unknown }).params;
         this.traces?.notification(kind.method, params);
+        this.heartbeatTurns.observe(kind.method, params);
         // A request the server resolved (answered in another window, or ended with its turn) takes no answer any more.
         if (kind.method === "serverRequest/resolved" && typeof params === "object" && params !== null && "requestId" in params) {
           this.pending.delete(JSON.stringify((params as { requestId: unknown }).requestId));
