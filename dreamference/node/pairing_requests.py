@@ -305,7 +305,9 @@ class PairingRequests:
             ).fetchone()
             if result is None:
                 return HTTPStatus.NOT_FOUND
-            self.store.db.execute("INSERT INTO pairing_audit_due (id) VALUES (?)", (request_id,))
+            self.store.db.execute(
+                "INSERT INTO pairing_audit_due (id, tried) VALUES (?, 0)", (request_id,)
+            )
             self._clear_overflow()
         self.record_approvals()
         return HTTPStatus.OK
