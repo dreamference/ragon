@@ -728,8 +728,6 @@ fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thr
 
 #[test]
 fn host_machine_heartbeat_skips_with_no_live_app_server_when_the_socket_is_absent_or_stale() {
-    use std::os::unix::net::UnixListener;
-
     use ragon_automations::{
         AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, Sidecar,
     };
@@ -772,7 +770,15 @@ fn host_machine_heartbeat_skips_with_no_live_app_server_when_the_socket_is_absen
 
     // Stale socket: the file exists, nobody listens.
     let stale = dir.path().join("stale.sock");
-    drop(UnixListener::bind(&stale).unwrap());
+    #[cfg(unix)]
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    // Off Unix the file holds the loopback port, beside its token.
+    #[cfg(not(unix))]
+    {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        std::fs::write(&stale, port.to_string()).unwrap();
+        std::fs::write(stale.with_extension("token"), "t").unwrap();
+    }
     assert!(stale.exists());
     let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(stale));
     assert_eq!(
