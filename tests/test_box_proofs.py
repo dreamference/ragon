@@ -12,6 +12,7 @@ import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -297,6 +298,7 @@ def test_the_mac_script_fails_unless_the_host_readings_ran_and_passed(
 
 
 NIGHTLY_CARGO = """#!/bin/sh
+[ "$PROOF" = broken ] && echo "error: could not compile the launcher" && exit 101
 case "$*" in
   *--exact*) [ "$PROOF" = ok ] && echo "test host_safety_macos::tests::real_host_readings ... ok" && n=1 ;;
   *) n=5 ;;
@@ -318,16 +320,29 @@ for name; do :; done
 [ "$name" = "$NO_LIBRARY" ] && exit 1
 echo "/prefix/$name"
 """
+# Ninja's list of what it can build: a program, one outside the default build, an object file.
+NIGHTLY_NINJA = """#!/bin/sh
+printf 'ragon-link-tests: LINK\\nbench-fixture: LINK\\nlink_tests.o: CXX\\n'
+"""
 # CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
+# `slow` is a compiler that runs on when its parent ends and does not answer a polite stop.
 NIGHTLY_CMAKE = """#!/bin/sh
 if [ "$1" = --build ]; then
   case "$*" in *" -- -k 0") ;; *) exit 9 ;; esac
+  if [ "$ENGINE" = slow ]; then
+    sh -c 'trap "" TERM; echo $$ > "$HOME/compiler"; while :; do sleep 0.2; done' &
+    wait
+  fi
+  asked=no; case "$*" in *" bench-fixture "*) asked=yes ;; esac
+  [ $asked = no ] || [ "$ENGINE" = unbuilt ] || { echo > "$2/bench-fixture"; chmod +x "$2/bench-fixture"; }
   [ "$ENGINE" = red ] && echo "$MAC_NIGHTLY_DIR/engine/tests/link_tests.cpp:1163:44: error: no SOCK_CLOEXEC" && exit 1
   [ -e "$2/no-link" ] || { echo > "$2/ragon-link-tests"; chmod +x "$2/ragon-link-tests"; }
   exit 0
 fi
 case "$*" in *-DRAGON_BACKEND=metal*/prefix/openssl@3*) ;; *) exit 9 ;; esac
 mkdir -p "$4"
+printf 'add_test(a "%s/ragon-link-tests" "%s/data")\\n' "$4" "$4" > "$4/CTestTestfile.cmake"
+printf 'add_test(b "/usr/bin/python3" "%s/bench-fixture")\\n' "$4" >> "$4/CTestTestfile.cmake"
 [ "$ENGINE" = dropped ] && echo > "$4/no-link"
 [ "$ENGINE" = no-openssl ] || exit 0
 case "$*" in *REQUIRE_FIND_PACKAGE_OpenSSL=ON*) echo "  Could NOT find OpenSSL (missing: SSL)"; exit 1 ;; esac
@@ -335,15 +350,31 @@ echo > "$4/no-link"
 """
 
 
+# mac-hold at its time limit, which comes when the compiler runs: it stops the command's own pid and no other.
+NIGHTLY_HOLD = """#!/bin/bash
+while [ "$1" != -- ]; do shift; done; shift
+"$@" &
+for i in $(seq 200); do [ -s "$HOME/compiler" ] && break; sleep 0.1; done
+kill $!
+for i in $(seq 100); do kill -0 $! 2>/dev/null || break; sleep 0.1; done
+kill -9 $! 2>/dev/null
+exit 124
+"""
+# Two runs in one minute.
+NIGHTLY_DATE = """#!/bin/sh
+case "$*" in *%s*) echo 1000 ;; *%S*) echo 20270101T040000 ;; *) echo 20270101T0400 ;; esac
+"""
+
+
 def _nightly(
-    tmp_path: Path, proof: str = "ok", old_script: bool = False, **engine: str
+    tmp_path: Path, proof: str = "ok", old_script: bool = False, *args: str, **engine: str
 ) -> subprocess.CompletedProcess[str]:
-    """Run the whole nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
+    """Run the nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
     state, tree, bin_dir = tmp_path / "state", tmp_path / "tree", tmp_path / "bin"
     qa, home = state / "clone" / "scripts" / "qa", tmp_path / "home"
     for folder in (state / "clone" / ".git", qa, state / "venv" / "bin", tree, bin_dir, home):
-        folder.mkdir(parents=True)
-    (state / "engine" / ".git").mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
+    (state / "engine" / ".git").mkdir(parents=True, exist_ok=True)
     for name in ("macos_qa.sh", "box_proofs.py"):
         shutil.copy(ROOT / "scripts" / "qa" / name, qa / name)
     if old_script:
@@ -353,7 +384,9 @@ def _nightly(
         (bin_dir / "cargo", NIGHTLY_CARGO),
         (bin_dir / "brew", NIGHTLY_BREW),
         (bin_dir / "cmake", NIGHTLY_CMAKE),
-        (bin_dir / "ninja", "#!/bin/sh\n"),
+        (bin_dir / "ninja", NIGHTLY_NINJA),
+        (bin_dir / "date", NIGHTLY_DATE),
+        (tmp_path / "hold", NIGHTLY_HOLD),
         (bin_dir / "pkg-config", "#!/bin/sh\n"),
         (
             state / "venv" / "bin" / "python",
@@ -364,9 +397,10 @@ def _nightly(
         path.chmod(0o755)
     env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(home)}
     env |= {"MAC_NIGHTLY_DIR": str(state), "MAC_HOLD_BIN": str(tmp_path / "none"), "PROOF": proof}
+    env["MAC_NIGHTLY_ENGINE_REPO"] = "https://example.invalid/engine.git"
     script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
     return subprocess.run(
-        ["bash", str(script)], env=env | engine, capture_output=True, text=True, timeout=60
+        ["bash", str(script), *args], env=env | engine, capture_output=True, text=True, timeout=60
     )
 
 
@@ -392,8 +426,10 @@ def test_the_nightly_mac_run_builds_the_newest_engine_line(tmp_path):
     """A green run names the engine line and commit it built, and leaves no build tree."""
     done = _nightly(tmp_path)
     assert "status=pass" in done.stdout, done.stdout + done.stderr
-    assert "6 tests passed, engine next/0.9.12 12345678, 1 programs built" in done.stdout
-    assert "-C engine fetch -q origin next/0.9.12" in (tmp_path / "home" / "git-calls").read_text()
+    assert "6 tests passed, engine next/0.9.12 12345678, 2 programs built" in done.stdout
+    # From the repository that named the branch, whatever the clone's own origin is.
+    calls = (tmp_path / "home" / "git-calls").read_text()
+    assert "fetch -q https://example.invalid/engine.git refs/heads/next/0.9.12\n" in calls
     assert not (tmp_path / "state" / "engine-build").exists()
 
 
@@ -405,8 +441,9 @@ def test_the_nightly_mac_run_builds_the_newest_engine_line(tmp_path):
         ({"NO_LIBRARY": "openssl@3"}, "the library openssl@3 is not installed"),
         ({"ENGINE": "no-openssl"}, "Could NOT find OpenSSL (missing: SSL)"),
         ({"ENGINE": "dropped"}, "the build left out ragon-link-tests"),
+        ({"ENGINE": "unbuilt"}, "the build left out bench-fixture"),
     ],
-    ids=["compile error", "library missing", "CMake finds no OpenSSL", "target left out"],
+    ids=["compile error", "library missing", "no OpenSSL", "target left out", "test's program"],
 )
 @pytest.mark.parametrize("proof", ["ok", "missing"])
 def test_the_nightly_mac_run_is_red_when_an_engine_target_is_not_built(
@@ -418,3 +455,42 @@ def test_the_nightly_mac_run_is_red_when_an_engine_target_is_not_built(
     assert done.returncode == 1 and "status=fail" in last, done.stdout + done.stderr
     assert "engine failed: next/0.9.12 12345678: " in last and said in last
     assert ("box proof" in last) == (proof == "missing")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_a_nightly_mac_run_does_not_read_the_result_of_one_in_the_same_minute(tmp_path):
+    """The second run's launcher does not compile; the first one's green lines are not its own."""
+    first, second = _nightly(tmp_path), _nightly(tmp_path, "broken")
+    assert "status=pass" in first.stdout, first.stdout + first.stderr
+    assert second.returncode == 1 and "status=fail" in second.stdout, second.stdout
+    assert "could not compile the launcher" in second.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_the_engine_by_hand_leaves_a_running_nights_checkout_alone(tmp_path):
+    """`--engine` takes the night's lock: refused while a run lives, and it works without one."""
+    lock = tmp_path / "state" / "lock"
+    lock.mkdir(parents=True)
+    (lock / "pid").write_text(f"{os.getpid()}\n")
+    done = _nightly(tmp_path, "ok", False, "--engine")
+    assert done.returncode == 3 and "status=skip" in done.stdout, done.stdout + done.stderr
+    assert not (tmp_path / "home" / "git-calls").exists()
+    shutil.rmtree(lock)
+    done = _nightly(tmp_path, "ok", False, "--engine")
+    assert done.returncode == 0 and "engine ok: next/0.9.12" in done.stdout, done.stdout
+    assert not lock.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_the_time_limit_stops_the_compilers_of_the_nightly_mac_run(tmp_path):
+    """The hold stops only the script; no compiler may run on after the hold is gone."""
+    done = _nightly(tmp_path, ENGINE="slow", MAC_HOLD_BIN=str(tmp_path / "hold"))
+    compiler = int((tmp_path / "home" / "compiler").read_text())
+    try:
+        os.kill(compiler, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        os.kill(compiler, signal.SIGKILL)
+        pytest.fail("the compiler still ran after the hold was released")
+    assert done.returncode == 1 and "time limit of 180 minutes reached" in done.stdout

@@ -34,7 +34,10 @@ HOLD="${MAC_HOLD_BIN:-$HOME/bin/mac-hold}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export TZ=UTC
 mkdir -p "$DIR/logs"
-STAMP="$(date -u +%Y%m%dT%H%M)"
+# The run's own log: a retry in the same minute must not read an earlier run's results. The run hands
+# its name to the part that works under the hold.
+STAMP="${MAC_NIGHTLY_STAMP:-$(date -u +%Y%m%dT%H%M%S)-$$}"
+export MAC_NIGHTLY_STAMP="$STAMP"
 LOG="$DIR/logs/run-$STAMP.log"
 START=$(date +%s)
 COMMIT="-"
@@ -45,7 +48,6 @@ result() { # status detail
 }
 
 inner() {
-    exec >>"$LOG" 2>&1
     cd "$DIR" || return 2
     if [ -d clone/.git ]; then
         git -C clone fetch -q origin main || { echo "git fetch failed"; return 2; }
@@ -89,14 +91,15 @@ PY
 
 # Every target of the newest engine line. Its last line is "engine ok: ..." or "engine failed: ...".
 engine() {
-    local line="next/*" build="$DIR/engine-build" out="$DIR/logs/engine-$STAMP.log" prefixes="" name path targets
+    local line="next/*" build="$DIR/engine-build" out="$DIR/logs/engine-$STAMP.log" prefixes="" name path targets programs
     bad() { echo "engine failed: $line: $1"; return 1; }
     cd "$DIR" || return 1
     PATH="$PATH:/opt/homebrew/bin"
     line="$(git ls-remote --heads "$ENGINE_REPO" 'refs/heads/next/*' | sed 's#.*refs/heads/##' | sort -V | tail -1)"
     [ -n "$line" ] || { line="next/*"; bad "no such branch could be read"; return 1; }
     [ -d engine/.git ] || git clone -q --no-checkout "$ENGINE_REPO" engine || { bad "git clone failed"; return 1; }
-    git -C engine fetch -q origin "$line" && git -C engine checkout -q --force --detach FETCH_HEAD \
+    # From the repository that was just asked, not from the clone's own origin.
+    git -C engine fetch -q "$ENGINE_REPO" "refs/heads/$line" && git -C engine checkout -q --force --detach FETCH_HEAD \
         && git -C engine clean -fdqx || { bad "git fetch failed"; return 1; }
     line="$line $(git -C engine rev-parse --short=8 HEAD)"
     for name in cmake ninja pkg-config; do
@@ -115,32 +118,63 @@ engine() {
         bad "$(grep -m1 -E 'Could NOT find|no XGrammar' "$out" | cut -c1-160 | grep . || echo "cmake could not configure it")"
         return 1
     fi
+    # Programs that a test starts, also the ones the engine leaves out of its default build.
+    ninja -C "$build" -t targets all | sed -n 's/^\([A-Za-z0-9_-]*\): .*/\1/p' >"$build/program-names"
+    programs=$(grep -oE "$build/[A-Za-z0-9_-]+" "$build/CTestTestfile.cmake" | sed 's#.*/##' | sort -u \
+        | grep -xF -f "$build/program-names")
+    [ -n "$programs" ] || { bad "its test list names no program"; return 1; }
     # -k 0: every target that does not build is listed, not only the first.
-    if ! nice -n 10 cmake --build "$build" -j "$JOBS" -- -k 0 >>"$out" 2>&1; then
+    # shellcheck disable=SC2086
+    if ! nice -n 10 cmake --build "$build" -j "$JOBS" --target all $programs -- -k 0 >>"$out" 2>&1; then
         grep -E '^FAILED|error:|ld: symbol|Undefined' "$out" | head -n 60
         bad "$(grep -m1 -E 'error:' "$out" | sed "s#$DIR/engine/##" | cut -c1-160 | grep . || echo "the build failed, see $out")"
         return 1
     fi
-    [ -x "$build/ragon-link-tests" ] || { bad "the build left out ragon-link-tests"; return 1; }
+    for name in ragon-link-tests $programs; do
+        [ -x "$build/$name" ] || { bad "the build left out $name"; return 1; }
+    done
     targets="$(find "$build" -maxdepth 1 -type f -perm -100 | wc -l | tr -d ' ')"
     rm -rf "$build"
     echo "engine ok: $line, $targets programs built"
 }
 
-case "${1:-}" in
-    --inner)
+# Every process below pid $1.
+below() {
+    ps -axo pid=,ppid= | awk -v top="$1" '{ up[$1] = $2 }
+        END { for (p in up) { for (q = up[p]; q > 1 && q != top; q = up[q]); if (q == top) print p } }'
+}
+
+# At the time limit the hold stops this shell alone, and gives it ten seconds. A build's compilers would go
+# on without the hold, so they are stopped here first: asked, then after five seconds killed.
+stop_all() {
+    trap '' TERM
+    local all i
+    all="$(below $$)"
+    # shellcheck disable=SC2086
+    kill -TERM $all 2>/dev/null
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        # shellcheck disable=SC2086
+        kill -0 $all 2>/dev/null || break
+        sleep 0.5
+    done
+    # shellcheck disable=SC2046,SC2086
+    kill -KILL $all $(below $$) 2>/dev/null
+    exit 124
+}
+
+if [ "${1:-}" = --inner ]; then
+    trap stop_all TERM
+    # In the background, because a shell answers a signal only after its foreground command has ended.
+    {
         inner
         irc=$?
         # The engine's build runs after a red launcher too: neither hides the other.
         engine
-        echo "INNER-RC=$irc" >>"$LOG"
-        exit 0
-        ;;
-    --engine)   # by hand: the engine's half alone, on standard output
-        engine
-        exit
-        ;;
-esac
+        echo "INNER-RC=$irc"
+    } >>"$LOG" 2>&1 &
+    wait $!
+    exit 0
+fi
 
 # One run at a time: a lock directory with the pid; a dead pid's lock is taken over.
 LOCK="$DIR/lock"
@@ -156,6 +190,12 @@ fi
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
+# By hand: the engine's half alone, on standard output. It uses the night's checkout, so it takes the same lock.
+if [ "${1:-}" = --engine ]; then
+    engine
+    exit
+fi
+
 # A shared mac-hold: refused (rc 75) while a timing hold lives. The hold kills the command at expiry (rc 124).
 if [ -x "$HOLD" ]; then
     "$HOLD" run shared mac-nightly-launcher "$MINUTES" -- bash "$0" --inner >"$LOG.hold" 2>&1
@@ -164,14 +204,15 @@ if [ -x "$HOLD" ]; then
         result skip "the Mac holds a timing hold (mac-hold refused a shared one)"
         exit 3
     fi
-    if [ $hrc -eq 124 ]; then
-        result fail "time limit of $MINUTES minutes reached"
-        exit 1
-    fi
 else
     # No mac-hold on this Mac: stock macOS has no timeout(1); use coreutils' when installed, else no limit.
     TO="$(command -v timeout || command -v gtimeout || true)"
     ${TO:+$TO $((MINUTES * 60))} bash "$0" --inner >/dev/null 2>&1
+    hrc=$?
+fi
+if [ $hrc -eq 124 ]; then
+    result fail "time limit of $MINUTES minutes reached"
+    exit 1
 fi
 [ -s "$LOG" ] || { result skip "no log was written"; exit 3; }
 COMMIT="$(grep -m1 '^commit ' "$LOG" | cut -d' ' -f2)"; COMMIT="${COMMIT:--}"
