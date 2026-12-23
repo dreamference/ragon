@@ -41,6 +41,7 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[serde(default, deserialize_with = "deserialize_optional_switch")]
     browser_airgap_layers: Option<bool>,
     browser_use: Option<bool>,
     bridge_browser: Option<bool>,
@@ -374,6 +375,16 @@ fn deny_wins(own: Option<Access>, twin: Option<Access>) -> Option<Access> {
     } else {
         own
     }
+}
+
+/// A switch that only adds something: a value that is no boolean counts as not set, so it does not
+/// make the whole file unreadable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn deserialize_optional_switch<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(toml::Value::deserialize(deserializer)?.as_bool())
 }
 
 fn deserialize_origins<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>

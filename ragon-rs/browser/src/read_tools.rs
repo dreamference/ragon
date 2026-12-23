@@ -10095,7 +10095,12 @@ mod airgap_layers_tests {
 
     #[test]
     fn without_the_switch_or_with_a_config_that_cannot_be_read_there_is_no_browser() {
-        for line in ["browser_airgap_layers = false", "", "browser_airgap_layers = ["] {
+        for line in [
+            "browser_airgap_layers = false",
+            "browser_airgap_layers = \"true\"",
+            "",
+            "browser_airgap_layers = [",
+        ] {
             let bench = Bench::new();
             bench.start();
             bench.airgapped(true);

@@ -979,7 +979,6 @@ mod tests {
     /// and for one that starts with it.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #784: a quoted value of the switch makes the whole config unreadable"]
     fn a_damaged_airgap_layers_switch_stops_no_call_and_no_start() {
         use std::os::unix::fs::PermissionsExt;
         const TEST: &str = "mcp::tests::a_damaged_airgap_layers_switch_stops_no_call_and_no_start";
