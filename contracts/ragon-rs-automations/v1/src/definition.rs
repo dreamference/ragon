@@ -388,6 +388,10 @@ pub struct RunRecord {
     /// The app-server turn owned by this heartbeat, for clients that join mid-turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Turns of the chat that a person's client answers, claimed while this heartbeat had not said
+    /// yet which turn is its own. The run never answers in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub person_turns: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,6 +438,7 @@ impl RunRecord {
             machine,
             thread_id: None,
             turn_id: None,
+            person_turns: Vec::new(),
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -468,6 +473,7 @@ impl RunRecord {
             machine,
             thread_id: None,
             turn_id: None,
+            person_turns: Vec::new(),
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -501,6 +507,7 @@ impl RunRecord {
             machine,
             thread_id: None,
             turn_id: None,
+            person_turns: Vec::new(),
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -774,6 +781,22 @@ impl AutomationStore {
 
     pub fn save_run(&self, record: &RunRecord) -> Result<()> {
         crate::standin::store_save_run(self, record)
+    }
+
+    /// Claims `turn_id` for the run and saves the record; `false`, with nothing written, when a
+    /// person's client has the turn. Exactly one of this and [`Self::claim_turn_for_person`] wins.
+    pub fn claim_turn(&self, record: &mut RunRecord, turn_id: &str) -> Result<bool> {
+        crate::standin::store_claim_turn(self, record, turn_id)
+    }
+
+    /// Claims `turn_id` for a person's client; `false`, with nothing written, when the run has it.
+    pub fn claim_turn_for_person(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        turn_id: &str,
+    ) -> Result<bool> {
+        crate::standin::store_claim_turn_for_person(self, automation_id, run_id, turn_id)
     }
 
     pub fn load_run(&self, automation_id: &str, run_id: &str) -> Result<RunRecord> {
