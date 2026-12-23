@@ -108,10 +108,15 @@ class PublicWebSwitch:
         """Closes the page when `/airgapped` is on; True when there was something to close."""
         if not (self.settings.recorded_on() or self.tunnel.enabled()) or self.airgap_is_off():
             return False
-        self.close()
+        closed = self.close()
         self.closed_marker.parent.mkdir(parents=True, exist_ok=True)
         replace_private_file(self.closed_marker, "closed by /airgapped on\n")
-        print("/airgapped is on: the public page was closed and stays off until you enable it.")
+        if closed:
+            print("/airgapped is on: the public page was closed and stays off until you enable it.")
+        else:
+            print(
+                "/airgapped is on: the public page is not fully closed; the next run tries again."
+            )
         return True
 
 
