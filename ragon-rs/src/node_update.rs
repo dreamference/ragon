@@ -384,7 +384,11 @@ impl NodeHost for CommandHost<'_> {
         let common = ["--name", self.install.service.as_str(), "--state-dir", state.as_str(), "--port", port.as_str()];
         let mut start = vec!["start", "--wait", wait.as_str()];
         start.extend(common);
-        let _ = self.server(&start)?;
+        // Healthy is what `status` says; what the start could not do (a firewall rule) is passed on.
+        let said = self.server(&start)?.stderr;
+        if !said.is_empty() {
+            eprintln!("{}", String::from_utf8_lossy(&said).trim());
+        }
         let mut status = vec!["status"];
         status.extend(common);
         let output = self.server(&status)?;
@@ -1136,6 +1140,10 @@ mod tests {
         logging_ragon(&install.ragon(), &log);
         host.sidecar_prepare().unwrap();
         assert!(!log.exists());
+        // Its ragon still runs `server start`, which makes the paired node's firewall rules (#1432).
+        host.start_healthy().unwrap();
+        assert!(std::fs::read_to_string(&log).unwrap().starts_with("server start --wait 1 --name ragon-node "));
+        std::fs::remove_file(&log).unwrap();
         let described = install.current().join("bin/sidecars");
         std::fs::create_dir_all(&described).unwrap();
         std::fs::write(described.join("policy.json"), "{}").unwrap();

@@ -33,7 +33,7 @@ pub const INSTALL_OPERATION: &str = "certificate-install";
 pub const OPERATIONS: [&str; 2] = [READ_OPERATION, INSTALL_OPERATION];
 pub const NODE_FILE: &str = "node.pem";
 pub const TRUST_FILE: &str = "trust.pem";
-const PENDING_KEY: &str = "node.key";
+pub(crate) const PENDING_KEY: &str = "node.key";
 const PURPOSE: &str = "ragon-cluster-certificate-v1";
 const ISSUER: &str = "ragon-primary";
 /// The name in a node's certificate is made from its id, not from its address, which may change.
@@ -267,7 +267,22 @@ impl ClusterNode {
         let (token, certificate, trust) = (field("token")?, field("certificate")?, field("trust")?);
         self.authorised(token, certificate, trust)?;
         let _lock = self.lock()?;
-        self.install(certificate, trust)
+        self.install(certificate, trust)?;
+        primary_pin::mark_withdrawn(&self.pin, certificate.is_empty() && trust.is_empty())
+    }
+
+    /// Installs what another account held for this node until now: the key and its certificate
+    /// (`node.pem`), and the trust.
+    ///
+    /// # Errors
+    /// As for every other install; the key is not kept then.
+    pub(crate) fn take_over(&self, own: &str, trust: &str) -> Result<(), String> {
+        let certificate = certificate_in(own).ok_or("there is no certificate")?;
+        let _lock = self.lock()?;
+        self.write(PENDING_KEY, own.split(CERTIFICATE_BEGIN).next().unwrap_or_default())?;
+        self.install(&format!("{certificate}\n"), trust).inspect_err(|_| {
+            let _ = fs::remove_file(self.folder.join(PENDING_KEY));
+        })
     }
 
     /// One `serve-job` process at a time reads or writes the certificate files: two installs never

@@ -22,9 +22,11 @@ use its model too. The web UI
 account's username and password. `ragon-admin node disable` undoes it, and `ragon-admin node status` shows what is
 announced.
 
-A DGX Spark or Linux node that belongs to a cluster is different: its model and its web search
-answer only the node itself and the cluster's primary. Use the primary from your other computers; a
-program that still has the node's address gets an error that names the primary.
+A node that belongs to a cluster is different: its model answers only the node itself and the
+cluster's primary, and so does the web search of a DGX Spark or Linux node. Use the primary from your
+other computers; a program that still has the node's address gets an error that names the primary.
+A Windows node that joined its cluster with an earlier version stays open until you add it again:
+run `ragon-admin node add` on the primary.
 
 `ragon` on that computer finds the node and remembers it:
 
@@ -208,6 +210,10 @@ the node installer offers it at the end. To run it yourself:
 - **Mac:** in Terminal, as the user who installed the node: `ragon node request`.
 - **Windows:** the primary logs in as the account `RagonJob`, so that account makes the request. The
   command asks for its password: `runas /user:RagonJob "cmd /k ragon node request --switched-on"`.
+
+When the node runs as an installed service, the command can end with "The pairing is not complete": the
+service takes its certificate only from the primary, which sends it within a day. To send it at once, run
+`ragon-admin node certificates --renew` on the primary, then `ragon node request` again on the node.
 
 The installer can also switch SSH on for you, which the pairing needs. It asks first, and the answer is no
 unless you agree; saying no leaves your SSH settings as they are.

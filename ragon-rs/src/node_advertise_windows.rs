@@ -9,7 +9,7 @@
 //! choose it: a second responder on the same machine sees the record, with the right TXT, and
 //! sees it go. The TXT builder is the macOS module's, so the keys cannot drift.
 //!
-//! Firewall: TCP 8000 (the model server) and UDP 5353, Private and Domain profiles only, made by
+//! Firewall: TCP 8000 (the model server), TCP 18200 (its primary, once paired) and UDP 5353, Private and Domain profiles only, made by
 //! `ragon server install --advertise` (the supervisor's src/firewall.rs, whose constants
 //! [`firewall_rules`] reads). On a network marked Public nothing is advertised and the
 //! supervisor's log says why ([`public_reason`], from the connected networks' categories as
@@ -36,13 +36,16 @@ pub struct FirewallRule {
     pub profiles: &'static [&'static str],
 }
 
-/// The rules the node needs: the model server, the web UI and mDNS, never on a Public network.
-pub fn firewall_rules() -> [FirewallRule; 3] {
-    use ragon_supervisor::firewall::{MDNS_PORT, PROFILES, WEB_PORT};
+/// The rules the node needs: the model server, the web UI, mDNS and, once it is paired, the link
+/// port; never on a Public network.
+pub fn firewall_rules() -> [FirewallRule; 4] {
+    use ragon_supervisor::firewall::{LINK_PORT_OFFSET, MDNS_PORT, PROFILES, WEB_PORT, port_beside};
+    let model = ragon_supervisor::cli::DEFAULT_PORT;
     [
-        FirewallRule { protocol: "TCP", port: ragon_supervisor::cli::DEFAULT_PORT, profiles: PROFILES },
+        FirewallRule { protocol: "TCP", port: model, profiles: PROFILES },
         FirewallRule { protocol: "TCP", port: WEB_PORT, profiles: PROFILES },
         FirewallRule { protocol: "UDP", port: MDNS_PORT, profiles: PROFILES },
+        FirewallRule { protocol: "TCP", port: port_beside(model, LINK_PORT_OFFSET), profiles: PROFILES },
     ]
 }
 
@@ -257,11 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn the_firewall_rules_are_the_model_port_the_web_ui_and_mdns_on_private_and_domain_only() {
+    fn the_firewall_rules_are_the_model_port_the_web_ui_mdns_and_the_link_port_on_private_and_domain_only() {
         let rules = firewall_rules();
         assert_eq!((rules[0].protocol, rules[0].port), ("TCP", 8000));
         assert_eq!((rules[1].protocol, rules[1].port), ("TCP", ragon_web_server::server::DEFAULT_PORT));
         assert_eq!((rules[2].protocol, rules[2].port), ("UDP", 5353));
+        assert_eq!((rules[3].protocol, rules[3].port), ("TCP", 18200));
         for rule in rules {
             assert_eq!(rule.profiles, ["Private", "Domain"]);
         }
