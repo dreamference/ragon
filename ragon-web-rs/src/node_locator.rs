@@ -18,6 +18,8 @@
 //! the multicast a browse depends on. Only the launcher calls that, after a browse found nothing;
 //! the rest of this file runs nothing.
 
+use std::io::Read;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::net::ToSocketAddrs;
@@ -384,6 +386,35 @@ pub fn is_node_at(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty())
 }
 
+/// The id of the primary this machine follows, when it is a node of a cluster. Every client on it
+/// then uses that primary and not this machine's own services (specs/DREAMFERENCE_FRONTDOOR.md §1).
+pub fn own_primary() -> Option<String> {
+    own_primary_at(&home_dir()?)
+}
+
+/// [`own_primary`] for the account whose home is `home`. A node without Python (macOS, Windows)
+/// keeps its primary only with the key it pinned at pairing.
+pub fn own_primary_at(home: &Path) -> Option<String> {
+    match node_role(home) {
+        NodeRole::Secondary { primary_id } => Some(primary_id),
+        NodeRole::Single if cfg!(any(windows, target_os = "macos")) => pinned_primary(home),
+        NodeRole::Single | NodeRole::Primary => None,
+    }
+}
+
+/// The primary's id in the key pinned at pairing (`ragon-rs/remote-node/src/primary_pin.rs`): the
+/// file's first line. `None` for a pin from before the id was kept.
+pub fn pinned_primary(home: &Path) -> Option<String> {
+    let path = home
+        .join(".config")
+        .join("dreamference")
+        .join("primary-jwt.pub.pem");
+    let text = std::fs::read_to_string(path).ok()?;
+    let id = text.lines().next()?.strip_prefix("Primary-Node: ")?.trim();
+    let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    usable.then(|| id.to_string())
+}
+
 /// The remembered node, if this client has one.
 pub fn remembered() -> Option<Node> {
     remembered_at(&node_file()?)
@@ -395,15 +426,119 @@ pub fn remembered_at(path: &Path) -> Option<Node> {
 }
 
 /// What a program that is not the launcher should use for a service that defaults to loopback:
-/// `None` on a node, or on a client that remembers no node (loopback, as before the split), and
+/// `None` on a node that follows no primary, or on a client that remembers no node (loopback, as
+/// before the split), its cluster's primary on any other node once `ragon` has remembered it, and
 /// the session's node ([`SESSION_ENV`]) or else the remembered node otherwise: at its LAN address,
 /// or at its overlay name when the LAN address does not accept a connection, the node has one and
 /// the overlay is up.
 pub fn remote_node() -> Option<Node> {
     let pin = std::env::var(PIN_ENV).ok();
     let session = std::env::var(SESSION_ENV).ok();
-    remote_node_in_session(pin.as_deref(), is_node(), session.as_deref(), remembered())
-        .map(|node| reachable(node, lan_answers, overlay_up))
+    let (is_node, remembered) = as_client(is_node(), own_primary().as_deref(), remembered());
+    let known = session_node_from(session.as_deref()).or_else(|| remembered.clone());
+    let node = remote_node_in_session(pin.as_deref(), is_node, session.as_deref(), remembered)?;
+    let node = if pin.is_some_and(|pin| !pin.trim().is_empty()) {
+        its_primary(node, known, follows)
+    } else {
+        node
+    };
+    Some(reachable(node, lan_answers, overlay_up))
+}
+
+/// The machine a pinned `node` stands for, as in the launcher: a node of a cluster, which
+/// `follows` tells, stands for the cluster's primary. That is the session's or the remembered node
+/// (`known`) when it is the one. Otherwise nothing here says where the primary is, since this crate
+/// does not browse: a name that leads nowhere is returned, so that the request fails with the
+/// reason in it and never goes to the node.
+pub fn its_primary(
+    node: Node,
+    known: Option<Node>,
+    follows: impl FnOnce(&Node) -> Option<String>,
+) -> Node {
+    let Some(id) = follows(&node) else {
+        return node;
+    };
+    if let Some(primary) = known.filter(|known| known.node == id) {
+        return primary;
+    }
+    let short = short_node_id(&id);
+    Node {
+        name: format!(
+            "primary {short}, not known here yet: {} is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}",
+            if node.name.is_empty() {
+                &node.address
+            } else {
+                &node.name
+            }
+        ),
+        address: "primary-not-known.invalid".to_string(),
+        model_port: DEFAULT_MODEL_PORT,
+        search_port: Some(8888),
+        node: id,
+        ..Node::default()
+    }
+}
+
+/// How long the machine at a pinned address may take to say who it is.
+const WHO_WAIT: Duration = Duration::from_secs(1);
+
+/// The most that is read of its answer.
+const WHO_LIMIT: u64 = 64 * 1024;
+
+/// The primary the machine at `node`'s address says it follows (`/ragon/v1/info`, a public document
+/// served over plain HTTP too). `None` when it follows none, does not say or does not answer; an
+/// overlay name is not asked, since nothing is sent to one before it proved itself.
+pub fn follows(node: &Node) -> Option<String> {
+    if !node.remote.is_empty() && node.address.eq_ignore_ascii_case(&node.remote) {
+        return None;
+    }
+    let addresses = (node.address.as_str(), node.model_port)
+        .to_socket_addrs()
+        .ok()?;
+    let mut stream = addresses
+        .into_iter()
+        .find_map(|address| TcpStream::connect_timeout(&address, WHO_WAIT).ok())?;
+    stream.set_read_timeout(Some(WHO_WAIT)).ok()?;
+    stream.set_write_timeout(Some(WHO_WAIT)).ok()?;
+    let host = url_host(&node.address);
+    write!(
+        stream,
+        "GET /ragon/v1/info HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut answer = Vec::new();
+    // A server that keeps the connection open ends in a timeout, with the answer read before it.
+    let _ = stream.take(WHO_LIMIT).read_to_end(&mut answer);
+    follows_in(&String::from_utf8_lossy(&answer))
+}
+
+/// [`follows`] read out of the whole HTTP answer.
+fn follows_in(answer: &str) -> Option<String> {
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    if head.split_whitespace().nth(1) != Some("200") {
+        return None;
+    }
+    let fields = flat_object(body)?;
+    let id = fields
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key == "follows")?
+        .1;
+    let usable = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    usable.then_some(id)
+}
+
+/// Whether this machine uses its own services, and the node it remembers, given the primary it
+/// follows: with one it is a client of that primary, and nothing else it remembers counts.
+pub fn as_client(
+    is_node: bool,
+    primary: Option<&str>,
+    remembered: Option<Node>,
+) -> (bool, Option<Node>) {
+    match primary {
+        None => (is_node, remembered),
+        Some(id) => (false, remembered.filter(|node| node.node == id)),
+    }
 }
 
 /// [`remote_node_pinned`] with the session's node given as [`SESSION_ENV`]'s text: it stands in
@@ -1729,6 +1864,99 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_node_of_a_cluster_stands_for_its_primary() {
+        let primary = node();
+        let id = primary.node.clone();
+        let pinned = remote_node_pinned(Some("spark-9"), false, Some(primary.clone())).unwrap();
+        assert_eq!(pinned.address, "spark-9.local");
+        let led = |known| its_primary(pinned.clone(), known, |_| Some(id.clone()));
+        assert_eq!(led(Some(primary.clone())), primary);
+        // The primary is not known here: the name leads nowhere, and never to the node or loopback.
+        for known in [
+            None,
+            Some(Node {
+                node: "another".to_string(),
+                ..primary.clone()
+            }),
+        ] {
+            let nowhere = led(known);
+            assert!(
+                nowhere.search_url().unwrap().contains(".invalid:"),
+                "{nowhere:?}"
+            );
+            assert!(
+                nowhere.name.contains("spark-9 is a node"),
+                "{}",
+                nowhere.name
+            );
+        }
+        assert_eq!(its_primary(pinned.clone(), Some(primary), |_| None), pinned);
+    }
+
+    #[test]
+    fn a_machine_says_which_primary_it_follows() {
+        let answer =
+            |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+        let serve = |answer: String| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let model_port = listener.local_addr().unwrap().port();
+            let served = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let read = stream.read(&mut request).unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+                String::from_utf8_lossy(&request[..read]).to_string()
+            });
+            let at = Node {
+                address: "127.0.0.1".to_string(),
+                model_port,
+                ..Node::default()
+            };
+            let said = follows(&at);
+            assert!(
+                served
+                    .join()
+                    .unwrap()
+                    .starts_with("GET /ragon/v1/info HTTP/1.1\r\n")
+            );
+            said
+        };
+        let member = answer(
+            r#"{"node_id": "b", "primary_id": null, "accounts": false, "follows": "11111111-aaaa"}"#,
+        );
+        assert_eq!(serve(member).as_deref(), Some("11111111-aaaa"));
+        for other in [
+            answer(r#"{"node_id": "a", "primary_id": "a"}"#),
+            answer(r#"{"follows": null}"#),
+            answer(r#"{"follows": "a/b"}"#),
+            "HTTP/1.1 404 Not Found\r\n\r\n{\"follows\": \"a\"}".to_string(),
+        ] {
+            assert_eq!(serve(other.clone()), None, "{other}");
+        }
+        assert_eq!(
+            follows(&Node {
+                model_port: 9,
+                ..enrolled().via_overlay()
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_node_that_follows_a_primary_is_a_client_of_that_primary_only() {
+        let id = node().node;
+        assert_eq!(as_client(true, None, Some(node())), (true, Some(node())));
+        assert_eq!(
+            as_client(true, Some(&id), Some(node())),
+            (false, Some(node()))
+        );
+        assert_eq!(
+            as_client(true, Some("another"), Some(node())),
+            (false, None)
+        );
+    }
+
+    #[test]
     fn the_sessions_node_stands_in_for_the_remembered_one_below_a_pin_and_never_on_a_node() {
         let picked = Node {
             node: "2222bbbb".to_string(),
@@ -2065,6 +2293,32 @@ mod tests {
         assert_eq!(parse_node_role(&too_deep), None);
         std::fs::write(&file, &too_deep).unwrap();
         assert_eq!(node_role(&home), NodeRole::Single);
+
+        // A node without Python keeps its primary only with the key it pinned.
+        let key = home.join(".config/dreamference/primary-jwt.pub.pem");
+        std::fs::write(&file, "{\"advertise\": true}\n").unwrap();
+        std::fs::write(
+            &key,
+            format!("Primary-Node: {pin}\n-----BEGIN PUBLIC KEY-----\n"),
+        )
+        .unwrap();
+        assert_eq!(pinned_primary(&home).as_deref(), Some(pin));
+        let without_python = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(
+            own_primary_at(&home).as_deref(),
+            without_python.then_some(pin)
+        );
+        for other in [
+            "-----BEGIN PUBLIC KEY-----\n",
+            "Primary-Node: \n",
+            "Primary-Node: a/b\n",
+            "",
+        ] {
+            std::fs::write(&key, other).unwrap();
+            assert_eq!(own_primary_at(&home), None, "{other}");
+        }
+        std::fs::write(&file, format!("{{\"primary\": \"{pin}\"}}\n")).unwrap();
+        assert_eq!(own_primary_at(&home).as_deref(), Some(pin));
 
         // Replacing the file with a directory forces an unreadable io::Error even when run as root.
         std::fs::remove_file(&file).unwrap();

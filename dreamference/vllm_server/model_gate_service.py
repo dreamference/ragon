@@ -1216,6 +1216,9 @@ class ModelGateService:
             key: node.get(key)
             for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
+        # A node of a cluster names its primary: a client that reaches it by an address turns there.
+        if follows := node.get("follows"):
+            info["follows"] = follows
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
         info["accounts"] = node.get("accounts") is True
