@@ -200,7 +200,9 @@ CREATE INDEX IF NOT EXISTS pairing_requests_pending ON pairing_requests(expires)
     WHERE approved_at IS NULL;
 CREATE INDEX IF NOT EXISTS pairing_requests_active_node ON pairing_requests(node_id, expires)
     WHERE used_at IS NULL;
-CREATE TABLE IF NOT EXISTS pairing_audit_due (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS pairing_audit_due (
+    id TEXT PRIMARY KEY, tried INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS pairing_overflow (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));
 """
 
