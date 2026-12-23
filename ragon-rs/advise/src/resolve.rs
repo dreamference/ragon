@@ -4,7 +4,9 @@
 //! The advisor is resolved apart from the coder, first match wins: `advisor.node` in the user's
 //! config, the node remembered from the last session, the paired nodes that advertise `advisor=1`;
 //! a browse only suggests an unpaired one (AD1 F1). No match means no advisor and the session runs as before (ADV-N2): nothing is
-//! registered, nothing is printed, and the only cost is the resolution itself.
+//! registered, nothing is printed, and the only cost is the resolution itself. A session registers
+//! its hooks only for the advisor that the setup of this box recorded; a node that resolves without
+//! that setup is shown by `--status` and not asked.
 use crate::hook::Level;
 use serde_json::{Value, json};
 use std::path::Path;

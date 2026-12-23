@@ -40,7 +40,7 @@ mod bound_record {
     use ragon_advise::Env;
     use ragon_advise::setup::{self, Setup};
     use ragon_advise::stub::{Mode, Stub};
-    use ragon_launcher::advise::{Discovery, PairedAdvisor, bind_record, export_setup_env_for, status};
+    use ragon_launcher::advise::{Discovery, PairedAdvisor, bind_record, export_setup_env_for, register, status};
     use ragon_launcher::node::{Advert, Node};
     use std::path::{Path, PathBuf};
 
@@ -108,6 +108,47 @@ mod bound_record {
         std::fs::write(dir.join("link.bind"), digest).unwrap();
         let state = serde_json::json!({"installed": true, "half": 0, "peer": "peer", "url": url, "ca_file": ""});
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_session_registers_its_hooks_only_for_the_setup_of_this_box() {
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("RAGON_ADVISOR_HOME", codex.path().join("advisor"));
+        }
+        // A session of an earlier release remembered a node that advertises an advisor.
+        ragon_advise::resolve::remember(&codex.path().join("advisor"), "advisor-box");
+        let config = codex.path().join("config.toml");
+        std::fs::write(&config, "model = \"m\"\n").unwrap();
+        let start = |airgap: bool| {
+            export_setup_env_for(Some("exec"));
+            register(codex.path(), false, airgap);
+            std::fs::read_to_string(&config).unwrap()
+        };
+
+        let none = start(true);
+        assert!(!none.contains("advise --hook"), "nothing is set up on this box: {none}");
+
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        for airgap in [true, false] {
+            let on = start(airgap);
+            assert!(on.contains("advise --hook PostToolUse") && on.contains("advise --hook Stop"), "{on}");
+            assert!(on.contains("Advisor on this box is reviewing"), "{on}");
+            assert!(std::env::var_os("RAGON_ADVISOR_NODE").is_none(), "this box is not a node name");
+        }
+
+        // Half 1 only listens for the link; its sessions have nobody to ask.
+        install_loopback(state.path(), "");
+        let half_1 = start(true);
+        assert!(!half_1.contains("advise --hook") && half_1.contains("model = \"m\""), "{half_1}");
+
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        assert!(start(true).contains("advise --hook Stop"));
+        std::fs::remove_file(state.path().join("state.json")).unwrap();
+        let removed = start(true);
+        assert!(!removed.contains("advise --hook"), "the hooks of an earlier session go: {removed}");
     }
 
     #[test]
