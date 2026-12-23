@@ -996,6 +996,11 @@ class AdminBackups:
             return {}
         return doc if isinstance(doc, dict) else {}
 
+    def last_run(self) -> dict[str, Any] | None:
+        """How the last backup of this node ended (`at`, `ok`, `message`), or None before the first."""
+        last = self._state().get("last")
+        return last if isinstance(last, dict) else None
+
     def _save_state(self, state: Mapping[str, Any]) -> None:
         self._write_private(self._state_path, json.dumps(dict(state), sort_keys=True).encode())
 
@@ -1260,7 +1265,7 @@ class AdminBackups:
         state = self._state()
         nxt = self._next_from_state(state)
         key = self.held_key()
-        last = state.get("last") if isinstance(state.get("last"), dict) else None
+        last = self.last_run()
         return {
             "summary": (last or {}).get("message", "No backup has run yet."),
             "fields": {

@@ -10,6 +10,7 @@ from ask_conformance import load_cases
 from ask_conformance_seed import seed
 from ask_conformance_staging import SECOND, NotStagedError, change_target, plan, stage
 
+from dreamference.admin.backups import AdminBackups
 from dreamference.node.node_pairing import NodePairing
 
 CASES = {case["id"]: case for case in load_cases()}
@@ -116,8 +117,7 @@ def test_row_01_lists_the_real_second_node_with_a_failed_backup(seeded):
         (record["node"], True)
     ]
     assert SECOND[0] not in {r["node"] for r in NodePairing.paired()}
-    status = stage_a.member_home(home) / stage_a.BACKUP_STATUS
-    assert json.loads(status.read_text())["state"] == "failed"
+    assert AdminBackups(stage_a.member_home(home)).last_run()["ok"] is False
     # Any other row: the member leaves the fleet again.
     stage(home, CASES["02"], values)
     assert [r["node"] for r in NodePairing.paired()] == [SECOND[0]]
