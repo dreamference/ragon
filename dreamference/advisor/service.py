@@ -67,25 +67,42 @@ class AdvisorService:
                 f"❌ The Advisor is not available on this box: {missing}. Nothing was changed."
             )
             return 1
+        prepared = self._fetch(half, peer)
+        if prepared is None:
+            return 1
+        link, fetched = prepared
+        with LinkAuthorization.lock(self.env.root):
+            if not self._unchanged():
+                return 1
+            return self._start(half, peer, keep_desktop, link, fetched)
+
+    def _fetch(self, half: int, peer: str) -> tuple[str, int] | None:
+        """The measured link and the number of files fetched; None when a step refused."""
         reading = self.env.probe.measure(peer)
         refusal = LinkMeasure.refusal(reading)
         if refusal:
             self.say(f"❌ The link to {peer} is not good enough for the Advisor: {refusal}.")
-            return 1
-        link = f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s"
+            return None
         try:
             fetched = self.store.fetch(self.env.source, half, self.say)
         except ModelHashError as error:
             self.say(f"❌ Model download refused: {error}. Nothing was kept.")
-            return 1
+            return None
         except STEP_ERRORS as error:
             self.say(f"❌ The model could not be fetched: {error}. Nothing was switched.")
-            return 1
-        with LinkAuthorization.lock(self.env.root):
-            if not self.store.intact():  # a purge takes the same lock, so none can follow this
-                self.say(f"❌ Advisor setup failed: {CHANGED}. Nothing was switched.")
-                return 1
-            return self._start(half, peer, keep_desktop, link, len(fetched))
+            return None
+        return f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s", len(fetched)
+
+    def _unchanged(self) -> bool:
+        """Whether the fetched files are still here; asked under the lock that a purge takes too."""
+        if self.store.intact():
+            return True
+        self.say(f"❌ Advisor setup failed: {CHANGED}. Nothing was switched.")
+        return False
+
+    def _say_model(self, half: int, fetched: int) -> None:
+        what = f"fetched {fetched} file(s)" if fetched else "already here, hashes match"
+        self.say(f"Model half {half}: {what}.")
 
     def _start(self, half: int, peer: str, keep_desktop: bool, link: str, fetched: int) -> int:
         try:
@@ -95,8 +112,7 @@ class AdvisorService:
         except RuntimeError as error:
             self.say(f"❌ The pair link keys could not be set up: {error}. Nothing was switched.")
             return 1
-        what = f"fetched {fetched} file(s)" if fetched else "already here, hashes match"
-        self.say(f"Model half {half}: {what}.")
+        self._say_model(half, fetched)
         before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         state = AdvisorState.read(self.env.root)
         state.installed = False  # until this half listens
@@ -268,23 +284,18 @@ class AdvisorService:
         except (OSError, ValueError) as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
-        reading = self.env.probe.measure(peer)
-        refusal = LinkMeasure.refusal(reading)
-        if refusal:
-            self.say(f"❌ The link to {peer} is not good enough for the Advisor: {refusal}.")
+        prepared = self._fetch(half, peer)
+        if prepared is None:
             return 1
-        link = f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s"
-        try:
-            fetched = self.store.fetch(self.env.source, half)
-        except ModelHashError as error:
-            self.say(f"❌ Model download refused: {error}. Nothing was kept.")
-            return 1
-        what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
-        self.say(f"Model half {half}: {what}.")
-        state = AdvisorState.read(self.env.root)
-        state.half, state.peer, state.link = half, peer, link
-        if self._start_windows_setup(state, executable, half, peer):
-            return 1
+        link, fetched = prepared
+        with LinkAuthorization.lock(self.env.root):
+            if not self._unchanged():
+                return 1
+            self._say_model(half, fetched)
+            state = AdvisorState.read(self.env.root)
+            state.half, state.peer, state.link = half, peer, link
+            if self._start_windows_setup(state, executable, half, peer):
+                return 1
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
         return 0

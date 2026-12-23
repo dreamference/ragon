@@ -1040,3 +1040,56 @@ def test_windows_controller_dispatches_lifecycle(monkeypatch, tmp_path):
             )
         assert info.value.code == 0
         assert seen[-1] == (argv, str(config))
+
+
+class NoEngineProgram(StubAdvisorEngine):
+    """The engine of a Windows box: its program is not there, so nothing may start or stop it."""
+
+    def unavailable(self) -> str:
+        return "its engine program is not installed"
+
+    def load(self, model_dir, half) -> None:
+        pytest.fail("Windows started the engine program")
+
+    def unload(self) -> None:
+        pytest.fail("Windows stopped the engine program")
+
+
+class NoKeys:
+    def private_key(self):
+        pytest.fail("Windows read the link key")
+
+    def peer_public(self, peer):
+        pytest.fail("Windows read the peer's link key")
+
+
+def test_windows_needs_no_engine_program_or_link_key_and_remove_forgets_the_setup(
+    env, windows_scm, windows_setup, capsys
+):
+    env.engine, env.keys = NoEngineProgram(), NoKeys()
+    assert run(env, "status") == 3
+    assert run(env, *windows_setup) == 0
+    assert run(env, "status") == 0
+    assert "not available" not in capsys.readouterr().out
+    state = AdvisorState.read(env.root)
+    state.url, state.files, state.build = "http://127.0.0.1:8730", {"w.bin": 1}, "b"
+    state.write(env.root)
+    assert run(env, "remove") == 0
+    assert windows_scm.image is None and not windows_scm.running
+    assert AdvisorState.read(env.root) == AdvisorState(peer="stage-peer", link=state.link)
+
+
+def test_windows_setup_fails_when_the_model_goes_away_before_the_start(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    fetch = ModelStore.fetch
+
+    def purged(store, *args):
+        names = fetch(store, *args)
+        store.purge()
+        return names
+
+    monkeypatch.setattr(ModelStore, "fetch", purged)
+    assert run(env, *windows_setup) == 1
+    assert "deleted or changed" in capsys.readouterr().out
+    assert windows_scm.image is None and not AdvisorState.read(env.root).installed
