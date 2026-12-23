@@ -1,0 +1,21 @@
+# The suite of amd-linux-platform.yml on every push. Push and workflow_dispatch only, as that file says.
+name: AMD Linux platform
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One push run per branch at a time; the newest waits. A manual run has its own group.
+concurrency:
+  group: amd-linux-platform-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  platform:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      # Not only this push's own files: it may have replaced a waiting run whose files nobody tested.
+      full: true

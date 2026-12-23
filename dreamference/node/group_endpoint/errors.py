@@ -12,6 +12,10 @@ TYPE_INVALID: Final[str] = "invalid_request_error"
 TYPE_NOT_FOUND: Final[str] = "not_found_error"
 
 
+def _seconds(waited_s: float) -> str:
+    return f"{max(0, round(waited_s))} s"
+
+
 @dataclass(frozen=True)
 class GroupEndpointError:
     """One shaped error response.
@@ -41,21 +45,47 @@ class GroupEndpointError:
 
     @classmethod
     def overloaded(cls, waited_s: float) -> Self:
-        """The queue wait is over and no node had capacity: 503 with ``Retry-After``.
+        """The queue wait is over and no node had capacity: 503 with ``Retry-After: 0``.
+
+        Ragon's terminal repeats a 503 about 30 times, each time after ``Retry-After``, and only
+        then shows the message. The door answers those repetitions at once (``waited_out.py``), so
+        0 brings the message to the user within seconds.
 
         Args:
             waited_s: How long the request waited, in seconds.
 
         Returns:
-            The 503 ``server_overloaded`` error; ``Retry-After`` is the wait, at least 1.
+            The 503 ``server_overloaded`` error.
         """
-        waited = max(0, round(waited_s))
         return cls._error(
             503,
             TYPE_SERVER,
             "server_overloaded",
-            f"No node had capacity after waiting {waited} s; retry later.",
-            headers={"Retry-After": str(max(1, waited))},
+            f"All nodes are busy. This request waited {_seconds(waited_s)} for a free place. "
+            "Try again later.",
+            headers={"Retry-After": "0"},
+        )
+
+    @classmethod
+    def user_sessions(cls, most: int, waited_s: float) -> Self:
+        """The queue wait is over and the user's other sessions still fill their cap: 503.
+
+        Args:
+            most: The cap on the parallel sessions of one user.
+            waited_s: How long the request waited, in seconds.
+
+        Returns:
+            The 503 ``user_sessions_busy`` error; ``Retry-After`` as for ``overloaded``.
+        """
+        sessions = "1 session" if most == 1 else f"{most} sessions"
+        return cls._error(
+            503,
+            TYPE_SERVER,
+            "user_sessions_busy",
+            f"You already have {sessions} running, the most one user may have at a time. "
+            f"This request waited {_seconds(waited_s)} for one of them to finish. "
+            "Try again when one has finished.",
+            headers={"Retry-After": "0"},
         )
 
     @classmethod
@@ -78,10 +108,10 @@ class GroupEndpointError:
 
     @classmethod
     def context_length_exceeded(cls, largest_context: int) -> Self:
-        """The prompt fits no node: 400 naming the largest context in the group.
+        """The request fits no node: 400 naming the largest length that fits somewhere now.
 
         Args:
-            largest_context: The largest ``max_context`` among the eligible nodes.
+            largest_context: The longest request in tokens that any Ready node accepts.
 
         Returns:
             The 400 error.
@@ -90,8 +120,8 @@ class GroupEndpointError:
             400,
             TYPE_INVALID,
             "context_length_exceeded",
-            f"The prompt and requested output exceed the largest context in the group "
-            f"({largest_context} tokens).",
+            f"This request is too long. It and its answer must fit in {largest_context} tokens now. "
+            "Shorten it or start a new session.",
             param="messages",
         )
 

@@ -969,7 +969,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     // Nothing here hands a browser a way in but the account sign-in (`/api/auth/login`): `/login`
     // mints only a phone bridge's session, which opens no page of the UI below, and the desktop
-    // app's, which opens `app_call`'s routes alone.
+    // app's, which opens the routes of `app_call` and `app_run_call` alone.
     let public = matches!(
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
@@ -978,7 +978,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
     let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    let app = app_call(request.method(), path) && server.app_session(peer, headers).await;
+    let app_route = app_call(request.method(), path)
+        || (app_run_call(request.method(), path) && crate::app_session::scheduled_view_on(&server.config.codex_home));
+    let app = app_route && server.app_session(peer, headers).await;
     let refused = !public
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
@@ -1145,8 +1147,9 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
     }
 }
 
-/// Everything the desktop app's session opens (desktop/electron/src/automations.ts
+/// What the desktop app's session always opens (desktop/electron/src/automations.ts
 /// `allowedRoute`, monitor.ts): the automations list and its edits, and the node monitor's state.
+/// With `[features] scheduled_view` on it opens [`app_run_call`]'s routes as well.
 fn app_call(method: &Method, path: &str) -> bool {
     match path {
         "/api/automations" => matches!(*method, Method::GET | Method::POST),
@@ -1155,6 +1158,26 @@ fn app_call(method: &Method, path: &str) -> bool {
             matches!(*method, Method::PATCH | Method::DELETE)
                 && path.strip_prefix("/api/automations/").is_some_and(valid_bridge_automation_id)
         }
+    }
+}
+
+/// What the desktop app's session opens besides while `[features] scheduled_view` is on
+/// (desktop/electron/src/automations.ts `WEB_ROUTES`): the runs, their reports, marks, diff, Apply
+/// and Discard, "Run now", and the automations of a paired machine.
+fn app_run_call(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match (method, parts.as_slice()) {
+        (&Method::GET, ["runs" | "reports"]) => true,
+        (&Method::GET, ["runs", run, "diff"]) => valid_bridge_automation_id(run),
+        (&Method::POST, ["runs", run, "read" | "archive" | "pin" | "apply" | "discard"]) => valid_bridge_automation_id(run),
+        (&Method::POST, [id, "run"]) => *id != "owners" && valid_bridge_automation_id(id),
+        (&Method::POST, ["owners", segment, "entries"]) => crate::automations::valid_owner_segment(segment),
+        (&Method::PATCH | &Method::DELETE, ["owners", segment, "entries", id])
+        | (&Method::POST, ["owners", segment, "entries", id, "run"]) => {
+            crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
+        }
+        _ => false,
     }
 }
 

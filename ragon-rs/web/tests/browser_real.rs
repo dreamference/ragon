@@ -24,6 +24,7 @@ use ragon_web_server::server;
 use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
 use serde_json::Value;
+use serde_json::json;
 
 fn enabled() -> bool {
     if std::env::var("RAGON_BROWSER_TESTS").is_ok_and(|v| v == "1") {
@@ -66,7 +67,8 @@ impl Drop for Fixture {
 }
 
 /// The accounts service seeded with `users` (`name:password[:sessions[:usage rows]]`) behind the real
-/// web server on a real port.
+/// web server on a real port. The first of them is the admin; the node serves the last one, and a
+/// browser signs in only as that account.
 async fn fixture(tag: &str, users: &[&str]) -> Fixture {
     fixture_with(tag, users, |_| {}).await
 }
@@ -90,11 +92,15 @@ async fn fixture_with(tag: &str, users: &[&str], tune: impl FnOnce(&mut Config))
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut config = Config {
+        accounts_addr: format!("127.0.0.1:{}", ready["port"]),
         accounts_url: Some(format!("http://127.0.0.1:{}", ready["port"])),
         ..Config::for_test(&dir, dir.join("home"), port)
     };
     tune(&mut config);
     let server = Server::new(config).unwrap();
+    let served = users.last().unwrap().split(':').next().unwrap();
+    let account = json!({ "user_id": ready["users"][served], "username": served });
+    std::fs::write(server.config.state_dir.join("served-account.json"), account.to_string()).unwrap();
     let app = server::router(server.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
@@ -104,10 +110,9 @@ async fn fixture_with(tag: &str, users: &[&str], tune: impl FnOnce(&mut Config))
 
 /// Runs one browser scenario; the page's JSON answer, or a panic carrying the page's console.
 async fn drive(fx: &Fixture, scenario: &str, args: &[&str]) -> Value {
-    let code = auth::issue_login_code(&fx.server.config.state_dir).unwrap();
     let (base, scenario, args) = (fx.base.clone(), scenario.to_string(), args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     let output = tokio::task::spawn_blocking(move || {
-        Command::new("node").arg(browser_dir().join("drive.mjs")).arg(&scenario).arg(&base).arg(&code).args(&args).output().unwrap()
+        Command::new("node").arg(browser_dir().join("drive.mjs")).arg(&scenario).arg(&base).args(&args).output().unwrap()
     })
     .await
     .unwrap();
@@ -200,16 +205,6 @@ async fn account_page_changes_the_password_and_shows_usage() {
     assert!(accepts(&fx, &["login", "alice", "alice-pw-NEW"]), "the new password does not sign in");
 }
 
-/// Row 67: the Devices page and the pairing form, end to end between two browsers.
-#[tokio::test(flavor = "multi_thread")]
-async fn devices_page_pairs_scopes_and_revokes_a_phone() {
-    if !enabled() {
-        return;
-    }
-    let fx = fixture_with("devices", &[], |c| c.lan_names = vec!["ragon-box.local".into()]).await;
-    drive(&fx, "devices", &[]).await;
-}
-
 /// Row 71: the packaged listener answers a clean browser, and every recorded signed-out sidecar route
 /// answers as recorded (tests/test_sidecar_conformance_web.py in its live mode against this server).
 #[tokio::test(flavor = "multi_thread")]
@@ -217,8 +212,8 @@ async fn signed_out_front_and_sidecar_routes_answer_as_recorded() {
     if !enabled() {
         return;
     }
-    let fx = fixture("front", &[]).await;
-    drive(&fx, "front", &[]).await;
+    let fx = fixture("front", &["alice:alice-pw-1"]).await;
+    drive(&fx, "front", &["alice", "alice-pw-1"]).await;
     let (base, root) = (fx.base.clone(), repo());
     let output = tokio::task::spawn_blocking(move || {
         let mut command = python();
@@ -241,38 +236,40 @@ async fn signed_out_front_and_sidecar_routes_answer_as_recorded() {
     assert!(output.status.success() && text.contains(" passed") && !text.contains(" failed"), "live sidecar conformance: {text}{}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// Audit row 75: a Mini App launch on the locked front shows its pairing code, the bot's owner approves
-/// it through the real route, and the page that is already open reloads into the app by itself.
+/// Audit row 75: a Mini App launch on the locked front keeps the sign-in form, pairs nothing (the
+/// pairing routes answer 410), and opens the app with the account's username and password.
 #[tokio::test(flavor = "multi_thread")]
-async fn telegram_front_reloads_by_itself_once_the_bot_approves() {
+async fn telegram_front_keeps_the_signin_form_and_pairs_nothing() {
     if !enabled() {
         return;
     }
-    let fx = fixture_with("telegram", &[], |c| {
+    let fx = fixture_with("telegram", &["alice:alice-pw-1"], |c| {
         c.public_names = vec!["node.example.ts.net".to_string()];
         let chat = c.codex_home.join("chat");
         std::fs::create_dir_all(&chat).unwrap();
         std::fs::write(chat.join("telegram.json"), r#"{"token":"7:tok","consented":1,"users":[42]}"#).unwrap();
     })
     .await;
-    drive(&fx, "telegram", &["7:tok", "42", "node.example.ts.net"]).await;
+    drive(&fx, "telegram", &["7:tok", "42", "node.example.ts.net", "alice", "alice-pw-1"]).await;
     let devices = auth::load_devices(&fx.server.config.state_dir);
-    assert_eq!(devices.len(), 1, "exactly the approved Mini App is paired");
-    assert_eq!(devices[0].name, "telegram-app");
+    assert!(devices.is_empty(), "the Mini App launch paired a device");
 }
 
 /// Audit row 65: requests built by the shipped TypeScript builder (restRequest.ts with the generated
-/// route table) reach the compiled server from a real browser: a read, a path-parameter change, a
-/// refused bodyless DELETE and the confirmed one, each checked against the device list on disk.
+/// route table) reach the compiled server from a real browser: a read answers, and the device routes
+/// pairing left behind answer 410 and leave the legacy record on disk as it was. The reads, actions,
+/// deletes and refusals of Admin itself are `browser_e2e.rs`'s Admin REST test.
 #[tokio::test(flavor = "multi_thread")]
 async fn admin_requests_from_the_typescript_builder_reach_the_server() {
     if !enabled() {
         return;
     }
-    let fx = fixture("adminrest", &[]).await;
+    let fx = fixture("adminrest", &["alice:alice-pw-1"]).await;
     let (id, _token) = auth::add_device(&fx.server.config.state_dir, "builder-phone").unwrap();
+    let recorded = std::fs::read(fx.server.config.state_dir.join("devices.json")).unwrap();
     let ui = repo().join("desktop/ui/src/admin");
-    drive(&fx, "adminRest", &[ui.join("restRequest.ts").to_str().unwrap(), ui.join("generated/routes.ts").to_str().unwrap(), &id]).await;
-    let devices = auth::load_devices(&fx.server.config.state_dir);
-    assert!(devices.iter().all(|d| d.id != id), "the confirmed DELETE removed the device");
+    let (builder, routes) = (ui.join("restRequest.ts"), ui.join("generated/routes.ts"));
+    drive(&fx, "adminRest", &[builder.to_str().unwrap(), routes.to_str().unwrap(), &id, "alice", "alice-pw-1"]).await;
+    let kept = std::fs::read(fx.server.config.state_dir.join("devices.json")).unwrap();
+    assert_eq!(kept, recorded, "a removed device route changed the device records");
 }

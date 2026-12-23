@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits.
+concurrency:
+  group: matrix-homeserver-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   matrix-homeserver:
     # The proof stops Docker and uses the product's fixed container and network names.

@@ -22,6 +22,11 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run has its own group.
+concurrency:
+  group: jetbrains-core-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   core:
     runs-on: ubuntu-latest

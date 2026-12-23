@@ -1,0 +1,466 @@
+"""The gate sends model requests to the cluster's nodes (FRONTDOOR §2.4), and without nodes it does not.
+
+Each gate runs as its container runs it: the files `ModelGate.start` copies, isolated, in a process
+of its own. A primary and two nodes have real certificates; their engines are stand-ins.
+"""
+
+import http.server
+import json
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.group_endpoint.door_nodes import NODES_FILE
+from dreamference.node.group_endpoint.session_key import session_key
+from dreamference.node.node_certificate import NodeCertificate
+from dreamference.vllm_server import model_gate
+from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
+from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
+from dreamference.vllm_server.model_gate_service import ModelGateService
+from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
+    NODE,
+    OTHER,
+    authority,
+    nodes,
+    primary,
+    pytestmark,
+)
+from tests.test_node_report import Rig, _free_port, _raw
+
+PRIMARY = "primary-node"
+RESPONSES = "/v1/responses"
+CHAT = "/v1/chat/completions"
+USAGE = {"input_tokens": 7, "output_tokens": 3}
+
+
+def sse(model):
+    events = [
+        {"type": "response.created", "sequence_number": 0, "response": {"model": model}},
+        {"type": "response.output_text.delta", "sequence_number": 1, "delta": "Hello"},
+        {"type": "response.completed", "sequence_number": 2, "response": {"usage": USAGE}},
+    ]
+    return [f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events]
+
+
+class Engine:
+    """An engine: it lists its model, tells its load, and answers model requests."""
+
+    def __init__(self, model="m", cap=2):
+        self.model, self.cap = model, cap
+        self.heads, self.bodies = [], []
+        self.running = self.left = 0
+        self.free = threading.Event()
+        self.free.set()
+        engine = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version, sys_version = "engine", ""
+
+            def date_time_string(self, timestamp=None):
+                return "now"
+
+            def log_message(self, *_):
+                pass
+
+            def reply(self, status, body, kind="application/json"):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                row = {"id": engine.model, "owned_by": "ragon-engine", "max_model_len": 1000}
+                if self.path == "/v1/models":
+                    self.reply(200, json.dumps({"data": [row]}).encode())
+                elif self.path == "/metrics":
+                    text = f"sglang:num_running_reqs 0\nragon:batch {engine.cap}\n"
+                    self.reply(200, text.encode(), "text/plain")
+                else:
+                    self.reply(404, b"{}")
+
+            def do_POST(self):
+                engine.heads.append((self.raw_requestline + bytes(self.headers)).decode("latin-1"))
+                body = engine.body(self)
+                engine.bodies.append(body)
+                engine.running += 1
+                try:
+                    engine.answer(self, body)
+                finally:
+                    engine.running -= 1
+                    self.close_connection = True
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def body(call):
+        if "chunked" not in call.headers.get("Transfer-Encoding", ""):
+            return call.rfile.read(int(call.headers.get("Content-Length", 0)))
+        whole = b""
+        while size := int(call.rfile.readline(), 16):
+            whole += call.rfile.read(size + 2)[:-2]
+        call.rfile.readline()
+        return whole
+
+    def answer(self, call, body):
+        try:
+            asked = dict(json.loads(body))
+        except (ValueError, TypeError):
+            call.reply(400, b'{"error":{"code":"bad"}}')
+            return
+        if not asked.get("stream"):
+            call.reply(200, json.dumps({"model": self.model, "usage": USAGE}).encode())
+            return
+        call.send_response(200)
+        call.send_header("Content-Type", "text/event-stream")
+        call.send_header("Transfer-Encoding", "chunked")
+        call.end_headers()
+        first, *rest = sse(self.model)
+        call.wfile.write(b"%x\r\n%b\r\n" % (len(first), first))
+        call.connection.settimeout(0.05)
+        while not self.free.is_set():
+            try:
+                if call.connection.recv(1) == b"":
+                    self.left += 1
+                    return
+            except TimeoutError:
+                pass
+        call.connection.settimeout(10)
+        for piece in rest:
+            call.wfile.write(b"%x\r\n%b\r\n" % (len(piece), piece))
+        call.wfile.write(b"0\r\n\r\n")
+
+    def stop(self):
+        self.free.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Machine(Rig):
+    """One machine: its gate's files and process, and its engine."""
+
+    def __init__(self, folder, node_id, engine, certificates=None):
+        self.folder, self.engine, self.certificates = folder, engine, certificates
+        self.port, self.link = _free_port(), _free_port()
+        self.process = None
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(model_gate, "GATE_DIR", folder)
+            for name in ("stage_tls", "app_server_launcher"):
+                patched.setattr(ModelGate, name, classmethod(lambda cls: None))
+            patched.setattr(ModelGate, "remove", classmethod(lambda cls, port: None))
+            patched.setattr(model_gate.subprocess, "run", lambda *_, **__: None)
+            assert ModelGate.start(8000, "image") is False  # no container here: files only
+        (folder / "node.json").write_text(json.dumps({"node_id": node_id}))
+        self.start()
+
+    def start(self):
+        # `-S`: without the packages installed here. The container has none of them, and a gate that
+        # finds Ragon's own package would run that and not its copied files.
+        command = [sys.executable, "-I", "-S", str(self.folder / "model_gate_service.py")]
+        command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(self.folder)]
+        command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
+        if self.certificates is not None:
+            command += ["--link", f"127.0.0.1:{self.link}"]
+            command += ["--cluster-tls", str(self.certificates)]
+        with (self.folder / "log").open("ab") as log:
+            self.process = subprocess.Popen(command, cwd=self.folder, stderr=log)
+        self.until(lambda: self.is_open(self.port))
+
+    @property
+    def log(self):
+        return (self.folder / "log").read_text(encoding="utf-8")
+
+    def post(self, body, *headers, path=RESPONSES):
+        """The raw answer to one request."""
+        with self.send(body, *headers, path=path) as link:
+            return b"".join(iter(lambda: link.recv(65536), b""))
+
+    def send(self, body, *headers, path=RESPONSES):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        lines = [f"POST {path} HTTP/1.1", "Host: gate", "Content-Type: application/json", *headers]
+        if not any(line.startswith("Transfer-Encoding") for line in headers):
+            lines.append(f"Content-Length: {len(data)}")
+        link = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        link.sendall("\r\n".join([*lines, "", ""]).encode() + data)
+        return link
+
+    def turn(self, session=None, **fields):
+        """One streamed turn of a session; the model that answered it."""
+        named = [f"thread-id: {session}"] if session else []
+        answer = self.post({"model": "m", "input": "hi", "stream": True, **fields}, *named)
+        assert answer.startswith(b"HTTP/1.1 200 "), answer
+        assert b"Hello" in answer and answer.endswith(b"0\r\n\r\n"), answer
+        return re.search(rb'"model": "([^"]+)"', answer)[1].decode()
+
+
+@pytest.fixture
+def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
+    """A primary with the model `m` and two nodes with the models `a` and `b`."""
+    for node_id in (NODE, OTHER):
+        assert NodeCertificate.ensure(nodes[node_id].record) == ""
+    NodeCertificate.ensure_primary()
+    made = [
+        Machine(tmp_path / "p", PRIMARY, Engine("m"), ClusterTls.directory()),
+        Machine(tmp_path / "a", NODE, Engine("a"), nodes[NODE].folder),
+        Machine(tmp_path / "b", OTHER, Engine("b"), nodes[OTHER].folder),
+    ]
+    for node in made[1:]:
+        node.until(lambda node=node: node.is_open(node.link))
+    listed(*made)
+    yield made
+    for machine in made:
+        machine.close()
+
+
+def listed(front, *others):
+    rows = {
+        node_id: {"host": "127.0.0.1", "port": node.link, "tested": True}
+        for node_id, node in zip((NODE, OTHER), others, strict=False)
+    }
+    text = json.dumps({"version": 1, "nodes": rows})
+    (front.folder / NODES_FILE).write_text(text, encoding="utf-8")
+
+
+def test_the_gate_of_a_primary_uses_its_nodes(machines):
+    front, a, b = machines
+    home = front.turn("s1")
+    assert home in "ab"
+    first, second = (a, b) if home == "a" else (b, a)
+    body = {"model": "m", "input": "hi", "stream": True, "user": "marie"}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1", "Cookie: sk-secret"):
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("s2") == second.engine.model
+        with front.send(body, "thread-id: s1"):
+            front.until(lambda: first.engine.running == 2)
+            second.engine.free.clear()
+            with front.send(body), front.send(body):
+                front.until(lambda: second.engine.running == 2)
+                assert front.turn("s3") == "m", "the primary's own model is last"
+                assert front.engine.bodies
+    front.until(lambda: (first.engine.left, second.engine.left) == (2, 2))  # the clients left
+    first.engine.free.set()
+    second.engine.free.set()
+    assert front.turn("s1") == home
+
+    assert not any(b"marie" in each for each in first.engine.bodies + second.engine.bodies)
+    sent = json.loads(first.engine.bodies[0])
+    assert sent["model"] == home, "the primary does not know the name of the node's model"
+    assert re.fullmatch("[0-9a-f]{64}", sent["prompt_cache_key"])
+    everything = "".join(first.engine.heads).lower()
+    assert "sk-secret" not in everything and "thread-id" not in everything
+
+    front.stop()
+    front.start()
+    assert front.turn("s3") in "ab", "a gate that starts again knows no home"
+    assert front.turn("s1") in "ab"
+
+
+def test_the_gate_counts_the_sessions_of_a_user(machines):
+    front, a, b = machines
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
+    body = {"model": "m", "input": "hi", "stream": True}
+    a.engine.free.clear()
+    b.engine.free.clear()
+
+    def running():
+        return a.engine.running + b.engine.running
+
+    with front.send(body, "session-id: g1", "thread-id: t1"):
+        front.until(lambda: running() == 1)
+        with front.send(body, "session-id: g2", "thread-id: t2") as waits:
+            with front.send(body, "session-id: g1", "thread-id: sub-agent"):
+                front.until(lambda: running() == 2)
+                time.sleep(0.3)
+                assert running() == 2 and front.engine.bodies == [], "a node has free seats"
+            a.engine.free.set()
+            b.engine.free.set()
+            answer = b"".join(iter(lambda: waits.recv(65536), b""))
+            assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
+
+
+def test_a_node_that_is_held_or_gone_costs_no_request(machines):
+    front, a, b = machines
+    home = front.turn("s1")
+    first, second = (a, b) if home == "a" else (b, a)
+    run = {"run": "r", "heartbeat": time.time(), "networks": ["10.0.0.0/8"], "until": 5}
+    (first.folder / "run.json").write_text(json.dumps(run))
+    assert front.turn("s1") == second.engine.model
+    (first.folder / "run.json").unlink()
+    second.stop()
+    assert front.turn("s1") in ("m", first.engine.model)
+    second.start()
+
+
+def test_the_answers_of_a_node_have_what_the_gate_adds_to_its_own(machines):
+    front, *_ = machines
+    plain = front.post({"model": "m", "input": "hi"}, "X-Ragon-Job: job-1")
+    head, _, body = plain.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200 OK")
+    assert b"x-codex-primary-used-percent: 0" in head
+    assert b'"model": "m"' not in body
+    front.until(lambda: '"generated":3' in front.log)
+    assert '"job":"job-1"' in front.log
+    chunked = b'5\r\n{"inp\r\n9\r\nut":"hi"}\r\n0\r\n\r\n'
+    assert b" 200 " in front.post(chunked, "Transfer-Encoding: chunked")[:20]
+    assert front.engine.bodies == []
+    unknown = front.post({"model": "no-such", "input": "hi"})
+    assert unknown.startswith(b"HTTP/1.1 404 ")
+    long = front.post({"model": "m", "input": "word " * 5000})
+    assert long.startswith(b"HTTP/1.1 400 ") and b"context_length_exceeded" in long
+    assert b" 400 " in front.post(b"[1]")[:20], "no node could answer it: the own engine does"
+    assert front.engine.bodies == [b"[1]"]
+
+
+def tool_call(call, body):
+    """An engine's answer that calls a tool, to a request with `tools`."""
+    assert "functions" not in json.loads(body)
+    made = {"id": "c", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+    choice = {"index": 0, "finish_reason": "tool_calls"}
+    if json.loads(body).get("stream"):
+        row = {"choices": [{**choice, "delta": {"tool_calls": [{**made, "index": 0}]}}]}
+        text = f"data: {json.dumps(row)}\n\ndata: [DONE]\n\n"
+        call.reply(200, text.encode(), "text/event-stream")
+    else:
+        message = {"role": "assistant", "content": None, "tool_calls": [made]}
+        call.reply(200, json.dumps({"choices": [{**choice, "message": message}]}).encode())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_client_that_sends_functions_gets_a_function_call(machines, stream):
+    front, a, b = machines
+    known = {"node_id": PRIMARY, "openai_api_gaps": True}
+    (front.folder / "node.json").write_text(json.dumps(known))
+    for machine in machines:
+        machine.engine.answer = tool_call
+    ask = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": stream}
+    answer = front.post({**ask, "functions": [{"name": "look"}]}, path=CHAT)
+    assert answer.startswith(b"HTTP/1.1 200 "), answer
+    assert b'"function_call"' in answer and b"tool_calls" not in answer, answer
+    assert len(front.engine.bodies) == 1 and a.engine.bodies + b.engine.bodies == []
+    tools = [{"type": "function", "function": {"name": "look"}}]
+    assert b"tool_calls" in front.post({**ask, "tools": tools}, path=CHAT)
+    assert len(a.engine.bodies + b.engine.bodies) == 1, "a request with tools goes to a node"
+
+
+def link(node, path=RESPONSES, model="m"):
+    """The raw answer of a node's own port to its primary."""
+    body = json.dumps({"model": model, "input": "hi"}).encode()
+    head = f"POST {path} HTTP/1.1\r\nHost: node\r\nContent-Length: {len(body)}\r\n\r\n"
+    return _raw(node.link, head.encode() + body, ClusterTls.primary_client_context())
+
+
+def test_a_nodes_port_runs_model_requests_of_its_primary_only(machines):
+    _, node, _ = machines
+    assert link(node).startswith(b"HTTP/1.1 200 ")
+    assert json.loads(node.engine.bodies[-1])["model"] == "a"
+    assert link(node, "/v1/embeddings").startswith(b"HTTP/1.1 404 ")
+    body = b"POST /v1/responses HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"
+    assert _raw(node.link, body) == b"", "without the primary's certificate"
+
+    run = {"run": "r", "heartbeat": time.time(), "networks": ["10.0.0.0/8"], "until": 5}
+    (node.folder / "run.json").write_text(json.dumps(run))
+    held = link(node)
+    assert held.startswith(b"HTTP/1.1 503 ") and b"Retry-After: 5" in held
+    (node.folder / "run.json").unlink()
+    assert len(node.engine.bodies) == 1
+    node.engine.stop()
+    assert link(node).startswith(b"HTTP/1.1 502 ")
+
+
+CALLS = [
+    (RESPONSES, {"model": "m", "input": "hi", "stream": True}, ("thread-id: s1",)),
+    (RESPONSES, {"model": "m", "input": "hi"}, ("X-Ragon-Share-Scope: mine", "X-Ragon-Job: j")),
+    (CHAT, {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": True}, ()),
+    ("/v1/completions", {"model": "m", "prompt": "hi"}, ("Authorization: Bearer sk-1",)),
+    (RESPONSES, b'5\r\n{"inp\r\n9\r\nut":"hi"}\r\n0\r\n\r\n', ("Transfer-Encoding: chunked",)),
+    (RESPONSES, {"model": "no-such", "input": "hi"}, ()),
+    (RESPONSES, {"model": "m", "input": "word " * 5000}, ()),
+    (RESPONSES, b"not json", ()),
+    (RESPONSES, b"", ()),
+    ("/v1/embeddings", {"model": "m", "input": "hi"}, ()),
+]
+# The fourth has a credential, and nobody here to check it.
+EXPECTED = [b"200", b"200", b"200", b"401", b"200", b"404", b"200", b"400", b"400", b"200"]
+
+
+# What differs from one answer to the next: ids and times.
+CHANGING = re.compile(rb"(request-id: |reset-at: )[0-9a-f-]+")
+
+
+def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
+    """The same bytes reach the engine and the client as from a gate that has no FrontDoor."""
+    seen = []
+    for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
+        machine = Machine(tmp_path / name, PRIMARY, Engine("m"), certificates)
+        answers = [
+            CHANGING.sub(rb"\1", machine.post(body, *more, path=path)) for path, body, more in CALLS
+        ]
+        machine.engine.stop()
+        down = CHANGING.sub(rb"\1", machine.post(CALLS[0][1]))
+        assert down.startswith(b"HTTP/1.1 502 ")
+        seen.append((answers, down, machine.engine.heads, machine.engine.bodies))
+        machine.stop()
+    assert seen[0] == seen[1]
+    answers, _, heads, _ = seen[1]
+    assert [answer.split(b" ")[1] for answer in answers] == EXPECTED
+    assert "thread-id: s1" in heads[0], "today's way changes nothing in a request"
+    assert sse("m")[1] in answers[0]
+
+
+def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    made = ModelGateNodes(gate, None, tmp_path)
+    assert not made.takes("POST", RESPONSES, ("length", 10))
+    assert made.front is None
+    said = []
+    gate.log = said.append
+    made.load = lambda: 1 / 0
+    for text in ('{"version": 1, "nodes": {}}', '{"nodes": [1]}', "{}", "half"):
+        (tmp_path / NODES_FILE).write_text(text, encoding="utf-8")
+        assert not made.active()
+        assert said == [], "a list with no node in it starts nothing"
+    rows = {NODE: {"host": "127.0.0.1", "port": 1, "tested": True}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}), encoding="utf-8")
+    assert not made.active() and not made.active()
+    assert len(said) == 1, "a fault is told once, and the machine works on as a single box"
+
+
+def test_a_node_learns_a_scope_and_a_session_and_no_user(tmp_path):
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    made = ModelGateNodes(gate, None, tmp_path)
+    body = json.dumps({"input": "hi"}).encode()
+
+    def asked(scope, subject, address):
+        lines = ["POST /v1/responses HTTP/1.1", "thread-id: t", *scope, "", ""]
+        head = gate.scope_head("\r\n".join(lines).encode(), subject)
+        return made.asked(RESPONSES, head, body, (subject, address))
+
+    def scope_of(found):
+        return dict(found.forward.headers).get("x-ragon-share-scope")
+
+    named = ["x-ragon-share-scope: mine"]
+    marie = asked(named, "sub-1", "192.0.2.1")
+    assert (marie.user, marie.session) == ("sub-1", session_key({"thread-id": "t"}, {}, "sub-1"))
+    scopes = [
+        scope_of(marie),
+        scope_of(asked(named, "sub-2", "192.0.2.1")),
+        scope_of(asked([], "sub-1", "192.0.2.1")),
+        scope_of(asked(named, None, "192.0.2.1")),
+        scope_of(asked(named, None, "192.0.2.2")),
+    ]
+    assert len(set(scopes)) == 5 and all(re.fullmatch("[0-9a-f]{32}", s) for s in scopes)
+    nobody = asked([], None, "192.0.2.1")
+    assert scope_of(nobody) is None
+    assert nobody.session != asked([], None, "192.0.2.2").session
