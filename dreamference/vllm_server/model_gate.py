@@ -51,6 +51,8 @@ GUARD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_guard.py")
 # The node's certificate and the port that serves TLS beside plain HTTP (AUTH §6), copied too.
 TLS_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_tls.py")
 LISTENER_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_listener.py")
+# The primary's door in front of the gate (FRONTDOOR R9), copied beside it too.
+DOOR_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_door.py")
 # The credential check (§10 of the auth spec), copied beside it too.
 AUTH_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_auth.py")
 AUTH_FILE: Final[str] = "auth.json"
@@ -97,6 +99,10 @@ PDFIUM_NAMES: Final[tuple[str, ...]] = ("libpdfium.so", "libpdfium.dylib", "pdfi
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
+
+# The setting (`node-advertise.json`) that closes the model port to the network. Only
+# `ClusterDoorSetup.close_model_port` writes it.
+LOCAL_ONLY_SETTING: Final[str] = "model_port_local"
 
 GATE_MEMORY: Final[str] = "256m"
 GATE_CPUS: Final[str] = "2"
@@ -220,12 +226,45 @@ class ModelGate:
             docker_image,
             f"{CONTAINER_STATE_DIR}/{SERVICE_COPY}",
             "--listen",
-            f"{PUBLIC_BIND_ADDRESS}:{port}",
+            f"{cls.public_address()}:{port}",
             "--upstream",
             f"{ENGINE_BIND_ADDRESS}:{cls.engine_port(port)}",
             "--state",
             CONTAINER_STATE_DIR,
+            *(["--local-only"] if cls.local_only() else []),
         ]
+
+    @classmethod
+    def local_only(cls) -> bool:
+        """Whether the model port is closed to the network, because clients use the door (R14)."""
+        from dreamference.node.node_settings import NodeSettings
+
+        return NodeSettings.read_value(LOCAL_ONLY_SETTING) is True
+
+    @classmethod
+    def public_address(cls) -> str:
+        """The address the model port listens on: every interface, or loopback once it is closed."""
+        return ENGINE_BIND_ADDRESS if cls.local_only() else PUBLIC_BIND_ADDRESS
+
+    @classmethod
+    def restart(cls, port: int) -> bool | None:
+        """Starts the running gate again with the settings of now, in the image it has.
+
+        Requests it is serving end. The engine is not touched.
+
+        Returns:
+            bool | None: Whether it answers again; None when no gate of this port exists.
+        """
+        found = subprocess.run(
+            ["docker", "inspect", "-f", "{{.Config.Image}}", cls.container_name(port)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        image = (found.stdout or "").strip()
+        if found.returncode != 0 or not image:
+            return None
+        return cls.start(port, image)
 
     @classmethod
     def runtime_mounts(cls) -> list[str]:
@@ -293,6 +332,7 @@ class ModelGate:
             GUARD_SOURCE,
             TLS_SOURCE,
             LISTENER_SOURCE,
+            DOOR_SOURCE,
             AUTH_SOURCE,
             COMPAT_SOURCE,
             PLACEMENT_SOURCE,

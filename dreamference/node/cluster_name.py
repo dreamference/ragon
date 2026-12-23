@@ -1,0 +1,82 @@
+"""The name of a cluster on its network (specs/DREAMFERENCE_FRONTDOOR.md R9, R10, R11).
+
+Clients follow the primary by this name and its certificate, never by an address. The name is
+kept with the node's other settings (`node-advertise.json`, key `cluster_name`) and is `ragon`
+until an admin chooses another, so the door answers at `ragon.local`.
+"""
+
+import re
+import socket
+from typing import Final
+
+from dreamference.node.avahi_bus import AvahiBus
+from dreamference.node.node_settings import NodeSettings
+
+SETTING: Final[str] = "cluster_name"
+DEFAULT_NAME: Final[str] = "ragon"
+DOMAIN: Final[str] = ".local"
+LABEL: Final[re.Pattern[str]] = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+class ClusterName:
+    """Reads, sets and checks the cluster's name."""
+
+    @classmethod
+    def label(cls) -> str:
+        """Returns the cluster's name, for example `ragon`; an unusable setting counts as none."""
+        value = NodeSettings.read_value(SETTING)
+        return value if isinstance(value, str) and LABEL.fullmatch(value) else DEFAULT_NAME
+
+    @classmethod
+    def host(cls) -> str:
+        """Returns the name clients connect to, for example `ragon.local`."""
+        return cls.label() + DOMAIN
+
+    @classmethod
+    def set(cls, label: str) -> None:
+        """Sets the name. A running door takes it over within a minute; `ragon web` at its next start.
+
+        Raises:
+            ValueError: When it cannot be a host name's first part.
+        """
+        wanted = label.strip().lower()
+        if not LABEL.fullmatch(wanted):
+            raise ValueError(
+                f"not a usable name: {label!r} (letters, digits and hyphens, at most 63)"
+            )
+        NodeSettings.write_value(SETTING, wanted)
+
+    @classmethod
+    def names(cls) -> list[str]:
+        """Returns the names the door's certificate covers: the cluster's, then this machine's."""
+        host = socket.gethostname().strip().lower().rstrip(".")
+        found = [cls.host()]
+        short = host.split(".", 1)[0]
+        if LABEL.fullmatch(short):
+            found.append(short + DOMAIN)
+            if all(LABEL.fullmatch(part) for part in host.split(".")):
+                found.append(host)
+        return list(dict.fromkeys(found))
+
+    @classmethod
+    def holder(cls, label: str) -> str | None:
+        """Tells which address on the network answers to a name, before this machine takes it (OP20).
+
+        Args:
+            label: The name to try, for example `ragon`.
+
+        Returns:
+            str | None: The other machine's address; None when the name is free or is this
+            machine's own.
+
+        Raises:
+            OSError: When Avahi cannot be asked, so nothing is known.
+        """
+        with AvahiBus() as bus:
+            address = bus.resolve(label.strip().lower() + DOMAIN)
+        if address is None or address in AvahiBus.own_addresses():
+            return None
+        return address
+
+
+__all__ = ["DEFAULT_NAME", "DOMAIN", "LABEL", "SETTING", "ClusterName"]

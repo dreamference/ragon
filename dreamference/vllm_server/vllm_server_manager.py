@@ -815,11 +815,10 @@ class VLLMServerManager:
         # from Docker's networks).
         from dreamference.vllm_server.model_gate import (
             ENGINE_BIND_ADDRESS,
-            PUBLIC_BIND_ADDRESS,
             ModelGate,
         )
 
-        engine_host = ENGINE_BIND_ADDRESS if gate else PUBLIC_BIND_ADDRESS
+        engine_host = ENGINE_BIND_ADDRESS if gate else ModelGate.public_address()
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)

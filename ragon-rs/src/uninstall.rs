@@ -20,7 +20,7 @@
 //!   whose files the checkout's build owns (it installs into the same folder).
 //!
 //! **A node, `ragon uninstall --node`** (Linux): the node's own services first, each through
-//! `ragon-admin` and best effort (`night disable`, `node disable`, `server stop`, `server remove`),
+//! `ragon-admin` and best effort (`night disable`, `node door --remove`, `node disable`, `server stop`, `server remove`),
 //! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
 //! `~/.local/bin`, and the node id (`~/.config/dreamference/node-id`), then the client as above.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
@@ -424,7 +424,7 @@ mod platform {
 
     /// The services of a node, as `ragon-admin` stops them: each a best effort, since the node may be
     /// half installed; what fails is listed at the end.
-    const NODE_SERVICES: [&[&str]; 4] = [&["night", "disable"], &["node", "disable"], &["server", "stop"], &["server", "remove"]];
+    const NODE_SERVICES: [&[&str]; 5] = [&["night", "disable"], &["node", "door", "--remove", "--yes"], &["node", "disable"], &["server", "stop"], &["server", "remove"]];
 
     /// `ragon-admin`'s venv: where install.sh puts it (`RAGON_VENV` moves it).
     fn venv_dir(home: &Path) -> PathBuf {
@@ -453,7 +453,7 @@ mod platform {
             (venv, admin, link, home.join(".config/dreamference/node-id"))
         });
         if let Some((venv, admin, link, id)) = &node {
-            plan.push("the node's services (ragon-admin night disable, node disable, server stop, server remove)".to_string());
+            plan.push("the node's services (ragon-admin night disable, node door --remove, node disable, server stop, server remove)".to_string());
             if std::fs::read_link(link).is_ok() || link.is_file() {
                 plan.push(format!("the link {}", link.display()));
             }
@@ -1116,7 +1116,7 @@ mod tests {
         let options = Options { node: true, yes: true, ..Options::default() };
         assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
         let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
-        assert_eq!(log, "night disable\nnode disable\nserver stop\nserver remove\n");
+        assert_eq!(log, "night disable\nnode door --remove --yes\nnode disable\nserver stop\nserver remove\n");
         std::fs::remove_file(home.join("admin.log")).unwrap();
         assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"]);
         let _ = std::fs::remove_dir_all(&home);

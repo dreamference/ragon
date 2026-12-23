@@ -445,7 +445,7 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
     monkeypatch.delenv("DREAMFERENCE_ACCOUNTS_ENABLED", raising=False)
     fake_docker(monkeypatch)
     assert ModelGate.start(8000, "image")
-    for source in ("model_gate_tls.py", "model_gate_listener.py"):
+    for source in ("model_gate_tls.py", "model_gate_listener.py", "model_gate_door.py"):
         assert (model_gate.GATE_DIR / source).read_text(encoding="utf-8") == (
             model_gate.SERVICE_SOURCE.with_name(source).read_text(encoding="utf-8")
         )
@@ -553,6 +553,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         "model_gate_guard.py",
         "model_gate_tls.py",
         "model_gate_listener.py",
+        "model_gate_door.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
         "model_gate_placement.py",

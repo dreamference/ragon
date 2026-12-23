@@ -1184,6 +1184,7 @@ def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path
     assert admin == [
         "host setup --yes",
         "node id",
+        "node door --install --yes",
         "node enable --yes",
         "model download",
         "server start",
@@ -1457,6 +1458,7 @@ def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_serv
     assert admin == [
         "host setup --yes",
         "node id",
+        "node door --install --yes",
         "node enable --yes",
         "docs setup",
         "model download",

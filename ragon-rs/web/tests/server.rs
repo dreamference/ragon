@@ -1958,6 +1958,61 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     serving.await.unwrap().unwrap();
 }
 
+/// What the door's client `client` is answered for `request`, sent behind the door's first line.
+#[cfg(unix)]
+async fn through_the_door(socket: &Path, client: &str, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let line = format!("RAGON-DOOR/1 {client} 51000 192.168.1.2 443 {}\r\n", "ab".repeat(32));
+    stream.write_all(format!("{line}{request}").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await.expect("the answer ends");
+    String::from_utf8_lossy(&answer).to_string()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doors_clients_get_the_page_as_the_machine_they_are() {
+    use ragon_web_server::door;
+    let scratch = scratch("door");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = Server::new(config(&scratch.dir, listener.local_addr().unwrap().port(), Vec::new())).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("web.sock");
+    server.open_door(door::listen(&socket).unwrap(), &["ragon.local".to_string()]);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let get = |path: &str, host: &str, more: &str| format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{more}Connection: close\r\n\r\n");
+    let page = through_the_door(&socket, "192.168.1.9", &get("/signin", "ragon.local", "")).await;
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains(">Sign in</h1>"), "{page}");
+    let other = through_the_door(&socket, "192.168.1.9", &get("/signin", "evil.example", "")).await;
+    assert!(other.starts_with("HTTP/1.1 421"), "{other}");
+
+    // The desktop app's code works on this machine only: a client elsewhere is not taken for it.
+    for (client, status) in [("127.0.0.1", "HTTP/1.1 503"), ("192.168.1.9", "HTTP/1.1 401")] {
+        let code = auth::random_hex(16);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let expires = json!({ "expires": now + 60 }).to_string();
+        auth::write_private(&server.config.state_dir.join("app-logins").join(auth::sha256_hex(&code)), &expires).unwrap();
+        let answer = through_the_door(&socket, client, &get(&format!("/login?code={code}"), "ragon.local", &format!("{}: 1\r\n", auth::APP_HEADER))).await;
+        assert!(answer.starts_with(status), "{client}: {answer}");
+    }
+
+    // Without the door's line nothing is served.
+    let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(get("/signin", "localhost", "").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    assert!(answer.is_empty());
+
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn browser_refusals_render_titled_html_with_way_back_while_api_callers_keep_plain_text() {
     let scratch = scratch("browser-refusals");

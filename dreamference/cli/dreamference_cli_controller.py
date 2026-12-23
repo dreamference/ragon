@@ -218,6 +218,7 @@ _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
+_ARG_DOOR: Final[str] = "door"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
@@ -2991,6 +2992,25 @@ class DreamferenceCLIController:
             action="store_true",
             help="(On the primary) revoke its certificate and make a new one, for a copied key",
         )
+        node_door = node_subparsers.add_parser(
+            _ARG_DOOR,
+            help="Show the cluster's door: its name, port 443 and the old model port",
+        )
+        door_step = node_door.add_mutually_exclusive_group()
+        door_step.add_argument(
+            "--install",
+            action="store_true",
+            help="(On the primary) open the door; asks for sudo once, and restarts one it finds",
+        )
+        door_step.add_argument(
+            "--remove", action="store_true", help="Close the door and free port 443; asks for sudo"
+        )
+        door_step.add_argument(
+            "--close-model-port",
+            action="store_true",
+            help="(On the primary) answer other machines at the door only, once every client uses it",
+        )
+        node_door.add_argument("--yes", action="store_true", help="Never wait for a password")
         node_subparsers.add_parser("askpass", help=argparse.SUPPRESS)
         node_job_exec_parser = node_subparsers.add_parser(
             "job-exec", help="(Run inside a job's systemd unit) carry out one job"
@@ -5606,6 +5626,19 @@ class DreamferenceCLIController:
                 sys.exit(
                     NodeCertificate.run(renew=args.renew, replace_primary=args.replace_primary)
                 )
+            if args.node_command == _ARG_DOOR:
+                if not sys.platform.startswith("linux"):
+                    print("The door needs systemd; this machine is not a Linux node.")
+                    sys.exit(0)
+                from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+                if args.install:
+                    sys.exit(ClusterDoorSetup.install(yes=args.yes))
+                if args.remove:
+                    sys.exit(ClusterDoorSetup.remove(yes=args.yes))
+                if args.close_model_port:
+                    sys.exit(ClusterDoorSetup.close_model_port())
+                sys.exit(ClusterDoorSetup.status())
             from dreamference.node import NodePairing, NodeRemote, NodeServe
 
             if args.node_command == _ARG_STATUS:

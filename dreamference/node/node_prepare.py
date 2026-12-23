@@ -110,6 +110,7 @@ class NodePrepare:
             cls._avahi_step(user),
             cls._sandbox_step(),
             cls._telemetry_step(),
+            cls._door_step(user),
         ):
             if step is not None:
                 found.append(step)
@@ -287,6 +288,22 @@ class NodePrepare:
             f"for vLLM and the web UI (NVIDIA's service: `systemctl enable --now "
             f"{TELEMETRY_UNIT}` puts it back)",
             "commands": [["systemctl", "disable", "--now", TELEMETRY_UNIT]],
+        }
+
+    @classmethod
+    def _door_step(cls, user: str) -> dict[str, Any] | None:
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+        try:
+            if not ClusterDoorSetup.missing(user):
+                return None
+        except KeyError:
+            return None
+        return {
+            "name": "the cluster's door",
+            "why": "clients reach the web page, sign-in and the models at https://ragon.local, and "
+            "port 443 is root's to open",
+            "commands": [ClusterDoorSetup.command()],
         }
 
     # -- readings and the one place commands run --------------------------------------------------

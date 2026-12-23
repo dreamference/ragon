@@ -1599,6 +1599,18 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # machine's own model server and never looks for another one on the network
     # (specs/DREAMFERENCE_RAGON_NODE.md §6.1, §9).
     admin node id > /dev/null || true
+    # The door: the web page, sign-in and the models at https://ragon.local (port 443, which only
+    # root can open: a system socket, handed to a service of this user).
+    if [ "$NODE_ROOT" = 1 ]; then
+        say ""
+        if admin node door --install --yes; then
+            step done "the cluster's door on port 443 (\`ragon-admin node door\` shows it)"
+        else
+            step failed "the cluster's door: \`ragon-admin node door --install\` opens it"
+        fi
+    else
+        step off "the cluster's door: --no-host-setup (\`ragon-admin node door --install\` opens it)"
+    fi
     # Then it is offered to the local network: the model, web search and the web UI, to every
     # machine on it (the command says so). No question is asked; --no-advertise is the opt-out.
     if [ "$ADVERTISE" = 1 ]; then

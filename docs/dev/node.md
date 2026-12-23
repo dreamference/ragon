@@ -76,6 +76,18 @@ The primary has a certificate authority; pairing gives each node a certificate f
 - **End of a certificate:** 825 days. A daily timer (`ragon-cluster-certificates.timer`) renews from 60 days before; under 30 days a failed run fails the unit, which calls `owner-notify` where the machine has it (Ragon does not install it). The same run finishes a pairing that was cut off, names each node it cannot reach that is not known to have the latest revocation list, and counts a node that is silent for a minute as offline. An ended certificate stops that link, never quietly: `ragon-admin node certificates` names it, and `--renew` replaces it over the pairing's SSH, which does not need the old one.
 - **No root helper on the primary:** pairing still completes and says so. Run `sudo ragon-admin host root-helper install`, then `ragon-admin node certificates --renew`. An upgraded primary needs both once.
 
+## The door
+
+The primary answers clients on one port under one name: `https://ragon.local` (`FRONTDOOR` R9, R10, R12, R14). A single machine is its own primary and has a door too; a machine that follows another primary has none. The old ports stay as they were until the last step below.
+
+- **Port 443:** systemd listens (`ragon-door.socket`) and hands the socket to `ragon-door.service`, which runs `node/cluster_door.py` as the node's user. Nothing of it runs as root. `ragon-admin node door --install` writes both units with one sudo; the installer and `node prepare` do the same.
+- **Certificate:** from the cluster's authority, for `ragon.local` and the machine's own names. The door asks for it at its start, and again when a name changes or it nears its end. Without one every handshake fails; the door never shows another certificate.
+- **Who answers:** `/v1`, sign-in for programs (`/oauth`, `/.well-known`), `/ragon/v1` and the status paths go to the gate, everything else to `ragon web` (`GATE_PREFIXES` in `cluster_door.py`; a test compares the table with the routes of both).
+- **Behind it:** two Unix sockets only the user can open, `model-gate/runtime/door-<port>.sock` and `door/web.sock` under `~/.local/state/dreamference/`. The first line names the client (`RAGON-DOOR/1 ...`). Never loopback TCP: there both take the caller for a program on this machine.
+- **Streams:** one request for each connection. After its head the door only copies bytes, so answers, uploads and web sockets are not buffered.
+- **Name:** published through Avahi at the addresses the machine has now, again within seconds of a change. If another machine holds the name, `ragon-admin node door` says so; the machine's own `<host>.local` still works. `ClusterName.set` changes the name; `ragon web` takes it over at its next start.
+- **Closing the old model port:** `ragon-admin node door --close-model-port`, one step, for when every client uses the door. It refuses while the door does not answer and undoes itself if the gate does not come back. Afterwards port 8000 answers this machine and its Docker containers only.
+
 ## Updating a node: `ragon update` is not the whole update
 
 `ragon update` (`ragon-rs/src/update.rs`) replaces the **binaries** only: `ragon`, `codex-code-mode-host`, `ragon-search`, `ragon-fetch`, `ragon-code` and, on Linux, `ragon-docs` and `ragon-signal`. It does not touch the Python wheel (`ragon-admin`) and does not restart the model gate. A rollout that ran only `ragon update` therefore reads a new `ragon --version` beside a stale `ragon-admin` and a gate still running the old file.
