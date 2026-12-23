@@ -33,6 +33,19 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 CA_DAYS: Final[int] = 3650
 # The ceiling Apple's and the browsers' stores accept for a server certificate.
 LEAF_DAYS: Final[int] = 825
+# A P-256 key that names its curve. macOS's own openssl (LibreSSL) writes the curve's numbers
+# instead unless it is asked, and OpenSSL refuses such a chain. It takes the encoding only after
+# the curve.
+NEW_EC_KEY: Final[tuple[str, ...]] = (
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:P-256",
+    "-pkeyopt",
+    "ec_param_enc:named_curve",
+)
+# The object identifier `prime-field`, encoded: only a key that spells its curve out holds it.
+PRIME_FIELD: Final[bytes] = bytes.fromhex("06072a8648ce3d0101")
 
 
 class RemoteCertificateAuthority:
@@ -153,10 +166,7 @@ class RemoteCertificateAuthority:
                 "openssl",
                 "req",
                 "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
+                *NEW_EC_KEY,
                 "-nodes",
                 "-days",
                 str(CA_DAYS),
@@ -241,6 +251,36 @@ class RemoteCertificateAuthority:
         return (
             "remote-access CA is wide (pre-0.9.11): run "
             f"`ragon-admin remote setup {dns_name} --narrow-ca`"
+        )
+
+    @classmethod
+    def spells_out_its_curve(cls, path: Path) -> bool:
+        """Whether a certificate's key holds the curve's numbers instead of its name.
+
+        Args:
+            path: The certificate file.
+
+        Returns:
+            bool: False when there is no such certificate or it cannot be read.
+        """
+        certificate = cls.read_certificate(path)
+        return certificate is not None and PRIME_FIELD in certificate.tbs_certificate_bytes
+
+    @classmethod
+    def curve_notice(cls, dns_name: str) -> str:
+        """What `remote setup` says about a CA whose key does not name its curve.
+
+        Args:
+            dns_name: The control plane's name.
+
+        Returns:
+            str: The warning, with the exact command.
+        """
+        return (
+            "the node's CA was made by macOS's own openssl and does not name its curve, so "
+            "OpenSSL and Python refuse its certificates: run "
+            f"`ragon-admin remote setup {dns_name} --narrow-ca`; every enrolled client must "
+            "then join again"
         )
 
     @classmethod
@@ -350,10 +390,7 @@ class RemoteCertificateAuthority:
             [
                 "openssl",
                 "req",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
+                *NEW_EC_KEY,
                 "-nodes",
                 "-subj",
                 f"/O=Ragon/CN={names[0]}",
