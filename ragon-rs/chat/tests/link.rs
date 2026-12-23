@@ -265,6 +265,8 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialize");
     assert_eq!(frame["params"]["clientInfo"]["name"], "ragon-chat");
+    // The app-server refuses a thread with window tools to a client that does not declare this.
+    assert_eq!(frame["params"]["capabilities"]["experimentalApi"], true);
     reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialized");

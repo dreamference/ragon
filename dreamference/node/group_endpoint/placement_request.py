@@ -23,6 +23,8 @@ class PlacementRequest:
         queued_since: Start of the present stay, moved back by ``waited_s``.
         group: The session group, which only the user cap counts, or None. A sub-agent has its
             own history key and its parent's group.
+        waited_out: Its longest wait is over already: it is sent at once or it expires at once, also
+            when it comes back after a node failed it.
     """
 
     request_id: int
@@ -35,3 +37,4 @@ class PlacementRequest:
     waited_s: float = 0.0
     queued_since: float = 0.0
     group: str | None = None
+    waited_out: bool = False

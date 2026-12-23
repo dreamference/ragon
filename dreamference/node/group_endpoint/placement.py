@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Final
 
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
@@ -77,6 +77,8 @@ class Placement:
         length: int,
         klass: str = INTERACTIVE,
         group: str | None = None,
+        *,
+        waited_out: bool = False,
     ) -> tuple[int, PlacementStep]:
         """A request arrived.
 
@@ -89,6 +91,8 @@ class Placement:
             group: The session group, used only by the user cap: requests of one group count as
                 one session. None or empty: the history key serves, and without both the request
                 is a session of its own.
+            waited_out: It is a client's repetition of a request whose longest wait has ended: it
+                is sent in this step, to any node, or it expires in this step.
 
         Returns:
             The request's id for the later events, and the step.
@@ -103,8 +107,17 @@ class Placement:
         request = PlacementRequest(
             self._arrivals, user, session or None, klass, length, group=group or None
         )
+        request.waited_out = waited_out
+        return request.request_id, self._enqueue(request, now)
+
+    def _enqueue(self, request: PlacementRequest, now: float) -> PlacementStep:
+        if request.waited_out:
+            request.home_until = now
         self._queue.add(request, now)
-        return request.request_id, self._run(now)
+        step = self._run(now)
+        if request.waited_out and self._queue.remove(request.request_id, now) is not None:
+            step = PlacementStep(step.sent, (*step.expired, request.request_id))
+        return step
 
     def end(self, request_id: int) -> PlacementStep:
         """A request is over: finished, failed for good, or cancelled, running or waiting.
@@ -128,8 +141,7 @@ class Placement:
         now = self._read_clock()
         request, node_id = self._release(request_id)
         request.failed.add(node_id)
-        self._queue.add(request, now)
-        return self._run(now)
+        return self._enqueue(request, now)
 
     def node_ready(self, node_id: str, *, seats: int, max_length: int) -> PlacementStep:
         """A node is Ready, or its cap or length limit changed.
@@ -168,6 +180,64 @@ class Placement:
         self._table.drop(user, session, node_id)
         return self._run(self._read_clock())
 
+    @property
+    def sent(self) -> int:
+        """How many requests were sent so far: what `histories_dropped` calls ``asked_at``."""
+        return self._gives
+
+    def histories_dropped(
+        self, node_id: str, sessions: Collection[str] | None, asked_at: int
+    ) -> tuple[PlacementStep, bool]:
+        """A node's report names the histories it dropped (R66).
+
+        The report and a request can cross. A named session that was sent to the node after the
+        report was asked for, or that has a request running there, keeps its entry: that request
+        makes the history anew. When all were dropped every entry goes, those too: no later report
+        would name one of them again, and a home forgotten in vain costs one slower turn.
+
+        Args:
+            node_id: The node.
+            sessions: The history keys it dropped; None when it dropped all of them.
+            asked_at: :attr:`sent` at the time the node was asked.
+
+        Returns:
+            The step, and whether a session that was named kept its entry. The request may have
+            ended and its history gone too before the node answered, so the node must be asked for
+            these drops again: it names the session still, unless it holds a history of it now.
+        """
+        kept = False
+        busy = {(r.user, r.session) for r, node in self._running.values() if node == node_id}
+
+        def gone(user: str, session: str, sent: int) -> bool:
+            nonlocal kept
+            if sessions is None:
+                return True
+            if session not in sessions:
+                return False
+            if sent <= asked_at and (user, session) not in busy:
+                return True
+            kept = True
+            return False
+
+        self._table.drop_where(node_id, gone)
+        return self._run(self._read_clock()), kept
+
+    @property
+    def user_sessions(self) -> int:
+        """``K``, the cap on parallel sessions of one user."""
+        return self._user_sessions
+
+    def at_user_cap(self, user: str, slot: str | int | None) -> bool:
+        """Whether the user's other running sessions fill the cap (rule 1).
+
+        Args:
+            user: The user id.
+            slot: What the request in question counts as: its group, else its history key; None
+                for a request without both, which is a session of its own.
+        """
+        sessions: Mapping[str | int, int] = self._sessions.get(user, {})
+        return len(sessions) - (slot in sessions) >= self._user_sessions
+
     def set_user_sessions(self, user_sessions: int) -> PlacementStep:
         """Admin changed ``K``, the cap on parallel sessions of one user.
 
@@ -188,6 +258,27 @@ class Placement:
     def position(self, request_id: int) -> int | None:
         """Return the place of a request in the queue (R28), 1 for the next; None if not waiting."""
         return self._queue.position(request_id, max(self._now, self._clock()))
+
+    def largest(self) -> int | None:
+        """Return the longest request in tokens that any Ready node accepts, None without a node."""
+        return max((longest for _, longest in self._pool.values()), default=None)
+
+    def has_node(self, request_id: int) -> bool:
+        """Whether a Ready node could run this waiting request, now or once it has a seat."""
+        request = self._queue.get(request_id)
+        return request is not None and any(self._fits(node, request) for node in self._pool)
+
+    def waiting(self) -> tuple[int, ...]:
+        """Return the ids of the waiting requests, oldest first."""
+        return tuple(sorted(request.request_id for request in self._queue))
+
+    def measured(self, request_id: int, length: int) -> PlacementStep:
+        """A waiting request counts as `length` tokens long from now on; else nothing changes."""
+        request = self._queue.get(request_id)
+        if request is None or request.length == length:
+            return PlacementStep()
+        request.length = length
+        return self._run(self._read_clock())
 
     def _read_clock(self) -> float:
         self._now = max(self._now, self._clock())
@@ -266,10 +357,7 @@ class Placement:
         return self._running_on[node_id] < seats
 
     def _at_user_cap(self, request: PlacementRequest) -> bool:
-        """Rule 1: the user's other running session groups already fill the cap."""
-        sessions: Mapping[str | int, int] = self._sessions.get(request.user, {})
-        others = len(sessions) - (_session_slot(request) in sessions)
-        return others >= self._user_sessions
+        return self.at_user_cap(request.user, _session_slot(request))
 
     def _waiting_for_home(self, now: float) -> Counter[str]:
         """``Q(n)``: the requests that wait by rule 2b, by home."""
@@ -290,12 +378,16 @@ class Placement:
         self._gives += 1
         self._given[node_id] = self._gives
         if request.session is not None:
-            self._table.put(request.user, request.session, node_id)
+            self._table.put(
+                request.user, request.session, node_id, self._gives, self._running_sessions()
+            )
 
     def _release(self, request_id: int) -> tuple[PlacementRequest, str]:
         """Free the seat of a running request."""
         request, node_id = self._running.pop(request_id)
         self._running_on[node_id] -= 1
+        if request.session is not None:
+            self._table.touch(request.user, request.session, self._running_sessions())
         sessions = self._sessions[request.user]
         slot = _session_slot(request)
         sessions[slot] -= 1
@@ -304,6 +396,9 @@ class Placement:
         if not sessions:
             del self._sessions[request.user]
         return request, node_id
+
+    def _running_sessions(self) -> set[tuple[str, str | None]]:
+        return {(r.user, r.session) for r, _ in self._running.values()}
 
 
 def _session_slot(request: PlacementRequest) -> str | int:

@@ -18,6 +18,7 @@ matrix
 remote
 relay
 monitor
+primary-watchdog
 code-index
 docs-index
 search

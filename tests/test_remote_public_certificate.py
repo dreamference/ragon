@@ -776,3 +776,21 @@ def test_ci_runs_the_pebble_script():
     commands = [step.get("run") for step in job["steps"]]
     assert "bash scripts/remote_acceptance/public-certificate-pebble.sh python" in commands
     assert "if" not in job and "continue-on-error" not in workflow.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_ci_limits_pebble_to_certificate_changes_on_the_release_lines(event):
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/public-certificate-pebble.yml"
+    )
+    # PyYAML's SafeLoader reads the YAML 1.1 key `on` as True.
+    trigger = yaml.safe_load(workflow.read_text(encoding="utf-8"))[True][event]
+    assert trigger["branches"] == ["main", "next/0.9.12"]
+    assert set(trigger["paths"]) == {
+        "dreamference/remote/**",
+        "scripts/remote_acceptance/public-certificate-pebble.sh",
+        "tests/test_remote_public_certificate.py",
+        "tests/conftest.py",
+        "setup.py",
+        ".github/workflows/public-certificate-pebble.yml",
+    }

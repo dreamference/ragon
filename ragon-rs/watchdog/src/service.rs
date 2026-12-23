@@ -230,7 +230,13 @@ fn systemd_slice() -> String {
 fn systemd_unit(executable: &str) -> String {
     format!(
         "[Unit]\nDescription=Ragon primary watchdog\nStartLimitIntervalSec=0\n\n\
-         [Service]\nType=exec\nExecStart=\"{executable}\" run\n\
+         [Service]\n\
+         SyslogIdentifier=ragon-primary-watchdog\n\
+         EnvironmentFile=-/etc/dreamference/log.env\n\
+         LogExtraFields=RAGON_COMPONENT=primary-watchdog\n\
+         LogRateLimitIntervalSec=30s\nLogRateLimitBurst=20000\n\
+         LimitCORE=0\n\
+         Type=exec\nExecStart=\"{executable}\" run\n\
          Restart=always\nRestartSec={RESTART_DELAY_S}\n\
          Slice={SYSTEMD_SLICE}\n\
          MemoryMin={MEMORY_BYTES}\nMemoryMax={MEMORY_BYTES}\nMemorySwapMax=0\n\
@@ -317,5 +323,4 @@ fn windows_steps(executable: &str) -> Vec<Step> {
 }
 
 #[cfg(test)]
-#[path = "service_tests.rs"]
 mod tests;

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run has its own group.
+concurrency:
+  group: google-service-container-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   google-service-container:
     runs-on: ubuntu-latest

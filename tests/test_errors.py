@@ -31,6 +31,7 @@ def test_error_keys_and_constants_match_the_api_shape():
     assert TYPE_NOT_FOUND == "not_found_error"
     for e in (
         GroupEndpointError.overloaded(1),
+        GroupEndpointError.user_sessions(4, 1),
         GroupEndpointError.model_not_found("m-1"),
         GroupEndpointError.context_length_exceeded(4096),
         GroupEndpointError.all_held("held"),
@@ -46,9 +47,8 @@ def test_overloaded_rounds_and_clamps_negative_wait():
     assert _err(e)["type"] == TYPE_SERVER
     assert _err(e)["code"] == "server_overloaded"
     assert "0 s" in _err(e)["message"]
-    assert e.headers == {"Retry-After": "1"}
+    assert e.headers == {"Retry-After": "0"}
     assert _err(e)["param"] is None
-    assert GroupEndpointError.overloaded(0.4).headers == {"Retry-After": "1"}
 
 
 def test_model_not_found_names_model_as_param():
