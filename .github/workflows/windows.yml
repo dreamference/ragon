@@ -796,7 +796,7 @@ jobs:
     name: Desktop app - ${{ matrix.target }}
     needs: ragon
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -867,6 +867,22 @@ jobs:
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon.exe
           RAGON_RELEASE_GATE: "1"
         run: npm test
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # Tracker #862, the release check's Windows sign-in row: the packaged app signs in and out against a
+      # real gate and accounts service on this runner. scripts/required_ci_jobs.py looks the step up by name.
+      - name: Packaged desktop sign-in
+        timeout-minutes: 10
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps -e .
+          python -m pip install --only-binary=:all: 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          python scripts/desktop_signin_release_check.py \
+            --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
       # The installer, built with makensis (where it comes from: below).
       - name: Installer
         shell: pwsh
