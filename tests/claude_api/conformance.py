@@ -11,7 +11,6 @@ import csv
 import http.client
 import json
 import re
-import socket
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Iterator
@@ -275,11 +274,15 @@ class Conformance:
             self.replies[key] = Reply(status, got, answer, asked[-1] if asked else None)
         return self.replies[key]
 
+    def client(self) -> http.client.HTTPConnection:
+        """A connection to the gate."""
+        return http.client.HTTPConnection("127.0.0.1", self.gate.port, timeout=20)
+
     def send(
         self, method: str, path: str, body: Any, headers: dict[str, str]
     ) -> tuple[int, dict[str, str], Any]:
         """Sends one request: its status, its headers, its JSON body or the events of its stream."""
-        client = http.client.HTTPConnection("127.0.0.1", self.gate.port, timeout=20)
+        client = self.client()
         client.request(method, path, None if body is None else json.dumps(body), headers)
         answer = client.getresponse()
         text = answer.read().decode()
@@ -298,7 +301,7 @@ class Conformance:
         path = row.scope.partition(" ")[2]
         headers = {"anthropic-version": rule.version} | KEY
         if "$signature" in rule.block:
-            groups = groups | {"signature": self.signature}
+            groups = groups | self.thought
         sent, plain = self.fields(rule, groups)
         reply = self.ask("POST", path, ASK | sent, headers)
         if reply.status != 200:
@@ -309,6 +312,10 @@ class Conformance:
         without = self.ask("POST", path, ASK | plain, headers)
         if not rule.name and reply.compat != without.compat:
             return f"named without a rule: {reply.compat}"
+        return self.effect(reply, without)
+
+    def effect(self, reply: Reply, without: Reply) -> str:
+        """Whether a field that is not named changed what the engine was asked."""
         return "silent" if without.asked == reply.asked else "served"
 
     @staticmethod
@@ -396,15 +403,15 @@ class Conformance:
         return self.said
 
     @property
-    def signature(self) -> str:
-        """The signature the node gave the thinking of its own answer."""
+    def thought(self) -> dict[str, str]:
+        """The thinking of one of the node's own answers and its signature, as JSON has them."""
         thoughts = (
-            block["signature"]
+            {"thought": json.dumps(block["thinking"])[1:-1], "signature": block["signature"]}
             for message in self.answers.messages
             for block in message["content"]
             if block["type"] == "thinking"
         )
-        return next(thoughts)
+        return next(thoughts, {"thought": "b", "signature": ""})
 
     def see_body(self, rule: Rule, row: Row, groups: dict[str, str]) -> str:
         """A field of an answer: present, null, no or absent."""
@@ -502,8 +509,9 @@ class Conformance:
         """The answer to a body over the API's limit, which is announced and never sent."""
         head = b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
         head += "".join(f"{name}: {value}\r\n" for name, value in KEY.items()).encode()
-        with socket.create_connection(("127.0.0.1", self.gate.port), timeout=10) as client:
-            client.sendall(head + b"Content-Length: 33554433\r\n\r\n")
-            with client.makefile("rb") as file:
+        with contextlib.closing(self.client()) as client:
+            client.connect()
+            client.sock.sendall(head + b"Content-Length: 33554433\r\n\r\n")
+            with client.sock.makefile("rb") as file:
                 answer = file.read()
         return int(answer.split(b" ", 2)[1]), json.loads(answer.partition(b"\r\n\r\n")[2])

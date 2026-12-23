@@ -699,14 +699,14 @@ expect = ["ignored"]
 block = '{"type": "$type", "data": "x"}'
 name = "$type"
 
-# `$signature` is the one the node gave the same text in an answer.
+# `$thought` and `$signature` are the thinking of one of the node's own answers.
 [[rule]]
 scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ThinkingBlockParam>(\..*)?'
 target = "partly"
 expect = ["served"]
-block = '{"type": "thinking", "thinking": "b", "signature": "$signature"}'
+block = '{"type": "thinking", "thinking": "$thought", "signature": "$signature"}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
