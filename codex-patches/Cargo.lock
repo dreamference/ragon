@@ -3134,6 +3134,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-digest",
  "ragon-masking",
+ "ragon-queue",
  "ragon-tools",
  "rand 0.9.3",
  "regex-lite",
@@ -13135,6 +13136,7 @@ dependencies = [
  "ragon-monitor",
  "ragon-node-locator",
  "ragon-node-package",
+ "ragon-queue",
  "ragon-safegit",
  "ragon-signal",
  "ragon-skills",
@@ -13256,6 +13258,19 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "zip",
+]
+
+[[package]]
+name = "ragon-queue"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "codex-api",
+ "codex-http-client",
+ "codex-protocol",
+ "http 1.4.0",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

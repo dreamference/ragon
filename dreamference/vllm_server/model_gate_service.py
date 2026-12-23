@@ -1366,6 +1366,10 @@ class ModelGateService:
             or await self.answer_relay_account(reader, writer, request, peer_address)
             or await self.control.answer(reader, writer, request)
             or await self.answer_cloud_route(reader, writer, request, peer_address)
+            or (
+                self.nodes is not None
+                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+            )
         ):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))

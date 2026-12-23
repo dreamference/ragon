@@ -23,6 +23,7 @@ from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
 from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
+from dreamference.node.group_endpoint.session_key import named_session_key
 from tests.test_cluster_certificates import (  # noqa: F401 - three of them are fixtures
     NODE,
     OTHER,
@@ -561,6 +562,30 @@ def test_a_request_over_the_cap_of_its_user_waits_and_a_sub_agent_does_not_count
                 assert (await fifth.head())[0] == 200
                 assert await fifth.body() == ANSWER
                 assert (await work).outcome == "finished"
+
+    run(scenario())
+
+
+def test_a_user_learns_the_place_of_their_own_request_only(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+
+            def place(user, session):
+                return made.door.position(user, named_session_key({"thread-id": session}, {}, user))
+
+            async with Browser() as one, Browser() as two:
+                async with made.running(made.a, "r1"), made.running(made.a, "r2"):
+                    works = [made.ask(one, "same", user="v"), made.ask(two, "same", user="w")]
+                    await asyncio.sleep(0.05)
+                    assert (place("v", "same"), place("w", "same")) == (1, 2)
+                    assert place("u", "same") is None, "a thread's id alone tells nothing"
+                    assert place("u", "r1") is None, "it runs"
+                    assert made.door.position("v", None) is None
+                    made.a.hold.set()
+                await soon(asyncio.gather(*works))
+                assert place("w", "same") is None
 
     run(scenario())
 

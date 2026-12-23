@@ -4714,7 +4714,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true">Working</span> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
@@ -4751,6 +4751,11 @@ function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Threa
   if (mark === "paused") return <span className="stop-mark paused" aria-label="paused" title={pauseLine(view)?.message} />;
   if (mark === "stopped") return <span className="stop-mark" aria-label="stopped" title={pauseLine(view)?.message ?? "Stopped: open it to see why"} />;
   return null;
+}
+
+/** Under a running turn: that it works, or its place in the queue while all seats are taken. */
+export function TurnProgress({ waiting }: { waiting?: string | null }) {
+  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">Working</span>;
 }
 
 /** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */
