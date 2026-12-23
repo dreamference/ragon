@@ -1,6 +1,6 @@
 // Drives Admin pages of the shipped web app in a real browser, for test_admin_pages_browser.py.
 // Usage: node admin_pages_driver.js restart | power | panes
-// Env: BASE, USER, PASSWORD, NODE_NAME; SERVICE (restart); BUTTON (power).
+// Env: BASE, USER, PASSWORD, NODE_NAME; SERVICE (restart).
 // Prints one JSON object: what the page said after each step.
 const { chromium } = require("playwright");
 const env = process.env;
@@ -45,16 +45,9 @@ const env = process.env;
     out.said = await words(page.getByRole("status").filter({ hasText: "ragon-" }));
   } else if (process.argv[2] === "power") {
     await open("Services");
-    await button(env.BUTTON).click();
-    out.refused = await words(page.getByRole("status").filter({ hasText: "running" }));
-    out.askedWhenRefused = await dialog.count();
-    await page.getByLabel("Force while a job runs").check();
-    await button(env.BUTTON).click();
-    out.asked = await words(dialog);
-    const sent = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/nodes/"));
-    await confirm();
-    const request = await sent;
-    out.sent = { path: new URL(request.url()).pathname, force: request.postDataJSON().force };
+    await page.getByText("sudo shutdown -r now").waitFor();
+    out.said = await words(page.locator("main"));
+    out.buttons = (await button("Reboot").count()) + (await button("Shut down").count());
   } else if (process.argv[2] === "panes") {
     // Each pane draws its frame before the node has answered; a value of the node's tells the two apart.
     const shown = { Backups: "Next run", Forge: "Read-only mirror", Sidecars: "Node config file Air-gapped" };
