@@ -586,6 +586,8 @@ def _admin_entrypoint_script(python_exe: str) -> str:
         "    from dreamference.night_shift.night_shift_host import NightShiftHost\n"
         "    NightShiftHost.host_safety_ok = classmethod(lambda cls: True)\n"
         "    NightShiftHost.heavy_jobs = classmethod(lambda cls: [])\n"
+        # A task waits until 16 GiB are free, more than a hosted CI runner has in all.
+        "    NightShiftHost.mem_available_bytes = classmethod(lambda cls: 64 * 1024**3)\n"
         "if os.environ.get('RAGON_TEST_LEGACY_NIGHT_ENABLE') == '1':\n"
         "    from dreamference.night_shift import NightShiftScheduler\n"
         "    NightShiftScheduler._uses_automations = classmethod(lambda cls: False)\n"

@@ -102,9 +102,13 @@ def test_every_flag_a_doc_gives_a_ragon_command_is_defined_in_the_sources() -> N
     commands.md: any docs page, any `ragon <command> ... --flag` line.
     """
     source = _launcher_source()
+    # Codex defines the flags of its own commands; without its sources they cannot be looked up.
+    unknowable = set() if (ROOT / "codex" / "codex-rs").is_dir() else CODEX
     line = re.compile(r"(?<![\w-])ragon ([a-z][a-z-]*)(?: [a-z][a-z-]*)*([^`\n]*)")
     checked, missing = 0, []
     for page, number, match in _doc_command_matches(line):
+        if match.group(1) in unknowable:
+            continue
         rest = re.split(r"[`|;]|&&", match.group(2))[0]
         flags = re.findall(r"(?<![\w-])--([a-z][a-z0-9-]*)", rest)
         checked += len(flags)
