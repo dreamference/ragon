@@ -49,3 +49,9 @@ def test_it_tests_the_launcher_and_the_supervisor_in_the_export_never_in_codex()
 
 def test_the_workflow_has_read_only_permissions():
     assert workflow()["permissions"] == {"contents": "read"}
+
+
+def test_the_accounts_service_of_the_live_pairing_test_finds_its_packages():
+    builder = next(s for s in workflow()["jobs"]["launcher"]["steps"] if s.get("name") == "Builder")["run"]
+    for package in ("argon2-cffi", "cryptography"):
+        assert f"'{package}>=" in builder, package
