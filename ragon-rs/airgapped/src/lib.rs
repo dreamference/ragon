@@ -1005,6 +1005,21 @@ fn file_states(files: impl IntoIterator<Item = PathBuf>) -> Vec<FileState> {
     files.into_iter().map(state).collect()
 }
 
+/// The state of the folder that holds, or would hold, `file`: a file that came and went changes when it
+/// was written. The nearest one above stands for a folder that is not there; `None` if that cannot be
+/// read.
+fn folder_state(file: &Path) -> FileState {
+    let file = std::path::absolute(file).ok()?;
+    for folder in file.ancestors().skip(1) {
+        match std::fs::metadata(folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+            Ok(_) => return file_states([folder.to_path_buf()]).pop()?,
+        }
+    }
+    None
+}
+
 /// A session whose level was `off`, with nothing unclear about it. [`Open::still`] says whether that
 /// held ever since: a file that was changed and changed back counts as `on`.
 #[derive(Clone, Debug)]
@@ -1012,6 +1027,8 @@ pub struct Open {
     ids: Vec<String>,
     folders: Vec<PathBuf>,
     states: Vec<FileState>,
+    /// Of the folders with the projects' own configuration files.
+    around: Vec<FileState>,
 }
 
 impl Open {
@@ -1023,14 +1040,23 @@ impl Open {
             ids: ids.iter().map(ToString::to_string).collect(),
             folders: folders.iter().map(|folder| folder.to_path_buf()).chain([here]).collect(),
             states: Vec::new(),
+            around: Vec::new(),
         };
         // Before the level is read, so that a change in between shows at the next look.
+        open.around = open.folder_states();
         open.states = file_states(open.files());
-        open.is_off().then_some(open)
+        (open.around.iter().all(Option::is_some) && open.is_off()).then_some(open)
     }
 
     pub fn still(&self) -> bool {
-        file_states(self.files()) == self.states && self.is_off()
+        file_states(self.files()) == self.states
+            && self.folder_states() == self.around
+            && self.is_off()
+    }
+
+    fn folder_states(&self) -> Vec<FileState> {
+        let project = |folder: &PathBuf| folder_state(config_files(folder).first()?);
+        self.folders.iter().map(project).collect()
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -1395,6 +1421,35 @@ mod tests {
             level("ragon_airgapped = \"off\"\n");
             assert!(!open.still(), "it was on in between");
             assert!(now().is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1561: neither snapshot sees the file that was there in between.
+    #[test]
+    fn a_policy_file_that_came_and_went_in_between_ends_open() {
+        let dir = std::env::temp_dir().join(format!("ragon-open-gone-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("here")).unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = |folder: &str| Open::now(&["thread-of-no-session"], &[&dir.join(folder)]);
+        // The machine that runs the test may be air-gapped itself.
+        if let Some(open) = now("here") {
+            assert!(open.still());
+            tick();
+            let file = dir.join("here/dreamference.toml");
+            std::fs::write(&file, "ragon_airgapped = \"on\"\n").unwrap();
+            assert!(!open.still());
+            std::fs::remove_file(&file).unwrap();
+            assert!(!open.still(), "it was on in between");
+            assert!(now("here").is_some());
+        }
+        // The folder itself may come and go with the file: the nearest one above it tells.
+        if let Some(open) = now("later") {
+            assert!(open.still());
+            tick();
+            std::fs::create_dir(dir.join("later")).unwrap();
+            std::fs::remove_dir(dir.join("later")).unwrap();
+            assert!(!open.still(), "a folder with a policy may have been there");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
