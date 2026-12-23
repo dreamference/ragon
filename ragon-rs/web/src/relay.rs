@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -1493,29 +1494,73 @@ mod tests {
         run(3, RunState::Done, Some("h1"));
 
         // Not said yet: the request waits, and one of the two gets it once the run says whose it is.
-        for state in [RunState::Starting, RunState::Running] {
-            run(4, state, None);
+        for (n, state) in [(4, RunState::Starting), (5, RunState::Running)] {
+            run(n, state, None);
             assert_eq!(handled("u1", vec![], 300, nothing).await, 0, "before the run says it");
-            assert_eq!(handled("u1", vec![], 2_000, &|_, _| run(4, RunState::Skipped, None)).await, 1);
-            run(4, state, None);
-            assert_eq!(handled("u1", vec![], 500, &|_, _| run(4, RunState::Running, Some("u1"))).await, 0);
+            assert_eq!(handled("u1", vec![], 2_000, &|_, _| run(n, RunState::Skipped, None)).await, 1);
+            run(n + 10, state, None);
+            assert_eq!(handled("u1", vec![], 500, &|_, _| run(n + 10, RunState::Running, Some("u1"))).await, 0);
+            run(n + 10, RunState::Done, None);
         }
         // Answered or over meanwhile: nobody is asked any more.
         for over in [
             json!({"method": "serverRequest/resolved", "params": {"threadId": thread, "requestId": 40}}),
             json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "u1", "status": "completed"}}}),
         ] {
-            run(4, RunState::Running, None);
+            run(6, RunState::Running, None);
             assert_eq!(handled("u1", vec![], 500, &|shared, out| {
                 receive(&server, shared, out, 9, &over.to_string(), &up_tx);
-                run(4, RunState::Skipped, None);
+                run(6, RunState::Skipped, None);
             }).await, 0, "{over}");
         }
-        // A run that never says it: the person's after five seconds.
-        run(4, RunState::Running, None);
+
+        // The runner's side of it: whether the run may answer in this turn, asked as the runner asks.
+        let runner_gets = |n: u64, turn: &str| {
+            let mut rec = store.load_run("hb", &format!("run-{n}")).unwrap();
+            store.claim_turn(&mut rec, turn).unwrap()
+        };
+        // A run that does not say it: the person's after five seconds. The tab has not answered yet
+        // when the runner gets there, and the runner stays out of the turn.
+        run(7, RunState::Running, None);
         let asked = std::time::Instant::now();
         assert_eq!(handled("u1", vec![], 8_000, nothing).await, 1);
         assert!((5..8).contains(&asked.elapsed().as_secs()), "{:?}", asked.elapsed());
+        assert!(!runner_gets(7, "u1"), "the tab has the request");
+        run(7, RunState::Running, None); // the runner saves its own copy of the record
+        assert!(!runner_gets(7, "u1"), "the tab has the request");
+        // `ragon web` starts again before the tab answered: the tab gets it again, at once.
+        assert_eq!(handled("u1", vec![], 0, nothing).await, 1, "after a restart");
+        // The next turn of the chat may still be the heartbeat's.
+        assert!(runner_gets(7, "u2"));
+        assert_eq!(handled("u2", vec![], 300, nothing).await, 0);
+        run(7, RunState::Done, None);
+
+        // The runner gets there just before the limit: the tab never sees the request.
+        run(8, RunState::Running, None);
+        let (home, runner_won) = (server.config.codex_home.clone(), Arc::new(AtomicBool::new(false)));
+        let won = runner_won.clone();
+        assert_eq!(handled("u3", vec![], 6_000, &|_, _| {
+            let (home, won) = (home.clone(), won.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(4_800)).await;
+                let store = AutomationStore::new(home);
+                let mut rec = store.load_run("hb", "run-8").unwrap();
+                won.store(store.claim_turn(&mut rec, "u3").unwrap(), Ordering::SeqCst);
+            });
+        }).await, 0);
+        assert!(runner_won.load(Ordering::SeqCst), "one of the two answers");
+        run(8, RunState::Done, None);
+
+        // The claim cannot be written: the tab waits for it, for the runner could still get the turn.
+        run(9, RunState::Running, None);
+        let (lock, aside) = (store.lock_path(), store.lock_path().with_extension("aside"));
+        std::fs::rename(&lock, &aside).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(handled("u4", vec![], 5_600, nothing).await, 0);
+        std::fs::remove_dir(&lock).unwrap();
+        std::fs::rename(&aside, &lock).unwrap();
+        assert_eq!(handled("u4", vec![], 8_000, nothing).await, 1);
+        assert!(!runner_gets(9, "u4"));
     }
 
     #[test]
