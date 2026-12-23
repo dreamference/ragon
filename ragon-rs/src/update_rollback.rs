@@ -221,8 +221,11 @@ pub fn doctor_line() -> Option<String> {
     open_line(&here().ok()?.layout, only_administrators_write)
 }
 
-fn open_line(_layout: &Layout, _trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
-    None
+fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
+    let why = ragon_update_rollback::open_paths(layout).filter(|_| counts(layout, trusted))?;
+    Some(format!(
+        "Update rollback, at the last start of this machine: {why}. The services still start the installed version."
+    ))
 }
 
 /// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
