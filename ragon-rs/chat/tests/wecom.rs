@@ -273,6 +273,11 @@ async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, 
                     let _ = reply.send(script(&method, &params));
                 }
                 AgentCommand::Respond { id, result } => resp.lock().unwrap().push((id, result)),
+                // A thread already open is asked whether it is air-gapped before a message goes in.
+                AgentCommand::Web { path, reply, .. } => {
+                    let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default().to_string();
+                    let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+                }
                 _ => {}
             }
         }
