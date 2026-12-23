@@ -56,7 +56,7 @@ COUNT = r"\d+ [a-z]+(?: passed)?"
 SUMMARY = re.compile(
     rf"^(?:=+ )?({COUNT}(?:, {COUNT})*) in \d+(?:\.\d+)?s(?: \([\d:]+\))?(?: =+)?$", re.MULTILINE
 )
-# Pytest's list of outcomes (-r) stands under this title, after everything a test printed.
+# Pytest's list of outcomes (-r) stands once under this title, between what the tests printed and the summary.
 OUTCOMES = re.compile(r"^=+ short test summary info =+$", re.MULTILINE)
 PASSED = re.compile(r"^PASSED (.+)$", re.MULTILINE)
 CLEAN = re.compile(r"\d+ (?:passed|warnings?|subtests passed)")
@@ -136,12 +136,18 @@ def case_problem(output: str, expected: list[str]) -> str | None:
     if not expected:
         return "the engine has no cases for it"
     _, *lists = OUTCOMES.split(output)
-    passed, wanted = Counter(PASSED.findall(lists[-1]) if lists else []), Counter(expected)
+    if len(lists) > 1:
+        return f"{len(lists)} lists of outcomes"
+    closing = SUMMARY.search(lists[0]) if lists else None
+    names = PASSED.findall(lists[0][: closing.start()]) if closing else []
+    passed, wanted = Counter(names), Counter(expected)
     problems = []
     if lost := sorted((wanted - passed).elements()):
         problems.append(f"no pass of {', '.join(lost)}")
     if extra := sorted((passed - wanted).elements()):
         problems.append(f"passed, but not one of its cases: {', '.join(extra)}")
+    if closing and not problems and not closing[1].startswith(f"{len(names)} passed"):
+        problems.append(f"pytest names {len(names)} passed cases, but counts {closing[1]}")
     return "; ".join(problems) or None
 
 
