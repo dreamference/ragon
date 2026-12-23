@@ -37,6 +37,7 @@ ASK = "Remember the word heron."
 PROMPT = "Look at the build once more."
 RESULT = "The build is still green."
 HELP = "Look at the log for me."
+OWN_HELP = "Ask a helper about the log."
 
 pytestmark = [
     pytest.mark.installed_binary,
@@ -47,7 +48,8 @@ pytestmark = [
 class Model(StandIn):
     """Asks once to leave the sandbox in a scheduled turn, then reports.
 
-    With `with_helper` it starts a helper chat, which asks instead, and waits for it.
+    With `with_helper` it starts a helper chat, which asks instead, and waits for it. In a chat where
+    `OWN_HELP` was asked, that turn started the helper, and the scheduled one only writes to it.
     """
 
     def do_GET(self):  # noqa: N802
@@ -58,35 +60,44 @@ class Model(StandIn):
         else:
             super().do_GET()
 
-    def do_POST(self):  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        self.server.requests.append(body)
+    def wanted_call(self, body: dict) -> tuple[str, str, dict] | None:
+        """The tool call of this answer (its id, name and arguments), if it is not the last one."""
         items = body.get("input", [])
-        scheduled = PROMPT in json.dumps(items)
-        helper = HELP in json.dumps(items) and not scheduled
+        text = json.dumps(items)
+        scheduled = PROMPT in text
         answers = {
             item["call_id"]: item["output"]
             for item in items
             if item.get("type") == "function_call_output"
         }
-        call = None
-        if scheduled and self.server.with_helper:
+        persons = OWN_HELP in text
+        if persons or (scheduled and self.server.with_helper):
             if "call-spawn" not in answers:
-                call = ("call-spawn", "spawn_agent", {"message": HELP})
-            elif "call-wait" not in answers:
-                agent = json.loads(answers["call-spawn"])["agent_id"]
-                call = ("call-wait", "wait_agent", {"targets": [agent], "timeout_ms": 60_000})
-        elif (scheduled or helper) and "call-out" not in answers:
-            names = {tool.get("name") for tool in body.get("tools", [])}
-            tool, key = (
-                ("exec_command", "cmd") if "exec_command" in names else ("shell_command", "command")
-            )
-            arguments = {
-                key: f"touch {self.server.outside}",
-                "sandbox_permissions": "require_escalated",
-                "justification": "write outside the project",
-            }
-            call = ("call-out", tool, arguments)
+                return "call-spawn", "spawn_agent", {"message": HELP}
+            agent = json.loads(answers["call-spawn"])["agent_id"]
+            if persons and scheduled and "call-send" not in answers:
+                return "call-send", "send_input", {"target": agent, "message": "Hurry up."}
+            if not persons and "call-wait" not in answers:
+                return "call-wait", "wait_agent", {"targets": [agent], "timeout_ms": 60_000}
+            return None
+        if "call-out" in answers or not (scheduled or HELP in text):
+            return None
+        names = {tool.get("name") for tool in body.get("tools", [])}
+        tool, key = (
+            ("exec_command", "cmd") if "exec_command" in names else ("shell_command", "command")
+        )
+        arguments = {
+            key: f"touch {self.server.outside}",
+            "sandbox_permissions": "require_escalated",
+            "justification": "write outside the project",
+        }
+        return "call-out", tool, arguments
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        self.server.requests.append(body)
+        scheduled = PROMPT in json.dumps(body.get("input", []))
+        call = self.wanted_call(body)
         if call:
             call_id, name, arguments = call
             item = {
@@ -96,7 +107,7 @@ class Model(StandIn):
                 "name": name,
                 "arguments": json.dumps(arguments),
             }
-            if name.endswith("_agent"):
+            if name.endswith("_agent") or name == "send_input":
                 item["namespace"] = "multi_agent_v1"
         else:
             if scheduled:
@@ -436,3 +447,133 @@ def test_what_a_helper_chat_of_a_heartbeat_asks_is_declined_too(beat):
         if item.get("call_id") == "call-out" and item["type"] == "function_call_output"
     ]
     assert answers, "the helper chat never had an answer to its request"
+
+
+class Person:
+    """Somebody with the chat open: another client of the shared app-server."""
+
+    def __init__(self, beat: Beat, rpc: Rpc) -> None:
+        self.beat, self.rpc, self.asked = beat, rpc, None
+
+    async def writes(self, text: str, *until: str) -> None:
+        """Starts a turn with `text` and reads until each of the `until` messages has come."""
+        seen = len(self.rpc.log)
+        words = {"type": "text", "text": text, "text_elements": []}
+        turn = await self.rpc.call("turn/start", {"threadId": self.beat.thread, "input": [words]})
+        assert "error" not in turn, turn
+        while missing := set(until) - {message.get("method") for _, message in self.rpc.log[seen:]}:
+            assert await self.rpc.read(60), f"closed while waiting for {missing}"
+        for _, message in self.rpc.log[seen:]:
+            if str(message.get("method")).endswith("/requestApproval"):
+                self.asked = message["id"]
+
+    async def approves(self) -> None:
+        """Allows what was asked; only a request nobody else has answered still runs the command."""
+        assert not self.beat.model.outside.exists()
+        await self.rpc.send({"id": self.asked, "result": {"decision": "accept"}})
+        for _ in range(300):
+            if self.beat.model.outside.exists():
+                return
+            await asyncio.sleep(0.1)
+        pytest.fail("somebody else had answered the request")
+
+
+async def beat_while(beat: Beat, method: str, act) -> tuple[dict, Person]:
+    """One heartbeat on a shared app-server; `act(person)` runs before the runner's `method` goes on.
+
+    The runner connects through a relay here, which holds that one message back.
+    """
+    beat.model.go_on.set()
+    server, relay = beat.run / "server.sock", beat.run / "relay.sock"
+    shared = subprocess.Popen(
+        [beat.ragon, "app-server", "--listen", f"unix://{server}"],
+        cwd=beat.work,
+        env=beat.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    held, streams = asyncio.Event(), []
+
+    async def back(source, target):
+        with suppress(OSError):
+            while data := await source.read(1 << 16):
+                target.write(data)
+                await target.drain()
+        target.close()
+
+    async def connected(reader, writer):
+        from test_model_gate_session_ws import frame, read_frame
+
+        up_reader, up_writer = await asyncio.open_unix_connection(server)
+        streams.append(asyncio.create_task(back(up_reader, writer)))
+        with suppress(asyncio.IncompleteReadError, OSError):
+            up_writer.write(await reader.readuntil(b"\r\n\r\n"))
+            while True:
+                opcode, payload = await read_frame(reader)
+                if not held.is_set() and json.loads(payload).get("method") == method:
+                    await act(person)
+                    held.set()
+                up_writer.write(frame(opcode, payload, masked=True))
+                await up_writer.drain()
+        up_writer.close()
+
+    try:
+        for _ in range(300):
+            if server.exists():
+                break
+            await asyncio.sleep(0.1)
+        rpc = await Rpc.attach_unix(server)
+        await rpc.initialize(experimental_api=True)
+        person = Person(beat, rpc)
+        settings = {
+            "cwd": str(beat.work),
+            "approvalPolicy": "on-request",
+            "sandbox": "workspace-write",
+        }
+        beat.thread = (await rpc.call("thread/start", settings))["result"]["thread"]["id"]
+        await person.writes(ASK, "turn/completed")
+        runs = heartbeat(beat.home, beat.thread)
+        async with await asyncio.start_unix_server(connected, relay):
+            runner = await asyncio.create_subprocess_exec(
+                beat.ragon.with_name(RUNNER),
+                *("run-1", "--automation", "beat"),
+                cwd=beat.work,
+                env={**beat.env, "RAGON_APP_SERVER_SOCKET": str(relay)},
+            )
+            await asyncio.wait_for(runner.wait(), 90)
+            assert held.is_set(), f"the runner never sent {method}"
+            record = json.loads((runs / "run-1.json").read_text(encoding="utf-8"))
+            await person.approves()
+            await rpc.close()
+        return record, person
+    finally:
+        shared.kill()
+        shared.wait(timeout=5)
+
+
+def test_a_turn_a_person_started_first_stays_theirs(beat):
+    async def act(person: Person) -> None:
+        await person.writes(HELP, "item/commandExecution/requestApproval")
+
+    record, person = asyncio.run(beat_while(beat, "turn/start", act))
+    assert record["state"] == "skipped", record
+    assert "joined the turn that was running" in record["skip_reason"]
+    assert record.get("turn_id") is None
+    ended = [
+        m["params"]["turn"]["status"]
+        for _, m in person.rpc.log
+        if m.get("method") == "turn/completed"
+    ]
+    assert "interrupted" not in ended
+
+
+def test_a_helper_a_person_started_stays_theirs_when_the_heartbeat_writes_to_it(beat):
+    async def act(person: Person) -> None:
+        await person.writes(OWN_HELP, "item/commandExecution/requestApproval", "turn/completed")
+
+    record, _ = asyncio.run(beat_while(beat, "thread/resume", act))
+    assert record["state"] == "done", record
+    assert record["final_message"] == RESULT
+    sent = [r for r in beat.model.requests if "call-send" in json.dumps(r["input"])]
+    assert sent, "the heartbeat never wrote to the helper"
