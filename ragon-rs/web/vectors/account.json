@@ -210,6 +210,21 @@
       "name": "a device session without an account is refused",
       "message": {"type": "account/deviceSession"},
       "accept": false
+    },
+    {
+      "name": "trusting the primary that replaced the remembered one names its certificate",
+      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "accept": true
+    },
+    {
+      "name": "trusting a primary without naming the certificate is refused",
+      "message": {"type": "account/trustPrimary"},
+      "accept": false
+    },
+    {
+      "name": "trusting a primary by its address is refused: only the certificate shown counts",
+      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "host": "main-box"},
+      "accept": false
     }
   ]
 }

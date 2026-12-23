@@ -114,6 +114,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
       locale: () => "en-US",
       session: new AdminSession(() => codexHome, codexHome),
       companyLogin: new CompanyLogin(async () => {}),
+      stopServer: () => server?.stop(),
     };
   }, 120_000);
 
