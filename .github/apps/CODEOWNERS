@@ -966,6 +966,7 @@
 /scripts/ci/node_update_container.py             @dreamference/release
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_linux_node_update.py                @dreamference/release
+/tests/test_ragon_rs_small_workspaces.py                @dreamference/quality
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
 /tests/test_release_build_messenger_round_trip_gate.py  @dreamference/quality
 /tests/test_release_build_live_sync_gate.py             @dreamference/quality
