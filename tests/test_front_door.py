@@ -1,0 +1,444 @@
+"""The primary's door: policy, session table, checks and forwarding together (FRONTDOOR §2.4, §2.6).
+
+The nodes are stand-ins behind the product's own node port with real certificates. Each answers the
+primary's question for its load and any model request. The primary's own engine is a plain server.
+"""
+
+import asyncio
+import contextlib
+import functools
+import json
+import time
+
+import pytest
+
+from dreamference.node.group_endpoint import front_door
+from dreamference.node.group_endpoint.door_nodes import NODES_FILE
+from dreamference.node.group_endpoint.door_request import DoorRequest
+from dreamference.node.group_endpoint.forward_client import ForwardClient
+from dreamference.node.group_endpoint.forward_node import ForwardNode
+from dreamference.node.group_endpoint.front_door import FrontDoor
+from dreamference.node.group_endpoint.node_report import NodeReport
+from dreamference.node.group_endpoint.placement import Placement
+from dreamference.node.group_endpoint.placement_limits import PlacementLimits
+from tests.test_cluster_certificates import (  # noqa: F401 - three of them are fixtures
+    NODE,
+    OTHER,
+    authority,
+    nodes,
+    primary,
+    pytestmark,
+)
+from tests.test_group_endpoint_forward import (  # noqa: F401 - one of them is a fixture
+    CREATED,
+    FIRST,
+    LAST,
+    SSE,
+    Browser,
+    StandIn,
+    chunk,
+    links,
+    run,
+    soon,
+)
+
+ANSWER = CREATED + FIRST + LAST
+PRIMARY = "primary"
+CAP = 2
+
+
+def report(cap=CAP, longest=1000, state="ok"):
+    load = {"sessions_busy": 0, "queue": 0, "sessions_total": cap, "max_context": longest}
+    known = {"state": state, "hold": None, "node_id": "n", "version": "1", "build": "b"}
+    return {**known, **load, "marks_every_s": None, "histories": None}
+
+
+class Node(StandIn):
+    """A node, or with `local` the primary's own engine, that counts what runs on it."""
+
+    def __init__(self, folder, node_id, **said):
+        super().__init__(folder, node_id, self.reply)
+        self.said = said
+        self.hold = asyncio.Event()
+        self.hold.set()
+        self.status = 200
+        self.running = 0
+        self.checks = 0
+
+    async def local(self):
+        self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def reply(self, _node, reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        if head.startswith(b"GET /ragon/v1/load "):
+            self.checks += 1
+            body = json.dumps(report(**self.said)).encode()
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%b" % (len(body), body))
+            await writer.drain()
+            return
+        length = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
+        self.requests.append(json.loads(await reader.readexactly(length)))
+        self.running += 1
+        left = asyncio.ensure_future(reader.read())
+        held = asyncio.ensure_future(self.hold.wait())
+        try:
+            await asyncio.wait({left, held}, return_when=asyncio.FIRST_COMPLETED)
+            if self.status != 200:
+                line = (
+                    f"HTTP/1.1 {self.status} No\r\nRetry-After: 9\r\nContent-Length: 4\r\n\r\nfull"
+                )
+                writer.write(line.encode())
+            elif held.done():
+                pieces = b"".join(chunk(piece) for piece in (CREATED, FIRST, LAST))
+                writer.write(SSE + pieces + b"0\r\n\r\n")
+            await writer.drain()
+        finally:
+            self.running -= 1
+            left.cancel()
+            held.cancel()
+
+
+class Cluster:
+    """Two nodes, the first `listed` of them in the list, and a primary whose door is open."""
+
+    def __init__(self, links, folder, listed=2, **own):  # noqa: F811
+        self.links, self.folder, self.listed = links, folder, listed
+        self.a, self.b = Node(links / NODE, NODE), Node(links / OTHER, OTHER)
+        self.own = Node(links, PRIMARY, **own)
+        self.own_up = True
+        self.door = None
+
+    async def __aenter__(self):
+        await self.a.__aenter__()
+        await self.b.__aenter__()
+        await self.own.local()
+        self.write(*(self.a, self.b)[: self.listed])
+        await self.open()
+        return self
+
+    async def __aexit__(self, *_):
+        self.door.close()
+        for node in (self.a, self.b, self.own):
+            node.hold.set()
+            node.server.close()
+
+    def write(self, *listed, tested=True):
+        rows = {n.node_id: {"host": "127.0.0.1", "port": n.port, "tested": tested} for n in listed}
+        text = json.dumps({"version": 1, "nodes": rows})
+        (self.folder / NODES_FILE).write_text(text, encoding="utf-8")
+
+    def follow(self, *listed):
+        """The host changed the list and the time to read it again has come."""
+        self.write(*listed)
+        self.door._read()
+
+    async def open(self):
+        """The gate starts: it knows the list of the nodes and nothing else."""
+
+        def own():
+            return ForwardNode(PRIMARY, "127.0.0.1", self.own.port, None, local=True)
+
+        async def ask(_seen):
+            if not self.own_up:
+                raise OSError("the engine is down")
+            return report(**self.own.said)
+
+        def settings():
+            return {"nodes": {}}
+
+        if self.door is not None:
+            self.door.close()
+        self.door = FrontDoor(own, self.folder, self.links / PRIMARY, settings, ask)
+        self.door.follow()
+
+    async def ready(self, *names):
+        """Waits until exactly these are in the pool."""
+        while set(self.door._placement._pool) != set(names):
+            await asyncio.sleep(0.01)
+
+    def ask(self, browser, session=None, user="u", text="hi"):
+        """One request; a task that ends with its `ForwardResult`."""
+        headers = [(b"thread-id", session.encode())] if session else []
+        body = json.dumps({"input": text, "stream": True}).encode()
+        asked = DoorRequest.build("/v1/responses", headers, body, user, None)
+        gone = asyncio.ensure_future(browser.gone())
+        client = ForwardClient(browser.gate_writer)
+        return asyncio.ensure_future(self.door.run(asked, client, gone))
+
+    async def where(self, session=None, **fields):
+        """Runs one request to its end; the node that answered it."""
+        async with Browser() as browser:
+            work = self.ask(browser, session, **fields)
+            assert (await browser.head())[0] == 200
+            assert await browser.body() == ANSWER
+            result = await work
+            assert (result.outcome, result.failures) == ("finished", [])
+            return result.node_id
+
+    @contextlib.asynccontextmanager
+    async def running(self, node, session=None, **fields):
+        """A request that runs on `node` until the block ends."""
+        node.hold.clear()
+        async with Browser() as browser:
+            before = node.running
+            work = self.ask(browser, session, **fields)
+            while node.running == before:
+                await asyncio.sleep(0.01)
+                assert not work.done()
+            yield browser
+            browser.writer.transport.abort()
+            await soon(asyncio.wait({work}))
+
+
+@pytest.fixture
+def cluster(links, tmp_path):  # noqa: F811
+    return functools.partial(Cluster, links, tmp_path)
+
+
+def error_of(body):
+    return json.loads(body)["error"]["code"]
+
+
+def test_a_session_stays_a_new_one_goes_to_the_least_loaded_and_the_primary_is_last(cluster):
+    async def scenario():
+        async with cluster() as made:
+            home = await made.where("s1")
+            assert home != PRIMARY
+            first, second = (made.a, made.b) if home == NODE else (made.b, made.a)
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            async with made.running(first, "s1"):
+                assert await made.where("s2") == second.node_id
+            first.hold.set()
+            async with made.running(first, "s1"), made.running(first, "s1"):
+                assert await made.where("s3") == second.node_id
+                async with made.running(second, "s4"), made.running(second, "s5"):
+                    assert await made.where("s6") == PRIMARY
+            first.hold.set()
+            second.hold.set()
+            assert await made.where("s1") == home
+            assert await made.where("s6") == PRIMARY, "its history is there"
+
+            await made.open()  # the gate starts again
+            assert len(made.door._placement._table) == 0
+            assert await made.where("s6") != PRIMARY, "nothing is known of before"
+            assert await made.where("s1") in (NODE, OTHER)
+            assert len(made.door._placement._table) == 2
+
+    run(scenario())
+
+
+def test_a_session_from_before_the_first_node_stays_with_its_history(cluster):
+    async def scenario():
+        async with cluster(listed=0) as made:
+            assert not made.door.active
+            made.write(made.a, tested=False)
+            made.door.follow()
+            assert made.door.active
+            await soon(made.ready(PRIMARY))
+            assert await made.where("s1") == PRIMARY
+            made.follow(made.a)
+            await soon(made.ready(NODE, PRIMARY))
+            assert await made.where("s1") == PRIMARY
+            assert await made.where("s2") == NODE
+
+    run(scenario())
+
+
+def test_a_request_that_fits_no_node_is_refused_before_it_waits(cluster):
+    async def scenario():
+        async with cluster(longest=500) as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            async with Browser() as browser:
+                work = made.ask(browser, text="x " * 1000 * 17)
+                status, _ = await browser.head()
+                body = await browser.body()
+                assert (status, error_of(body)) == (400, "context_length_exceeded")
+                assert b"1000 tokens" in body
+                assert ((await work).outcome, made.door._placement.sent) == ("refused", 0)
+            # Perhaps too long: the engine with the most room decides.
+            made.a.said["longest"] = made.b.said["longest"] = 400
+            for node in (NODE, OTHER):
+                made.door._states.node(node).wake.set()
+            while made.door._placement.largest() != 500:
+                await asyncio.sleep(0.01)
+            assert await made.where(text="word " * 500) == PRIMARY
+
+    run(scenario())
+
+
+def test_a_request_moves_to_another_node_and_the_dead_one_gets_no_more(cluster):
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            home = await made.where("s1")
+            dead, alive = (made.a, made.b) if home == NODE else (made.b, made.a)
+            dead.server.close()
+            async with Browser() as browser:
+                work = made.ask(browser, "s1")
+                assert (await browser.head())[0] == 200
+                assert await browser.body() == ANSWER
+                result = await work
+            assert result.failures == [(home, "unreachable")]
+            assert result.node_id == alive.node_id
+            assert home not in made.door._placement._pool
+            assert await made.where("s1") == alive.node_id, "the session moved with it"
+            assert made.door._placement._running == {}
+            assert made.door._turns == {}
+
+    run(scenario())
+
+
+def test_the_only_node_says_itself_that_it_is_full_and_at_once(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            made.a.status = 503
+            async with Browser() as browser:
+                work = made.ask(browser)
+                status, head = await browser.head()
+                assert (status, await browser.body()) == (503, b"full")
+                assert "retry-after: 9" in head
+                assert (await work).failures == [(NODE, "node-error")]
+            assert NODE in made.door._placement._pool, "it answered, so it is not down"
+
+    run(scenario())
+
+
+def test_a_failure_right_after_a_restart_waits_for_the_first_checks(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.a.server.close()
+            made.door._placement.node_ready(NODE, seats=1, max_length=1000)  # a check just before
+            made.door._states.node(NODE).report = NodeReport.parse(json.dumps(report()).encode())
+            async with Browser() as browser:
+                work = made.ask(browser)
+                assert (await browser.head())[0] == 200
+                result = await work
+                assert (result.failures, result.node_id) == ([(NODE, "unreachable")], PRIMARY)
+
+    run(scenario())
+
+
+def test_the_primarys_own_engine_failing_takes_it_out(cluster):
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            made.own.server.close()
+            made.own_up = False
+            made.follow()
+            await soon(made.ready(PRIMARY))
+            async with Browser() as browser:
+                work = made.ask(browser)
+                assert (await browser.head())[0] == 502
+                assert error_of(await browser.body()) == "node_unreachable"
+                assert (await work).failures == [(PRIMARY, "unreachable")]
+            await soon(made.ready())
+
+    run(scenario())
+
+
+def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeypatch):
+    limits = PlacementLimits(interactive_wait_s=0.3)
+    monkeypatch.setattr(front_door, "Placement", functools.partial(Placement, limits=limits))
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            async with made.running(made.a), made.running(made.a), Browser() as browser:
+                work = made.ask(browser)
+                status, head = await browser.head()
+                assert (status, error_of(await browser.body())) == (503, "server_overloaded")
+                assert "retry-after:" in head
+                assert (await work).outcome == "refused"
+                assert len(made.a.requests) == 2
+
+    run(scenario())
+
+
+def test_a_client_that_leaves_the_queue_gives_its_place_to_the_next(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            async with Browser() as second, Browser() as third:
+                async with made.running(made.a), made.running(made.a):
+                    left = made.ask(second, text="left")
+                    stays = made.ask(third, text="stays")
+                    await asyncio.sleep(0.05)
+                    assert not left.done()
+                    assert not stays.done()
+                    second.writer.transport.abort()
+                    await soon(asyncio.wait({left}))
+                    assert left.result().outcome == "client-gone"
+                    made.a.hold.set()
+                assert (await third.head())[0] == 200
+                await stays
+            assert [r["input"] for r in made.a.requests].count("left") == 0
+
+    run(scenario())
+
+
+def test_a_request_that_waits_or_streams_keeps_no_other_waiting(cluster):
+    """The policy is free while a request is forwarded: others start, end and are refused."""
+
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            home = await made.where("s1")
+            busy, free = (made.a, made.b) if home == NODE else (made.b, made.a)
+            async with made.running(busy, "s1"), made.running(busy, "s1"), Browser() as waits:
+                work = made.ask(waits, "s1")  # up to 5 s for its home
+                await asyncio.sleep(0)
+                started = time.monotonic()
+                for _ in range(5):
+                    assert await made.where() == free.node_id
+                assert time.monotonic() - started < 2
+                assert not work.done()
+                waits.writer.transport.abort()
+                await soon(asyncio.wait({work}))
+
+    run(scenario())
+
+
+def test_a_removed_node_loses_its_requests_and_gets_no_new_ones(cluster):
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            home = await made.where("s1")
+            gone, stays = (made.a, made.b) if home == NODE else (made.b, made.a)
+            gone.hold.clear()
+            async with Browser() as browser:
+                work = made.ask(browser, "s1")
+                while not gone.running:
+                    await asyncio.sleep(0.01)
+                made.follow(stays)
+                assert (await browser.head())[0] == 200
+                assert await browser.body() == ANSWER
+                assert (await work).node_id == stays.node_id
+            assert await made.where("s1") == stays.node_id
+            (made.folder / NODES_FILE).write_text("half a li", encoding="utf-8")
+            made.door._read()
+            assert made.door.active, "an unusable list changes nothing"
+            made.follow()
+            assert not made.door.active
+
+    run(scenario())
+
+
+def test_a_node_waits_for_its_self_test(cluster):
+    async def scenario():
+        async with cluster(listed=0) as made:
+            made.write(made.a, tested=False)
+            made.door.follow()
+            await soon(made.ready(PRIMARY))
+            while not made.a.checks:
+                await asyncio.sleep(0.01)
+            assert await made.where() == PRIMARY
+            made.follow(made.a)
+            await soon(made.ready(NODE, PRIMARY))
+
+    run(scenario())

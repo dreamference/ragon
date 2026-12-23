@@ -294,3 +294,25 @@ def test_one_off_sessions_do_not_pile_up_and_a_running_one_keeps_its_home() -> N
     assert door.send(session="long")[1:] == ("a", HOME)
     assert door.send(session="once-49")[1:] == ("a", HOME)
     assert door.send(session="once-0")[1:] == ("b", LEAST_LOADED)
+
+
+def test_the_longest_request_that_any_node_takes() -> None:
+    door = Door()
+    assert door.policy.largest() is None
+    door.ready("a", 1, max_length=10)
+    door.ready("b", 0, max_length=20)
+    assert door.policy.largest() == 20
+    door.policy.node_out("b")
+    assert door.policy.largest() == 10
+
+
+def test_a_waiting_request_knows_whether_a_node_is_left_for_it() -> None:
+    door = Door(a=1)
+    door.ready("short", 1, max_length=5)
+    request_id, *_ = door.send(length=6)
+    assert door.policy.retry(request_id) == PlacementStep()
+    assert not door.policy.has_node(request_id)  # a failed it, and it is too long for the other
+    door.ready("b", 0)
+    assert door.policy.has_node(request_id)  # it only waits for a seat
+    door.policy.end(request_id)
+    assert not door.policy.has_node(request_id)
