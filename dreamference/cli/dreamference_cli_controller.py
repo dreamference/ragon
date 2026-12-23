@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Final
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
+from dreamference.cli.installed_version import InstalledVersion
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
@@ -6445,6 +6446,8 @@ def main(argv: list[str] | None = None) -> None:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
     _utf8_output()
+    if argv is None:
+        InstalledVersion().hand_over()
     try:
         with command_span():
             DreamferenceCLIController.run_cli(argv, log_startup=True)
