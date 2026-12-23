@@ -658,7 +658,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
         Keys(tmp_path),
         ModelStore.manifest_digest(source.manifest()),
     )
-    ids = ("a" * 32, "b" * 32)
+    ids, codes = ("a" * 32, "b" * 32), iter((0, 255, 0))
     records = [
         {"name": name, "node": node} for name, node in zip(("peer", "other"), ids, strict=True)
     ]
@@ -666,7 +666,11 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
         path = NodePairing.record_path(record["node"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record))
-    monkeypatch.setattr(NodePairing, "run", lambda *args: subprocess.CompletedProcess(args, 255))
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        lambda *args: subprocess.CompletedProcess(args, next(codes)),
+    )
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -709,10 +713,12 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
         else:
             other = NodePairing.record_path(ids[1])
             other.write_text(json.dumps(records[1]))
+            # A node that does not confirm keeps its pairing, and so the stage that uses it.
+            kept = not NodePairing.remove("peer") and spawn.procs[0].poll() is None
+            assert kept and (root / "link.peers").is_file()
             assert NodePairing.remove("peer")
             assert other.exists()
-        assert not (root / "link.peers").exists()
-        assert not (root / "link.key").exists() and not (root / "link.bind").exists()
+        assert not any((root / name).exists() for name in ("link.peers", "link.key", "link.bind"))
         assert service.status() == 3
         assert (root / "model" / "b.safetensors").exists()
         spawn.procs[0].wait(timeout=5)

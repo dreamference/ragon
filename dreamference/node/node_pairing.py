@@ -1526,37 +1526,39 @@ class NodePairing:
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
+        node_id = record["node"]
+        if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
+            if cls.run(record, "unpair").returncode != 0:
+                return (
+                    f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
+                    "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
+                    f"{cls.local_only_guidance()}"
+                )
+            # Once revoked, the key cannot authenticate another cleanup request.
+            cls._save({**record, UNPAIR_CONFIRMED: True})
+        (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
+        known_hosts = cls.known_hosts()
+        if known_hosts.exists():
+            result = subprocess.run(
+                ["ssh-keygen", "-q", "-R", cls.host_alias(node_id), "-f", str(known_hosts)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise OSError("Could not remove the node's host pin")
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
         from dreamference.advisor.state import AdvisorState
 
+        # One lock for both, so no Advisor setup can copy this pairing's key again in between.
         root = Path.home() / STATE_REL
         with LinkAuthorization.lock(root):
             state = AdvisorState.read(root)
-            aliases = (record["node"],) if state.peer_node else (record["name"], record["node"])
-            cls.record_path(record["node"]).unlink(missing_ok=True)
+            aliases = (node_id,) if state.peer_node else (record["name"], node_id)
+            cls.record_path(node_id).unlink(missing_ok=True)
             if (state.peer_node or state.peer) in aliases:
                 LinkAuthorization.revoke(root)
-        warning = ""
-        if ask_node and cls.run(record, "unpair").returncode != 0:
-            warning = (
-                f"⚠️  {record['name']} did not confirm; its authorized_keys may still hold the key "
-                f"(remove the line ending in `{KEY_COMMENT}` there)."
-            )
-        (cls.nodes_dir() / "model-probe" / f"{record['node']}.json").unlink(missing_ok=True)
-        subprocess.run(
-            [
-                "ssh-keygen",
-                "-q",
-                "-R",
-                cls.host_alias(record["node"]),
-                "-f",
-                str(cls.known_hosts()),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return warning
+        return ""
 
     @classmethod
     def run(

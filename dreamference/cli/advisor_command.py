@@ -22,6 +22,7 @@ from dreamference.advisor import (
 )
 from dreamference.advisor.hf_model_source import MANIFEST_SHA256
 from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
@@ -44,7 +45,7 @@ class AdvisorCommand:
     """Runs the `advisor` group."""
 
     @staticmethod
-    def default_env() -> AdvisorEnv:
+    def default_env(config_path: str | None = None) -> AdvisorEnv:
         """The environment of this build: the real engine, Hugging Face source, ssh probe and host."""
         root = Path.home() / STATE_REL
         pair = AdvisorPair()
@@ -62,6 +63,15 @@ class AdvisorCommand:
 
         engine = ProcessAdvisorEngine(root, peer_address)
         engine.peer_ready = lambda: SshPeerStatus(pair).ready(peer_name())
+        windows = sys.platform == _WINDOWS
+        features = (
+            ConfigFileStorageManager.load_config_dict(
+                ConfigPathResolver.resolve_path(config_path)
+            ).get("features")
+            if windows
+            else None
+        )
+        enabled = isinstance(features, dict) and features.get("advisor_windows_pair") is True
         return AdvisorEnv(
             root=root,
             engine=engine,
@@ -71,6 +81,9 @@ class AdvisorCommand:
             keys=SshLinkKeys(pair),
             manifest_sha256=MANIFEST_SHA256,
             peer_id=lambda peer: pair.trust(peer).node,
+            windows=windows,
+            windows_service=WindowsServiceManager() if windows else None,
+            windows_pair_enabled=enabled,
         )
 
     @staticmethod

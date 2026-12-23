@@ -21,11 +21,13 @@ Without an advisor set up, `ragon advise` has nobody to ask. When there is one, 
 ragon advise "Why does this test still fail?"
 ```
 
-To see which advisor node is found and at what level, run `ragon advise --status`. Sessions in this release do not ask the advisor on their own: a consultation happens when you ask for it.
+To see which advisor node is found and at what level, run `ragon advise --status`.
+
+Once an advisor is set up on a node, new sessions on that node also ask it on their own: when the same command still fails after two fix attempts, and before a session that changed files stops. Without that setup, a consultation happens only when you ask for it.
 
 ## What a consultation sends
 
-A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node. The changes are the file contents as they stand in your diff, so anything secret in them is sent too. Commit, stash or remove what the advisor should not see before you ask.
+A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node. A consultation that a session starts also sends your messages in that session and its steps, with command output, shortened to fit. The changes are the file contents as they stand in your diff, so anything secret in them is sent too. Commit, stash or remove what the advisor should not see before you ask.
 
 The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
 

@@ -24,3 +24,6 @@ class AdvisorEnv:
     keys: LinkKeys
     manifest_sha256: str | None = None  # pinned in the build; None refuses every fetch
     peer_id: Callable[[str], str] | None = None
+    windows: bool = False
+    windows_service: WindowsServiceManager | None = None
+    windows_pair_enabled: bool = False

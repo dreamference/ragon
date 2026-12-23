@@ -409,7 +409,9 @@ class NodeServe:
     @classmethod
     def _drop_authorized_key(cls, tag: str) -> bool:
         path = cls.authorized_keys()
-        if not path.is_file():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
             return False
         kept = [
             entry

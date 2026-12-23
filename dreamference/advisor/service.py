@@ -11,7 +11,7 @@ from dreamference.advisor.link_authorization import LinkAuthorization
 from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.setup_snapshot import SetupSnapshot
-from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 
@@ -39,7 +39,14 @@ class AdvisorService:
         self.say = say
         self.store = ModelStore(env.root, env.manifest_sha256)
 
-    def setup(self, half: int, peer: str, keep_desktop: bool = False) -> int:
+    def setup(
+        self,
+        half: int,
+        peer: str,
+        keep_desktop: bool = False,
+        *,
+        service_executable: Path | None = None,
+    ) -> int:
         """Measures the link, fetches the model, switches to text-only, loads the engine.
 
         Args:
@@ -52,11 +59,9 @@ class AdvisorService:
             int: 0 once this box's half listens; 1 when a step failed, with the boot target, the
                 pairing's files and an earlier setup put back.
         """
-        missing = self.env.engine.unavailable()
-        if missing:
-            self.say(
-                f"❌ The Advisor is not available on this box: {missing}. Nothing was changed."
-            )
+        blocked = self._blocked(half, peer, service_executable)
+        if blocked:
+            self.say(f"❌ {blocked}")
             return 1
         reading = self.env.probe.measure(peer)
         refusal = LinkMeasure.refusal(reading)
@@ -76,9 +81,28 @@ class AdvisorService:
             if not self.store.intact():  # a purge takes the same lock, so none can follow this
                 self.say(f"❌ Advisor setup failed: {CHANGED}. Nothing was switched.")
                 return 1
-            return self._start(half, peer, keep_desktop, link, len(fetched))
+            what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
+            ready = f"Model half {half}: {what}."
+            return (
+                self._start_windows(half, peer, service_executable, link, ready)
+                if self.env.windows
+                else self._start(half, peer, keep_desktop, link, ready)
+            )
 
-    def _start(self, half: int, peer: str, keep_desktop: bool, link: str, fetched: int) -> int:
+    def _blocked(self, half: int, peer: str, executable: Path | None) -> str:
+        """Why no setup can start on this box, or an empty string."""
+        if self.env.windows:
+            try:
+                self._windows_setup_executable(half, peer, executable)
+            except (OSError, ValueError) as error:
+                return f"{error} {WITHOUT_ADVICE}"
+            return ""
+        missing = self.env.engine.unavailable()
+        return (
+            missing and f"The Advisor is not available on this box: {missing}. Nothing was changed."
+        )
+
+    def _start(self, half: int, peer: str, keep_desktop: bool, link: str, ready: str) -> int:
         try:
             peer_node = self.env.peer_id(peer) if self.env.peer_id else ""
             own = self.env.keys.private_key().read_bytes()
@@ -86,8 +110,7 @@ class AdvisorService:
         except RuntimeError as error:
             self.say(f"❌ The pair link keys could not be set up: {error}. Nothing was switched.")
             return 1
-        what = f"fetched {fetched} file(s)" if fetched else "already here, hashes match"
-        self.say(f"Model half {half}: {what}.")
+        self.say(ready)
         before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         state = AdvisorState.read(self.env.root)
         state.installed = False  # until this half listens
@@ -150,6 +173,69 @@ class AdvisorService:
                 "The downloaded model is kept."
             )
 
+    def _windows_setup_executable(
+        self, half: int, peer: str, executable: Path | None
+    ) -> Path | None:
+        manager = self.env.windows_service
+        if not self.env.windows_pair_enabled or manager is None:
+            raise ValueError(WINDOWS_DISABLED)
+        if not PEER_RE.fullmatch(peer):
+            raise ValueError("Invalid Advisor peer name.")
+        if manager.exists():
+            if manager.configuration() != (half, peer, self.store.dir.resolve()):
+                raise ValueError(
+                    "Remove the current Advisor stage before changing its half, peer, or model directory."
+                )
+            return None
+        if executable is None:
+            raise ValueError("Supply the provisioned Advisor stage host with --service-executable.")
+        return executable
+
+    def _start_windows(
+        self, half: int, peer: str, executable: Path | None, link: str, ready: str
+    ) -> int:
+        """Registers and starts the stage's service; the caller holds the lock."""
+        manager = self.env.windows_service
+        assert manager is not None
+        self.say(ready)
+        state = AdvisorState.read(self.env.root)
+        state.half, state.peer, state.link = half, peer, link
+        try:
+            # Fetching can take a while. Check the registration again before changing it.
+            install = self._windows_setup_executable(half, peer, executable)
+            if install is not None:
+                manager.install(install, self.store.dir, half, peer)
+            manager.grant_model_access(self.store.dir.resolve())
+            state.installed = True
+            state.write(self.env.root)
+        except (OSError, ValueError) as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        if self.windows_control("start"):
+            return 1
+        self.say(f"✅ Advisor is set up (half {half}, link {link}).")
+        self.say(PREVIEW_NOTE)
+        return 0
+
+    def windows_control(self, operation: str) -> int:
+        """Run a local Windows service action, allowing stop with the preview disabled."""
+        manager = self.env.windows_service
+        if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
+            self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
+            return 1
+        state = AdvisorState.read(self.env.root)
+        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
+        try:
+            if not manager.exists() or (operation != _STOP and not state.installed):
+                self.say(f"Set up the Windows Advisor stage first. {WITHOUT_ADVICE}")
+                return 1
+            actions[operation]()
+        except OSError as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        self.say(f"Windows Advisor stage: {operation} complete.")
+        return 0
+
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
         if on:
@@ -180,6 +266,9 @@ class AdvisorService:
 
     def text_only(self, on: bool) -> int:
         """Switches the box to text-only (`on`) or back; records what it changed."""
+        if self.env.windows:
+            self.say("The Advisor text-only setting is available on systemd hosts.")
+            return 1
         with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
             state = AdvisorState.read(self.env.root)
             self._text_only(state, on=on)
@@ -192,15 +281,7 @@ class AdvisorService:
         if self.env.windows:
             return self._windows_status(state)
         if not state.installed:
-            missing = self.env.engine.unavailable()
-            self.say(
-                f"Advisor (Preview): not available on this box: {missing}."
-                if missing
-                else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
-            )
-            if self.store.present():
-                self.say("model: present (kept from an earlier setup)")
-            return 3
+            return self._not_set_up()
         healthy, whole = self.env.engine.healthy(), self.store.holds(state.files)
         lost = "" if healthy else self.env.engine.unavailable()
         model = "present" if whole else "incomplete" if self.store.present() else "missing"
@@ -221,8 +302,11 @@ class AdvisorService:
         return 0 if healthy and whole else 1
 
     def _not_set_up(self) -> int:
+        missing = "" if self.env.windows else self.env.engine.unavailable()
         self.say(
-            "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+            f"Advisor (Preview): not available on this box: {missing}."
+            if missing
+            else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
         )
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
@@ -252,10 +336,15 @@ class AdvisorService:
 
     def _remove(self, purge: bool) -> int:
         state = AdvisorState.read(self.env.root)
-        self.env.engine.unload()
+        if self.env.windows:
+            manager = self.env.windows_service
+            assert manager is not None
+            manager.uninstall(self.store.dir.resolve())
+        else:
+            self.env.engine.unload()
         for name in LINK_FILES:
             (self.env.root / name).unlink(missing_ok=True)
-        if state.previous_target:
+        if not self.env.windows and state.previous_target:
             self._text_only(state, on=False)
         state.forget_setup()
         state.write(self.env.root)

@@ -1279,9 +1279,3 @@
 /desktop/ui/src/ide/addresses.ts                 @dreamference/desktop
 /desktop/ui/src/ide/addresses.test.ts            @dreamference/desktop
 /desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop
-/tests/test_advisor_real.py                     @dreamference/nodes
-/tests/test_advisor_shipped.py                  @dreamference/nodes
-/tests/advisor_stage_peer.py                    @dreamference/nodes
-/tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
-/ragon-rs/advise/src/setup.rs                    @dreamference/agent
-/ragon-rs/advise/tests/setup.rs                  @dreamference/agent
