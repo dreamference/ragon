@@ -305,6 +305,80 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         self.assertEqual(got.returncode, 1, got.stderr)
         self.assertIn("restored a removed known-bug entry", got.stderr)
 
+    def test_known_bug_check_refuses_a_renewal_older_than_the_last_fix(self):
+        """Each renewal has to know every fix of the other side (#1477)."""
+        register = self.repo / "tests/known_bugs.txt"
+        register.parent.mkdir()
+        row = "7 tests/sample.py::test_old\n"
+        keep = "8 tests/sample.py::test_keep\n"
+        more = "9 tests/sample.py::test_more\n"
+
+        def commit(text, message):
+            register.write_text(text, encoding="utf-8")
+            self.git("add", "tests")
+            self.git("commit", "--allow-empty", "-m", message)
+            return self.git("rev-parse", "HEAD")
+
+        def branch(name, start, *picks):
+            self.git("switch", "-c", name, start)
+            for pick in picks:
+                self.git("cherry-pick", "--allow-empty", "--keep-redundant-commits", pick)
+
+        base = commit(row + keep, "Register the marked tests")
+        branch("released", base)
+        first = commit(keep, "Drop the row")
+        again = commit(row + keep, "Mark the test again")
+        released = commit(keep, "Drop the row")
+
+        branch("obsolete", base)
+        self.git("commit", "--allow-empty", "-m", "Work before the fix")
+        self.git("cherry-pick", first, again)
+        obsolete = commit(row + keep + more, "Register another test")
+        self.git("switch", "-c", "replayed", obsolete)
+        self.git("rebase", "--onto", released, base)
+        self.assertIn(row, register.read_text(encoding="utf-8"))
+
+        branch("own-fix", base)
+        commit(keep, "Fix it another way")
+        own = commit(row + keep, "Mark it again after that")
+
+        # The branch knows both fixes, the second one beside another row, and marks it once more.
+        branch("informed", base)
+        commit(row + keep + more, "Register another test")
+        self.git("cherry-pick", first, again, released)
+        informed = commit(row + keep + more, "Mark the test for a third fault")
+
+        # A release line that got one fix on two ways has one fix.
+        branch("other-way", base)
+        self.git("commit", "--allow-empty", "-m", "Work before the fix")
+        self.git("cherry-pick", first)
+        branch("both-ways", first)
+        self.git("merge", "--no-ff", "-m", "Merge the other way", "other-way")
+        both_ways = self.git("rev-parse", "HEAD")
+        branch("renewed", base)
+        self.git("commit", "--allow-empty", "-m", "More work before the fix")
+        self.git("cherry-pick", first)
+        renewed = commit(row + keep, "Mark it for a regression")
+
+        # A row that a merge commit dropped has no fix that a renewal could know.
+        branch("dropped", again)
+        self.git("merge", "--no-ff", "--no-commit", "-s", "ours", "own-fix")
+        dropped = commit(keep, "Merge and drop the row")
+
+        cases = (
+            ("an older renewal comes in", released, obsolete, 1),
+            ("an older renewal is on the target", obsolete, released, 1),
+            ("a renewal after a fix of its own", first, own, 1),
+            ("a renewal that knows both fixes", released, informed, 0),
+            ("one fix on two ways", both_ways, renewed, 0),
+            ("dropped by a merge", dropped, renewed, 1),
+        )
+        for name, target, incoming, code in cases:
+            with self.subTest(name):
+                got = self.check_known_bugs(base, target, incoming, "replayed")
+                self.assertEqual(got.returncode, code, got.stderr)
+                self.assertEqual("restored a removed" in got.stderr, bool(code), got.stderr)
+
     def test_known_bug_check_refuses_an_unreadable_result(self):
         result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
 
