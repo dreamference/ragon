@@ -81,6 +81,8 @@ pub struct Places {
     /// The `AGENTS.md` files Codex reads itself, which are never read again here.
     pub agents_files: Vec<PathBuf>,
     pub trusted: bool,
+    /// The user marked the project `untrusted`: Codex reads no `AGENTS.md` of it.
+    pub marked_untrusted: bool,
 }
 
 impl Places {
@@ -98,6 +100,7 @@ impl Places {
         let trusted = codex_home.is_some_and(|home| ragon_skills::catalog::is_trusted(home, &root));
         Places {
             trusted,
+            marked_untrusted: codex_home.is_some_and(|home| ragon_skills::catalog::is_marked_untrusted(home, cwd, &root)),
             cwd: cwd.to_path_buf(),
             home: ragon_node_locator::home_dir(),
             managed: PathBuf::from(MANAGED_FILE),
@@ -142,7 +145,12 @@ pub(crate) fn read_instructions(places: &Places, project_rules: bool) -> Memory 
     // Every folder from the filesystem's root down to the working folder, as Claude Code reads them.
     let mut ancestors: Vec<&Path> = places.cwd.ancestors().collect();
     ancestors.reverse();
-    for folder in ancestors {
+    // The takeover gives a project no more than Codex does: none of its files when it is marked untrusted.
+    let withheld = project_rules && places.marked_untrusted;
+    if withheld {
+        memory.notes.push("the project is marked untrusted, so its CLAUDE.md is not read, as its AGENTS.md is not".to_string());
+    }
+    for folder in ancestors.into_iter().filter(|_| !withheld) {
         for name in ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
             candidates.push((folder.join(name), Scope::Project));
         }
@@ -577,7 +585,7 @@ mod tests {
             for folder in folders_down_to(&repo, &cwd) {
                 agents_files.push(folder.join("AGENTS.md"));
             }
-            Places { cwd, trusted: false, home: Some(self.root.join("home")), managed: self.root.join("etc/CLAUDE.md"), root: repo, agents_files }
+            Places { cwd, trusted: false, marked_untrusted: false, home: Some(self.root.join("home")), managed: self.root.join("etc/CLAUDE.md"), root: repo, agents_files }
         }
         fn names(&self, memory: &Memory) -> Vec<String> {
             // `/` on every system, so the expected names read the same on Windows.
@@ -615,6 +623,37 @@ mod tests {
                 "work/repo/sub/CLAUDE.md",
             ]
         );
+    }
+
+    #[test]
+    fn the_takeover_reads_rules_of_a_trusted_project_and_no_file_of_one_marked_untrusted() {
+        let f = Fixture::new("takeover");
+        f.write("etc/CLAUDE.md", "managed\n");
+        f.write("home/.claude/CLAUDE.md", "mine\n");
+        f.write("work/repo/CLAUDE.md", "project\n");
+        f.write("work/repo/.claude/rules/b.md", "---\npaths:\n  - \"src/**\"\n---\nscoped\n");
+        f.write("work/repo/.claude/rules/a/a.md", "everywhere\n");
+        f.write("work/repo/.claude/rules/broken.md", "---\npaths: [\n---\nbroken\n");
+        let own = ["etc/CLAUDE.md", "home/.claude/CLAUDE.md"];
+        let asked = f.places("work/repo");
+
+        // Never asked about: CLAUDE.md, as Codex reads AGENTS.md there; the rules wait for trust.
+        let memory = read_instructions(&asked, true);
+        assert_eq!(f.names(&memory), [own[0], own[1], "work/repo/CLAUDE.md"]);
+        assert_eq!(memory.notes, [".claude/rules waits until the project is trusted"]);
+
+        let trusted = Places { trusted: true, ..asked.clone() };
+        let memory = read_instructions(&trusted, true);
+        assert_eq!(f.names(&memory), [own[0], own[1], "work/repo/CLAUDE.md", "work/repo/.claude/rules/a/a.md", "work/repo/.claude/rules/b.md"]);
+        assert!(memory.files[4].text.contains("project-relative globs: src/**.\n\nscoped"), "{:?}", memory.files[4]);
+        assert!(memory.notes.len() == 1 && memory.notes[0].contains("broken.md has invalid rule frontmatter"), "{:?}", memory.notes);
+
+        let untrusted = Places { marked_untrusted: true, ..asked };
+        let memory = read_instructions(&untrusted, true);
+        assert_eq!(f.names(&memory), own, "the user's own files stay");
+        assert!(memory.notes[0].contains("marked untrusted"), "{:?}", memory.notes);
+        assert_eq!(f.names(&read(&untrusted)), [own[0], own[1], "work/repo/CLAUDE.md"], "the compatibility mode as before");
+        assert_eq!(f.names(&read(&trusted)).len(), 3, "and it reads no rules");
     }
 
     #[test]
