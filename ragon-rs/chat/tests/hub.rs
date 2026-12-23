@@ -456,8 +456,10 @@ fn app_server_runs(
     match response.get("decision").and_then(Value::as_str) {
         Some("accept") => {
             assert_eq!(response, &json!({ "decision": "accept" }));
-            let status = std::process::Command::new("sh")
-                .arg("-c")
+            // Windows has no `sh` of its own.
+            let (shell, run) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+            let status = std::process::Command::new(shell)
+                .arg(run)
                 .arg(command)
                 .current_dir(cwd)
                 .status()
@@ -473,12 +475,13 @@ fn app_server_runs(
 
 #[tokio::test]
 async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
+    // `mkdir` with a relative name is the same command in `sh` and in Windows' `cmd`.
     // Declined: the app server receives exact id + {"decision": "decline"} and never runs the command.
     let mut declined = rig("gate-declined", default_script(), false, |_| {});
     std::fs::create_dir_all(&declined.dir).unwrap();
-    let declined_marker = declined.dir.join("declined-marker.txt");
+    let declined_marker = declined.dir.join("declined-marker");
     let declined_params =
-        json!({ "command": format!("touch {}", declined_marker.display()), "cwd": declined.dir.to_str().unwrap() });
+        json!({ "command": "mkdir declined-marker", "cwd": declined.dir.to_str().unwrap() });
     let (declined_id, _, _) =
         open_approval(&mut declined, "item/commandExecution/requestApproval", declined_params.clone()).await;
     declined.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: declined_id.clone(), choice: 1 }).unwrap();
@@ -495,9 +498,9 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     // Approved: the app server receives exact id + {"decision": "accept"} and runs the command.
     let mut approved = rig("gate-approved", default_script(), false, |_| {});
     std::fs::create_dir_all(&approved.dir).unwrap();
-    let approved_marker = approved.dir.join("approved-marker.txt");
+    let approved_marker = approved.dir.join("approved-marker");
     let approved_params =
-        json!({ "command": format!("touch {}", approved_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+        json!({ "command": "mkdir approved-marker", "cwd": approved.dir.to_str().unwrap() });
     let (approved_id, _, _) =
         open_approval(&mut approved, "item/commandExecution/requestApproval", approved_params.clone()).await;
     approved.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: approved_id.clone(), choice: 0 }).unwrap();
@@ -512,8 +515,8 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     assert!(approved_marker.exists(), "the approved command must run");
 
     // Negative controls: the strict gate rejects a mismatched request ID or non-protocol decision.
-    let bad_marker = approved.dir.join("bad-marker.txt");
-    let bad_params = json!({ "command": format!("touch {}", bad_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+    let bad_marker = approved.dir.join("bad-marker");
+    let bad_params = json!({ "command": "mkdir bad-marker", "cwd": approved.dir.to_str().unwrap() });
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             app_server_runs(&json!(55), &bad_params, &json!(99), &json!({ "decision": "accept" }), &approved.dir);

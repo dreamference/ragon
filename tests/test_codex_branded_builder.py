@@ -1485,6 +1485,25 @@ def test_a_windows_checkout_keeps_the_patches_and_shell_scripts_as_lf():
     assert "*.sh text eol=lf" in rules
 
 
+def test_a_windows_checkout_keeps_the_bytes_of_the_signed_file(tmp_path):
+    """The signatures of the Signal bridge's tests are over the committed bytes (tracker #1341)."""
+    repo = Path(__file__).resolve().parent.parent
+    signed = "ragon-rs/signal/testdata/payload.txt"
+    for name in (".gitattributes", signed):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes((repo / name).read_bytes())
+
+    def git(*args):
+        # core.autocrlf=true is the default of Git for Windows.
+        subprocess.run(["git", "-c", "core.autocrlf=true", *args], cwd=tmp_path, check=True)
+
+    git("init", "--quiet")
+    git("add", ".")
+    (tmp_path / signed).unlink()
+    git("checkout-index", "--all")
+    assert (tmp_path / signed).read_bytes() == (repo / signed).read_bytes()
+
+
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 def test_the_remaining_codex_names_on_screen_say_ragon(tmp_path):
     # Found by driving the real TUI through every popup/inline slash command, an approval prompt,

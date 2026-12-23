@@ -32,7 +32,6 @@ import hashlib
 import importlib
 import json
 import sys
-import tomllib
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -330,16 +329,6 @@ class ModelGateControl:
         if with_owner:
             shown.update(owner=host.owner, owner_name=host.owner_name)
         return shown
-
-    @staticmethod
-    def enabled(state_dir: str) -> bool:
-        """Reads the default-off controller switch from the gate's config.toml."""
-        try:
-            with (Path(state_dir) / "config.toml").open("rb") as stream:
-                features = tomllib.load(stream).get("features")
-        except (OSError, ValueError, RecursionError):
-            return False
-        return isinstance(features, dict) and features.get("remote_sessions") is True
 
     async def answer_account(
         self,

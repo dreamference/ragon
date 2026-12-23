@@ -108,7 +108,7 @@ fn update_with(
     bin: &Path,
     signer: &SigningKey,
     offer_prerelease: bool,
-    record: Option<ragon_update_rollback::Layout>,
+    here: Option<crate::update_rollback::Here>,
 ) -> anyhow::Result<()> {
     let source = ReleaseSource {
         api: release.api.clone(),
@@ -116,7 +116,7 @@ fn update_with(
         extra_keys: parse_keys_for_test(signer),
         offer_prerelease,
         running: Some(OLD),
-        record,
+        here,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -176,29 +176,376 @@ fn a_release_signed_by_a_key_nobody_trusts_installs_nothing() {
 
 #[test]
 fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_release() {
-    use ragon_update_rollback::{Folders, Installed, Layout};
+    use crate::update_rollback::installation_of;
+    use ragon_update_rollback::Folders;
     let key = SigningKey::from_bytes(&[7; 32]);
     let (root, bin) = installed_old();
-    let folders = Folders { generations: root.path().join("generations"), state: root.path().join("state") };
-    let installed = Installed { client: Some(bin.clone()), user: Some("501".into()), ..Installed::default() };
-    let layout = Layout::mac(&folders, &installed);
+    let here = || {
+        let folders = Folders { generations: root.path().join("generations"), state: root.path().join("state") };
+        installation_of(&bin.join("ragon"), folders, None, None).unwrap()
+    };
+    let layout = here().layout;
     std::fs::create_dir_all(&layout.state).unwrap();
     // A record that cannot be read counts as unfinished: nobody knows what it would have said.
     std::fs::write(layout.record(), "{").unwrap();
     let nobody = Served { api: "http://127.0.0.1:1/".into() };
-    let error = update_with(&nobody, &bin, &key, true, Some(layout.clone())).unwrap_err();
+    let error = update_with(&nobody, &bin, &key, true, Some(here())).unwrap_err();
     assert!(format!("{error:#}").contains("the update record"), "{error:#}");
     assert_eq!(version_of(&bin), OLD);
 
     // Another update holds the shared lock.
     std::fs::remove_file(layout.record()).unwrap();
     let held = ragon_update_rollback::before_update(&layout).unwrap().expect("the lock is free");
-    let error = update_with(&nobody, &bin, &key, true, Some(layout.clone())).unwrap_err();
+    let error = update_with(&nobody, &bin, &key, true, Some(here())).unwrap_err();
     assert!(format!("{error:#}").contains("another update or rollback is running"), "{error:#}");
     drop(held);
 
     // No record and nobody else: the update runs as before.
     let release = serve(&format!("v{CANDIDATE}"), true, &key, false);
-    update_with(&release, &bin, &key, true, Some(layout)).expect("the candidate installs");
+    update_with(&release, &bin, &key, true, Some(here())).expect("the candidate installs");
     assert_eq!(version_of(&bin), CANDIDATE);
+}
+
+/// `ragon update` and `ragon update --rollback` through the record (tracker #216), on a Linux node with
+/// real files. Only the services, the fence and the restart are stood in for.
+#[cfg(target_os = "linux")]
+mod through_the_record {
+    use super::*;
+    use crate::update_rollback::{Here, installation_of, rollback};
+    use ragon_update_rollback::machine::{Machine, NO_GUARDS, NOT_YET, Place};
+    use ragon_update_rollback::{Adopt, Folders, Host, Launch, Layout, Outcome, State, cli, hand_over};
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::{Arc, Mutex};
+
+    /// The machine under the installation. A version runs only if its own launcher starts.
+    #[derive(Clone, Default)]
+    struct StandIn(Arc<Mutex<Parts>>);
+
+    #[derive(Default)]
+    struct Parts {
+        boots: u32,
+        closed: bool,
+        free: Option<u64>,
+        sick: Option<&'static str>,
+        running: Option<String>,
+    }
+
+    type Answer<T> = Result<T, String>;
+
+    impl Host for StandIn {
+        fn free_space(&self, path: &Path) -> std::io::Result<(String, u64)> {
+            Ok((path.display().to_string(), self.0.lock().unwrap().free.unwrap_or(u64::MAX)))
+        }
+        fn services(&self) -> Vec<String> {
+            vec!["ragon-web".into()]
+        }
+        fn model_loads(&self, _: &Launch) -> bool {
+            false
+        }
+        fn needs_administrator(&self) -> bool {
+            true
+        }
+        fn guards(&self) -> Answer<()> {
+            Ok(())
+        }
+        fn can_set_up(&self) -> Answer<()> {
+            Ok(())
+        }
+        fn prepare_rescue(&mut self, _: &Layout) -> Answer<()> {
+            Ok(())
+        }
+        fn guard_starts(&mut self, _: bool) -> Answer<()> {
+            Ok(())
+        }
+        fn fence(&mut self, _: &Layout, on: bool) -> Answer<()> {
+            self.0.lock().unwrap().closed = on;
+            Ok(())
+        }
+        fn fenced(&self, _: &Layout) -> Answer<()> {
+            if self.0.lock().unwrap().closed { Ok(()) } else { Err("open".into()) }
+        }
+        fn now(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn boot(&self) -> Answer<String> {
+            Ok(self.0.lock().unwrap().boots.to_string())
+        }
+        fn image_present(&self, _: &str) -> bool {
+            true
+        }
+        fn stores(&self) -> Answer<BTreeMap<String, String>> {
+            Ok(BTreeMap::new())
+        }
+        fn hold(&mut self) -> Answer<()> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Answer<()> {
+            self.0.lock().unwrap().running = None;
+            Ok(())
+        }
+        fn start(&mut self, folder: &Path, _: &Launch) -> Answer<()> {
+            self.0.lock().unwrap().running = Some(version_of(&folder.join("client")));
+            Ok(())
+        }
+        fn healthy(&mut self) -> bool {
+            let parts = self.0.lock().unwrap();
+            parts.running.is_some() && parts.running.as_deref() != parts.sick
+        }
+        fn open(&mut self) {}
+        fn alert(&mut self, _: &str) {}
+    }
+
+    struct Node {
+        root: tempfile::TempDir,
+        host: StandIn,
+        key: SigningKey,
+    }
+
+    impl Node {
+        /// Version [`OLD`] where install.sh puts it, never set up.
+        fn installed() -> Self {
+            let node = Self { root: tempfile::tempdir().unwrap(), host: StandIn::default(), key: SigningKey::from_bytes(&[7; 32]) };
+            let write = |path: PathBuf, bytes: &[u8]| {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, bytes).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            write(node.ragon(), &program(&format!("ragon {OLD}")));
+            write(node.at("share/ragon/plugins-mirror.tar.zst"), b"mirror");
+            write(node.at("share/venv/pyvenv.cfg"), b"home = /usr/bin");
+            write(node.at("share/venv/bin/ragon-admin"), &program("admin"));
+            symlink("/usr/bin/python3", node.at("share/venv/bin/python3")).unwrap();
+            std::fs::create_dir_all(node.at("bin")).unwrap();
+            symlink(node.at("share/venv/bin/ragon-admin"), node.at("bin/ragon-admin")).unwrap();
+            node.switch(true);
+            node
+        }
+
+        /// The same, set up for rollback by the product.
+        fn set_up() -> Self {
+            let node = Self::installed();
+            let adopt = Adopt { id: OLD, version: OLD, launch: Launch::default(), stores: BTreeMap::new(), asked_by: "test" };
+            let mut here = node.here();
+            assert_eq!(here.with_engine(true, |engine| engine.adopt(&adopt)), Ok(Outcome::Restart));
+            node.host.0.lock().unwrap().boots += 1;
+            assert_eq!(here.with_engine(true, |engine| engine.resume()), Ok(Outcome::Adopted));
+            node
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.root.path().canonicalize().unwrap().join(name)
+        }
+
+        /// The program that the links on `PATH` name, whatever version is installed.
+        fn ragon(&self) -> PathBuf {
+            self.at("share/ragon/bin/ragon")
+        }
+
+        fn switch(&self, on: bool) {
+            std::fs::write(self.at("config.toml"), format!("[features]\nupdate_rollback = {on}\n")).unwrap();
+        }
+
+        /// As the product finds this installation, but for the folders and the machine.
+        fn here(&self) -> Here {
+            let folders = Folders { generations: self.at("generations"), state: self.at("state") };
+            let mut here =
+                installation_of(&self.ragon(), folders, Some(self.at("config.toml")), Some(self.at("bin/ragon-admin"))).unwrap();
+            here.layout.reserve_bytes = 1 << 16;
+            here.host = Some(Box::new(self.host.clone()));
+            here
+        }
+
+        fn update(&self, api: &str, here: Here) -> anyhow::Result<()> {
+            update_with(&Served { api: api.into() }, &self.at("share/ragon/bin"), &self.key, true, Some(here))
+        }
+
+        fn update_to(&self, version: &str) -> anyhow::Result<()> {
+            self.update(&serve(&format!("v{version}"), true, &self.key, false).api, self.here())
+        }
+
+        fn roll_back(&self, here: Here, args: &[&str]) -> (i32, String) {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let mut out = Vec::new();
+            let mut io = cli::Io { input: &mut std::io::empty(), out: &mut out, terminal: false };
+            let on = std::fs::read_to_string(self.at("config.toml")).unwrap().contains("true");
+            let code = rollback(&args, on, Ok(here), &mut io);
+            (code, String::from_utf8(out).unwrap())
+        }
+
+        /// Starts `ragon` as a user does, and returns the version that answers.
+        fn starts(&self) -> String {
+            let next = hand_over(&self.here().layout, &self.ragon()).unwrap();
+            version_of(next.unwrap_or_else(|| self.ragon()).parent().unwrap())
+        }
+
+        fn kept(&self) -> Vec<String> {
+            let folder = std::fs::read_dir(self.at("generations")).unwrap();
+            let mut names: Vec<String> = folder.map(|item| item.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+
+        /// Every file and its content, without the locks.
+        fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+            let mut found = BTreeMap::new();
+            let mut folders = vec![self.at("")];
+            while let Some(folder) = folders.pop() {
+                for item in std::fs::read_dir(folder).unwrap() {
+                    let path = item.unwrap().path();
+                    if path.is_dir() && !path.is_symlink() {
+                        folders.push(path);
+                    } else if path.extension() != Some("lock".as_ref()) && !path.ends_with(".install.lock") {
+                        found.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+                    }
+                }
+            }
+            found
+        }
+    }
+
+    /// Nobody answers here: whoever asks for a release fails.
+    const OFFLINE: &str = "http://127.0.0.1:1/";
+
+    #[test]
+    fn b1_an_update_keeps_the_version_before_it_and_a_rollback_starts_that_offline() {
+        let node = Node::set_up();
+        let old = node.files();
+        let names: Vec<String> = node.here().layout.old.iter().map(|old| old.name.clone()).collect();
+        assert_eq!(names, ["client", "plugins-mirror.tar.zst", "venv"]);
+        assert_eq!(node.starts(), OLD);
+
+        node.update_to(CANDIDATE).expect("the candidate installs");
+        assert_eq!((node.starts().as_str(), node.kept()), (CANDIDATE, vec![OLD.to_string(), CANDIDATE.into()]));
+        let new = node.at("generations").join(CANDIDATE);
+        assert!(new.join("client").join(CODE_MODE_HOST).is_file(), "every program of the release came too");
+        assert!(new.join("venv/bin/ragon-admin").is_file() && new.join("venv/bin/python3").is_symlink());
+        assert!(!new.join("client/.install.lock").exists());
+        // The old paths and the kept version are as they were.
+        let now = node.files();
+        assert!(old.iter().filter(|(path, _)| !path.starts_with(node.at("state"))).all(|(path, was)| now.get(path) == Some(was)));
+
+        let (code, out) = node.roll_back(node.here(), &["--rollback", "--check"]);
+        assert!(code == 0 && out.contains(&format!("Installed: {CANDIDATE}. Previous: {OLD}.")), "{out}");
+        assert_eq!(node.starts(), CANDIDATE);
+        let (code, out) = node.roll_back(node.here(), &["--rollback", "--yes"]);
+        assert_eq!((code, out.as_str()), (0, "Done: the previous version is installed.\n"));
+        assert_eq!((node.starts().as_str(), node.kept()), (OLD, vec![OLD.to_string()]));
+        assert_eq!(node.host.0.lock().unwrap().running.as_deref(), Some(OLD));
+
+        // One step back only, until the next update.
+        let (code, out) = node.roll_back(node.here(), &["--rollback", "--yes"]);
+        assert!(code == 1 && out.contains("no previous version"), "{out}");
+        node.update_to(CANDIDATE).expect("the same candidate installs again");
+        assert_eq!(node.starts(), CANDIDATE);
+    }
+
+    #[test]
+    fn b2_a_full_disk_stops_the_update_before_it_asks_for_a_release_or_touches_a_file() {
+        let node = Node::set_up();
+        let before = node.files();
+        node.host.0.lock().unwrap().free = Some(1 << 16);
+        let error = format!("{:#}", node.update(OFFLINE, node.here()).unwrap_err());
+        assert!(error.contains("Not enough room on") && error.contains("needed") && error.contains("free"), "{error}");
+        assert_eq!(node.files(), before);
+        assert_eq!(node.starts(), OLD);
+    }
+
+    #[test]
+    fn b3_with_the_switch_off_no_version_is_kept_and_a_rollback_is_refused() {
+        // Never set up: the update of today.
+        let node = Node::installed();
+        node.switch(false);
+        node.update_to(CANDIDATE).expect("the candidate installs");
+        assert_eq!(version_of(node.ragon().parent().unwrap()), CANDIDATE);
+        assert!(!node.at("generations").exists() && !node.at("state").exists());
+        let off = (1, format!("{}\n", ragon_update_rollback::OFF));
+        assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]), off);
+
+        // Turned off later: still through the record, and nothing is kept.
+        let node = Node::set_up();
+        node.switch(false);
+        node.update_to(CANDIDATE).expect("the candidate installs");
+        assert_eq!((node.starts().as_str(), node.kept()), (CANDIDATE, vec![CANDIDATE.to_string()]));
+        assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]), off);
+    }
+
+    #[test]
+    fn an_update_that_fails_leaves_the_installed_version_and_no_copy() {
+        let node = Node::set_up();
+        let before = node.files();
+        node.update(OFFLINE, node.here()).unwrap_err();
+        assert_eq!(node.files(), before);
+        let tampered = serve(&format!("v{CANDIDATE}"), true, &node.key, true);
+        let error = node.update(&tampered.api, node.here()).unwrap_err();
+        assert!(format!("{error:#}").contains("does not match its checksum"), "{error:#}");
+        assert_eq!(node.files(), before);
+
+        node.host.0.lock().unwrap().sick = Some(CANDIDATE);
+        let error = node.update_to(CANDIDATE).unwrap_err();
+        assert!(format!("{error:#}").contains(&format!("version {OLD} is back")), "{error:#}");
+        assert_eq!((node.starts().as_str(), node.kept()), (OLD, vec![OLD.to_string()]));
+    }
+
+    #[test]
+    fn an_update_in_a_copy_makes_no_link_to_it() {
+        let node = Node::installed();
+        let name = optional_commands().into_iter().find(|name| linked_onto_path(name)).unwrap();
+        let link = ragon_node_locator::home_dir().unwrap().join(".local/bin").join(name);
+        let before = std::fs::read_link(&link).ok();
+        let bin = node.at("share/ragon/bin");
+        install_binaries_locked(&bin, vec![(name.into(), program(name))], false).unwrap();
+        assert!(bin.join(name).is_file());
+        assert_eq!(std::fs::read_link(&link).ok(), before);
+    }
+
+    /// The machine as this version knows it: no service has a guard on Linux yet.
+    #[test]
+    fn on_a_real_machine_both_refuse_with_one_line_and_change_nothing() {
+        let node = Node::set_up();
+        let record = node.files();
+        let real = || {
+            let mut here = node.here();
+            here.host = None;
+            here
+        };
+        assert_eq!(node.update(OFFLINE, real()).unwrap_err().to_string(), NO_GUARDS);
+        assert_eq!(node.files(), record);
+
+        node.update_to(CANDIDATE).unwrap();
+        let both = node.files();
+        for args in [["--rollback", "--check"], ["--rollback", "--yes"]] {
+            assert_eq!(node.roll_back(real(), &args), (1, format!("{NOT_YET}\n")));
+        }
+        assert_eq!(node.files(), both);
+        let folders = Folders { generations: node.at("generations"), state: node.at("state") };
+        let place = Place::new(ragon_update_rollback::Installed::default(), None);
+        assert!(Machine::new(&folders, &place).can_set_up().unwrap_err().contains("guarded service entries"));
+    }
+
+    #[test]
+    fn an_unfinished_operation_stops_the_update_before_it_asks_for_a_release() {
+        let node = Node::set_up();
+        let path = node.here().layout.record();
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["state"] = serde_json::to_value(State::Repair).unwrap();
+        record["result"] = "broken".into();
+        std::fs::write(&path, record.to_string()).unwrap();
+        let error = node.update(OFFLINE, node.here()).unwrap_err();
+        assert!(format!("{error:#}").contains("needs repair: broken"), "{error:#}");
+    }
+
+    #[test]
+    fn a_client_alone_keeps_its_versions_under_its_user() {
+        use std::os::unix::fs::MetadataExt;
+        let node = Node::installed();
+        let folders = Folders { generations: node.at("generations"), state: node.at("state") };
+        // A `ragon-admin` outside an environment does not make a node.
+        std::fs::remove_file(node.at("share/venv/pyvenv.cfg")).unwrap();
+        let here = installation_of(&node.ragon(), folders, None, Some(node.at("bin/ragon-admin"))).unwrap();
+        let user = std::fs::metadata(node.ragon()).unwrap().uid().to_string();
+        assert_eq!(here.layout.state, node.at("state").join(&user));
+        assert_eq!(here.layout.generations, node.at("generations").join(user));
+        assert!(here.layout.old.iter().all(|old| old.name != "venv"));
+    }
 }

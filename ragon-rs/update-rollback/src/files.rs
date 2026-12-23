@@ -207,9 +207,32 @@ pub fn build(
     let entries = walk(source)
         .map_err(|error| at(source, error))?
         .into_iter()
+        .filter(|(name, _)| Path::new(name).file_name() != Some(INSTALL_LOCK.as_ref()))
         .map(|(name, data)| (source.join(&name), name, data))
         .collect();
     build_entries(layout, id, version, entries, launch, stores)
+}
+
+/// Make `folder` hold the files of `generation` without its manifest. Files are links to the sealed ones,
+/// so an updater must replace them, never write into them.
+pub(crate) fn stage(layout: &Layout, generation: &Generation, folder: &Path) -> Result<()> {
+    let root = layout.generation(&generation.id);
+    fs::create_dir(folder).map_err(|error| at(folder, error))?;
+    for (name, data) in walk(&root).map_err(|error| at(&root, error))? {
+        let (from, to) = (root.join(&name), folder.join(&name));
+        let made = if name == MANIFEST {
+            Ok(())
+        } else if data.is_symlink() {
+            fs::read_link(&from).and_then(|link| os::link(&link, &to))
+        } else if data.is_dir() {
+            fs::create_dir(&to).and_then(|()| os::seal(&to, &data))
+        } else {
+            // Not every file system has such links.
+            fs::hard_link(&from, &to).or_else(|_| fs::copy(&from, &to).map(|_| ()))
+        };
+        made.map_err(|error| at(&from, error))?;
+    }
+    Ok(())
 }
 
 /// As [`build`], from the old paths.
