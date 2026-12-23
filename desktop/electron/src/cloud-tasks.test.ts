@@ -8,6 +8,7 @@ import { remoteSessionsEnabled } from "./bridge";
 import {
   createCloudTask,
   listCloudEnvironments,
+  listCloudTasks,
   readCloudAuth,
   readCloudTask,
   validateCloudBaseUrl,
@@ -251,5 +252,45 @@ describe("end-to-end cloud lifecycle over loopback HTTP", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("the list of earlier tasks", () => {
+  const list = async (reply: { status: number; body: unknown } | Error, switchOn = true) => {
+    const { home, codexHome } = makeHome(`[features]\nremote_sessions = ${switchOn}\n`, { OPENAI_API_KEY: "tok-1" });
+    const transport = vi.fn(async () => {
+      if (reply instanceof Error) throw reply;
+      return { status: reply.status, body: JSON.stringify(reply.body) };
+    });
+    return { answer: await listCloudTasks(codexHome, home, { env: {}, httpTransport: transport }), transport };
+  };
+  const row = (id: unknown, turn_status: string, more: object = {}) => ({
+    id, title: `Title of ${String(id)}`, task_status_display: { environment_label: "Alpha", latest_turn_status_display: { turn_status } }, ...more,
+  });
+
+  it("keeps the primary's order, drops archived and malformed rows, and names a task without a title by its id", async () => {
+    const { answer } = await list({ status: 200, body: { items: [
+      row("task_2", "in_progress"), row("../x", "completed"), null, row("task_0", "completed", { archived: true }), row("task_1", "completed", { title: " ", task_status_display: null }),
+    ], cursor: "20" } });
+    expect(answer).toEqual({ enabled: true, error: null, tasks: [
+      { id: "task_2", title: "Title of task_2", environmentLabel: "Alpha", status: "in_progress" },
+      { id: "task_1", title: "task_1", environmentLabel: "", status: "pending" },
+    ] });
+  });
+
+  it("answers with the reason when the primary refuses or cannot be reached, and asks nothing while switched off", async () => {
+    expect((await list({ status: 401, body: { error: { message: "Sign in again." } } })).answer).toEqual({ enabled: true, tasks: [], error: "Sign in again." });
+    expect((await list(new Error("The primary node could not be reached."))).answer.error).toBe("The primary node could not be reached.");
+    const off = await list({ status: 200, body: { items: [row("task_1", "completed")] } }, false);
+    expect(off.answer).toEqual({ enabled: false, tasks: [], error: null });
+    expect(off.transport).not.toHaveBeenCalled();
+  });
+
+  it("a task opened from the list keeps its branch unknown", async () => {
+    const { home, codexHome } = makeHome("[features]\nremote_sessions = true\n", { OPENAI_API_KEY: "tok-1" });
+    const task = await readCloudTask(codexHome, home, { id: "task_1", environmentId: "", environmentLabel: "Alpha", branch: "", prompt: "Title" }, {
+      env: {}, httpTransport: async () => ({ status: 200, body: JSON.stringify({ current_assistant_turn: { turn_status: "completed" } }) }),
+    });
+    expect(task).toMatchObject({ branch: "", environmentLabel: "Alpha", status: "completed" });
   });
 });

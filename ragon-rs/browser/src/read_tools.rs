@@ -2813,12 +2813,18 @@ impl Drop for BrowserSession {
 pub(crate) fn session_situation(
     home: &Path,
     requirements: &Path,
+    user_home: &Path,
     thread_id: Option<&str>,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Situation {
     let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
     let airgapped = crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-    Situation::from_env(var, airgapped, setting)
+    let mut situation = Situation::from_env(var, airgapped, setting);
+    // A node has no user browser, whatever display it has (D3).
+    if crate::status::is_node(user_home) {
+        situation.screen = false;
+    }
+    situation
 }
 
 fn real_choice(
@@ -2830,11 +2836,12 @@ fn real_choice(
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
+    let seams = Seams::real(&user_home, kill, enabled);
     LazyBrowserRuntime::new(
         move |thread_id| {
-            session_situation(&home, &requirements, thread_id, |name| std::env::var_os(name))
+            session_situation(&home, &requirements, &user_home, thread_id, |name| std::env::var_os(name))
         },
-        Seams::real(&user_home, kill, enabled),
+        seams,
     )
 }
 

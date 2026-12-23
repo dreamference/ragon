@@ -41,6 +41,8 @@ pub mod reverse_wire;
 pub mod scope;
 pub mod snapshot;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod status;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod summary;
 pub mod tools;
 pub mod unattended;

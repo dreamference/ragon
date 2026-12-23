@@ -212,10 +212,11 @@ pub struct ExtensionRoute {
 fn real_situation(
     home: std::path::PathBuf,
     requirements: std::path::PathBuf,
+    user_home: std::path::PathBuf,
     var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
 ) -> Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync> {
     Box::new(move |thread| {
-        crate::read_tools::session_situation(&home, &requirements, Some(thread), &var)
+        crate::read_tools::session_situation(&home, &requirements, &user_home, Some(thread), &var)
     })
 }
 
@@ -232,6 +233,7 @@ impl ExtensionRoute {
         let situation = real_situation(
             home.clone(),
             requirements.clone(),
+            ragon_airgapped::home_dir().unwrap_or_else(|| home.clone()),
             |name| std::env::var_os(name),
         );
         Self {
@@ -246,13 +248,13 @@ impl ExtensionRoute {
         }
     }
 
-    /// The production situation reader, with the environment given.
+    /// The production situation reader, with the environment given and `home` as the user's home.
     #[cfg(test)]
     pub fn with_environment(
         mut self,
         var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
     ) -> Self {
-        self.situation = real_situation(self.home.clone(), self.requirements.clone(), var);
+        self.situation = real_situation(self.home.clone(), self.requirements.clone(), self.home.clone(), var);
         self
     }
 
@@ -999,6 +1001,21 @@ mod tests {
         });
         paired_but_not_eligible_with(true, true, BrowserSetting::User, |route| {
             route.with_environment(environment(&["DISPLAY"]))
+        });
+    }
+
+    #[test]
+    fn a_session_on_a_node_never_reaches_a_paired_firefox() {
+        paired_but_not_eligible_with(true, true, BrowserSetting::User, |route| {
+            let node = route.home.join(".config/dreamference");
+            let route = route.with_environment(|name| {
+                [crate::turn::CHANNEL_ENV, "DISPLAY"].contains(&name).then(|| "1".into())
+            });
+            assert!((route.situation)("thr-1").screen, "without a node id the session has the user's browser");
+            std::fs::create_dir_all(&node).unwrap();
+            std::fs::write(node.join("node-id"), "11111111-1111-4111-8111-111111111111\n").unwrap();
+            assert!(!(route.situation)("thr-1").screen);
+            route
         });
     }
 

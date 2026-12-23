@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "جاب",
   "admin.shell.catalogueText.fields.join": "شمولیت کی اجازت دیں",
   "admin.shell.catalogueText.fields.kind": "قسم",
+  "admin.shell.catalogueText.fields.localOnly": "صرف بنیادی نوڈ پر صفائی کریں",
   "admin.shell.catalogueText.fields.maxChars": "زیادہ سے زیادہ حروف",
   "admin.shell.catalogueText.fields.mesh": "میش",
   "admin.shell.catalogueText.fields.model": "ماڈل",

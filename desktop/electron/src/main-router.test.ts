@@ -1056,6 +1056,12 @@ const cases = {
       expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer fixture", body: null }]);
     })];
   },
+  "cloud/tasks": async ({ agent }) => {
+    const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: null });
+    return [{}, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], error: null }, () => {
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20", key: "Bearer fixture", body: null }]);
+    })];
+  },
   "cloud/create": async ({ agent }) => {
     const asked = await stubCloud(agent, { id: "task-fixture" });
     return [cloudTask, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "pending" }), () => {
@@ -1183,6 +1189,25 @@ it("delivers the cached initialize reply to the requesting window", async () => 
   await expect(f.handle({ type: "work/send", message: { id: 2, method: "initialize" } }, f.own)).resolves.toBeNull();
   expect(f.send).toHaveBeenCalledExactlyOnceWith(f.own, { channel: "work://message", payload: { id: 2, result } });
   expect(input).toHaveBeenCalledOnce();
+});
+
+it("sends a turn interruption only from the window that currently owns the composer", async () => {
+  const f = fixture();
+  const { input } = startChild(f);
+  await f.handle({ type: "work/start" }, f.own);
+  const other = { ...f.own, webContents: { id: 2 } } as BrowserWindow;
+  f.hub.open("2", "full");
+  await f.handle({ type: "window/showing", view: "work", thread }, other);
+
+  const request = { id: 7, method: "turn/interrupt", params: { threadId: thread, turnId: "turn-1" } };
+  const interrupt = { type: "work/send", message: request } as const;
+  await expect(f.handle(interrupt, other)).rejects.toThrow("composer of this thread is in another window");
+  expect(input).not.toHaveBeenCalled();
+
+  await f.handle({ type: "window/take", thread }, other);
+  await expect(f.handle(interrupt, f.own)).rejects.toThrow("composer of this thread is in another window");
+  await expect(f.handle(interrupt, other)).resolves.toBeNull();
+  expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ...request, id: "2\u241f7" }) + "\n");
 });
 
 it("writes a vetted approval reply and updates the pet", async () => {

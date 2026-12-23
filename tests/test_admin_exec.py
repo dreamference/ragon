@@ -498,13 +498,27 @@ def _sample_inputs(entry):
     return {f: _t4_sample(k) for f, k in entry["inputs"].items()}
 
 
+def _samples(action, entry):
+    """Every input at once, but never two flags the parser refuses together."""
+    inputs = _sample_inputs(entry)
+    if action != "node.remove":
+        return [inputs]
+    return [
+        {k: v for k, v in inputs.items() if k != left_out} for left_out in ("wipe", "localOnly")
+    ]
+
+
 def test_every_wired_action_builds_what_the_shown_command_parses():
     """T4 over the whole catalogue, not seven examples."""
     from dreamference.admin.catalogue import AdminRefusalError
 
     checked, refused, mismatched = 0, [], []
-    for action, entry in catalogue.load_catalogue()["actions"].items():
-        inputs = _sample_inputs(entry)
+    samples = [
+        (action, inputs)
+        for action, entry in catalogue.load_catalogue()["actions"].items()
+        for inputs in _samples(action, entry)
+    ]
+    for action, inputs in samples:
         if not AdminRunner.wired(action, inputs):
             continue
         try:

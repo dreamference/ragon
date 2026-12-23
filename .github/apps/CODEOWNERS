@@ -316,6 +316,8 @@
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
 /ragon-rs/web/src/admin/ask/typed.rs              @dreamference/web
+/ragon-rs/web/tests/fixtures/emergency_browser.mjs @dreamference/web
+/ragon-rs/web/tests/fixtures/emergency_secondary.py @dreamference/web
 /ragon-rs/web/static/locked-form.html            @dreamference/web
 /ragon-rs/web/vectors/signed-out-web.json         @dreamference/web
 /ragon-rs/web/static/device-session.js           @dreamference/web
@@ -1047,6 +1049,7 @@
 /dreamference/vllm_server/model_gate_exec_harness.py  @dreamference/models @dreamference/nodes
 /dreamference/vllm_server/model_gate_exec_registry.py @dreamference/models @dreamference/nodes
 /tests/test_model_gate_exec_registry.py          @dreamference/models @dreamference/nodes
+/tests/test_model_gate_managed.py                @dreamference/models @dreamference/nodes
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_link_nan.py                  @dreamference/nodes

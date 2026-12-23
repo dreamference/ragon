@@ -471,10 +471,12 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("pair") => crate::ext_pair::run_pair(&args[1..], &mut io::stdout(), &mut io::stderr()),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("status") => crate::status::run(&args[1..]),
         #[cfg(unix)]
         Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
-            eprintln!("usage: ragon browser <serve|pair|clear>");
+            eprintln!("usage: ragon browser <serve|pair|status|clear>");
             2
         }
     }
