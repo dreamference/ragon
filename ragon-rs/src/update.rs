@@ -2705,7 +2705,7 @@ mod tests {
         url
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_desktop_notice_reads_a_native_nodes_advertised_release() {
         // The native engine on the model port has no version route: it answers 404.
         let native = answering("404 Not Found", "{}").await;
