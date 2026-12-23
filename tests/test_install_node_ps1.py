@@ -440,3 +440,10 @@ def test_the_question_comes_after_the_checks_and_the_request_after_the_install()
     places = [INSTALL.find(step) for step in order]
     assert -1 not in places and places == sorted(places)
     assert "Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile" in INSTALL
+
+
+def test_the_look_for_a_primary_is_made_in_the_installers_own_console() -> None:
+    # The question needs a terminal at both ends: a captured or piped program has none.
+    body = INSTALL.split("function Invoke-NodeLook(", 1)[1].split("\n}", 1)[0]
+    assert "-NoNewWindow -Wait -PassThru" in body and "| Out-" not in body
+    assert "Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }" in INSTALL

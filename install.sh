@@ -1048,6 +1048,7 @@ INSTALL_KIND="first"   # first, or join: a node of a primary that is already the
 UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 KIND_ANSWERED=0        # 1: somebody answered the question
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
+PAIRED=0               # 1: this run made the machine a node of a primary
 NODE_CONFIG="$HOME/.config/dreamference"
 # There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
 JOINING="$NODE_CONFIG/joins-cluster"
@@ -1831,7 +1832,6 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         if [ ! -t 1 ] && (exec > /dev/tty) 2>/dev/null; then exec {out}> /dev/tty; fi
         "$VENV_DIR/bin/ragon-admin" node request --installer <&"$in" >&"$out"
     }
-    PAIRED=0
     if [ "$INSTALL_KIND" = join ]; then
         request=1
         # An update of a machine that waits changes nothing: no switch, no question, no request.
@@ -1919,22 +1919,26 @@ fi
 # "Add to my cluster" on a Mac (FRONTDOOR R2), as on Linux: the list of primaries, the request and the
 # wait for the admin, on the terminal and never in the install log. The answer stands for the pairing
 # switch, so no setting is written. 0: a node of that primary now. 4: none was found, and this is a
-# first machine instead. Anything else: the answer is kept, and the next run goes on with it.
+# first machine instead, which needs no Remote Login: the request looks for a primary before it looks
+# for the SSH server. Anything else: the answer is kept, and the next run goes on with it.
 mac_join_cluster() {
     local request=0 again="ragon node request --switched-on"
+    if ( : < /dev/tty ) 2>/dev/null; then
+        say ""
+        "$MAC_PREFIX/bin/ragon" node request --join --switched-on < /dev/tty > /dev/tty 2>&1 || request=$?
+    else
+        request="no terminal"
+    fi
+    case "$request" in
+        0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster"; return 0 ;;
+        4) rm -f "$JOINING"; INSTALL_KIND="first"; return 0 ;;
+    esac
     if [ "$(mac_remote_login_state)" != on ]; then
         step todo "not paired yet: a primary reaches this Mac over Remote Login (SSH). Switch it on in $MAC_SSH_SETTINGS, then run \`$again\` here."
         return 0
     fi
-    if ! ( : < /dev/tty ) 2>/dev/null; then
-        step todo "not paired yet: run \`$again\` here, in a terminal"
-        return 0
-    fi
-    say ""
-    "$MAC_PREFIX/bin/ragon" node request --join --switched-on < /dev/tty > /dev/tty 2>&1 || request=$?
     case "$request" in
-        0) rm -f "$JOINING"; step done "added to the cluster" ;;
-        4) rm -f "$JOINING"; INSTALL_KIND="first" ;;
+        "no terminal") step todo "not paired yet: run \`$again\` here, in a terminal" ;;
         *) step todo "not paired yet: run \`$again\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
     esac
 }
@@ -2146,10 +2150,10 @@ if [ "$ROLE" = "node" ]; then
     if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
-    elif [ "$INSTALL_KIND" = join ] && [ "$MAC_NODE" = 1 ]; then
-        say "🎉 Installed. This Mac works alone until it is added to the cluster: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then
         say "🎉 Done. This machine works for its primary now; use \`ragon\` on your other computers as before."
+    elif [ "$INSTALL_KIND" = join ] && [ "$MAC_NODE" = 1 ]; then
+        say "🎉 Installed. This Mac works alone until it is added to the cluster: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ]; then
         say "🎉 Installed. This machine serves nothing until it is paired: the line with 👉 says how."
     elif [ "$ADVERTISE" = 1 ]; then

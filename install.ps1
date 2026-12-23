@@ -572,10 +572,27 @@ function Get-NodeWindowWords([string]$Program, [string]$Words) {
     return "/v:on /c `"`"$Program`" $Words & set `"code=!errorlevel!`" & pause & exit !code!`""
 }
 
-# "Add to my cluster", at the end of the install: the request itself lists the primaries, sends the
-# request and waits for the admin (ragon-rs/src/node_request.rs), as the job account the primary logs
-# in to. Returns what the machine is in the end; $Joining stays until it is paired or a first machine.
+# Runs a program in this console and returns its exit code. Not captured and not piped: the question
+# it may ask needs a terminal at both ends.
+function Invoke-NodeLook([string]$Program, [string]$Words) {
+    return (Start-Process -FilePath $Program -ArgumentList $Words -NoNewWindow -Wait -PassThru).ExitCode
+}
+
+# "Add to my cluster", at the end of the install. First the look for a primary (ragon-rs/src/
+# node_request.rs), as the person here: with none on the network it offers a first machine instead,
+# which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
+# waits for the admin, as the job account the primary logs in to. Returns what the machine is in the
+# end; $Joining stays until it is paired or a first machine.
 function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Control, [string]$Joining) {
+    $Look = $null
+    if (& $Control.CanAsk) {
+        try { $Look = & $Control.Look $Ragon "node request --join --switched-on" }
+        catch { & $Control.Tell "The search for a primary did not start: $($_.Exception.Message)" }
+    }
+    if ("$Look" -eq "4") {
+        Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
+        return "first"
+    }
     if (-not (Test-Path -LiteralPath $Record)) {
         & $Control.Tell "Not paired yet: the primary reaches this PC over SSH (Windows OpenSSH Server), which was not set up. To go on, run this install again at this PC and allow the SSH change."
         return "join"
@@ -584,7 +601,9 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
     $Code = $null
     if (& $Control.CanAsk) {
         try {
-            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --join --switched-on" }
+            # Somebody who just said no to a first machine is not offered it again.
+            $Join = if ("$Look" -in @("", "0")) { "--join " } else { "" }
+            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
             else {
                 & $Control.Tell "Type the password of $NodeJobAccount to ask a primary (it was shown at the end of the install; to set a new one: net user $NodeJobAccount * in an elevated shell)."
                 & $Control.RunAsAsked $NodeJobAccount $Line | Out-Null
@@ -1632,6 +1651,7 @@ try {
                 }
                 Ask = { param($Question) Read-Host $Question }
                 Tell = { param($Text) Say $Text }
+                Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }
                 # The first login makes the account's profile, where its pairing key is kept. The window
                 # waits for a key at the end, so the result can be read.
                 RunAs = {

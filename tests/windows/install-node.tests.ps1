@@ -274,11 +274,16 @@ function Test-PairingRequest {
 function Test-InstallKind {
     $Said = New-Object Collections.Generic.List[string]
     $Answers = New-Object Collections.Generic.Queue[string]
-    $State = @{ CanAsk = $true; Code = 1; Fail = $false; Paired = $false }
+    $State = @{ CanAsk = $true; Look = 0; Code = 1; Fail = $false; Paired = $false }
     $Control = @{
         CanAsk = { $State.CanAsk }.GetNewClosure()
         Tell = { param($Text) $Said.Add($Text) }.GetNewClosure()
         Ask = { param($Text) $Said.Add("ask $Text"); if ($Answers.Count -eq 0) { throw "no more answers" }; $Answers.Dequeue() }.GetNewClosure()
+        Look = {
+            param($Program, $Words)
+            if ($null -eq $State.Look) { throw "recorded start failure" }
+            $Said.Add("look $Program $Words"); $State.Look
+        }.GetNewClosure()
         RunAs = {
             param($Name, $Password, $Program, $Words)
             if ($State.Fail) { throw "recorded logon failure" }
@@ -318,27 +323,50 @@ function Test-InstallKind {
 
         $Run = "run RagonJob fixture-word C:\r\ragon.exe node request --join --switched-on"
         $ByHand = "runas /user:RagonJob `"cmd /k ragon node request --switched-on`""
+        $Look = "look C:\r\ragon.exe node request --join --switched-on"
         & $Reply @()
         Check "without SSH it stays a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
-        Check "names the way back, and makes no request" ($Said.Count -eq 1 -and $Said[0] -match "run this install again at this PC and allow the SSH change") $true
+        Check "looks for a primary first" $Said[0] $Look
+        Check "names the way back, and makes no request" ($Said.Count -eq 2 -and $Said[1] -match "run this install again at this PC and allow the SSH change") $true
         Check "and goes on later" (Test-Path -LiteralPath $Joining) $true
-        [IO.File]::WriteAllText($Record, "{}")
+        # No primary on the network: a first machine after all, with or without SSH, and whether or not
+        # this run knows the job account's password (tracker #1408, #1412).
+        foreach ($Ssh in @($false, $true)) {
+            if ($Ssh) { [IO.File]::WriteAllText($Record, "{}") }
+            foreach ($Secret in @("fixture-word", "")) {
+                $Case = "(SSH $Ssh, password known $([bool]$Secret))"
+                [IO.File]::WriteAllText($Joining, "join")
+                & $Reply @(); $State.Look = 4
+                Check "no primary: a first machine instead $Case" (Invoke-NodeJoin $Record "C:\r\ragon.exe" $Secret $Control $Joining) "first"
+                Check "only the look was made $Case" ($Said -join "|") $Look
+                Check "is not a join at the next run $Case" (Test-Path -LiteralPath $Joining) $false
+            }
+        }
+        [IO.File]::WriteAllText($Joining, "join")
+        & $Reply @(); $State.Look = 1
+        Check "no primary, but a join all the same" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "is not offered the first machine twice" $Said[1] "run RagonJob fixture-word C:\r\ragon.exe node request --switched-on"
+        Check "and keeps the answer" (Test-Path -LiteralPath $Joining) $true
+        & $Reply @(); $State.Look = $null
+        Check "a look that does not start does not end the install" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
+        Check "and the request offers it instead" ($Said -join "|").Contains("recorded start failure|$Run") $true
+        $State.Look = 0
 
         & $Reply @(); $State.Code = 1
         Check "not approved: still a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
-        Check "asks as the job account" $Said[0] $Run
-        Check "names the command that asks again" ($Said[1].EndsWith($ByHand)) $true
+        Check "asks as the job account" $Said[1] $Run
+        Check "names the command that asks again" ($Said[2].EndsWith($ByHand)) $true
         Check "never says it was added" (($Said -join "|") -match "was added") $false
         Check "the answer stays" (Test-Path -LiteralPath $Joining) $true
 
         & $Reply @(); $State.Fail = $true
         Check "a failed login does not end the install" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
-        Check "and says why" $Said[0] "The pairing request did not start: recorded logon failure"
+        Check "and says why" $Said[1] "The pairing request did not start: recorded logon failure"
         $State.Fail = $false
 
         & $Reply @()
         Check "a kept account asks for its password" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "" $Control $Joining) "join"
-        Check "and runs the documented command" $Said[1] "asked RagonJob cmd /k ragon node request --switched-on"
+        Check "and runs the documented command" $Said[2] "asked RagonJob cmd /k ragon node request --switched-on"
         $State.CanAsk = $false; & $Reply @()
         Check "nobody to ask: the command alone" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
         Check "and no request" $Said.Count 2
@@ -346,7 +374,7 @@ function Test-InstallKind {
 
         & $Reply @(); $State.Code = 0; $State.Paired = $true
         Check "paired is a join" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "join"
-        Check "and it says so" $Said[1] "This PC was added to the cluster."
+        Check "and it says so" $Said[2] "This PC was added to the cluster."
         Check "and the answer is done with" (Test-Path -LiteralPath $Joining) $false
         [IO.File]::WriteAllText($Joining, "join"); $State.Code = 4; $State.Paired = $false
         Check "a first machine after all" (Invoke-NodeJoin $Record "C:\r\ragon.exe" "fixture-word" $Control $Joining) "first"
@@ -361,6 +389,7 @@ function Test-InstallKind {
         $Window.StandardInput.WriteLine(""); $Window.StandardInput.Close()
         $Window.StandardOutput.ReadToEnd() | Out-Null; $Window.WaitForExit()
         Check "the window's exit code is the request's" $Window.ExitCode 4
+        Check "the look's exit code is the program's" (Invoke-NodeLook "$env:SystemRoot\System32\cmd.exe" "/c exit 4") 4
     }
 
     $File = Join-Path ([IO.Path]::GetTempPath()) ("ragon-kind-" + [Guid]::NewGuid().ToString("N") + "\sub\install-kind")
