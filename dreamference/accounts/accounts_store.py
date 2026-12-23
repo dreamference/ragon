@@ -200,6 +200,7 @@ CREATE INDEX IF NOT EXISTS pairing_requests_pending ON pairing_requests(expires)
     WHERE approved_at IS NULL;
 CREATE INDEX IF NOT EXISTS pairing_requests_active_node ON pairing_requests(node_id, expires)
     WHERE used_at IS NULL;
+CREATE TABLE IF NOT EXISTS pairing_audit_due (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pairing_overflow (singleton INTEGER PRIMARY KEY CHECK (singleton = 1));
 """
 
@@ -220,7 +221,7 @@ class AccountsStore:
         self,
         path: Path | None = None,
         primary_name: str | None = None,
-        audit_sink: Callable[[str], None] | None = None,
+        audit_sink: Callable[[str], Any] | None = None,
         *,
         throttle_clock: Callable[[], float] | None = None,
     ) -> None:
@@ -229,7 +230,8 @@ class AccountsStore:
         Args:
             path: The SQLite file; defaults to `default_path()`.
             primary_name: The node's name for messages; defaults to the host name.
-            audit_sink: Receives each audit line; defaults to the journal.
+            audit_sink: Receives each audit line, and returns False when it could not keep it;
+                defaults to the journal.
             throttle_clock: Wall-clock seconds for password throttling; defaults to system time.
 
         Raises:
@@ -239,7 +241,7 @@ class AccountsStore:
         if self.path == self.default_path() and not self.path.exists():
             self._refuse_while_aside()
         self.primary_name = primary_name or socket.gethostname()
-        self.audit_sink = audit_sink or self._journal
+        self.audit_sink: Callable[[str], Any] = audit_sink or self._journal
         self._throttle_clock = throttle_clock or (lambda: time.time())
         self.policy = AccountsPasswordPolicy(self)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -291,10 +293,16 @@ class AccountsStore:
         return Path.home() / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
 
     @staticmethod
-    def _journal(line: str) -> None:
-        """Writes one audit line to the journal through `logger`; a missing tool is not an error."""
+    def _journal(line: str) -> bool:
+        """Writes one audit line to the journal through `logger`; a missing tool is not an error.
+
+        Returns:
+            bool: Whether `logger` took the line.
+        """
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["logger", "-t", AUDIT_TAG, line], check=False, timeout=5)
+            command = ["logger", "-t", AUDIT_TAG, line]
+            return subprocess.run(command, check=False, timeout=5).returncode == 0
+        return False
 
     @staticmethod
     def _hash(value: str) -> str:
@@ -309,10 +317,19 @@ class AccountsStore:
             client: The client kind (cli, ragon, web, ...).
             result: ok or the failure kind.
         """
+        self.audit_kept(event, username, client, result)
+
+    def audit_kept(self, event: str, username: str, client: str, result: str) -> bool:
+        """Emits one audit line as `audit` does, for a caller that sends a lost line again.
+
+        Returns:
+            bool: False when the line could not be written.
+        """
         clean = lambda text: re.sub(r"\s+", "_", str(text))  # noqa: E731
-        self.audit_sink(
+        kept = self.audit_sink(
             f"user={clean(username)} event={clean(event)} client={clean(client)} result={clean(result)}"
         )
+        return kept is not False
 
     @classmethod
     def check_username(cls, name: str) -> None:
