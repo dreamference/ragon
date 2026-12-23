@@ -65,8 +65,9 @@ const IDENTIFIERS: [&str; 34] = [
 ];
 
 /// Whole messages without a value in them. `ragon-admin logs mcp` looks for the MCP ones.
-const MESSAGES: [&str; 9] = [
+const MESSAGES: [&str; 10] = [
     "Agent loop exited",
+    "Guardian V2 classification result",
     "MCP server startup failed",
     "Output item",
     "Service initialized as client",
