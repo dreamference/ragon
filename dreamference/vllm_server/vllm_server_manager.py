@@ -2552,6 +2552,10 @@ class VLLMServerManager:
             # unreachable, so the engine then serves the port itself, as before the gate.
             from dreamference.vllm_server.model_gate import ModelGate
 
+            if gate:
+                from dreamference.hardware import resolve_model_hf_repo
+
+                ModelGate.write_served(resolve_model_hf_repo(model), overrides.get("revision"))
             if gate and ModelGate.start(port, docker_image):
                 _say(
                     f"🚦 Model gate on port {port}; the engine listens behind it on "

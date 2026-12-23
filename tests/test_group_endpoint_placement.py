@@ -9,6 +9,7 @@ from dreamference.node.group_endpoint.placement import HOME, LEAST_LOADED, PRIMA
 from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.sent_request import SentRequest
+from dreamference.node.group_endpoint.sticky_table import StickyTable
 
 
 class Door:
@@ -280,3 +281,16 @@ def test_wrong_values_are_refused_and_change_nothing() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         door.policy.set_user_sessions(0)
     assert door.send()[1] == "a"
+
+
+def test_one_off_sessions_do_not_pile_up_and_a_running_one_keeps_its_home() -> None:
+    door = Door(a=9)
+    door.policy._table = StickyTable(max_entries=3)
+    door.send(session="long")
+    for number in range(50):
+        door.policy.end(door.send(session=f"once-{number}")[0])
+    assert len(door.policy._table) == 3
+    door.ready("b", 9)
+    assert door.send(session="long")[1:] == ("a", HOME)
+    assert door.send(session="once-49")[1:] == ("a", HOME)
+    assert door.send(session="once-0")[1:] == ("b", LEAST_LOADED)

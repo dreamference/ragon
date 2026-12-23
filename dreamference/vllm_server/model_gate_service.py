@@ -378,6 +378,7 @@ class ModelGateService:
         self.accounts = accounts
         self.state_dir = state_dir
         self.server: asyncio.AbstractServer | None = None
+        self.report: Any = None  # the port the primary asks (`--link`)
         self.adapters = GateAdapters(state_dir, upstream)
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
         self.ca_pem: bytes | None = None
@@ -3333,8 +3334,13 @@ class ModelGateService:
         )
         server = self.server
         assert server is not None
-        async with server:
-            await server.serve_forever()
+        reporting = asyncio.create_task(self.report.run()) if self.report is not None else None
+        try:
+            async with server:
+                await server.serve_forever()
+        finally:
+            if reporting is not None:
+                reporting.cancel()
 
 
 def _address(text: str) -> tuple[str, int]:
@@ -3357,6 +3363,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also listen on Docker's gateways; --listen is then loopback",
     )
+    parser.add_argument("--link", help="The address of the port that only the primary may ask")
+    parser.add_argument("--cluster-tls", help="The directory of this node's cluster certificate")
     args = parser.parse_args(argv)
     service = ModelGateService(
         _address(args.listen),
@@ -3365,6 +3373,16 @@ def main(argv: list[str] | None = None) -> int:
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
     service.local_only = args.local_only
+    if args.link and args.cluster_tls:
+        # The node's report to its primary (FRONTDOOR R35, R66), copied beside this file too. It is
+        # loaded here because it needs `dreamference.node`, which imports this module's package.
+        try:
+            gate_report = importlib.import_module("dreamference.vllm_server.model_gate_report")
+        except ImportError:
+            gate_report = importlib.import_module("model_gate_report")
+        service.report = gate_report.ModelGateReport(
+            service, _address(args.link), Path(args.cluster_tls)
+        )
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(service.serve())
     return 0
