@@ -250,7 +250,9 @@ def test_a_session_started_by_ragon_claude(place, ragon):
     here = ragon()
     settings = place.home / ".claude/settings.json"
     settings.parent.mkdir()
-    original = json.dumps({"env": {"ANTHROPIC_API_KEY": "fixture-key", "CLAUDE_CODE_USE_BEDROCK": "1"}})
+    original = json.dumps(
+        {"env": {"ANTHROPIC_API_KEY": "fixture-key", "CLAUDE_CODE_USE_BEDROCK": "1"}}
+    )
     settings.write_text(original)
     options = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits"]
     words = ["claude", *options, "--allowedTools", ALLOWED, "--", TASK]
