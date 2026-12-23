@@ -8,6 +8,7 @@ engine
 sglang
 gate
 night
+automations
 job
 swe-bench
 forge

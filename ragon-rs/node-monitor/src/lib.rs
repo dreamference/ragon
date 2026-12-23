@@ -27,6 +27,7 @@ pub mod psi_trigger;
 pub mod repair;
 pub mod repair_run;
 #[cfg(test)]
+#[path = "tests/repair.rs"]
 mod repair_tests;
 pub mod sampler;
 pub mod server;

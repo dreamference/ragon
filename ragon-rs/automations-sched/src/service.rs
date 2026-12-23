@@ -280,7 +280,8 @@ fn systemd_quoted(text: &str, exec_line: bool) -> Result<String, String> {
 
 /// The Linux client's `ragon-automations.service` systemd user unit: the loop alone, for a machine
 /// with no `ragon web` (§4.2). `Restart=on-failure`, so a crash restarts it and `systemctl stop`
-/// does not; started at the user's login, or at boot where lingering is on.
+/// does not; started at the user's login, or at boot where lingering is on. Its log settings are those
+/// of every Ragon unit (LOGGING §3.3).
 pub fn systemd_user_unit(spec: &ServiceSpec) -> Result<String, String> {
     let mut exec = vec![systemd_word(&spec.program)?];
     for arg in &spec.args {
@@ -289,7 +290,7 @@ pub fn systemd_user_unit(spec: &ServiceSpec) -> Result<String, String> {
     let codex_home = systemd_env_word(&format!("CODEX_HOME={}", spec.codex_home))?;
     let home = systemd_env_word(&format!("HOME={}", spec.home))?;
     Ok(format!(
-        "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nType=simple\nExecStart={}\nEnvironment={codex_home}\nEnvironment={home}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nSyslogIdentifier=ragon-automations\nEnvironmentFile=-%h/.config/dreamference/log.env\nLogExtraFields=RAGON_COMPONENT=automations\nLogRateLimitIntervalSec=30s\nLogRateLimitBurst=20000\nLimitCORE=0\nType=simple\nExecStart={}\nEnvironment={codex_home}\nEnvironment={home}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
         exec.join(" ")
     ))
 }
