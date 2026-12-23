@@ -95,6 +95,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.balancer.sessions` | read | yes | none |
 | `node.drain` | risky | yes | `name`: `pick:node.list` |
 | `node.undrain` | risky | yes | `name`: `pick:node.list` |
+| `node.upgrade` | change | yes | `name`: `pick:node.list` |
 | `node.service-key.rotate` | danger | no (danger) | none |
 | `node.promote` | danger | no (danger) | `name`: `pick:node.list` |
 | `node.user.list` | read | yes | `sessions`: `bool` |

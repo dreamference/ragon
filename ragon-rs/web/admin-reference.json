@@ -2107,6 +2107,14 @@
   },
   {
    "page": "nodes",
+   "id": "node.upgrade",
+   "kind": "action",
+   "action": "node.upgrade",
+   "perNode": false,
+   "perRow": true
+  },
+  {
+   "page": "nodes",
    "id": "placement.set",
    "kind": "action",
    "action": "placement.set",
@@ -4880,6 +4888,51 @@
    },
    "proposable": true,
    "helpKey": "node.undrain"
+  },
+  {
+   "id": "node.upgrade",
+   "cli": "ragon-admin node upgrade",
+   "help": "Settle what this machine is after an update, or take a node into the cluster",
+   "route": {
+    "operationId": "node.upgrade",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/membership:upgrade",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "name": {
+     "kind": "pick:node.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "(On the primary) a node paired before 0.9.12: from now on it accepts only this one",
+     "helpKey": "node.upgrade.name"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": true,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/node.upgrade"
+   ],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": true,
+   "helpKey": "node.upgrade"
   },
   {
    "id": "node.service-key.rotate",
@@ -18293,7 +18346,7 @@
      "help": "Only say what the update changed and what is left"
     }
    ],
-   "action": null
+   "action": "node.upgrade"
   },
   {
    "path": "node check",
