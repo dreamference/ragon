@@ -132,7 +132,8 @@ already have, the **primary**.
 3. An admin compares the code and approves it, as in [By a request from the new node](#by-a-request-from-the-new-node).
 4. The primary then sends its model to the new machine.
 
-If the pairing was not finished, run `ragon-admin node request` on the new machine. The question needs a terminal: without
+If the pairing was not finished, run `ragon-admin node request` on the new machine. If the installer itself was stopped, run
+it again: it goes on with your answer. The question needs a terminal: without
 one (for example `curl … | bash` over a plain `ssh`) the machine becomes a first machine, so add machines from a script
 with `ragon-admin node push`. A machine that Ragon has already set up is not asked again.
 

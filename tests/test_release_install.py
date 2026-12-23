@@ -445,15 +445,28 @@ def stand_in_terminal(typed):
         os.close(controller)
 
 
+# Makes standard input the terminal of this session, so that /dev/tty opens it, then runs the command.
+TAKE_TERMINAL = """
+import fcntl, os, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
+
 def run_on_terminal(command, typed, *, env=None, limit=120, screen=False):
     """Runs a command with a stand-in terminal as its standard input, and as its output for `screen`.
+
+    With `screen="tee"` the output is a pipe, as in `command | tee log`, and /dev/tty is the terminal.
 
     Returns its result and what it printed on the terminal. A command that is not done after `limit`
     seconds is ended with everything it started, and the test fails with the output so far.
     """
+    piped = screen == "tee"
+    screen = screen and not piped
+    started = [sys.executable, "-I", "-c", TAKE_TERMINAL, *command] if piped else command
     with stand_in_terminal(typed) as (terminal, printed):
         child = subprocess.Popen(
-            command,
+            started,
             env=env,
             stdin=terminal,
             stdout=terminal if screen else subprocess.PIPE,
@@ -1511,7 +1524,143 @@ def test_a_machine_that_was_set_up_before_is_not_asked(
     assert ("node door --install --yes" in calls) is not waiting
     assert "node request --installer" not in calls
     assert not (folder / "config.toml").exists(), "an update turns no switch on"
-    assert ("👉 not paired yet: run `ragon-admin node request`" in result.stdout) is waiting
+    # `node request` refuses while the switch is off, so the line names the switch first.
+    hint = "👉 not paired yet: set `node_pairing_v2 = true` under [features]"
+    assert (hint in result.stdout) is waiting
+
+
+def test_an_update_of_a_waiting_machine_with_the_switch_on_names_the_request(
+    tmp_path, release_server
+):
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True)
+    (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
+    (folder / "node-advertise.json").write_text('{"unpaired": true}\n', encoding="utf-8")
+    (folder / "config.toml").write_text("[features]\nnode_pairing_v2 = true\n", encoding="utf-8")
+    server = release_server(node_release())
+    result = run_install(
+        tmp_path, server, gpu="NVIDIA GB10", env_extra=DOCKER_USER, terminal_input="2\n"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "👉 not paired yet: run `ragon-admin node request`" in result.stdout
+    assert "node request --installer" not in admin_calls(tmp_path)
+
+
+# Writes what the real commands write, and ends the whole installer in front of or after one of them.
+STOPPING_ADMIN = """#!/bin/sh
+stop() { [ "$1" = "${STOP_AT:-}" ] && { kill -TERM 0; sleep 5; }; }
+echo "$*" >> "$HOME/admin.log"
+folder="$HOME/.config/dreamference"
+mkdir -p "$folder"
+stop "before $1 $2"
+case "$1 $2" in
+"node id") echo 5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11 | tee "$folder/node-id";;
+"node wait") echo '{"unpaired": true}' > "$folder/node-advertise.json";;
+"node features")
+    if grep -q '^node_pairing_v2 = true' "$folder/config.toml" 2>/dev/null; then
+        echo '{"node_pairing_v2": true}'
+    else
+        echo '{"node_pairing_v2": false}'
+    fi;;
+"node request")
+    [ "${FAKE_REQUEST:-0}" = 0 ] || exit "$FAKE_REQUEST"
+    echo '{"unpaired": true, "primary": "0f0e0d0c-1111-4222-8333-444455556666"}' \\
+        > "$folder/node-advertise.json";;
+esac
+stop "after $1 $2"
+exit 0"""
+
+
+@pytest.mark.parametrize(
+    "stop_at",
+    [
+        "before host setup",
+        "after node id",
+        "after node wait",
+        "after node enable",
+        "before node request",
+        "after node request",
+    ],
+)
+def test_a_stopped_add_to_my_cluster_goes_on_when_it_is_run_again(
+    tmp_path, release_server, stop_at
+):
+    """It never turns into a first machine, and a machine that was paired is not paired again."""
+    server = release_server(node_release())
+    env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}
+    marker = tmp_path / ".config/dreamference/joins-cluster"
+
+    def install(**extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        return run_install(
+            tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra}, terminal_input="2\n"
+        )
+
+    stopped = install(STOP_AT=stop_at)
+    assert stopped.returncode != 0 and marker.exists(), stopped.stdout + stopped.stderr
+    paired = stop_at == "after node request"
+    again = install()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout
+    calls = admin_calls(tmp_path)
+    if not paired:
+        assert "model download" not in calls and "server start" not in calls
+        assert not [call for call in calls if call.startswith("node door")]
+        assert calls.index("node wait") < calls.index("node request --installer")
+        assert "✅ added to the cluster" in again.stdout
+    assert ("node request --installer" in calls) is not paired
+    assert not marker.exists()
+
+
+def test_a_stopped_add_to_my_cluster_can_still_become_the_first_machine(tmp_path, release_server):
+    server = release_server(node_release())
+    env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}
+    marker = tmp_path / ".config/dreamference/joins-cluster"
+    for extra in ({"STOP_AT": "after node id"}, {"FAKE_REQUEST": "4"}):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        assert marker.exists() is ("FAKE_REQUEST" in extra)
+        result = run_install(
+            tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra}, terminal_input="2\n"
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "server start" in admin_calls(tmp_path)
+    assert not marker.exists()
+
+
+def test_a_stopped_add_to_my_cluster_without_a_terminal_names_a_command_that_works(
+    tmp_path, release_server
+):
+    server = release_server(node_release())
+    env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}
+    stop = {**env, "STOP_AT": "after node wait"}
+    run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra=stop, terminal_input="2\n")
+    result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "👉 not paired yet: run `ragon-admin node request` here, in a terminal" in result.stdout
+    config = tmp_path / ".config/dreamference/config.toml"
+    assert "node_pairing_v2 = true" in config.read_text(encoding="utf-8")
+    assert (tmp_path / ".config/dreamference/joins-cluster").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the question is the Linux installer's")
+def test_the_request_has_the_terminal_when_the_output_goes_to_tee(tmp_path, release_server):
+    """`install.sh | tee log`: `node request` refuses unless its input and output are a terminal."""
+    script = STOPPING_ADMIN.replace(
+        '"node request")',
+        '"node request")\n    [ -t 0 ] && [ -t 1 ] || exit 1\n    echo the list of primaries',
+    )
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": script},
+        terminal_input="2\n",
+        screen="tee",
+        capture_terminal=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ added to the cluster" in result.stdout
+    assert "the list of primaries" in result.stdout
 
 
 @pytest.mark.parametrize(

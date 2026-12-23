@@ -71,7 +71,8 @@
 # opens no door and downloads no model: it lists the primaries on the network, asks the chosen one for
 # pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. It turns
 # `node_pairing_v2` on in this machine's config.toml, which the primary needs too. With no terminal it
-# is a first machine, and a machine that Ragon already set up is never asked again.
+# is a first machine, and a machine that Ragon already set up is never asked again. An install that was
+# stopped after "Add to my cluster" goes on with it when it is run again.
 #
 # --no-advertise keeps the node off the local network (`ragon-admin node enable` offers it later).
 #
@@ -1044,17 +1045,30 @@ GROW_NOTE="Add another machine to go faster"
 INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
 NODE_CONFIG="$HOME/.config/dreamference"
+# There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
+JOINING="$NODE_CONFIG/joins-cluster"
 
+has_role() { grep -Eq '"(auth|primary)": *"' "$NODE_CONFIG/node-advertise.json" 2>/dev/null; }
 # As NodeSettings.unpaired(): the setting stays in the file after pairing, where a role overrides it.
 waits_for_primary() {
-    local role="$NODE_CONFIG/node-advertise.json"
-    grep -q '"unpaired": *true' "$role" 2>/dev/null && ! grep -Eq '"(auth|primary)": *"' "$role"
+    grep -q '"unpaired": *true' "$NODE_CONFIG/node-advertise.json" 2>/dev/null && ! has_role
+}
+joins_cluster() {
+    INSTALL_KIND="join"
+    { mkdir -p "$NODE_CONFIG" && : > "$JOINING"; } 2>/dev/null || true
 }
 
 # Sets both. A machine with a node id was set up before: it stays what it is, and one still waiting
 # for its primary goes on waiting. `node push` and provisioning pair it themselves.
 ask_install_kind() {
     local answer
+    if has_role; then rm -f "$JOINING"; fi
+    if [ -e "$JOINING" ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ]; then
+        INSTALL_KIND="join"
+        NEW_MACHINE=1
+        say "Going on with \"$ASK_JOIN\", as answered before (to be asked again: rm $JOINING)."
+        return 0
+    fi
     if [ -s "$NODE_CONFIG/node-id" ]; then
         if waits_for_primary; then INSTALL_KIND="join"; fi
         return 0
@@ -1071,7 +1085,7 @@ ask_install_kind() {
         if [ -t 0 ]; then read -r answer || return 0; else read -r answer < /dev/tty || return 0; fi
         case "$answer" in
             ""|1) return 0 ;;
-            2) INSTALL_KIND="join"; return 0 ;;
+            2) joins_cluster; return 0 ;;
         esac
     done
 }
@@ -1713,7 +1727,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             if [ -z "$name" ]; then
                 joins=1
                 # The answer was "First machine", and it was not: from here on this machine joins.
-                if [ "$NEW_MACHINE" = 1 ] && [ "$ASKED_JOIN" = 0 ]; then INSTALL_KIND="join"; fi
+                if [ "$NEW_MACHINE" = 1 ] && [ "$ASKED_JOIN" = 0 ]; then joins_cluster; fi
                 break
             fi
             door=0
@@ -1769,28 +1783,32 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         return 1
     }
 
-    # The list of primaries, the request and the wait for the admin's approval. It uses the terminal and
-    # keeps the code out of the install log. 0: a node of that primary now. 4: none was found, and this
-    # is the first machine instead.
+    # The list of primaries, the request and the wait for the admin's approval. It uses the terminal, also
+    # when this script's own input or output is a pipe (`curl … | bash`, `… | tee log`), and keeps the code
+    # out of the install log. 0: a node of that primary now. 4: none was found, and this is the first
+    # machine instead.
+    request_pairing() {
+        local in=0 out=1
+        if [ ! -t 0 ]; then exec {in}< /dev/tty; fi
+        if [ ! -t 1 ] && (exec > /dev/tty) 2>/dev/null; then exec {out}> /dev/tty; fi
+        "$VENV_DIR/bin/ragon-admin" node request --installer <&"$in" >&"$out"
+    }
     PAIRED=0
     if [ "$INSTALL_KIND" = join ]; then
         request=1
         # An update of a machine that waits changes nothing: no switch, no question, no request.
-        if [ "$NEW_MACHINE" = 0 ] || ! have_terminal; then
-            step todo "not paired yet: run \`ragon-admin node request\` here, in a terminal"
-        elif ! turn_pairing_on; then
+        if [ "$NEW_MACHINE" = 0 ]; then pairing_on || request=2; else turn_pairing_on || request=2; fi
+        if [ "$request" = 2 ]; then
             step todo "not paired yet: set \`node_pairing_v2 = true\` under [features] in $NODE_CONFIG/config.toml, then run \`ragon-admin node request\`"
+        elif [ "$NEW_MACHINE" = 0 ] || ! have_terminal; then
+            step todo "not paired yet: run \`ragon-admin node request\` here, in a terminal"
         else
             request=0
             say ""
-            if [ -t 0 ]; then
-                "$VENV_DIR/bin/ragon-admin" node request --installer || request=$?
-            else
-                "$VENV_DIR/bin/ragon-admin" node request --installer < /dev/tty || request=$?
-            fi
+            (request_pairing) || request=$?
             case "$request" in
-                0) PAIRED=1; step done "added to the cluster (\`ragon-admin node status\` shows its primary)" ;;
-                4) INSTALL_KIND="first"; ASKED_JOIN=1; open_door ;;
+                0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster (\`ragon-admin node status\` shows its primary)" ;;
+                4) INSTALL_KIND="first"; ASKED_JOIN=1; rm -f "$JOINING"; open_door ;;
                 *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
             esac
         fi
