@@ -502,6 +502,8 @@ V108,V127,V143	settings-appearance	.settings-search input	x	>=0
 V127,V128	settings-appearance	.settings-nav button	h	30
 V143	settings-configuration	.settings-search input	x	>=0
 V113	settings-general	.settings-sidebar h2	fontSize	18px
+V113	settings-general	.settings-sidebar	x	52
+V109	settings-general	.rail	w	52
 V129,V270,V130	settings-appearance	.setting-rows	borderTopLeftRadius	20px
 V129,V270	settings-appearance	.setting-card	line	none
 V132	settings-appearance	.theme-tools .icon	w	31.8
