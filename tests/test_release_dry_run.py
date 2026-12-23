@@ -276,7 +276,9 @@ def test_native_keep_awake_runs_on_hosted_mac_and_windows() -> None:
     native = workflow("desktop-remote-awake.yml")["jobs"]["native"]
     assert native["runs-on"] == "${{ matrix.runner }}"
     assert native["strategy"]["matrix"]["runner"] == ["macos-15", "windows-2025"]
-    step = next(step for step in native["steps"] if step.get("name") == "Run remote-awake-native.cjs")
+    step = next(
+        step for step in native["steps"] if step.get("name") == "Run remote-awake-native.cjs"
+    )
     assert "node node_modules/electron/cli.js e2e/remote-awake-native.cjs" in step["run"]
     assert {"if", "continue-on-error"}.isdisjoint(step)
     assert "continue-on-error" not in native
