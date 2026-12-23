@@ -45,8 +45,10 @@ def test_no_browser_test_serves_its_page_in_the_callers_runtime_folder(tmp_path)
     first = {}
     for path in sorted(TESTS.glob("test_*.py")):
         source = path.read_text(encoding="utf-8")
-        # Not the company sign-in against Keycloak: it needs that container before it serves a page.
-        if re.search(r"\bPLAYWRIGHT_DIR\b", source) and "keycloak_container" not in source:
+        # Not the sign-ins against a real Keycloak and a real Forgejo: they need that container
+        # before they serve a page. tests/conftest.py gives them the private folder by their name.
+        needs_container = re.search(r"\b(keycloak|forge)_container\b", source)
+        if re.search(r"\bPLAYWRIGHT_DIR\b", source) and not needs_container:
             first[f"tests/{path.name}"] = re.search(r"^def (test_\w+)", source, re.MULTILINE)[1]
     callers = tmp_path / "callers-runtime"
     callers.mkdir()
