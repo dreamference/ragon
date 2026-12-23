@@ -30,7 +30,8 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     # When the engine or the automatic consultations land, the page has to say so.
     assert "StubAdvisorEngine()" in engine
     assert "hook_registration" not in launcher
-    assert 'git_diff(cwd, "HEAD")' in ask and 'command.arg("diff");' in ask
+    assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
+    assert "ragon_safegit::command(cwd, &args)" in ask
 
     assert "This release cannot set the advisor up yet" in page
     assert "ragon-admin advisor setup --half" not in page
