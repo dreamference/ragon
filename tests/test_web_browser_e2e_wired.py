@@ -8,11 +8,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = (ROOT / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
 TEST = (ROOT / "ragon-rs" / "web" / "tests" / "browser_e2e.rs").read_text(encoding="utf-8")
 PUBLIC = (ROOT / "ragon-rs" / "web" / "tests" / "public_browser.rs").read_text(encoding="utf-8")
-RUN = "--test browser_e2e --test public_browser -- --ignored"
+EMERGENCY = (ROOT / "ragon-rs" / "web" / "tests" / "admin_emergency.rs").read_text(encoding="utf-8")
+RUN = "--test browser_e2e --test public_browser --test admin_emergency -- --ignored"
 
 
 def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromium():
-    assert "#[ignore" in TEST and "#[ignore" in PUBLIC
+    assert "#[ignore" in TEST and "#[ignore" in PUBLIC and "#[ignore" in EMERGENCY
     run = BUILD.index(RUN)
     assert "playwright install" in BUILD[:run], "Chromium is installed before the test"
     assert 'RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE"' in BUILD[run - 600 : run]

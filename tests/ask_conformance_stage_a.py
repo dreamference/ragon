@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from ask_conformance_staging import SECOND, NotStagedError
+from ask_conformance_staging import SECOND, NotStagedError, write_member_record
 
 FORGE_OFF = "forge_off"
 FORGE_ON = "forge_on"
@@ -34,8 +34,6 @@ REAL_SECOND = frozenset({"group_selected", "second_node_selected"})
 MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
-# The Models page's control the row navigates to (bindings.json: models.model-name).
-MODELS_CONTROL = "main-model.set."
 NO_MEMBER = (
     "backup_failed_second needs a second node that answers its status read: the rig made none "
     "(rebuild the node with ask_conformance_node.py --member-admin)"
@@ -52,7 +50,6 @@ FORGE_TABLE = "[forge]"
 # and the node has a role in it (state.json): row 45 ("Forge already running") needs both, so the
 # rig starts a stand-in container of that name from an image the node's docker already has.
 FORGE_CONTAINER = "ragon-forge"
-FORGE_IMAGE = "codeberg.org/forgejo/forgejo"
 STAND_INS = ("busybox", "alpine")
 FORGE_ROLE = "record"
 LABEL = "ask-conformance"
@@ -60,15 +57,15 @@ NO_DOCKER = "the row wants a running forge, but there is no docker (socket) to r
 ENABLED = "enabled"
 
 
-def _models_control() -> bool:
-    """Whether the published reference ids carry the Models page's model control."""
+def _models_control(case: dict[str, Any]) -> bool:
+    """Whether the published reference ids carry the very control the row navigates to."""
     ids = json.loads(REFERENCE_IDS.read_text(encoding="utf-8"))
-    return any(str(control).startswith(MODELS_CONTROL) for control in ids["controls"])
+    return case["expect"].get("target") in ids["controls"]
 
 
 def gaps(case: dict[str, Any]) -> str | None:
     """The product gap a row will fail on, or None: not a staging matter."""
-    if MODELS in set(case["setup"]) and not _models_control():
+    if MODELS in set(case["setup"]) and not _models_control(case):
         return NO_MODELS_CONTROL
     return None
 
@@ -146,7 +143,7 @@ def _member(home: Path, wanted: bool, failed: bool = True) -> dict[str, str]:
         return {}
     # The real member stands where the stand-in second node would.
     (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
-    listed.write_text(json.dumps(record), encoding="utf-8")
+    write_member_record(listed, record)
     status = member_home(home) / BACKUP_STATUS
     if not failed:
         status.unlink(missing_ok=True)
@@ -184,12 +181,12 @@ def _forge_state(home: Path, role: str) -> None:
 
 
 def _image() -> str | None:
-    """The forge's own image when docker has it, else a small one that stays up when told to."""
+    """Pick a shell image for the row-45 status fixture."""
     listing = _docker("images", "--format", "{{.Repository}}")
     if listing.returncode != 0:
         return None
     have = set(listing.stdout.split())
-    found = next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+    found = next((name for name in STAND_INS if name in have), None)
     if found is None and _docker("pull", STAND_INS[0]).returncode == 0:
         # The rig's own daemon starts with no image at all (d1): fetch the small one.
         found = STAND_INS[0]
