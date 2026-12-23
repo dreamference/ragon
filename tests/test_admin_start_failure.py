@@ -760,6 +760,24 @@ def test_every_other_typed_command_writes_its_log(
     assert " admin INFO start version=" in log.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("asked", ["255", "32768"])
+def test_a_context_check_that_fails_itself_writes_the_log(
+    start_effects, state_dir, monkeypatch, asked
+):
+    from dreamference.cli import main
+    from dreamference.config.setup_logging import ragon_log
+    from dreamference.hardware import gpu_platform
+
+    monkeypatch.setenv(gpu_platform.PLATFORM_ENV, "misspelled")
+    monkeypatch.setattr(sys, "argv", ["ragon-admin", *START, asked])
+    with pytest.raises(ValueError, match="'misspelled' is not one of"):
+        main()
+    ragon_log.flush()
+    assert start_effects == ["setup_logging"]
+    log = state_dir / "dreamference" / "logs" / "admin.log"
+    assert " admin INFO start version=" in log.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("asked", "effects"), [(0, []), (-1, []), (256, []), (32_767, []), (32_768, EFFECTS)]
 )
