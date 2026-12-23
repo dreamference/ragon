@@ -4,10 +4,10 @@ The engine's `tiny_*` CTests start the real `ragon-serve` on small generated che
 
 | Job | Where | What it proves |
 | --- | --- | --- |
-| Pinned server build and contract list | GitHub's runner | the pinned engine builds, and its `tiny_*` tests are exactly `REQUIRED` in `scripts/engine_hand_run.py` |
+| Pinned server build and contract list | GitHub's runner | the pinned engine builds, and its `tiny_*` tests are exactly `REQUIRED` in `scripts/engine_hand_run.py`, each registered once |
 | Recorded GB10 run of the pinned server | GitHub's runner | the record of this pin says that a person ran every case of them on a GB10, and all passed |
 
-The second job reads `.github/engine-hand-runs/<engine commit>/`: `record.json` (engine commit, test list, SHA-256 of the results, CTest's exit) and `results.xml` (CTest's report). In `results.xml` pytest itself names every case that passed, with its file (`PASSED tests/server/tiny_chat.py::test_greedy_chat`). The check reads the cases from the pinned engine's own `tests/server/tiny_*.py` and compares the two lists one for one, so a contract that ran another file is refused even when the number of cases is right. It is red when the pin has no record, and when the record is of another commit, does not match its checksum, lacks a contract or a case, has a CTest exit other than 0, or holds a failed, skipped or cut-off test. It is never skipped, because GitHub shows a skipped job as passed.
+The second job reads `.github/engine-hand-runs/<engine commit>/`: `record.json` (engine commit, test list, SHA-256 of the results, CTest's exit) and `results.xml` (CTest's report). In `results.xml` pytest itself names every case that passed, with its file (`PASSED tests/server/tiny_chat.py::test_greedy_chat`). The check reads the cases from the pinned engine's own `tests/server/tiny_*.py` and compares the two lists one for one, so a contract that ran another file is refused even when the number of cases is right. It is red when the pin has no record, and when the record is of another commit, does not match its checksum, lacks a contract or a case, has a contract twice, has a CTest exit other than 0, or holds a failed, skipped or cut-off test. It is never skipped, because GitHub shows a skipped job as passed.
 
 A record is one person's statement. The check finds a record that is incomplete, stale or damaged. It cannot tell who ran the tests, on which machine or with which server; the reviewer of the pin vouches for that.
 

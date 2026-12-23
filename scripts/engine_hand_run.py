@@ -42,6 +42,12 @@ HOLD_SECONDS = 570
 OUTPUT_BYTES = 10_000_000
 # The words of CTest's JUnit report: a passed test is "run".
 CTEST_PASSED, CTEST_FAILED = "run", "fail"
+# Everything CTest writes into that report, by element. Anything else could hide a result from the check.
+REPORT = {
+    "testsuite": {"testcase"},
+    "testcase": {"properties", "failure", "skipped", "system-out"},
+    "properties": {"property"},
+}
 CUT = re.compile(
     r"\[This part of the test output was removed since it exceeds the threshold of \d+ bytes\.\]"
 )
@@ -50,24 +56,26 @@ SUMMARY = re.compile(
     rf"^(?:=+ )?({COUNT}(?:, {COUNT})*) in \d+(?:\.\d+)?s(?: \([\d:]+\))?(?: =+)?$", re.MULTILINE
 )
 # Pytest's list of outcomes (-r) stands under this title, after everything a test printed.
-OUTCOMES = "short test summary info"
+OUTCOMES = re.compile(r"^=+ short test summary info =+$", re.MULTILINE)
 PASSED = re.compile(r"^PASSED (.+)$", re.MULTILINE)
 CLEAN = re.compile(r"\d+ (?:passed|warnings?|subtests passed)")
 
 
-def contracts(registered: Path) -> set[str]:
-    """The tiny_ tests in CTest's own inventory of a configured engine."""
+def contracts(registered: Path) -> list[str]:
+    """The tiny_ tests in CTest's own inventory of a configured engine, one entry per registration."""
     tests = json.loads(registered.read_text(encoding="utf-8"))["tests"]
-    return {test["name"] for test in tests if test["name"].startswith("tiny_")}
+    return sorted(test["name"] for test in tests if test["name"].startswith("tiny_"))
 
 
 def differences(names: Iterable[str], where: str) -> list[str]:
-    """Contracts that are required but not in `names`, and the other way round."""
-    found = set(names)
+    """Where `names` are not exactly the required contracts, each once."""
+    found = Counter(names)
     problems = []
-    if missing := sorted(REQUIRED - found):
+    if missing := sorted(REQUIRED - found.keys()):
         problems.append(f"missing in {where}: {', '.join(missing)}")
-    if unknown := sorted(found - REQUIRED):
+    if repeated := sorted(name for name, count in found.items() if count > 1):
+        problems.append(f"more than once in {where}: {', '.join(repeated)}")
+    if unknown := sorted(found.keys() - REQUIRED):
         problems.append(
             f"in {where} but not required by scripts/engine_hand_run.py: {', '.join(unknown)}"
         )
@@ -126,8 +134,8 @@ def case_problem(output: str, expected: list[str]) -> str | None:
     """Where the cases that pytest names as passed differ from the `expected` ones, or None."""
     if not expected:
         return "the engine has no cases for it"
-    _, title, outcomes = output.rpartition(OUTCOMES)
-    passed, wanted = Counter(PASSED.findall(outcomes) if title else []), Counter(expected)
+    _, *lists = OUTCOMES.split(output)
+    passed, wanted = Counter(PASSED.findall(lists[-1]) if lists else []), Counter(expected)
     problems = []
     if lost := sorted((wanted - passed).elements()):
         problems.append(f"no pass of {', '.join(lost)}")
@@ -143,20 +151,39 @@ def judge(case: ET.Element, expected: list[str]) -> str | None:
         return "failed"
     if status != CTEST_PASSED or case.find("skipped") is not None:
         return "CTest did not run it"
+    if (named := case.get("classname")) != case.get("name"):
+        return f"its classname is {named!r}"
+    if (outputs := len(case.findall("system-out"))) > 1:
+        return f"{outputs} outputs"
     output = case.findtext("system-out", "")
     if CUT.search(output):
         return "truncated CTest output"
     return summary_problem(output) or case_problem(output, expected)
 
 
+def foreign(root: ET.Element) -> str | None:
+    """What a report holds that CTest does not write there, or None."""
+    if root.tag != "testsuite":
+        return f"it starts with {root.tag}"
+    for parent in root.iter():
+        for child in parent:
+            if child.tag not in REPORT.get(parent.tag, ()):
+                return f"{child.tag} in {parent.tag}"
+    return None
+
+
 def verdict(results: bytes, cases: dict[str, list[str]]) -> list[str]:
     """What keeps a CTest report from proving every case of every required contract."""
     try:
-        reported = ET.fromstring(results).findall("testcase")
+        report = ET.fromstring(results)
     except ET.ParseError as error:
         return [f"results.xml cannot be read: {error}"]
-    problems = differences([case.get("name", "") for case in reported], "the results")
-    for case in reported:
+    if other := foreign(report):
+        return [f"results.xml is not a CTest report: {other}"]
+    # The rows come first: a contract that ran twice has two rows, each with all its cases passed.
+    if problems := differences([case.get("name", "") for case in report], "the results"):
+        return problems
+    for case in report:
         name = case.get("name", "")
         if reason := judge(case, cases.get(name, [])):
             problems.append(f"{name}: {reason}")
@@ -179,7 +206,7 @@ def check(
         commit, tests, recorded, code = (
             record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
-        listed = {str(name) for name in tests}
+        listed = [str(name) for name in tests]
     except FileNotFoundError as error:
         return [
             f"no hand run on a GB10 is recorded for engine {pin}: {Path(error.filename).name} is missing"
@@ -257,7 +284,7 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     (folder / "results.xml").write_bytes(results)
     record = {
         "engine_commit": commit,
-        "tests": sorted(contracts(build / "registered.json")),
+        "tests": contracts(build / "registered.json"),
         "results_sha256": hashlib.sha256(results).hexdigest(),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
         "ctest_exit": code,
