@@ -69,6 +69,10 @@ except ImportError:  # staged beside the gate's service, where the package is no
     from model_gate_pause import PauseRegistry  # type: ignore[no-redef]
 
 INVALID_REQUEST: Final[int] = -32600
+FORK_REFUSED: Final[str] = (
+    "This session is on another node and cannot be forked: nodes only compute the model, and every "
+    "new session runs on the primary. Start a new session instead."
+)
 INVALID_PARAMS: Final[int] = -32602
 INTERNAL_ERROR: Final[int] = -32603
 PARSE_ERROR: Final[int] = -32700
@@ -894,10 +898,14 @@ class Router:
         thread = None if home_only(method) else thread_id_of(params)
         if thread is not None:
             node_id = await self.owner_of(thread)
-        elif method == "thread/start":
-            node_id = await self.placed(params)
+            if method == "thread/fork" and node_id != self.settings.home:
+                # A fork is a new thread: a node keeps the threads it has and starts none.
+                self.client_ids.discard(key)
+                await self.to_client(error_of(request_id, INVALID_REQUEST, FORK_REFUSED))
+                return
         else:
-            node_id = self.settings.home
+            start = method == "thread/start"
+            node_id = await self.placed(params) if start else self.settings.home
         if method == "thread/unsubscribe" and thread is not None:
             self.subscribed.discard(thread)
         if (
@@ -2239,6 +2247,62 @@ class WsLink:
         with contextlib.suppress(Exception):
             self.writer.write(self.frame(0x8, struct.pack(">H", 1000)))
             self.writer.close()
+
+
+class HeldSessions:
+    """A client of a node whose primary cannot be reached: it uses the sessions the node holds.
+
+    What would start a new one is answered with the reason and never reaches the app-server.
+    """
+
+    def __init__(self, client: WsLink, reason: str) -> None:
+        """Wraps the client's side of an attach."""
+        self.client = client
+        self.reason = reason
+        self.sending = asyncio.Lock()  # held from the first part of a message to its last
+
+    @classmethod
+    def starts(cls, message: dict[str, Any]) -> bool:
+        """Whether the app-server would make a new thread for this message."""
+        params = message.get("params")
+        given = params if isinstance(params, dict) else {}
+        method = message.get("method")
+        return (
+            method in ("thread/start", "thread/fork")
+            or (method == "thread/resume" and given.get("history") is not None)
+            or (method == "review/start" and given.get("delivery") == "detached")
+        )
+
+    async def refused(self, data: bytes) -> bool:
+        """Answers a client's message that would start a session; False when it may go on."""
+        try:
+            message = WsLink.object_of(data)
+        except ValueError:
+            return False  # the app-server answers it
+        if not self.starts(message):
+            return False
+        async with self.sending:
+            await self.client.send(error_of(message.get("id"), INVALID_REQUEST, self.reason))
+        return True
+
+    async def relay(self, server: WsLink) -> None:
+        """Copies the app-server's frames to the client, so that a refusal goes between messages."""
+        while True:
+            final, opcode, payload = await server.read_frame()
+            if opcode >= 0x8:
+                await self.write(final, opcode, payload)
+                continue
+            async with self.sending:
+                await self.write(final, opcode, payload)
+                while not final:
+                    final, opcode, payload = await server.read_frame()
+                    await self.write(final, opcode, payload)
+
+    async def write(self, final: bool, opcode: int, payload: bytes) -> None:
+        """One frame to the client; a part of a message stays a part."""
+        frame = self.client.frame(opcode, payload)
+        self.client.writer.write(frame if final else bytes([opcode]) + frame[1:])
+        await self.client.writer.drain()
 
 
 class Handshake:

@@ -30,6 +30,8 @@ DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
 # On a node: which of its pairings with the primary this is. The primary's record has the same id.
 PAIRING_ID: Final[str] = "pairing"
+# This machine is to be a node and waits for its primary (unpaired_node.py).
+UNPAIRED: Final[str] = "unpaired"
 # The three pairing entry points of 0.9.11 that leave in 0.9.13, each with what replaces it.
 LEGACY_PAIRING_NOTICES: Final[dict[str, str]] = {
     "node add": (
@@ -108,6 +110,7 @@ class NodeSettings:
     @classmethod
     def _write(cls, changes: dict[str, Any]) -> None:
         """Merges `changes` into the file (a None value drops the key) and replaces it atomically."""
+        waited = cls.unpaired()
         data = cls._raw()
         for key, value in changes.items():
             if value is None:
@@ -119,8 +122,34 @@ class NodeSettings:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(data, indent=2) + "\n")
         Path(staging).replace(path)
-        if ADVERTISED_SETTINGS & changes.keys():
+        if (ADVERTISED_SETTINGS | {UNPAIRED}) & changes.keys():
             cls.advertise()
+            if data.get(UNPAIRED) is True:
+                cls._tell_gate()
+        if cls.unpaired() is not waited:
+            cls.waiting_changed()
+
+    @classmethod
+    def put_back(cls) -> None:
+        """Brings this machine in line with a settings file that a failed step has restored."""
+        cls.advertise()
+        if cls.unpaired():
+            cls.waiting_changed()
+
+    @staticmethod
+    def waiting_changed() -> None:
+        """Has what already runs here serve clients, or stop serving them, from now on."""
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        NodeAdvertiser.serve_as_paired_or_not()
+
+    @staticmethod
+    def _tell_gate() -> None:
+        """Has a gate that runs refuse, or serve again, from its next request on."""
+        from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
+
+        if GATE_DIR.is_dir():
+            ModelGate.write_node_info()
 
     @classmethod
     def advertise(cls) -> None:
@@ -163,6 +192,17 @@ class NodeSettings:
         """Whether the settings are absent or readable and contain no accounts role."""
         data = cls._read_role_object(warn=False)
         return data is not None and data.get("auth") is None and data.get("primary") is None
+
+    @classmethod
+    def unpaired(cls) -> bool:
+        """Whether this machine waits to be paired (R4). Following a primary or being one ends it."""
+        data = cls._read_role_object(warn=False)
+        return data is not None and data.get(UNPAIRED) is True and cls.primary_unchosen()
+
+    @classmethod
+    def set_unpaired(cls) -> None:
+        """Makes this machine a node that waits for a primary; a role chosen later ends it."""
+        cls._write({UNPAIRED: True})
 
     @classmethod
     def _read_role_object(cls, *, warn: bool = True) -> dict[str, object] | None:
@@ -296,7 +336,7 @@ class NodeSettings:
     @classmethod
     def clear_pinned_primary(cls) -> None:
         """Ends following a primary, without making this machine one: it is a node that is not paired."""
-        cls._write({"primary": None})
+        cls._write({"primary": None, UNPAIRED: True})
 
     @classmethod
     def features(cls) -> dict[str, bool]:
@@ -380,9 +420,9 @@ class NodeSettings:
     def search_bind_address(cls) -> str:
         """Returns the SearXNG host address.
 
-        Every interface on an advertised node, loopback otherwise.
+        Every interface on an advertised node, loopback otherwise and while it is not paired.
         """
-        return EVERY_INTERFACE if cls.advertised() else LOOPBACK
+        return EVERY_INTERFACE if cls.advertised() and not cls.unpaired() else LOOPBACK
 
     @classmethod
     def web_bind_address(cls) -> str:

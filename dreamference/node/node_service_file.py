@@ -36,6 +36,8 @@ NODE_RECORD: Final[str] = "node"
 MAIN_RECORD: Final[str] = "main"
 ADVISOR_RECORD: Final[str] = "advisor"
 ROLE_RECORD: Final[str] = "role"
+# On a node of a cluster, the id of its primary: a client that knows the node uses that one instead.
+PRIMARY_RECORD: Final[str] = "primary"
 CLUSTER_RECORD: Final[str] = "cluster"
 
 # The `role` record of a machine that a client does not list (specs/DREAMFERENCE_FRONTDOOR.md R11):
@@ -69,6 +71,7 @@ class NodeServiceFile:
         advisor: bool = False,
         role: str | None = None,
         cluster: str | None = None,
+        primary: str | None = None,
     ) -> str:
         """Renders the service file.
 
@@ -92,6 +95,7 @@ class NodeServiceFile:
                 `main=1` out, so a client never picks the node as its coder.
             role: `node` or `unpaired` on a machine that clients do not list; None on a primary.
             cluster: The cluster's name, which a primary advertises.
+            primary: The id of the primary that a node follows.
 
         Returns:
             str: The file's exact text. The instance name is the host name (`%h`).
@@ -116,7 +120,7 @@ class NodeServiceFile:
             records.append(f"platform={platform}")
         if display_name:
             records.append(f"{DISPLAY_NAME_RECORD}={display_name}")
-        places = ((CLUSTER_RECORD, cluster), (ROLE_RECORD, role))
+        places = ((CLUSTER_RECORD, cluster), (ROLE_RECORD, role), (PRIMARY_RECORD, primary))
         records += [f"{key}={value}" for key, value in places if value]
         lines = [
             "<?xml version=\"1.0\" standalone='no'?>",
@@ -210,12 +214,13 @@ class NodeServiceFile:
     @classmethod
     def place(
         cls, previous: dict[str, str] | None, state: str, auth_primary: bool
-    ) -> tuple[str | None, str | None]:
-        """Tells what the machine is in its cluster, for the `role` and `cluster` records.
+    ) -> tuple[str | None, str | None, str | None]:
+        """Tells what the machine is in its cluster: the `role`, `cluster` and `primary` records.
 
         The settings decide: a machine that follows a primary is a node, the accounts primary is a
-        primary. A machine with neither serves a model alone, which is a primary with no nodes. It
-        is an unpaired box until its model server first starts, and again after it leaves a cluster.
+        primary, and one that waits for a primary is unpaired. Any other machine serves a model
+        alone, which is a primary with no nodes. It is an unpaired box until its model server first
+        starts, and again after it leaves a cluster.
 
         Args:
             previous: The advertised records, or None when the machine was not advertised.
@@ -223,16 +228,19 @@ class NodeServiceFile:
             auth_primary: Whether the machine is the accounts primary.
 
         Returns:
-            tuple[str | None, str | None]: The `role` and the `cluster` record's values.
+            tuple[str | None, str | None, str | None]: The three records' values, in that order.
         """
         from dreamference.node.cluster_name import ClusterName
 
-        if NodeSettings.pinned_primary():
-            return ROLE_NODE, None
+        pinned = NodeSettings.pinned_primary()
+        if pinned:
+            return ROLE_NODE, None, pinned
+        if NodeSettings.unpaired():
+            return ROLE_UNPAIRED, None, None
         waits = previous is None or previous.get(ROLE_RECORD) in (ROLE_NODE, ROLE_UNPAIRED)
         if not auth_primary and state == STOPPED and waits:
-            return ROLE_UNPAIRED, None
-        return None, ClusterName.label()
+            return ROLE_UNPAIRED, None, None
+        return None, ClusterName.label(), None
 
     @classmethod
     def read(cls) -> dict[str, str] | None:
@@ -285,7 +293,7 @@ class NodeServiceFile:
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
-        `role` and `cluster` are written anew from the settings each time (`place`).
+        `role`, `cluster` and `primary` are written anew from the settings each time (`place`).
 
         Args:
             state: The new `state`, if it changes.
@@ -315,7 +323,7 @@ class NodeServiceFile:
         advertised_forge = forge if isinstance(forge, tuple) else None
         new_state = state or current.get("state", "stopped")
         leads = current.get("auth") == AUTH_PRIMARY if auth_primary is None else auth_primary
-        role, cluster = cls.place(current, new_state, leads)
+        role, cluster, primary = cls.place(current, new_state, leads)
         text = cls.render(
             port=int(port if port is not None else current["port"]),
             node_id=current["node"],
@@ -340,6 +348,7 @@ class NodeServiceFile:
             advisor=(ADVISOR_RECORD in current) if advisor is None else advisor,
             role=role,
             cluster=cluster,
+            primary=primary,
         )
         try:
             if cls.service_path.read_text(encoding="utf-8") == text:

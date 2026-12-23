@@ -44,6 +44,8 @@ To undo it, open an elevated PowerShell at the PC itself, not over SSH, and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -UndoSsh
 ```
 
+If you changed the Ragon block in `sshd_config` yourself, undo leaves that block as it is and tells you.
+
 If you allowed SSH, the installer then offers to ask an existing primary to pair with this PC. Type `yes` to ask; a new window shows the comparison code for the admin. You can also ask later: see [A Mac or Windows node](connect.md#pairing-request-mac-windows).
 
 ## What works

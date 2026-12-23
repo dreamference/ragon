@@ -4,6 +4,7 @@
 // operation and its inputs; the generated transport (restRequest) builds the request, so no URL or
 // fetch lives here. Every field of a reply is checked; anything unexpected becomes a refusal.
 import { areas, type Area } from "../english";
+import { translate } from "../../i18n";
 import type { Inputs } from "../transport";
 import { limits } from "./session";
 import type { AskAnswerPort, AskContext, AskProposal, AskReferenceEntry, AskReply, AskTarget } from "./port";
@@ -77,9 +78,18 @@ function destination(value: unknown, node: string): AskTarget | undefined {
     control: control && control !== page ? control : undefined };
 }
 
+/** The page whose English name the node gives as a source; `areas` answers in the current language. */
+function sourcePage(value: unknown, node: string): AskTarget | undefined {
+  const page = text(value)?.split(" → ")[0];
+  const found = page && (Object.keys(areas) as Area[]).find(id => areas[id] === translate(page));
+  return found ? { area: found, node } : undefined;
+}
+
 /**
  * The route's citations `[{id, value, source, observedAt}]`: the fact's place from the installed reference,
- * else the page its id names (`fact.<page>.<name>`), with the time it was seen. The value is not shown from here.
+ * else the page its id names (`fact.<page>.<name>`), else the page the node gives as its source ("Accounts",
+ * "Accounts → Groups"), with the time it was seen. So a source stays shown when the reference could not be
+ * read. The value is not shown from here.
  */
 function citations(value: unknown, entries: readonly AskReferenceEntry[], node: string): AskTarget[] {
   if (!Array.isArray(value)) return [];
@@ -92,7 +102,7 @@ function citations(value: unknown, entries: readonly AskReferenceEntry[], node: 
     // A fact of another fleet node names that node; anything else is the node asked about.
     const cited = text(fields?.node);
     const where = cited && nodeId.test(cited) ? cited : node;
-    const at = place(id, entries, where) ?? (parts[0] === "fact" && area(parts[1]) ? { area: area(parts[1])!, node: where } : undefined);
+    const at = place(id, entries, where) ?? (parts[0] === "fact" && area(parts[1]) ? { area: area(parts[1])!, node: where } : sourcePage(fields?.source, where));
     if (!at) continue;
     const observed = text(fields?.observedAt);
     found.push(observed && !Number.isNaN(Date.parse(observed)) ? { ...at, observedAt: observed } : at);
@@ -205,9 +215,15 @@ export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
       if (signal.aborted) throw new Error("aborted");
       const fields = record(answer.body);
       const cited = (key: string) => Array.isArray(fields?.[key]) && (fields[key] as unknown[]).length > 0;
+      let unread = false;
       const entries = answer.status === 200 && (cited("referenceIds") || cited("citations"))
-        ? await reference().catch(() => [] as AskReferenceEntry[]) : [];
-      return askReply(answer, context, entries);
+        ? await reference().catch(() => { unread = true; return [] as AskReferenceEntry[]; }) : [];
+      const reply = askReply(answer, context, entries);
+      // An answer whose sources only the unread reference could name is not shown as if it had none: the box
+      // says it could not answer and the question can be asked again, which reads the reference again.
+      if (unread && cited("citations") && reply.kind === "answer" && !reply.withheld && !reply.evidence && !reply.target)
+        throw new Error("reference unread");
+      return reply;
     },
   };
 }

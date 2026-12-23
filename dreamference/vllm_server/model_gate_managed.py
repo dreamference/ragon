@@ -14,7 +14,7 @@ Stdlib only; it is staged beside the gate's service like `model_gate_placement.p
 import json
 import re
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -139,7 +139,12 @@ class ManagedConfig:
 
     @classmethod
     async def carry(
-        cls, client: "WsLink", server: "WsLink", settings: dict[str, Any], limit: int
+        cls,
+        client: "WsLink",
+        server: "WsLink",
+        settings: dict[str, Any],
+        limit: int,
+        refused: Callable[[bytes], Awaitable[bool]] | None = None,
     ) -> None:
         """Hands a client's frames to the app-server until it closes, adding the settings.
 
@@ -152,6 +157,7 @@ class ManagedConfig:
             server: The app-server's side, only written.
             settings: The account's managed settings.
             limit: The largest message, in bytes.
+            refused: Answers a text message that must not go on, and says so.
 
         Raises:
             ValueError: A break of the WebSocket rules.
@@ -175,7 +181,10 @@ class ManagedConfig:
                 raise ValueError(msg)
             if final:
                 data = bytes(parts)
-                await cls.write(server, kind, cls.changed(data, settings) if kind == TEXT else data)
+                if kind != TEXT:
+                    await cls.write(server, kind, data)
+                elif refused is None or not await refused(data):
+                    await cls.write(server, kind, cls.changed(data, settings))
                 parts.clear()
                 kind = 0
         while await client.reader.read(BUFFER):  # the app-server answers; the client hangs up
@@ -190,6 +199,8 @@ class ManagedConfig:
     @classmethod
     def changed(cls, data: bytes, settings: dict[str, Any]) -> bytes:
         """A client message with the settings added where it loads a thread, else as it is."""
+        if not settings:
+            return data
         try:
             message = json.loads(data)
         except (ValueError, RecursionError):

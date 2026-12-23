@@ -12,6 +12,7 @@ import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
 import { canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
+import { NodesTable } from "./pages/nodes/table/NodesTable";
 import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
@@ -165,7 +166,9 @@ export function AdminPage({
   const night = useMemo(() => transportNight(transport, node.id), [transport, node.id]);
   const fleetActions = area === "nodes" ? transport.catalogue(transport.primary) : [];
   const hasPlacement = fleetActions.some(action => action.id === "placement.show");
+  const hasTable = fleetActions.some(action => action.id === "fleet.nodes");
   const canMove = fleetActions.some(action => action.id === "node.primary");
+  const [paired, setPaired] = useState(0);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
@@ -202,13 +205,16 @@ export function AdminPage({
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : unavailable)
     : area === "traces" ? (transport.telemetry?.() ? <TracesPage transport={transport} /> : unavailable)
-    : area === "nodes" && (hasPlacement || canMove) ? <>
-        {hasPlacement && <NodePlacement {...{ session, transport }} />}
+    : area === "nodes" && (hasTable || hasPlacement || canMove) ? <>
+        {hasTable && <NodesTable key={paired} {...{ session, transport }} />}
+        {hasTable && session.accounts && canAdmin(session) && transport.pairing &&
+          <PairingPanel key={JSON.stringify([transport.primary, session.user])} api={transport.pairing} approved={() => setPaired(count => count + 1)} />}
+        {hasPlacement && <NodePlacement {...{ session, transport }} drains={!hasTable} />}
         {canMove && transport.moveJob &&
           <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
             transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
         {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
-          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id)).map(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id)).map(action =>
           <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
       </>
     : node.state === "offline" ? unavailable

@@ -3013,28 +3013,28 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<SearchResultBlo
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<SearchResultBlockParam>.source	Works
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<SearchResultBlockParam>.title	Works
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<SearchResultBlockParam>.type	Works
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<DirectCaller>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller20260120>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.id	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.input	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<DirectCaller>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller20260120>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.id	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.input	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=advisor	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=bash_code_execution	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=code_execution	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=text_editor_code_execution	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=tool_search_tool_bm25	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=tool_search_tool_regex	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_fetch	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_search	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.type	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_fetch	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_search	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.type	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<TextBlockParam>	Works
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<TextBlockParam>.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<TextBlockParam>.cache_control.ttl	Not supported
@@ -3287,19 +3287,19 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ToolUseBlockPar
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ToolUseBlockParam>.name	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ToolUseBlockParam>.toolset_name	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<ToolUseBlockParam>.type	Partly
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<DirectCaller>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<DirectCaller>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.cache_control.ttl	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.cache_control.ttl.=1h	Not supported
@@ -3308,40 +3308,40 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolRes
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.citations	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.citations.enabled	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.context	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.data	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.media_type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.data	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.media_type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.type	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.type	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<FileImageSource>	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<FileImageSource>.file_id	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<FileImageSource>.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.url	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=downsize	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=error	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.url	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=downsize	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=error	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.cache_control.ttl.=1h	Not supported
@@ -3383,24 +3383,24 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolRes
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.citations.<CitationWebSearchResultLocationParam>.title	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.citations.<CitationWebSearchResultLocationParam>.type	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.citations.<CitationWebSearchResultLocationParam>.url	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.text	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.type	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.text	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.type	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<FileDocumentSource>	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<FileDocumentSource>.file_id	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<FileDocumentSource>.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.data	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.media_type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.url	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.title	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.retrieved_at	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.url	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.data	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.media_type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.url	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.title	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.retrieved_at	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.url	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code.=content_too_large	Not supported
@@ -3414,35 +3414,35 @@ POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolRes
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code.=url_not_in_prior_context	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code.=url_too_long	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.tool_use_id	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.tool_use_id	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.type	Not supported
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<DirectCaller>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=invalid_tool_input	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=max_uses_exceeded	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=query_too_long	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=request_too_large	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=too_many_requests	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=unavailable	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.encrypted_content	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.page_age	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.title	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.type	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.url	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.tool_use_id	Not yet
-POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.type	Not yet
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<DirectCaller>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=invalid_tool_input	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=max_uses_exceeded	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=query_too_long	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=request_too_large	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=too_many_requests	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=unavailable	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.encrypted_content	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.page_age	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.title	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.type	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.url	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.tool_use_id	Partly
+POST /v1/messages	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.type	Partly
 POST /v1/messages	body	messages.<AssistantMessageParam>.role	Works
 POST /v1/messages	body	messages.<SystemMessageParam>	Works
 POST /v1/messages	body	messages.<SystemMessageParam>.clear_at	Works
@@ -6729,14 +6729,14 @@ POST /v1/messages	body	tools.<WaitTool20261101>.cache_control.type	Not supported
 POST /v1/messages	body	tools.<WaitTool20261101>.max_wait_seconds	Partly
 POST /v1/messages	body	tools.<WaitTool20261101>.name	Partly
 POST /v1/messages	body	tools.<WaitTool20261101>.type	Partly
-POST /v1/messages	body	tools.<WebFetchTool20250910>	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20250910>	Partly
 POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20250910>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebFetchTool20250910>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.cache_control.ttl.=1h	Not supported
@@ -6745,43 +6745,43 @@ POST /v1/messages	body	tools.<WebFetchTool20250910>.cache_control.type	Not suppo
 POST /v1/messages	body	tools.<WebFetchTool20250910>.citations	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.citations.enabled	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20250910>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20250910>.max_content_tokens	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.strict	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.user_input	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20250910>.max_content_tokens	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.max_uses	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.strict	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.user_input	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>	Partly
 POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20260209>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebFetchTool20260209>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.cache_control.ttl.=1h	Not supported
@@ -6790,43 +6790,43 @@ POST /v1/messages	body	tools.<WebFetchTool20260209>.cache_control.type	Not suppo
 POST /v1/messages	body	tools.<WebFetchTool20260209>.citations	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.citations.enabled	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260209>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20260209>.max_content_tokens	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.strict	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.user_input	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20260209>.max_content_tokens	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.max_uses	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.strict	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.user_input	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>	Partly
 POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20260309>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebFetchTool20260309>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.cache_control.ttl.=1h	Not supported
@@ -6835,44 +6835,44 @@ POST /v1/messages	body	tools.<WebFetchTool20260309>.cache_control.type	Not suppo
 POST /v1/messages	body	tools.<WebFetchTool20260309>.citations	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.citations.enabled	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260309>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20260309>.max_content_tokens	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.strict	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.user_input	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260309>.use_cache	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20260309>.max_content_tokens	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.max_uses	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.strict	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.user_input	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260309>.use_cache	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>	Partly
 POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20260318>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebFetchTool20260318>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.cache_control.ttl.=1h	Not supported
@@ -6881,114 +6881,114 @@ POST /v1/messages	body	tools.<WebFetchTool20260318>.cache_control.type	Not suppo
 POST /v1/messages	body	tools.<WebFetchTool20260318>.citations	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.citations.enabled	Not supported
 POST /v1/messages	body	tools.<WebFetchTool20260318>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebFetchTool20260318>.max_content_tokens	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.response_inclusion	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.response_inclusion.=excluded	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.response_inclusion.=full	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.strict	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.user_input	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages	body	tools.<WebFetchTool20260318>.use_cache	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>	Not yet
+POST /v1/messages	body	tools.<WebFetchTool20260318>.max_content_tokens	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.max_uses	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.response_inclusion	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.response_inclusion.=excluded	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.response_inclusion.=full	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.strict	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.user_input	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages	body	tools.<WebFetchTool20260318>.use_cache	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>	Partly
 POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebSearchTool20250305>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebSearchTool20250305>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.cache_control.type	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20250305>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebSearchTool20250305>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.name	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.strict	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.type	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.city	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.country	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.region	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.timezone	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.type	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>	Not yet
+POST /v1/messages	body	tools.<WebSearchTool20250305>.max_uses	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.name	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.strict	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.type	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.city	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.country	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.region	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.timezone	Partly
+POST /v1/messages	body	tools.<WebSearchTool20250305>.user_location.type	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>	Partly
 POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebSearchTool20260209>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebSearchTool20260209>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.cache_control.type	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260209>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebSearchTool20260209>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.name	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.strict	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.type	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.city	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.country	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.region	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.timezone	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.type	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>	Not yet
+POST /v1/messages	body	tools.<WebSearchTool20260209>.max_uses	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.name	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.strict	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.type	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.city	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.country	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.region	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.timezone	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260209>.user_location.type	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>	Partly
 POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_callers	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_callers.=direct	Not supported
-POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_domains	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.blocked_domains	Not yet
+POST /v1/messages	body	tools.<WebSearchTool20260318>.allowed_domains	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.blocked_domains	Partly
 POST /v1/messages	body	tools.<WebSearchTool20260318>.cache_control	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.cache_control.ttl	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.cache_control.ttl.=1h	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.cache_control.ttl.=5m	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.cache_control.type	Not supported
 POST /v1/messages	body	tools.<WebSearchTool20260318>.defer_loading	Not supported
-POST /v1/messages	body	tools.<WebSearchTool20260318>.max_uses	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.name	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.response_inclusion	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.response_inclusion.=excluded	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.response_inclusion.=full	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.strict	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.type	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.city	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.country	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.region	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.timezone	Not yet
-POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.type	Not yet
+POST /v1/messages	body	tools.<WebSearchTool20260318>.max_uses	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.name	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.response_inclusion	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.response_inclusion.=excluded	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.response_inclusion.=full	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.strict	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.type	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.city	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.country	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.region	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.timezone	Partly
+POST /v1/messages	body	tools.<WebSearchTool20260318>.user_location.type	Partly
 POST /v1/messages	error	400:available_tools_limit_exceeded	Not supported
 POST /v1/messages	error	400:claude_code_key_creator_not_member	Not supported
 POST /v1/messages	error	400:claude_code_version_too_old	Not supported
@@ -12078,28 +12078,28 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<Se
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<SearchResultBlockParam>.source	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<SearchResultBlockParam>.title	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<SearchResultBlockParam>.type	Partly
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.cache_control.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<DirectCaller>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller20260120>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.id	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.input	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<DirectCaller>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller20260120>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.caller.<ServerToolCaller>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.id	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.input	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=advisor	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=bash_code_execution	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=code_execution	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=text_editor_code_execution	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=tool_search_tool_bm25	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=tool_search_tool_regex	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_fetch	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_search	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.type	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_fetch	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.name.=web_search	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ServerToolUseBlockParam>.type	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<TextBlockParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<TextBlockParam>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<TextBlockParam>.cache_control.ttl	Not supported
@@ -12352,19 +12352,19 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<To
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ToolUseBlockParam>.name	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ToolUseBlockParam>.toolset_name	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<ToolUseBlockParam>.type	Partly
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.cache_control.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<DirectCaller>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<DirectCaller>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.caller.<ServerToolCaller>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.cache_control.ttl.=1h	Not supported
@@ -12373,40 +12373,40 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<We
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.citations	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.citations.enabled	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.context	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.data	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.media_type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.data	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.media_type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<Base64PDFSource>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.cache_control.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.type	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.data	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/gif	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/jpeg	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/png	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.media_type.=image/webp	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<Base64ImageSource>.type	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<FileImageSource>	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<FileImageSource>.file_id	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<FileImageSource>.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.url	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=downsize	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=error	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.source.<URLImageSource>.url	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=downsize	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.transformations.oversized_image.=error	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<ImageBlockParam>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.cache_control.ttl.=1h	Not supported
@@ -12448,24 +12448,24 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<We
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.citations.<CitationWebSearchResultLocationParam>.title	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.citations.<CitationWebSearchResultLocationParam>.type	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.citations.<CitationWebSearchResultLocationParam>.url	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.text	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.type	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.text	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.content.<TextBlockParam>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<ContentBlockSource>.type	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<FileDocumentSource>	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<FileDocumentSource>.file_id	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<FileDocumentSource>.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.data	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.media_type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.url	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.title	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.retrieved_at	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.url	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.data	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.media_type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<PlainTextSource>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source.<URLPDFSource>.url	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.title	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.retrieved_at	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.url	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code.=content_too_large	Not supported
@@ -12479,35 +12479,35 @@ POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<We
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code.=url_not_in_prior_context	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.error_code.=url_too_long	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.content.<WebFetchToolResultErrorBlockParam>.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.tool_use_id	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.tool_use_id	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebFetchToolResultBlockParam>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.cache_control.type	Not supported
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<DirectCaller>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=invalid_tool_input	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=max_uses_exceeded	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=query_too_long	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=request_too_large	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=too_many_requests	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=unavailable	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.encrypted_content	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.page_age	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.title	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.type	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.url	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.tool_use_id	Not yet
-POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.type	Not yet
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<DirectCaller>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller20260120>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.caller.<ServerToolCaller>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=invalid_tool_input	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=max_uses_exceeded	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=query_too_long	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=request_too_large	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=too_many_requests	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.error_code.=unavailable	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.<WebSearchToolRequestErrorObject>.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.encrypted_content	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.page_age	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.title	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.type	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.content.url	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.tool_use_id	Partly
+POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.content.<WebSearchToolResultBlockParam>.type	Partly
 POST /v1/messages/count_tokens	body	messages.<AssistantMessageParam>.role	Partly
 POST /v1/messages/count_tokens	body	messages.<SystemMessageParam>	Partly
 POST /v1/messages/count_tokens	body	messages.<SystemMessageParam>.clear_at	Partly
@@ -15766,14 +15766,14 @@ POST /v1/messages/count_tokens	body	tools.<WaitTool20261101>.cache_control.type	
 POST /v1/messages/count_tokens	body	tools.<WaitTool20261101>.max_wait_seconds	Partly
 POST /v1/messages/count_tokens	body	tools.<WaitTool20261101>.name	Partly
 POST /v1/messages/count_tokens	body	tools.<WaitTool20261101>.type	Partly
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.cache_control.ttl.=1h	Not supported
@@ -15782,43 +15782,43 @@ POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.cache_control.t
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.citations	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.citations.enabled	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.max_content_tokens	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.user_input	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.max_content_tokens	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.user_input	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20250910>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.cache_control.ttl.=1h	Not supported
@@ -15827,43 +15827,43 @@ POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.cache_control.t
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.citations	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.citations.enabled	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.max_content_tokens	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.user_input	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.max_content_tokens	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.user_input	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260209>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.cache_control.ttl.=1h	Not supported
@@ -15872,44 +15872,44 @@ POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.cache_control.t
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.citations	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.citations.enabled	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.max_content_tokens	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.user_input	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.use_cache	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.max_content_tokens	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.user_input	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260309>.use_cache	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.cache_control.ttl.=1h	Not supported
@@ -15918,114 +15918,114 @@ POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.cache_control.t
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.citations	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.citations.enabled	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.max_content_tokens	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.response_inclusion	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.response_inclusion.=excluded	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.response_inclusion.=full	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.user_input	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceAll>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceNone>	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.use_cache	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.max_content_tokens	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.response_inclusion	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.response_inclusion.=excluded	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.response_inclusion.=full	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceAll>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceExcept>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceNone>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.tools.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.client_tool_results.<WebFetchURLSourceOnly>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceExcept>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.server_tool_results.<WebFetchURLSourceOnly>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.user_input	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceAll>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.url_sources.user_input.<WebFetchURLSourceNone>	Partly
+POST /v1/messages/count_tokens	body	tools.<WebFetchTool20260318>.use_cache	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.cache_control.type	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.city	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.country	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.region	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.timezone	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.city	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.country	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.region	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.timezone	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20250305>.user_location.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.cache_control.type	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.city	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.country	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.region	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.timezone	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.city	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.country	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.region	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.timezone	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260209>.user_location.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>	Partly
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_callers	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_callers.=code_execution_20250825	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_callers.=code_execution_20260120	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_callers.=code_execution_20260521	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_callers.=direct	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_domains	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.blocked_domains	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.allowed_domains	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.blocked_domains	Partly
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.cache_control	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.cache_control.ttl	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.cache_control.ttl.=1h	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.cache_control.ttl.=5m	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.cache_control.type	Not supported
 POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.defer_loading	Not supported
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.max_uses	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.name	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.response_inclusion	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.response_inclusion.=excluded	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.response_inclusion.=full	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.strict	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.type	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.city	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.country	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.region	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.timezone	Not yet
-POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.type	Not yet
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.max_uses	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.name	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.response_inclusion	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.response_inclusion.=excluded	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.response_inclusion.=full	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.strict	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.type	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.city	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.country	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.region	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.timezone	Partly
+POST /v1/messages/count_tokens	body	tools.<WebSearchTool20260318>.user_location.type	Partly
 POST /v1/messages/count_tokens	error	400:available_tools_limit_exceeded	Not supported
 POST /v1/messages/count_tokens	error	400:claude_code_key_creator_not_member	Not supported
 POST /v1/messages/count_tokens	error	400:compaction_block_ambiguous	Not supported

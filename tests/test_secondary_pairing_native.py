@@ -60,7 +60,8 @@ def _openssh(private):
 class Pair:
     """The primary in this process and the home of the node that asks it."""
 
-    def __init__(self, folder, stack, monkeypatch):
+    def __init__(self, folder, stack, monkeypatch, program):
+        self.program = program
         self.home = folder / "node"
         self.host_key = _openssh(Ed25519PrivateKey.generate())
         private = Ed25519PrivateKey.generate()
@@ -136,7 +137,7 @@ class Pair:
     def command(self, *, node=None):
         advert = f"box|{LOOPBACK}|{self.port}|{node or self.id}"
         return subprocess.Popen(
-            [NATIVE, str(self.home), NODE, self.host_key, advert],
+            [self.program, str(self.home), NODE, self.host_key, advert],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -169,12 +170,12 @@ class Pair:
 
 
 @pytest.fixture
-def pair(tmp_path, monkeypatch, authority):  # noqa: F811 - the imported fixture
+def pair(tmp_path, monkeypatch, authority, built_example):  # noqa: F811 - the imported fixture
     assert ClusterAuthority.helper == authority.helper
     monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: True))
     monkeypatch.setattr(NodePoolTimer, "look_now", classmethod(lambda cls: True))
     with ExitStack() as stack:
-        yield Pair(tmp_path, stack, monkeypatch)
+        yield Pair(tmp_path, stack, monkeypatch, built_example(NATIVE))
 
 
 def _end(command, answer=None):

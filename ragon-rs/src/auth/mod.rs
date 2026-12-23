@@ -94,6 +94,49 @@ pub struct Info {
     pub primary_name: String,
     /// Whether the gate advertises an accounts service (`"accounts": true`; 0.9.9 or later).
     pub accounts: bool,
+    /// On a node of a cluster, the id of the primary it follows (0.9.12 or later).
+    pub follows: Option<String>,
+}
+
+/// Who answers at an address, before anything else is sent there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub node_id: String,
+    pub name: String,
+    /// The primary it follows, when it is a node of a cluster.
+    pub follows: Option<String>,
+    /// Whether it says that it is the primary of its own accounts.
+    pub own_primary: bool,
+}
+
+/// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
+/// the document is public): only to turn away from a machine, never to trust one. `None` for a
+/// server without that document, one that does not answer, and an address on the VPN, where a node
+/// proves itself instead ([`prove_overlay`]).
+pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
+    let host = host.trim().trim_end_matches('/');
+    if crate::proxy::is_overlay_host(host) {
+        return None;
+    }
+    let route = crate::destination::require_direct(host, codex_home).ok()?;
+    let client = route
+        .apply(reqwest::Client::builder())
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    for base in same_authority_https(host).into_iter().chain([host.to_string()]) {
+        if let Some(text) = fetch(&client, &format!("{base}/ragon/v1/info")).await
+            && let Some(info) = parse_info(&text)
+        {
+            let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
+            return Some(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary });
+        }
+    }
+    None
 }
 
 /// Reads the info document; `None` when it is not one (an older node answers something else).
@@ -108,6 +151,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
         primary_id: primary_id.to_string(),
         primary_name: field("primary_name").unwrap_or(primary_id).to_string(),
         accounts: json.get("accounts").is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
+        follows: field("follows").or(Some(primary_id).filter(|id| *id != node_id)).map(str::to_string),
     })
 }
 
@@ -770,6 +814,8 @@ pub struct ProvenOverlay {
     /// What the session holds to reach and check the node: the overlay name, the addresses it was
     /// proven at and the pinned CA.
     pub binding: crate::proxy::OverlayBinding,
+    /// On a node of a cluster, the id of the primary it follows.
+    pub follows: Option<String>,
 }
 
 /// Checks that the machine at `overlay`:`port` is the node `node_id` before the launcher sends it
@@ -814,7 +860,7 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
     let url = format!("https://{overlay}:{port}/ragon/v1/info");
     match probe(&strict, &url).await {
         Probe::Body(text) => match parse_info(&text) {
-            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding }),
+            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding, follows: info.follows }),
             Some(info) => Err(failed(format!("answers as node {}, not {node_id}", info.node_id))),
             None => Err(failed("answers, but not with a node's info".to_string())),
         },

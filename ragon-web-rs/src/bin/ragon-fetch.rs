@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use ragon_web::fetch;
+use ragon_web::public_only::{Domains, PublicOnly, Refused};
 
 /// Fetch a URL and print its readable text.
 #[derive(Parser)]
@@ -21,6 +22,20 @@ struct Args {
     /// Emit JSON (url, final_url, status, content_type, title, text, truncated) instead of text
     #[arg(long)]
     json: bool,
+
+    /// Fetch from public addresses only, never from this machine or its networks nor through a
+    /// proxy, redirects included; with --json a refusal has `"refused": "not_public"`, or
+    /// `"not_allowed"` or `"proxied"`
+    #[arg(long, conflicts_with = "download")]
+    public_only: bool,
+
+    /// With --public-only: ask only this domain and its subdomains, redirects included (repeatable)
+    #[arg(long, value_name = "DOMAIN", requires = "public_only")]
+    allow_domain: Vec<String>,
+
+    /// With --public-only: never ask this domain or its subdomains (repeatable)
+    #[arg(long, value_name = "DOMAIN", requires = "public_only")]
+    block_domain: Vec<String>,
 
     /// Save the body to this new file instead, only if it is a PDF (pdf_search's download)
     #[arg(long, value_name = "FILE")]
@@ -55,7 +70,16 @@ fn main() -> ExitCode {
             }
         };
     }
-    match fetch::fetch(&args.url, args.max_chars) {
+    let guard = PublicOnly::within(Domains {
+        allowed: args.allow_domain.clone(),
+        blocked: args.block_domain.clone(),
+    });
+    let fetched = if args.public_only {
+        fetch::fetch_public(&args.url, args.max_chars, &guard)
+    } else {
+        fetch::fetch(&args.url, args.max_chars)
+    };
+    match fetched {
         Ok(page) => {
             if args.json {
                 println!(
@@ -68,7 +92,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            if args.json {
+            let refused = guard.refused().map(|why| match why {
+                Refused::NotPublic => "not_public",
+                Refused::NotAllowed => "not_allowed",
+                Refused::Proxied => "proxied",
+            });
+            if args.json && refused.is_some() {
+                print_json(&serde_json::json!({"error": error, "refused": refused}));
+            } else if args.json {
                 print_json(&serde_json::json!({"error": error}));
             } else {
                 println!("❌ {error}");

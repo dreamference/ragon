@@ -13293,6 +13293,7 @@ dependencies = [
  "pgp",
  "qrcodegen",
  "ragon-log",
+ "ragon-node-locator",
  "rand 0.9.3",
  "serde_json",
  "sha2 0.10.9",

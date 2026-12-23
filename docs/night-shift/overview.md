@@ -48,7 +48,7 @@ server. If the machine is busy for the whole window, the tasks stay queued for t
 | Machine | Night Shift |
 |---|---|
 | Linux node (DGX Spark, AMD Ryzen AI Max) | Runs your queue on a timer |
-| Windows node | Runs tasks sent to it from another computer with `--on` |
+| Windows primary | Runs tasks sent to it from another computer with `--on` |
 | Mac node | Not available yet |
 
 ## Next steps

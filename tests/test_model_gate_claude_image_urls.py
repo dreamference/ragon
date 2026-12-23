@@ -318,6 +318,26 @@ def test_a_redirect_is_followed(node, web):
     assert web.asked == ["pictures.example", "pictures.example", "cdn.example"]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #1313: a malformed Location drops the connection (RemoteDisconnected), no 400",
+)
+def test_a_redirect_to_a_malformed_address_is_refused(node, web):
+    web.pages["/hop"] = (302, {"Location": "http://[::1/a.png"}, b"")
+    assert "could not be fetched" in refused(node, "http://pictures.example/hop")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #1313: a Location with raw UTF-8 bytes is asked for at the wrong path",
+)
+def test_a_redirect_with_utf8_bytes_is_asked_for_at_those_bytes(node, web):
+    web.pages["/hop"] = (302, {"Location": "/caf\xc3\xa9.png"}, b"")
+    web.pages["/caf%C3%A9.png"] = (200, {}, PNG)
+    assert content(node, image("http://pictures.example/hop")) == [seen()]
+    assert web.seen[-1] == ("pictures.example", "/caf%C3%A9.png")
+
+
 @pytest.mark.parametrize(
     ("page", "said"),
     [
