@@ -346,7 +346,9 @@ describe("the look", () => {
   it("draws a switch as a light track that turns blue, and one ring round the chosen theme and pet (tracker #967)", () => {
     expect(rules).toMatch(/input\[type="checkbox"\]\.switch \{[^}]*background: color-mix\(in srgb, var\(--text\) 10%, transparent\);/);
     expect(rules).toMatch(/input\[type="checkbox"\]\.switch:checked \{ background: #3a83f7; \}/);
-    expect(rules).toMatch(/\.segmented \.mode-thumbnail\.selected \{ box-shadow: 0 0 0 2px #3a83f7; \}/);
+    expect(rules).toMatch(/\.segmented \.mode-thumbnail\.selected \.theme-tile \{ box-shadow: 0 0 0 2px #3a83f7; \}/);
+    expect(rules).toMatch(/\.segmented \.mode-thumbnail\.selected \{ background: none; box-shadow: none; \}/);
+    expect(rules).toMatch(/\.theme-tile \{[^}]*width: 80px; height: 60px;/);
     expect(rules).toMatch(/\.pet-look:has\(input:checked\) \{[^}]*box-shadow: 0 0 0 2px #3a83f7;/);
   });
   it("sizes the Settings heading, search pill and one-line rows, and scrolls the list in a low window (tracker #967)", () => {
