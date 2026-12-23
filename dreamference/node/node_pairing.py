@@ -1494,11 +1494,19 @@ class NodePairing:
         Returns:
             str: A warning when the node did not confirm, else an empty string.
         """
+        from dreamference.node.node_certificate import NodeCertificate
+
         warning = ""
+        withdrawn = not ask_node or NodeCertificate.withdraw(record)
         if ask_node and cls.run(record, "unpair").returncode != 0:
             warning = (
                 f"⚠️  {record['name']} did not confirm; its authorized_keys may still hold the key "
                 f"(remove the line ending in `{KEY_COMMENT}` there)."
+            )
+        if not withdrawn:
+            warning = (
+                f"{warning or '⚠️ '} {record['name']} may still keep its report port open for this "
+                "machine; to close it, delete ~/.local/share/dreamference/cluster-tls/node.pem there."
             )
         cls.record_path(record["node"]).unlink(missing_ok=True)
         (cls.nodes_dir() / "model-probe" / f"{record['node']}.json").unlink(missing_ok=True)

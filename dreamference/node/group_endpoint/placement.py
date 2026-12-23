@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Final
 
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
@@ -168,6 +168,48 @@ class Placement:
         self._table.drop(user, session, node_id)
         return self._run(self._read_clock())
 
+    @property
+    def sent(self) -> int:
+        """How many requests were sent so far: what `histories_dropped` calls ``asked_at``."""
+        return self._gives
+
+    def histories_dropped(
+        self, node_id: str, sessions: Collection[str] | None, asked_at: int
+    ) -> tuple[PlacementStep, bool]:
+        """A node's report names the histories it dropped (R66).
+
+        The report and a request can cross. A named session that was sent to the node after the
+        report was asked for, or that has a request running there, keeps its entry: that request
+        makes the history anew. When all were dropped every entry goes, those too: no later report
+        would name one of them again, and a home forgotten in vain costs one slower turn.
+
+        Args:
+            node_id: The node.
+            sessions: The history keys it dropped; None when it dropped all of them.
+            asked_at: :attr:`sent` at the time the node was asked.
+
+        Returns:
+            The step, and whether a session that was named kept its entry. The request may have
+            ended and its history gone too before the node answered, so the node must be asked for
+            these drops again: it names the session still, unless it holds a history of it now.
+        """
+        kept = False
+        busy = {(r.user, r.session) for r, node in self._running.values() if node == node_id}
+
+        def gone(user: str, session: str, sent: int) -> bool:
+            nonlocal kept
+            if sessions is None:
+                return True
+            if session not in sessions:
+                return False
+            if sent <= asked_at and (user, session) not in busy:
+                return True
+            kept = True
+            return False
+
+        self._table.drop_where(node_id, gone)
+        return self._run(self._read_clock()), kept
+
     def set_user_sessions(self, user_sessions: int) -> PlacementStep:
         """Admin changed ``K``, the cap on parallel sessions of one user.
 
@@ -290,12 +332,16 @@ class Placement:
         self._gives += 1
         self._given[node_id] = self._gives
         if request.session is not None:
-            self._table.put(request.user, request.session, node_id)
+            self._table.put(
+                request.user, request.session, node_id, self._gives, self._running_sessions()
+            )
 
     def _release(self, request_id: int) -> tuple[PlacementRequest, str]:
         """Free the seat of a running request."""
         request, node_id = self._running.pop(request_id)
         self._running_on[node_id] -= 1
+        if request.session is not None:
+            self._table.touch(request.user, request.session, self._running_sessions())
         sessions = self._sessions[request.user]
         slot = _session_slot(request)
         sessions[slot] -= 1
@@ -304,6 +350,9 @@ class Placement:
         if not sessions:
             del self._sessions[request.user]
         return request, node_id
+
+    def _running_sessions(self) -> set[tuple[str, str | None]]:
+        return {(r.user, r.session) for r, _ in self._running.values()}
 
 
 def _session_slot(request: PlacementRequest) -> str | int:
