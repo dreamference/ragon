@@ -6368,6 +6368,20 @@ class DreamferenceCLIController:
                 console.print("\n[yellow]Stopping Web Canvas UI...[/yellow]")
 
 
+def _utf8_output() -> None:
+    """Makes redirected output UTF-8 on Windows, where its code page cannot carry every message.
+
+    A console there takes UTF-8 already; a pipe (a command run over SSH) or a file does not.
+    """
+    if sys.platform != _WINDOWS:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Standalone CLI main function.
 
@@ -6377,6 +6391,7 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
+    _utf8_output()
     try:
         with command_span():
             DreamferenceCLIController.run_cli(argv, log_startup=True)
