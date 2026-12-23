@@ -1,0 +1,22 @@
+diff --git a/codex-rs/core/tests/suite/code_mode.rs b/codex-rs/core/tests/suite/code_mode.rs
+--- a/codex-rs/core/tests/suite/code_mode.rs
++++ b/codex-rs/core/tests/suite/code_mode.rs
+@@ -1193,2 +1193,5 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
+             let echo_tool = namespace_child_tool(&body, namespace, "echo");
++            // Ragon offers an `mcp__` tool as a function under its own name (patch 0020), without
++            // the Code Mode declaration, which names it differently.
++            let offered_flat = namespace.starts_with("mcp__");
+             assert_eq!(
+@@ -1206,3 +1209,3 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
+                         .is_some_and(|description| description.contains("exec tool declaration:")),
+-                    !omit_code_mode,
++                    !omit_code_mode && !offered_flat,
+                     "the MCP tool description must agree with Code Mode availability; \
+@@ -1258,4 +1261,5 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
+                         .is_some_and(|description| {
+-                            description.contains(&unrelated_nested_tool_name)
+-                                && description.contains("exec tool declaration:")
++                            (description.contains(&unrelated_nested_tool_name)
++                                && description.contains("exec tool declaration:"))
++                                != offered_flat
+                         }),
