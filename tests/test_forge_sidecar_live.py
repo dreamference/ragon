@@ -1,0 +1,123 @@
+"""tests/forge_sidecar_live.py, the Windows forge job's driver, run for real against a stand-in forge.
+
+The stand-in is a separate program with the recorded forge answers and an SSH greeting, laid out
+like stage.sh's folder, so the boot, the ports, the listener check and the stop are the real ones.
+The driver must pass on a good forge and fail on every way the job could be green for nothing.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import forge_sidecar_live as driver
+import psutil
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a #! script")
+
+STAND_IN = """#!{python}
+import os, socket, sys, threading
+from http.server import HTTPServer
+sys.path.insert(0, {tests!r})
+import sidecar_conformance as sc
+args = sys.argv[1:]
+flag = lambda name: args[args.index(name) + 1]
+assert args[0] == "serve" and open(flag("--found")).read() == "[]"
+assert os.path.isdir(os.environ["RAGON_FORGE_INSTALL"])
+open({pidfile!r}, "w").write(str(os.getpid()))
+fault = {fault!r}
+if fault == "dies":
+    sys.exit(3)
+ssh = socket.create_server((sc.LOOPBACK, int(flag("--ssh"))))
+def greet():
+    while True:
+        conn, _ = ssh.accept()
+        conn.sendall(b"HTTP/1.1 400\\r\\n" if fault == "no ssh" else b"SSH-2.0-Go\\r\\n")
+        conn.close()
+threading.Thread(target=greet, daemon=True).start()
+if fault == "drifted":
+    answer = sc._Handler._forge
+    sc._Handler._forge = lambda self: (
+        self._reply(200, {{}}) if self.path == "/api/v1/version" else answer(self)
+    )
+server = HTTPServer((sc.LOOPBACK, int(flag("--http"))), sc._Handler)
+server.kind = "forge"
+server.serve_forever()
+"""
+
+
+def _run(tmp_path: Path, fault: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """The driver's result over a stand-in with this fault, and the stand-in's pid file."""
+    stage, pidfile = tmp_path / "stage", tmp_path / "pid"
+    (stage / "forge").mkdir(parents=True)
+    program = stage / "ragon-forge"
+    program.write_text(
+        STAND_IN.format(
+            python=sys.executable, tests=str(ROOT / "tests"), pidfile=str(pidfile), fault=fault
+        )
+    )
+    program.chmod(0o755)
+    if fault != "no forgejo":
+        (stage / "forge" / "forgejo").touch()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RAGON_SIDECAR", "PYTEST"))}
+    command = [sys.executable, str(ROOT / "tests/forge_sidecar_live.py")]
+    result = subprocess.run(
+        [*command, "--stage", str(stage), "--platform", "linux"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=240,
+    )
+    return result, pidfile
+
+
+@posix_only
+def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
+    result, pidfile = _run(tmp_path, "")
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    count = len(driver.wanted("linux"))
+    assert f"forge conformance: {count} live tests passed" in result.stdout
+    assert "SKIPPED" not in result.stdout
+    assert not psutil.pid_exists(int(pidfile.read_text()))
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("fault", "said"),
+    [
+        ("drifted", "[linux-forge-api needs sign-in]: failure"),
+        ("no ssh", "test_live_forge_answers_git_over_ssh: failure"),
+        ("dies", "ragon-forge ended with exit 3 before it answered"),
+        ("no forgejo", "the stage is incomplete"),
+    ],
+)
+def test_a_broken_forge_fails_the_run(tmp_path, fault, said):
+    result, pidfile = _run(tmp_path, fault)
+    assert result.returncode != 0
+    assert said in result.stdout + result.stderr
+    assert not pidfile.exists() or not psutil.pid_exists(int(pidfile.read_text()))
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "said"),
+    [
+        ('<testcase name="a"/><testcase name="b"/>', 2, ""),
+        ('<testcase name="a"/><testcase name="b"><skipped/></testcase>', 2, "b: skipped"),
+        ('<testcase name="a"/>', 2, "1 tests ran, 2 are expected"),
+    ],
+)
+def test_a_skipped_or_missing_case_is_a_failure(tmp_path, body, expected, said):
+    report = tmp_path / "report.xml"
+    report.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>")
+    why = driver.verdict(report, expected)
+    assert said in why
+    assert bool(why) == bool(said)
+
+
+def test_the_run_covers_every_recorded_forge_case():
+    cases = driver.sc.load()["sidecars"]["forge"]["cases"]
+    tests = driver.wanted("windows")
+    assert len(tests) == len(set(tests)) == len(cases) + 2
+    assert all(any(f"[windows-forge-{case['name']}]" in test for test in tests) for case in cases)

@@ -89,6 +89,11 @@ workflow_dispatch, every ref outside `refs/heads/rel11/`, and every workflow but
 as the hidden non-administrator account `ghrunner` and takes a shared box lock. Proofs that need an administrator (services, firewall rules,
 `ProgramData`) are run over ssh, not by the runner.
 
+Its `forge` job starts the built `ragon-forge.exe` and `forgejo.exe` (cross-built and laid out by the
+`forge-stage` job on GitHub's Linux runner) on two free ports and runs the forge cases of
+`tests/test_sidecar_conformance.py` against them through `tests/forge_sidecar_live.py`. A skipped or
+missing case fails the job.
+
 The box lock has two levels (`scripts/windows/ci-runner/box-lock.ps1`, dot-sourced by the hooks and
 by proofs run over ssh). Process-level work (a runner job, a proof with its own worktree, target
 directory and ports) holds a shared lock, one file per holder in `C:\ci-lock\shared\`, so several run

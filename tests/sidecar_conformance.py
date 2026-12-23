@@ -715,9 +715,27 @@ class LivePlatform:
         self.pids = pids
         self.data = load()
 
+    def port(self, name: str) -> int:
+        """The live port of a sidecar, or of the forge's Git over SSH (`forge-ssh`).
+
+        The recorded port, unless `RAGON_SIDECAR_PORTS` (a JSON object) names another: a CI job
+        boots the sidecar on free ports, so nothing else on the machine can answer for it.
+        """
+        forge = self.data["sidecars"]["forge"]
+        recorded = {n: s["port"] for n, s in self.data["sidecars"].items()}
+        recorded["forge-ssh"] = forge["extra_ports"][0]
+        moved = json.loads(os.environ.get("RAGON_SIDECAR_PORTS") or "{}")
+        if (
+            not isinstance(moved, dict)
+            or not set(moved) <= set(recorded)
+            or any(type(port) is not int or not 0 < port < 65536 for port in moved.values())
+        ):
+            raise ValueError("RAGON_SIDECAR_PORTS must map sidecars to ports")
+        return {**recorded, **moved}[name]
+
     def base(self, sidecar: str) -> str:
-        """The sidecar's base URL on its recorded port."""
-        return f"http://{LOOPBACK}:{self.data['sidecars'][sidecar]['port']}"
+        """The sidecar's base URL on its live port."""
+        return f"http://{LOOPBACK}:{self.port(sidecar)}"
 
     def speech_status(self):
         from dreamference.chat.speech_sidecar import SpeechSidecar
@@ -746,7 +764,8 @@ class LivePlatform:
             pids = json.loads(config)
         if (
             not isinstance(pids, dict)
-            or set(pids) != set(SIDECARS)
+            or sidecar not in pids
+            or not set(pids) <= set(SIDECARS)
             or any(type(pid) is not int or pid <= 0 for pid in pids.values())
         ):
             raise ValueError("invalid sidecar process map")
@@ -755,7 +774,7 @@ class LivePlatform:
             for c in process(pids[sidecar]).net_connections(kind="tcp")
             if c.status == "LISTEN"
         ]
-        if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
+        if self.port(sidecar) not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
 
