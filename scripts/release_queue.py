@@ -132,10 +132,32 @@ def known_bug_entries(revision: str) -> set[str]:
     }
 
 
+def renewed_known_bugs(base: str, side: str, removed: set[str]) -> set[str]:
+    """Which removed entries this side added again on purpose: its newest edit of the entry adds it.
+
+    A merge commit is no such edit: a union there revives an entry that nobody asked for.
+    """
+    renewed, unsettled = set(), removed & known_bug_entries(side)
+    edits = ("rev-list", "--topo-order", "--full-history", "--no-merges", f"{base}..{side}")
+    for commit in git(*edits, "--", KNOWN_BUGS).split() if unsettled else ():
+        parent = git("rev-parse", f"{commit}^@").strip()
+        before = known_bug_entries(parent) if parent else set()
+        after = known_bug_entries(commit)
+        renewed |= unsettled & (after - before)
+        unsettled -= before ^ after
+    return renewed
+
+
 def check_known_bug_removals(base: str, target: str, incoming: str, result: str) -> None:
-    """Refuse a replay or merge that restores a register entry removed on either side."""
+    """Refuse a replay or merge that restores a register entry removed on either side.
+
+    An entry that one side removed and then added again is a new mark, and stays.
+    """
     removed = known_bug_entries(base) - (known_bug_entries(target) & known_bug_entries(incoming))
-    if removed & known_bug_entries(result):
+    restored = removed & known_bug_entries(result)
+    for side in (target, incoming):
+        restored -= renewed_known_bugs(base, side, restored)
+    if restored:
         raise QueueCheckError(f"{KNOWN_BUGS}: replay or merge restored a removed known-bug entry.")
 
 
