@@ -498,6 +498,56 @@ fn the_manifest_is_the_one_of_node_health() {
     );
 }
 
+/// The monitor's words, and what an unusable answer means: nothing is restarted.
+#[test]
+fn the_monitor_is_asked_as_the_account_and_its_words_are_understood() {
+    use crate::shared::{self, Monitor};
+
+    struct Says(Option<(i32, &'static str)>, String);
+    impl Monitor for Says {
+        fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)> {
+            self.1 = arguments.join(" ");
+            self.0.map(|(code, text)| (code, text.to_owned()))
+        }
+    }
+    for (word, unit, turn) in [
+        ("passing", Unit::Passing, Turn::Later),
+        ("off", Unit::Off, Turn::Later),
+        ("starting", Unit::Starting, Turn::Later),
+        ("unmanaged", Unit::Unmanaged, Turn::Unknown),
+        ("free", Unit::Dead, Turn::Free),
+        ("later", Unit::Dead, Turn::Later),
+        ("spent", Unit::Dead, Turn::Spent),
+        ("unknown", Unit::Unknown, Turn::Unknown),
+        ("", Unit::Unknown, Turn::Unknown),
+    ] {
+        let mut says = Says(Some((0, word)), String::new());
+        assert_eq!(shared::unit(&mut says, Service::Web), unit, "{word}");
+        assert_eq!(says.1, "web");
+        let asked = shared::turn(&mut says, Service::CodeIndex, Unit::Hung);
+        assert_eq!((asked, says.1.as_str()), (turn, "index --hung"), "{word}");
+    }
+    for (answer, result) in [
+        (Some((0, "submitted\n")), RequestResult::Submitted),
+        (Some((0, "refused\n")), RequestResult::Refused),
+        (Some((0, "failed\n")), RequestResult::Failed),
+        (Some((1, "submitted\n")), RequestResult::Failed),
+        (None, RequestResult::Failed),
+    ] {
+        let mut says = Says(answer, String::new());
+        let asked = shared::restart(&mut says, Service::Chat, Unit::Dead, "w-1");
+        assert_eq!((asked, says.1.as_str()), (result, "chat --restart w-1"));
+    }
+    let mut says = Says(Some((0, "free")), String::new());
+    assert_eq!(shared::unit(&mut says, Service::Signal), Unit::Unknown);
+    assert_eq!(says.1, "", "Signal is not the account's service");
+    assert_eq!(
+        shared::command("/r/ragon-node-monitor", 1000, 100, "/home/u".as_ref()).join(" "),
+        "/usr/bin/setpriv --reuid=1000 --regid=100 --clear-groups -- /usr/bin/env -i \
+         HOME=/home/u PATH=/usr/bin:/bin /r/ragon-node-monitor watchdog-repair"
+    );
+}
+
 #[cfg(unix)]
 mod caches {
     use super::*;
