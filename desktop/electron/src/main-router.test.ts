@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -61,7 +63,10 @@ vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: () => desktop.home, quit: desktop.quit, relaunch: desktop.relaunch },
   dialog: { showOpenDialog: desktop.openDialog, showSaveDialog: desktop.saveDialog, showMessageBox: desktop.messageBox },
   shell: { openExternal: desktop.openExternal, openPath: desktop.openPath, showItemInFolder: desktop.reveal },
-  Menu: { buildFromTemplate: () => ({ popup: desktop.popup }) },
+  Menu: {
+    buildFromTemplate: () => ({ popup: desktop.popup }),
+    getApplicationMenu: () => ({ items: [{ label: "File", submenu: { popup: desktop.popup } }] }),
+  },
   Notification: class {
     static isSupported() { return true; }
     on() {}
@@ -152,7 +157,7 @@ function fixture() {
   desktop.saveDialog.mockResolvedValue({ canceled: true });
   desktop.messageBox.mockResolvedValue({ response: 1 });
   const window = {
-    webContents: { id: 1 },
+    webContents: { id: 1, getZoomFactor: () => 2 },
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
     on: vi.fn(),
     isDestroyed: () => false, isFocused: () => false, isMaximized: () => false,
@@ -258,6 +263,34 @@ function stubRagon(home: string, ...replies: Reply[]): string {
 
 /** How `ragon advise` runs for a chat: in its folder, with its thread named. */
 const ofChat = (cwd: string) => ({ cwd, env: expect.objectContaining({ CODEX_THREAD_ID: thread }) });
+
+const cloudTask = { environmentId: "env-fixture", environmentLabel: "Fixture", branch: "topic", prompt: "Fix it" };
+let cloudNode: http.Server | null = null;
+
+afterEach(() => {
+  cloudNode?.close();
+  cloudNode = null;
+});
+
+/** A primary node on the loopback address that gives one answer to every request, and what it was asked. */
+async function stubCloud(agent: string, answer: unknown) {
+  switchOn(agent, "remote_sessions");
+  const asked: { call: string; key: string | undefined; body: unknown }[] = [];
+  const node = http.createServer((request, response) => {
+    let text = "";
+    request.on("data", (chunk) => { text += chunk; });
+    request.on("end", () => {
+      asked.push({ call: `${request.method} ${request.url}`, key: request.headers.authorization, body: text ? JSON.parse(text) : null });
+      response.setHeader("Connection", "close");
+      response.end(JSON.stringify(answer));
+    });
+  });
+  cloudNode = node;
+  await new Promise<void>((resolve) => { node.listen(0, "127.0.0.1", resolve); });
+  vi.stubEnv("CODEX_CLOUD_TASKS_BASE_URL", `http://127.0.0.1:${(node.address() as AddressInfo).port}/backend-api`);
+  vi.stubEnv("RAGON_API_KEY", "fixture");
+  return asked;
+}
 
 function switchOn(agent: string, feature: string) {
   fs.writeFileSync(path.join(agent, "config.toml"), `[features]\n${feature} = true\n`);
@@ -623,6 +656,9 @@ const cases = {
   "recall/prune": () => [{ keep: [thread] }, value(0)],
   "monitor/status": () => [{}, value({ state: "unknown", lines: [] })],
   "voice/transcribe": () => [{ mime: "audio/webm", data }, value({ text: "fixture transcript" })],
+  "app/menu": ({ own }) => [{ name: "File", x: 1, y: 2 }, value(null, () => {
+    expect(desktop.popup).toHaveBeenCalledWith({ window: own, x: 2, y: 4 });
+  })],
   "context-menu": ({ own }) => [{ x: 1, y: 2, editable: false, selection: "" }, value(null, () => {
     expect(desktop.popup).toHaveBeenCalledWith({ window: own, x: 1, y: 2 });
   })],
@@ -989,6 +1025,27 @@ const cases = {
   "project/folder-remove": ({ home }) => [{ folder: home }, value(expect.objectContaining({ code: "not-own" }))],
   "project/folder-own": ({ home }) => [{ folder: home }, value(false)],
   "project/file-write": ({ home }) => [{ folder: home, path: document, data }, value(expect.objectContaining({ code: "not-own" }))],
+  "cloud/environments": async ({ agent }) => {
+    const asked = await stubCloud(agent, [{ id: "env-fixture", label: "Fixture", is_pinned: true, task_count: 2 }]);
+    return [{}, value({ enabled: true, environments: [{ id: "env-fixture", label: "Fixture", isPinned: true, taskCount: 2 }], error: null }, () => {
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer fixture", body: null }]);
+    })];
+  },
+  "cloud/create": async ({ agent }) => {
+    const asked = await stubCloud(agent, { id: "task-fixture" });
+    return [cloudTask, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "pending" }), () => {
+      expect(asked).toEqual([{ call: "POST /backend-api/wham/tasks", key: "Bearer fixture", body: {
+        new_task: { environment_id: "env-fixture", branch: "topic" },
+        input_items: [{ type: "message", role: "user", content: [{ content_type: "text", text: "Fix it" }] }],
+      } }]);
+    })];
+  },
+  "cloud/task": async ({ agent }) => {
+    const asked = await stubCloud(agent, { current_assistant_turn: { turn_status: "completed" } });
+    return [{ ...cloudTask, id: "task-fixture" }, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "completed" }), () => {
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/task-fixture", key: "Bearer fixture", body: null }]);
+    })];
+  },
 } satisfies Cases;
 
 it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
