@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, REPLY, WINDOW, RecordedEngine, completion, with_accounts
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_claude import ModelGateClaude as Claude
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -752,6 +753,32 @@ def test_the_engines_errors_in_the_api_shape(gate, status, expected):
     got, headers, body = gate.ask()
     assert (got, body["error"]["type"]) == expected
     assert ("retry-after" in headers) is (expected[0] == 529)
+    assert ("words" in body["error"]["message"]) is (status == 400), "a fault's words are not shown"
+
+
+DOOR_ERRORS = [
+    GroupEndpointError.overloaded(120),
+    GroupEndpointError.user_sessions(4, 120),
+    GroupEndpointError.all_held("New disk."),
+]
+
+
+@pytest.mark.parametrize("error", DOOR_ERRORS, ids=lambda error: error.body["error"]["code"])
+def test_the_clusters_door_is_heard_in_its_own_words(gate, error):
+    gate.engine.queue(error.body, error.status)
+    status, headers, body = gate.ask()
+    assert (status, headers["x-should-retry"]) == (529, "true")
+    said = error.body["error"]["message"]
+    assert body["error"] == {"type": "overloaded_error", "message": said}
+
+
+def test_a_prompt_that_fits_no_node(gate):
+    error = GroupEndpointError.context_length_exceeded(4096)
+    gate.engine.queue(error.body, error.status)
+    status, _, body = gate.ask()
+    assert (status, body["error"]["type"]) == (400, "invalid_request_error")
+    assert body["error"]["message"].startswith("prompt is too long: ")
+    assert "4096 tokens" in body["error"]["message"]
 
 
 def test_an_engine_that_is_down_is_overloaded(gate):

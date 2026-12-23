@@ -20,6 +20,8 @@ from dreamference.node.group_endpoint.session_key import (
 
 # How `anonymous` begins.
 ANONYMOUS: Final[str] = "address "
+# What stands between the base and the adapter in a model id (`model_gate_adapters.py`).
+ADAPTER: Final[str] = "+"
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,8 @@ class DoorRequest:
         record = json.loads(body)
         if not isinstance(record, dict):
             raise ValueError("the body is not a JSON object")
+        if ADAPTER in str(record.get("model")):
+            raise ValueError("a node has no adapters")
         session = named_session_key(named, record, user)
         forward = ForwardRequest.build(path, headers, body, session, scope)
         shortest, length = request_length(record)

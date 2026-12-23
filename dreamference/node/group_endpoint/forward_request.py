@@ -26,7 +26,7 @@ INPUT_FIELDS: Final[str] = (
     "functions function_call max_tool_calls"
 )
 ANSWER_FIELDS: Final[str] = (
-    "stream stream_options n best_of max_tokens max_completion_tokens max_output_tokens min_tokens "
+    "stream stream_options tool_stream n best_of max_tokens max_completion_tokens max_output_tokens min_tokens "
     "stop stop_token_ids ignore_eos no_stop_trim include_stop_str_in_output logprobs top_logprobs "
     "skip_special_tokens spaces_between_special_tokens include store truncation text "
     "response_format json_schema regex ebnf structured_outputs guided_json guided_regex "
@@ -38,7 +38,8 @@ SAMPLING_FIELDS: Final[str] = (
 )
 THINKING_FIELDS: Final[str] = (
     "reasoning reasoning_effort separate_reasoning stream_reasoning chat_template_kwargs "
-    "enable_thinking preserve_thinking add_generation_prompt continue_final_message"
+    "enable_thinking preserve_thinking thinking_token_budget add_generation_prompt "
+    "continue_final_message"
 )
 PASSED_FIELDS: Final[frozenset[str]] = frozenset(
     " ".join((INPUT_FIELDS, ANSWER_FIELDS, SAMPLING_FIELDS, THINKING_FIELDS)).split()
