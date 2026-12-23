@@ -1244,4 +1244,6 @@
 /tests/test_node_role_provisioner_shell.py      @dreamference/quality
 /desktop/ui/vite.ide.config.ts                   @dreamference/desktop
 /desktop/ui/src/ide/absent.tsx                   @dreamference/desktop
+/desktop/ui/src/ide/addresses.ts                 @dreamference/desktop
+/desktop/ui/src/ide/addresses.test.ts            @dreamference/desktop
 /desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop
