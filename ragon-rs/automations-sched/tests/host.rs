@@ -955,6 +955,65 @@ fn a_file_on_the_path_that_cannot_run_does_not_hide_the_ragon_admin_behind_it() 
     assert_eq!(machine.place("run-1"), Place::Wait);
 }
 
+/// Starts a Night Window with a `ragon-admin` that cannot run in `first` and one that can in `second`,
+/// both under the home folder, and returns what the second one was asked.
+#[cfg(unix)]
+fn night_window_with_two_admins(first: &str, second: &str) -> String {
+    use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
+    use ragon_automations_sched::engine::Machine;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("log");
+    let folders = [first, second].map(|name| dir.path().join(name));
+    for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
+        std::fs::create_dir_all(folder).unwrap();
+        let admin = folder.join("ragon-admin");
+        std::fs::write(&admin, format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(host::runner_is_executable(&admin), mode == 0o755);
+    }
+    let path = std::env::join_paths(&folders).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("night-shift".to_string()),
+            kind: AutomationKind::Cron,
+            name: "Night Shift".to_string(),
+            prompt: "Run the queue.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=DAILY;BYHOUR=1;BYMINUTE=0".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        0,
+    )
+    .unwrap();
+    let window = Sidecar { kind: Some(SidecarKind::Night), role: Some(NightRole::Window), ..Sidecar::default() };
+    machine.start(&file, &window, &RunRecord::starting("run-1", "night-shift", 0, 0, None)).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while machine.running(true) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        machine.refresh();
+    }
+    std::fs::read_to_string(&log).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_night_window_takes_the_first_ragon_admin_on_the_path_that_can_run() {
+    assert_eq!(night_window_with_two_admins("first", "second"), "night run\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ragon_admin_of_the_home_folder_that_cannot_run_does_not_hide_one_that_can() {
+    assert_eq!(night_window_with_two_admins(".local/bin", "second"), "night run\n");
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn a_machine_that_is_no_primary_starts_its_automations_as_before() {

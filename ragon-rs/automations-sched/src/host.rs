@@ -34,12 +34,12 @@ pub fn runner_beside_launcher(ragon: &Path) -> PathBuf {
     ragon.canonicalize().unwrap_or_else(|_| ragon.to_path_buf()).with_file_name(RUNNER_NAME)
 }
 
-/// Whether this user can execute the sibling runner. Do not start it as part of the check.
+/// Whether this user can execute a program; on Windows, whether it is a file. It is not started.
 pub fn runner_is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -50,7 +50,7 @@ pub fn runner_is_executable(path: &Path) -> bool {
         // SAFETY: path is a NUL-terminated C string valid for the duration of the call.
         unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     true
 }
 
@@ -410,13 +410,15 @@ impl HostMachine {
         if let Some(env_bin) = std::env::var_os("RAGON_ADMIN_BIN").filter(|s| !s.is_empty()) {
             return Some(vec![env_bin]);
         }
-        let own = [
+        let mut own = vec![
             self.home.join(".local/bin").join(ADMIN_NAME),
             self.home.join(".local/share/dreamference/venv/bin").join(ADMIN_NAME),
         ];
-        let sibling = self.run_one.first().map(|first| Path::new(first).with_file_name(ADMIN_NAME)).filter(|path| path.is_file());
+        own.extend(self.run_one.first().map(|first| Path::new(first).with_file_name(ADMIN_NAME)));
         let on_path = || std::env::split_paths(&self.search_path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(ADMIN_NAME)).find(|path| runner_is_executable(path));
-        own.into_iter().find(|path| path.exists()).or(sibling).or_else(on_path).map(|path| vec![path.into_os_string()])
+        // One that cannot run is named only when no other can, so that its error is shown.
+        let found = own.iter().find(|path| runner_is_executable(path)).cloned().or_else(on_path);
+        found.or_else(|| own.into_iter().find(|path| path.exists())).map(|path| vec![path.into_os_string()])
     }
 
     /// The `ragon-admin` that keeps the queue of agent runs. A primary runs Linux (R7); a single

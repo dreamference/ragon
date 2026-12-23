@@ -53,6 +53,7 @@ from dreamference.vllm_server.model_gate_cloud import (
     REPORT_PATH,
     RUNNING,
     SPOOL_DIR,
+    STARTED,
     STARTING,
     STARTING_DIFF,
     WAIT_LIMIT_S,
@@ -589,28 +590,48 @@ class CloudJobConsumer:
         task_id = job["task_id"]
         came = os.stat(task_id + JSON_SUFFIX, dir_fd=dfd, follow_symlinks=False).st_mtime
         try:
-            if self._is_node() and self.gate.job_task(task_id) is None:
+            if self._asks_primary(task_id):
                 return self._primary_lets_start(dfd, job)
             return self.gate.claim_start(dfd, task_id, came)
         except ValueError as error:
             raise OSError(str(error)) from error
 
+    def _asks_primary(self, task_id: str) -> bool:
+        """Whether another machine keeps this job's task and its clock."""
+        return self._is_node() and self.gate.job_task(task_id) is None
+
     def _primary_lets_start(self, dfd: int, job: dict[str, Any]) -> bool:
         """Claim the start at the primary; without its yes the job stays and is asked for again."""
+        status = self._tell_primary(job, STARTING)
+        if status in TASK_GONE:
+            _unlink_at(dfd, job["task_id"] + JSON_SUFFIX)
+        return status == HTTP_OK
+
+    def _tell_primary(self, job: dict[str, Any], word: str) -> int:
+        """Say where a job's start is; the primary's answer, 0 when it is away."""
+        # One call per pass waits for a primary that is away: the queue's lock is held meanwhile.
         if self.primary_silent:
-            return False
+            return 0
         envelope = {
             "task_id": job["task_id"],
             "secret": job["report_secret"],
-            "report": {"status": STARTING},
+            "report": {"status": word},
             "created_at": self.clock(),
         }
         status = self.sender(self.state_dir, envelope)
-        if status in TASK_GONE:
-            _unlink_at(dfd, job["task_id"] + JSON_SUFFIX)
-        # One call per pass waits for a primary that is away: the queue's lock is held meanwhile.
         self.primary_silent = status == 0
-        return status == HTTP_OK
+        return status
+
+    def _note_start(self, dfd: int, task_id: str) -> None:
+        """A job's unit is up: its hour begins, here and at the primary that keeps its task.
+
+        When the primary does not hear it, the claim stands there and the task has its whole day.
+        """
+        self.gate.note_start(dfd, task_id)
+        with contextlib.suppress(OSError, ValueError):
+            job = self._job(dfd, task_id) if self._asks_primary(task_id) else None
+            if job is not None:
+                self._tell_primary(job, STARTED)
 
     def _take_back_claims(self, dfd: int, waiting: list[tuple[str, float]], live: LiveRuns) -> None:
         """A job whose start was claimed but did not happen waits again, with its whole hour."""
@@ -744,7 +765,7 @@ class CloudJobConsumer:
         held = [run.run_id for run in queue.running() if run.run_id in spooled]
         running = [task_id for task_id in held if live.begun(task_id)]
         for task_id in running:
-            self.gate.note_start(dfd, task_id)
+            self._note_start(dfd, task_id)
             _unlink_at(dfd, task_id + JSON_SUFFIX)
         return len(running)
 

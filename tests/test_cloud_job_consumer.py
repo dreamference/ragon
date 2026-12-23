@@ -140,7 +140,7 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
 
     counts = consumer.tick()
     assert counts == {"started": 1, "delivered": 0}
-    assert [envelope["report"] for envelope in sent] == [{"status": mgc.STARTING}]
+    assert [envelope["report"]["status"] for envelope in sent] == [mgc.STARTING, mgc.STARTED]
     sent.clear()
     assert len(started_units) == 1
     admin_id = started_units[0]

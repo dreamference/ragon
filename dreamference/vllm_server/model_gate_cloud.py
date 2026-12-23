@@ -69,7 +69,11 @@ FAILED: Final[str] = "failed"
 FINAL: Final[tuple[str, ...]] = (COMPLETED, FAILED)
 # What a node reports before it starts a job that it still holds: the primary answers whether it may.
 STARTING: Final[str] = "starting"
+# What it reports when the job's unit is up: the task's hour begins.
+STARTED: Final[str] = "started"
 STARTED_AT: Final[str] = "started_at"
+# Whether `started_at` is only what the node asked for: no unit is known to be up yet.
+START_CLAIMED: Final[str] = "start_claimed"
 NODE_DEFAULT: Final[str] = "node default"
 PROMPT_LIMIT: Final[int] = 64 * 1024
 SETUP_LIMIT: Final[int] = 16 * 1024
@@ -140,6 +144,8 @@ SPOOL_MAX: Final[int] = 256
 SEEN: Final[str] = ".seen"
 START_LIMIT: Final[int] = 64
 NO_PLACE: Final[str] = "The primary had no room to start this task within a day."
+NOT_TAKEN: Final[str] = "The primary could not take the job."
+NO_START: Final[str] = "The task has no result in time, and no start of its job is known."
 SEEN_MAX: Final[int] = 4096
 CREATE_BODY_LIMIT: Final[int] = 256 * 1024
 JOB_BODY_LIMIT: Final[int] = 256 * 1024
@@ -946,21 +952,36 @@ class CloudTasks:
     def _overdue(self, identifier: str, task: dict[str, Any], now: float) -> str | None:
         """Why an open task has to end now, None while it may go on: the one rule for its limits.
 
-        A job in this machine's spool waits until its start is noted; then its hour begins.
+        A job waits until its unit is known to be up; then its hour begins. A start that is only
+        claimed may have no unit: such a job still waits, and the claim keeps the end of its day
+        off for an hour at most, since the unit may be up without the runner having said so.
         """
         if task.get("paused_at") is not None:
             return None
-        begun, paused, waits = float(task["created_at"]), 0.0, False
-        if task["status"] == RUNNING:
-            # The spool first: a job leaves it only after its start was noted.
-            waits = (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
-            start, before = self._start_of(identifier, task)
-            if start > begun:
-                begun, paused, waits = start, before, False
-        elapsed = now - begun - max(0.0, float(task.get("paused_s", 0.0)) - paused)
-        if elapsed < (WAIT_LIMIT_S if waits else JOB_LIMIT_S):
+        if task["status"] != RUNNING:
+            return NOT_TAKEN if self._ran(task, now) >= JOB_LIMIT_S else None
+        # The spool first: a job leaves it only after its unit was seen.
+        spooled = (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
+        start, before = self._start_of(identifier, task)
+        known = start >= float(task["created_at"])
+        ran = self._ran(task, now, start, before) if known else self._ran(task, now)
+        if spooled or task.get(START_CLAIMED):
+            claimed = known and ran < JOB_LIMIT_S
+            return NO_PLACE if self._ran(task, now) >= WAIT_LIMIT_S and not claimed else None
+        if ran < JOB_LIMIT_S:
             return None
-        return NO_PLACE if waits else "The node job did not finish in time."
+        return "The node job did not finish in time." if known else NO_START
+
+    @staticmethod
+    def _ran(
+        task: dict[str, Any], now: float, since: float | None = None, before: float = 0.0
+    ) -> float:
+        """The seconds a task's clock has run since a time, by default since the task came.
+
+        `before` is how long the clock had stood until then.
+        """
+        since = float(task["created_at"]) if since is None else since
+        return now - since - max(0.0, float(task.get("paused_s", 0.0)) - before)
 
     def _start_of(self, identifier: str, task: dict[str, Any]) -> tuple[float, float]:
         """When the runner started the task's job, and how long its clock stood before.
@@ -989,7 +1010,7 @@ class CloudTasks:
     def claim_start(self, directory: int, identifier: str, came: float) -> bool:
         """Note that a waiting job starts now, unless its task has ended or has to end now.
 
-        From then on the task counts as started, so that the end of its wait cannot end it.
+        For an hour the end of its wait cannot end the task; its own hour begins with `note_start`.
 
         Args:
             directory: The open spool folder.
@@ -1128,9 +1149,7 @@ class CloudTasks:
         task["secret"] = None
         task.pop(STARTING_DIFF, None)
         if status == FAILED and task["status"] in (PENDING, RUNNING):
-            task.update(
-                status=FAILED, error="The primary could not take the job.", updated_at=self.clock()
-            )
+            task.update(status=FAILED, error=NOT_TAKEN, updated_at=self.clock())
         self.save(state)
 
     def report(
@@ -1170,8 +1189,8 @@ class CloudTasks:
             return self.not_found("report")
         if task["status"] != RUNNING:
             return self.not_running()
-        if isinstance(document, dict) and document.get("status") == STARTING:
-            return self.accept_start(state, task)
+        if isinstance(document, dict) and document.get("status") in (STARTING, STARTED):
+            return self.accept_start(state, task, claim=document["status"] == STARTING)
         return self.accept_report(state, task, document)
 
     @classmethod
@@ -1182,13 +1201,22 @@ class CloudTasks:
         }
 
     def accept_start(
-        self, state: dict[str, Any], task: dict[str, Any]
+        self, state: dict[str, Any], task: dict[str, Any], *, claim: bool
     ) -> tuple[int, dict[str, Any]]:
-        """Let a placed node start a job it still holds: the task's hour begins now."""
-        now = self.clock()
+        """Let a placed node start a job it still holds, or note that the job's unit is up.
+
+        The task's hour begins with the second. A node that asks again has not started the job: its
+        last claim no longer keeps the end of the day off.
+        """
+        now, claimed = self.clock(), bool(task.get(START_CLAIMED))
+        if claim and claimed and self._ran(task, now) >= WAIT_LIMIT_S:
+            return self.not_running()
+        if not claim and not claimed:
+            return HTTP_OK, {"ok": True}  # said twice: the hour has begun
         if self._overdue(task["id"], task, now) is not None:
             return self.not_running()
-        task.update({STARTED_AT: now, "paused_before_s": float(task.get("paused_s", 0.0))})
+        paused = float(task.get("paused_s", 0.0))
+        task.update({STARTED_AT: now, "paused_before_s": paused, START_CLAIMED: claim})
         try:
             self.save(state)
         except (OSError, ValueError):

@@ -469,6 +469,85 @@ def test_a_task_whose_start_was_claimed_is_not_ended_by_the_day(primary: Primary
     assert shown(day.gate, "a") == mgc.RUNNING
 
 
+def cut_off(box: Primary, tick) -> None:
+    """The consumer dies between the claim and the unit."""
+    box.dies_before = True
+    with pytest.raises(KeyboardInterrupt):
+        tick()
+    box.dies_before = False
+    assert box.running() == []
+
+
+def test_a_claim_without_a_unit_leaves_the_task_its_day_and_its_hour(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+):
+    day = Day(primary)
+    day.now -= mgc.WAIT_LIMIT_S / 2
+    cut_off(primary, day.tick)
+    day.now += 61 * 60
+    assert shown(day.gate, "a") == mgc.RUNNING, "it never started"
+    later = AdminJobs.now() + timedelta(minutes=61)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda _cls: later))
+    assert day.tick() == 1 and primary.running() == ["a"]
+    day.now += mgc.JOB_LIMIT_S - 1
+    assert shown(day.gate, "a") == mgc.RUNNING, "its hour begins with its unit"
+    day.now += 1
+    assert shown(day.gate, "a") == mgc.FAILED
+    assert "in time" in day.gate.load()["tasks"]["a"]["error"]
+
+
+def test_a_claim_without_a_unit_ends_as_a_wait_when_the_day_is_over(primary: Primary):
+    day = Day(primary)
+    cut_off(primary, day.tick)
+    day.now += mgc.JOB_LIMIT_S - 1
+    assert shown(day.gate, "a") == mgc.RUNNING, "its unit may be up"
+    day.now += 1
+    assert shown(day.gate, "a") == mgc.FAILED
+    assert day.gate.load()["tasks"]["a"]["error"] == mgc.NO_PLACE
+    assert day.tick() == 0 and not primary.file("a").exists()
+
+
+def test_a_node_that_dies_before_the_unit_leaves_the_task_its_day(primary: Primary, tmp_path: Path):
+    pair = Pair(primary, tmp_path / "owner")
+    came = pair.now
+    cut_off(primary, pair.tick)
+    pair.now += 61 * 60
+    assert shown(pair.owner, "a") == mgc.RUNNING, "it never started"
+    ask = {"task_id": "a", "secret": SECRET, "report": {"status": mgc.STARTING}}
+    assert pair.send(primary.state, ask) == mgc.HTTP_OK
+    pair.now = came + mgc.WAIT_LIMIT_S
+    assert pair.send(primary.state, ask) == mgc.HTTP_CONFLICT, "asking does not lengthen the day"
+    assert shown(pair.owner, "a") == mgc.FAILED
+    assert pair.owner.load()["tasks"]["a"]["error"] == mgc.NO_PLACE
+
+
+def test_the_hour_of_a_nodes_job_begins_once_when_its_unit_is_up(primary: Primary, tmp_path: Path):
+    pair = Pair(primary, tmp_path / "owner")
+    assert pair.tick() == ["a"]
+    pair.now += mgc.JOB_LIMIT_S - 1
+    again = {"task_id": "a", "secret": SECRET, "report": {"status": mgc.STARTED}}
+    assert pair.send(primary.state, again) == mgc.HTTP_OK
+    assert shown(pair.owner, "a") == mgc.RUNNING
+    pair.now += 1
+    assert shown(pair.owner, "a") == mgc.FAILED
+    assert "did not finish in time" in pair.owner.load()["tasks"]["a"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(mgc.PENDING, mgc.NOT_TAKEN), (mgc.RUNNING, mgc.NO_START)]
+)
+def test_a_task_without_a_known_start_is_not_said_to_have_run(
+    primary: Primary, status: str, error: str
+):
+    gate = CloudTasks(str(primary.state))
+    placed(gate, "a", mgc.LOCAL_NODE, mgc.time.time() - mgc.JOB_LIMIT_S)
+    state = gate.load()
+    state["tasks"]["a"]["status"] = status
+    gate.expire(state)
+    assert state["tasks"]["a"]["status"] == mgc.FAILED
+    assert state["tasks"]["a"]["error"] == error
+
+
 def test_the_day_does_not_end_a_task_while_its_start_is_decided(primary: Primary):
     fcntl = pytest.importorskip("fcntl")
     day = Day(primary)
