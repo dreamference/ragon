@@ -1458,3 +1458,4 @@
 /tests/test_egress_audit_cluster.py @dreamference/quality
 /codex-patches/0053-ragon-implicit-daemon.patch @dreamference/agent
 /tests/test_remote_implicit_daemon.py          @dreamference/agent
+/tests/test_agent_work_on_primary.py @dreamference/nodes @dreamference/security

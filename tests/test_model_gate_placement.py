@@ -11,7 +11,6 @@ import asyncio
 import contextlib
 import json
 import shutil
-import struct
 import tempfile
 import time
 from pathlib import Path
@@ -19,7 +18,6 @@ from pathlib import Path
 import pytest
 from test_model_gate_control import Host
 from test_model_gate_session_ws import (
-    CLOSE,
     TEXT,
     AppServer,
     body,
@@ -39,83 +37,6 @@ USERS = {ALICE: "alice", BOB: "bob"}
 KEY = bytes(range(32))
 KEY_HEX = KEY.hex()
 OTHER_KEY = bytes(range(1, 33))
-
-
-def view(node_id, **kw):
-    base = {"primary": False, "up": True, "room": True, "load": 0.0, "models": None}
-    return mgp.View(node_id, **{**base, **kw})
-
-
-def pick(last, nodes, model=None):
-    chosen = mgp.Rule.choose(last, nodes, model)
-    return None if chosen is None else (chosen[0].node_id, chosen[1])
-
-
-# -- the rule (owner ruling S22: the last node used, else the least loaded) ----------------------
-
-
-def test_the_last_node_wins_when_it_can_take_the_session():
-    nodes = [view("P", primary=True), view("S1"), view("S2", load=0.9)]
-    assert pick("S2", nodes) == ("S2", mgp.LAST)
-
-
-def test_the_primary_is_not_preferred_the_least_loaded_node_is():
-    nodes = [view("P", primary=True, load=0.5), view("S1", load=0.25), view("S2", load=0.75)]
-    assert pick(None, nodes) == ("S1", mgp.LEAST_LOADED)
-    # A last node that is down falls to the least loaded, the primary only by load.
-    nodes = [view("P", primary=True, load=0.5), view("S1", up=False), view("S2", load=0.1)]
-    assert pick("S1", nodes) == ("S2", mgp.LEAST_LOADED)
-
-
-def test_a_full_node_is_never_the_least_loaded_pick_but_a_full_last_node_still_wins():
-    nodes = [
-        view("P", primary=True, room=False, load=1.0),
-        view("S1", room=False, load=1.0),
-        view("S2", load=0.8),
-        view("S3", load=0.1, up=False),
-    ]
-    assert pick(None, nodes) == ("S2", mgp.LEAST_LOADED)
-    assert pick("S1", nodes) == ("S1", mgp.LAST)  # the account's threads are there
-    assert mgp.Rule.choose(None, [view("P", primary=True, room=False)]) is None
-
-
-def test_a_node_must_serve_the_model_and_no_node_means_none():
-    nodes = [
-        view("P", primary=True, models=["a"], load=0.5),
-        view("S1", models=["b"]),
-        view("S2", models=["a", "c"], load=0.9),
-    ]
-    assert pick(None, nodes, "a") == ("P", mgp.LEAST_LOADED)
-    assert mgp.Rule.choose(None, nodes, "zzz") is None
-    # A last node that does not serve the model is passed over.
-    assert pick("S1", nodes, "a") == ("P", mgp.LEAST_LOADED)
-    assert mgp.Rule.choose(None, [view("P", primary=True, up=False)]) is None
-
-
-def test_a_node_that_does_not_admit_sessions_is_passed_over_also_as_the_last_node():
-    nodes = [view("P", primary=True, load=0.5), view("S1", admitting=False), view("S2", load=0.9)]
-    assert pick("S1", nodes) == ("P", mgp.LEAST_LOADED)
-
-
-def test_when_no_node_admits_the_same_order_runs_and_the_reason_says_busy():
-    nodes = [view("P", primary=True, admitting=False), view("S1", admitting=False, load=0.5)]
-    assert pick("S1", nodes) == ("S1", mgp.LAST + mgp.BUSY)
-    assert pick(None, nodes) == ("P", mgp.LEAST_LOADED + mgp.BUSY)
-
-
-def test_a_node_below_the_memory_floor_sorts_after_one_above_it_and_unknown_is_not_tight():
-    floor = mgp.MEMORY_FLOOR_MB
-    nodes = [
-        view("A", memory_mb=floor - 1),
-        view("B", memory_mb=floor, load=0.5),
-        view("C", memory_mb=None, load=0.75),
-    ]
-    assert pick(None, nodes) == ("B", mgp.LEAST_LOADED)
-    # Above the floor, memory does not order nodes: load and then the id do.
-    nodes = [view("A", memory_mb=floor * 9, load=0.5), view("B", memory_mb=floor, load=0.25)]
-    assert pick(None, nodes) == ("B", mgp.LEAST_LOADED)
-    nodes = [view("B", memory_mb=floor * 9), view("A", memory_mb=None)]
-    assert pick(None, nodes) == ("A", mgp.LEAST_LOADED)
 
 
 def test_a_status_report_carries_admitting_and_memory_and_an_older_one_admits_with_unknown_memory():
@@ -544,168 +465,66 @@ def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_
     head, echoed, primary, secondary = run(go())
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"hello")
     assert primary == [(TEXT, b"hello")] and secondary == []
-    # Both nodes are empty: the least loaded by id, and the log says where and why.
-    assert "session placed user=alice node=P reason=least_loaded" in quiet
+    # The primary runs every session, and the log says where and why.
+    assert "session placed user=alice node=P reason=primary" in quiet
 
 
-def test_a_primary_whose_gate_a_run_holds_closed_places_on_the_secondary(tmp_path, quiet):
+@pytest.mark.parametrize("entry", ["P", "S"])
+@pytest.mark.parametrize("state", ["last", "run", "model-down", "certificate"])
+def test_a_session_runs_on_the_primary_whatever_its_state_and_the_last_node_say(
+    tmp_path, quiet, entry, state
+):
+    """Each of these sent a session to the secondary while sessions were placed on nodes."""
+
     async def go():
-        async with cluster(tmp_path) as c:
-            run_record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
-            (c.nodes["P"]["state"] / "run.json").write_text(json.dumps(run_record))
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"to S")
+        async with cluster(tmp_path, capacity=1) as c:
+            home = c.nodes["P"]["state"]
+            (home / mgp.LAST_FILE).write_text(json.dumps({"bob": "S"}))
+            c.nodes["P"]["gate"].placement.last = None
+            if state == "run":
+                record = {"run": "night", "heartbeat": time.time(), "networks": ["10.9.0.0/16"]}
+                (home / "run.json").write_text(json.dumps(record))
+            elif state == "model-down":
+                c.model_up["P"] = False
+            elif state == "certificate":
+                c.write_config(capacity=1, ca_file=c.cas["P"])  # the wrong CA for S
+            reader, writer, head = await attach_at(c.nodes[entry], BOB)
+            echoed = await say(reader, writer, b"here")
             writer.close()
             return head, echoed, c.frames("P"), c.frames("S")
 
     head, echoed, primary, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
-    assert primary == [] and secondary == [(TEXT, b"to S")]
-    assert "session placed user=alice node=S reason=least_loaded" in quiet
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"here")
+    assert primary == [(TEXT, b"here")] and secondary == []
+    via = "" if entry == "P" else " via=S"
+    assert f"session placed user=bob node=P reason=primary{via}" in quiet
 
 
-def test_a_node_whose_model_is_down_is_not_chosen_even_as_the_last_node(tmp_path, quiet):
+@pytest.mark.parametrize(
+    ("rules", "served"),
+    [
+        ({"P": {"reservedUser": "alice"}}, True),  # S takes bob: he may use the installation
+        ({"S": {"accepts": False}}, True),
+        ({"P": {"accepts": False}, "S": {"reservedUser": "alice"}}, False),
+    ],
+)
+def test_only_an_account_the_rules_keep_from_every_node_is_refused(tmp_path, rules, served):
     async def go():
         async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            c.model_up["S"] = False
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"to P")
-            writer.close()
-            status = await c.nodes["S"]["gate"].placement.status_now(mgp.Config("S", mgp.SECONDARY))
-            return head, echoed, c.frames("P"), c.frames("S"), status
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            path.write_text(json.dumps({**json.loads(path.read_text()), "rules": rules}))
+            if served:
+                reader, writer, head = await attach_at(c.nodes["P"], BOB)
+                await say(reader, writer, b"in")
+                writer.close()
+            else:
+                head = await refused_at(c.nodes["P"], BOB)
+            return head, c.frames("P"), c.frames("S")
 
-    head, echoed, primary, secondary, status = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to P")
-    assert primary == [(TEXT, b"to P")] and secondary == []
-    assert f"session placed user=alice node=P reason={mgp.LEAST_LOADED}" in quiet
-    assert status["model_up"] is False and status["admitting"] is False
-
-
-def test_when_no_model_is_up_the_last_node_still_takes_the_session_as_busy(tmp_path, quiet):
-    async def go():
-        async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            c.model_up["P"] = c.model_up["S"] = False
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
-            echoed = await say(reader, writer, b"to S")
-            writer.close()
-            return head, echoed, c.frames("S")
-
-    head, echoed, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"to S")
-    assert secondary == [(TEXT, b"to S")]
-    assert f"session placed user=alice node=S reason={mgp.LAST}{mgp.BUSY}" in quiet
-
-
-def test_an_attach_at_the_secondary_logs_where_the_primary_placed_it_and_why(tmp_path, quiet):
-    async def go():
-        async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"alice": "S"}))
-            c.nodes["P"]["gate"].placement.last = None
-            reader, writer, head = await attach_at(c.nodes["S"], ALICE)
-            echoed = await say(reader, writer, b"stay")
-            writer.close()
-            return head, echoed, c.frames("S")
-
-    head, echoed, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"stay")
-    assert secondary == [(TEXT, b"stay")]
-    assert "session placed user=alice node=S reason=last via=S" in quiet  # the primary's line
-    assert "session placed user=alice node=S reason=last" in quiet  # the secondary's line
-
-
-def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)  # takes the primary's one place
-            await say(first[0], first[1], b"first")
-            reader, writer, head = await attach_at(c.nodes["P"], BOB)
-            echoed = await say(reader, writer, b"second")
-            last = json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_text(encoding="utf-8"))
-            result = (head, echoed, c.frames("P"), c.frames("S"), c.nodes["S"]["app"].heads, last)
-            writer.close()
-            first[1].close()
-            return result
-
-    head, echoed, primary, secondary, heads, last = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"second")
-    assert primary == [(TEXT, b"first")] and secondary == [(TEXT, b"second")]
-    seen = heads[0].lower()
-    assert (
-        b"authorization" not in seen
-        and b"sk-ragon" not in seen
-        and b"ragon-node-ticket" not in seen
-    )
-    assert last == {"alice": "P", "bob": "S"}
-
-
-def test_a_close_code_from_the_secondary_reaches_the_client_through_the_primary(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            reader, writer, _ = await attach_at(c.nodes["P"], BOB)
-            writer.write(frame(TEXT, b"bye", masked=True))
-            await writer.drain()
-            closed = await asyncio.wait_for(read_frame(reader), 5)
-            first[1].close()
-            writer.close()
-            return closed
-
-    opcode, payload = run(go())
-    assert opcode == CLOSE and struct.unpack("!H", payload[:2])[0] == 1011
-
-
-def test_the_last_node_is_kept_across_attaches(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            one = await attach_at(c.nodes["P"], BOB)  # to S: the primary is full
-            await say(one[0], one[1], b"1")
-            one[1].close()
-            first[1].close()
-            await asyncio.sleep(0.2)
-            two = await attach_at(c.nodes["P"], BOB)  # P has room again; bob's last node is S
-            await say(two[0], two[1], b"2")
-            two[1].close()
-            return c.frames("P"), c.frames("S")
-
-    primary, secondary = run(go())
-    assert primary == [(TEXT, b"hold")] and secondary == [(TEXT, b"1"), (TEXT, b"2")]
-
-
-def test_a_secondary_that_cannot_be_reached_is_not_chosen(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            c.nodes["S"]["gate"].server.close()
-            await c.nodes["S"]["gate"].server.wait_closed()
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            answer = await refused_at(c.nodes["P"], BOB)
-            first[1].close()
-            return answer
-
-    answer = run(go())
-    assert status(answer) == 503 and b"no_node" in body(answer)
-
-
-def test_a_certificate_the_pinned_ca_did_not_sign_is_never_trusted(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            c.write_config(capacity=1, ca_file=c.cas["P"])  # the wrong CA for S
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            answer = await refused_at(c.nodes["P"], BOB)
-            first[1].close()
-            return answer, c.frames("S")
-
-    answer, secondary = run(go())
-    # S's status call fails under the wrong CA, so S is down for the rule: nothing is forwarded.
-    assert status(answer) == 503 and secondary == []
+    head, primary, secondary = run(go())
+    assert status(head) == (101 if served else 503) and secondary == []
+    assert primary == ([(TEXT, b"in")] if served else [])
+    assert served or b"no_node" in body(head)
 
 
 # -- T13: attach at the secondary ---------------------------------------------------------------
@@ -723,44 +542,6 @@ def test_an_attach_at_the_secondary_is_forwarded_to_the_primary_when_it_has_room
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"via S")
     assert primary == [(TEXT, b"via S")] and secondary == []
     assert b"authorization" not in heads[0].lower() and b"ragon-node-ticket" not in heads[0].lower()
-
-
-def test_an_attach_at_the_secondary_stays_when_the_primary_places_it_there(tmp_path):
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")  # the primary is full
-            reader, writer, head = await attach_at(c.nodes["S"], BOB)
-            echoed = await say(reader, writer, b"stay")
-            writer.close()
-            first[1].close()
-            return head, echoed, c.frames("P"), c.frames("S")
-
-    head, echoed, primary, secondary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"stay")
-    assert primary == [(TEXT, b"hold")] and secondary == [(TEXT, b"stay")]
-
-
-def test_an_attach_at_the_secondary_whose_last_node_is_the_primary_goes_to_the_primary(tmp_path):
-
-    async def go():
-        async with cluster(tmp_path, capacity=2) as c:  # P keeps room: the last node needs it
-            first = await attach_at(c.nodes["P"], ALICE)
-            await say(first[0], first[1], b"hold")
-            # The asker is S, but bob's last node is P: the primary places him on itself.
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(
-                json.dumps({"bob": "P"}), encoding="utf-8"
-            )
-            c.nodes["P"]["gate"].placement.last = None
-            reader, writer, head = await attach_at(c.nodes["S"], BOB)
-            echoed = await say(reader, writer, b"relay")
-            writer.close()
-            first[1].close()
-            return head, echoed, c.frames("P")
-
-    head, echoed, primary = run(go())
-    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"relay")
-    assert primary == [(TEXT, b"hold"), (TEXT, b"relay")]
 
 
 def test_the_primary_hands_a_ticketed_attach_on_to_the_secondary_the_ticket_names(tmp_path):
@@ -833,9 +614,8 @@ def test_the_primary_down_with_nothing_cached_is_401_authentication_server_unrea
 
 def test_a_primary_that_answers_a_refusal_is_not_a_primary_that_is_down(tmp_path):
     async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            c.nodes["P"]["gate"].placement.reports["S"] = (time.time() + 1e6, None)  # S looks down
-            c.nodes["P"]["gate"].placement.sessions = 5  # and the primary is full
+        async with cluster(tmp_path) as c:
+            (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
             answer = await refused_at(c.nodes["S"], ALICE)
             return answer, c.frames("S")
 
@@ -969,7 +749,7 @@ def test_the_place_call_names_a_node_from_the_registry_and_a_ticket_for_the_aske
     answer = run(go())
     document = json.loads(body(answer))
     assert status(answer) == 200 and document["node"] == "P"
-    assert document["placed"] == "P" and document["reason"] == mgp.LEAST_LOADED
+    assert document["placed"] == "P" and document["reason"] == mgp.ON_PRIMARY
     claims = mgp.Ticket.claims_of(document["ticket"])
     assert claims["aud"] == "P" and claims["iss"] == "S" and claims["sub"] == "alice"
     assert "host" not in document and "evil" not in json.dumps(document)
@@ -1189,34 +969,6 @@ def test_cached_attach_refuses_unusable_primary_answer(tmp_path, monkeypatch, fa
 
 
 @pytest.mark.parametrize("entry", ["P", "S"])
-def test_account_model_skips_incompatible_secondary(tmp_path, entry):
-    async def go():
-        async with cluster(tmp_path, capacity=1, models=["compatible"]) as c:
-            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
-            data = json.loads(path.read_bytes())
-            # Both peers have the same measured load. The first by ID is incompatible.
-            data["peers"].append(
-                {**data["peers"][0], "node_id": "A", "models": ["other"], "key": OTHER_KEY.hex()}
-            )
-            # alice too: under S22 the primary is not preferred, so A ("A" < "P") would win her.
-            models = {"alice": "compatible", "bob": "compatible"}
-            (path.parent / mgp.MODELS_FILE).write_text(json.dumps(models))
-            path.write_text(json.dumps(data))
-            held = await attach_at(c.nodes["P"], ALICE)
-            await say(held[0], held[1], b"hold")
-            reader, writer, head = await attach_at(c.nodes[entry], BOB)
-            try:
-                assert status(head) == 101
-                assert await say(reader, writer, b"placed") == (TEXT, b"placed")
-                assert c.nodes["P"]["gate"].placement.last_table()["bob"] == "S"
-            finally:
-                writer.close()
-                held[1].close()
-
-    run(go())
-
-
-@pytest.mark.parametrize("entry", ["P", "S"])
 def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
     async def go():
         async with cluster(tmp_path) as c:
@@ -1231,39 +983,6 @@ def test_failed_upgrade_preserves_previous_placement(tmp_path, entry):
             }
 
     run(go())
-
-
-def test_a_secondary_whose_own_upgrade_fails_leaves_the_last_node_table_unchanged(tmp_path):
-    """The receipt (a reservation) records nothing: only a confirmed 101 at the secondary does."""
-
-    async def go():
-        async with cluster(tmp_path, capacity=1) as c:
-            primary = c.nodes["P"]["gate"].placement
-            primary.remember_last("bob", "previous")
-            held = await attach_at(c.nodes["P"], ALICE)  # the primary is now full
-            await say(held[0], held[1], b"hold")
-            before = (c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes()
-            c.nodes["S"]["app"].status = b"503 Unavailable"
-            _, writer, head = await attach_at(c.nodes["S"], BOB)  # placed on S, S's upgrade fails
-            writer.close()
-            held[1].close()
-            assert status(head) == 503
-            assert len(primary.pending) == 1  # the reservation was issued and never confirmed
-            assert (c.nodes["P"]["state"] / mgp.LAST_FILE).read_bytes() == before
-            assert json.loads(before)["bob"] == "previous"
-
-    run(go())
-
-
-def test_local_upgrade_receipt_is_bound_to_account_and_peer_and_expires(tmp_path):
-    now = [100.0]
-    placement = mgp.GatePlacement(str(tmp_path), lambda: now[0])
-    placement.pending["receipt"] = (101, "S", "bob")
-    assert not placement.confirm("receipt", "other", "bob")
-    assert not placement.confirm("receipt", "S", "other")
-    now[0] = 102
-    assert not placement.confirm("receipt", "S", "bob")
-    assert not (tmp_path / mgp.LAST_FILE).exists()
 
 
 @pytest.mark.parametrize("kind", ["oversize", "link", "peer-limit"])
@@ -1292,18 +1011,6 @@ def test_unusable_response_framing_is_refused(header):
         mgp.GatePlacement.parse_answer(b"HTTP/1.1 200 OK\r\n" + header + b"\r\n\r\n{}")
 
 
-def test_invalid_account_model_refuses_before_upgrade(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text('{"bob":[]}', encoding="utf-8")
-            _, writer, head = await attach_at(c.nodes["P"], BOB)
-            writer.close()
-            assert status(head) == 503
-            assert not c.nodes["P"]["app"].heads and not c.nodes["S"]["app"].heads
-
-    run(go())
-
-
 # -- red-team fixes (D3 D4 D5 D6) -------------------------------------------------------------
 
 
@@ -1318,18 +1025,10 @@ def test_one_account_cannot_exhaust_the_primarys_ticket_table_for_everybody(tmp_
     placement = mgp.GatePlacement(str(tmp_path), clock=lambda: 5000.0)
     config = peers_config(S1=KEY)
 
-    async def views(_config):
-        return [view("P", primary=True), view("S1")]
-
-    placement.views = views
-
-    async def go():
-        for _ in range(mgp.TABLE_LIMIT):
-            assert (await placement.place(config, "mallory", {}, "S1")).kind == mgp.FORWARD
-        assert len(placement.issued) <= mgp.ACCOUNT_TICKET_LIMIT
-        return await placement.place(config, "bob", {}, "S1")
-
-    assert run(go()).kind != mgp.REFUSE
+    for _ in range(mgp.TABLE_LIMIT):
+        assert placement.place(config, "mallory", "S1").kind == mgp.FORWARD
+    assert len(placement.issued) <= mgp.ACCOUNT_TICKET_LIMIT
+    assert placement.place(config, "bob", "S1").kind != mgp.REFUSE
 
 
 def test_an_evicted_ticket_of_the_flooding_account_no_longer_validates(tmp_path):
