@@ -229,6 +229,7 @@
           "confirmTarget": "text:256?",
           "inputs": "inputs",
           "node": "nodeId",
+          "nodeName": "text:256?",
           "nonce": "uuid",
           "stepUp": "secret?"
         },
@@ -240,6 +241,7 @@
       }
     },
     "admin/nodes": {
+      "askMode": "advisor",
       "here": 1,
       "nodes": [
         {

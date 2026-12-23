@@ -1,6 +1,7 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
+import { reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
@@ -354,6 +355,17 @@ function decodeBase64Bytes(encoded: string): Uint8Array {
   return bytes;
 }
 
+// The page's own server names the address its certificate covers; the address the page was opened
+// with (a relay's, a forward's) is never used for it.
+export async function webAuthority(): Promise<Authority> {
+  const reply = await fetch("/ragon/v1/ca.pem", { cache: "no-store", redirect: "error" });
+  if (reply.status !== 200 && reply.status !== 404) throw new Error(en.failed);
+  return {
+    pem: reply.status === 200 ? await reply.text() : null,
+    web: reported(reply.headers.get(WEB_HEADER)),
+  };
+}
+
 async function webDownloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
   if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
   const token = await accountToken();
@@ -568,7 +580,7 @@ const backupActions: Action[] = [
   { id: "backup.restore", area: "backups", label: backupsText.restoreButton, risk: "danger",
     inputs: { backup: { label: backupsText.restore, kind: "pick:backup.list" },
       passphrase: { label: backupsText.restorePassphrase, kind: "secret?" } },
-    effect: (node, inputs) => backupsText.restoreEffect(String(inputs.backup), node), command: () => "" },
+    effect: (node, inputs) => `${backupsText.restoreEffect(String(inputs.backup), node)} ${backupsText.restorePrimary}`, command: () => "" },
 ];
 
 const accountsActions: Action[] = [
@@ -858,6 +870,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // Ask's mode on the node (`askMode` on the nodes answer): read at connect and before a review card sends;
   // any `ask_advisor` refusal also says the node is an advisor. Unknown is `advisor` (fail closed).
   let askMode: AskMode = "advisor";
+  // The browser reads the public files and downloads itself; the app asks its bridge.
+  const inBrowser = sendRaw === webAdminMessage;
   const askModeListeners = new Set<() => void>();
   const setAskMode = (next: AskMode) => {
     if (askMode === next) return;
@@ -1520,11 +1534,17 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const body = successful(reply);
       return parseOperationStatus(body.job ?? body);
     },
+    async authority(): Promise<Authority> {
+      if (inBrowser) return webAuthority();
+      const body = successful(await send({ type: "admin/public/authority" }));
+      if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
+      return { pem: body.pem, web: reported(body.web) };
+    },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
       // The page's own send, not the wrapper above: the browser downloads over its own route.
-      if (sendRaw === webAdminMessage) {
+      if (inBrowser) {
         return webDownloadBundle(node, jobId);
       }
       const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));

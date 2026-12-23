@@ -1,6 +1,7 @@
 //! The watchdog's own native service (tracker #195): systemd, launchd and Windows SCM definitions,
 //! and the ordered steps that install and remove them. Nothing here touches the machine itself:
-//! [`Host`] does. No release ships the watchdog program yet, so no installer calls this.
+//! [`Host`] does. No release ships the watchdog program (`program`) yet, so no
+//! installer calls this.
 //!
 //! What a definition cannot promise is left to the running watchdog, which must lock its memory
 //! and report what is missing (spec W1): launchd has no setting for the kernel's memory-pressure

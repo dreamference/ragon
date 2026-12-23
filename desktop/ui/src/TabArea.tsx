@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useDesktopText } from "./i18n/desktop";
 import { Icon, type IconSize } from "./icons";
 import { useDismiss } from "./SidebarParts";
 import { tabLabel, type WorkspaceTab } from "./tabs";
@@ -32,19 +33,20 @@ export interface NewTabChoices { terminal: (() => void) | null; preview: (() => 
 export function NewTabMenu({ terminal, preview, iconSize = 14 }: NewTabChoices & { iconSize?: IconSize }) {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
-  const choices: [string, () => void][] = [];
+  const { text } = useDesktopText();
+  const choices: ["Terminal" | "Preview", () => void][] = [];
   if (terminal) choices.push(["Terminal", terminal]);
   if (preview) choices.push(["Preview", preview]);
   if (!choices.length) return null;
   return (
     <span className="new-tab" ref={ref}>
-      <button className="icon bar-action" aria-label="New tab" aria-haspopup="menu" aria-expanded={open} title="New tab" onClick={() => setOpen(!open)}><Icon name="plus" size={iconSize} /></button>
+      <button className="icon bar-action" aria-label={text("newTab")} aria-haspopup="menu" aria-expanded={open} title={text("newTab")} onClick={() => setOpen(!open)}><Icon name="plus" size={iconSize} /></button>
       {open ? (
         <span className="menu new-tab-menu" role="menu" onMouseLeave={() => setOpen(false)}>
           {choices.map(([label, run]) => (
             <button key={label} role="menuitem" onClick={() => { setOpen(false); run(); }}>
               <Icon name={label === "Terminal" ? "terminal" : "globe"} size={14} />
-              <span>{label}</span>
+              <span>{label === "Preview" ? text("preview") : label}</span>
               {label === "Terminal" && shortcutLabel("terminal") ? <kbd className="menu-key">{shortcutLabel("terminal")}</kbd> : null}
             </button>
           ))}

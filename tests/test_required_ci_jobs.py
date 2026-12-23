@@ -21,6 +21,7 @@ WORKFLOWS: Final = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 HEAD: Final = "a" * 40
 WORKFLOW: Final = "rust-lint.yml"
 SECOND_WORKFLOW: Final = "search-service-conformance.yml"
+COVERAGE_WORKFLOW: Final = "coverage-change.yml"
 RUST_JOB: Final = "lint (ragon-web-rs)"
 RUN_ENDPOINT: Final = "repos/example/project/actions/runs/42"
 JOBS_ENDPOINT: Final = f"{RUN_ENDPOINT}/attempts/2/jobs?per_page=100"
@@ -102,7 +103,9 @@ def replay_landing(
     incomplete: bool = False,
     event: str = "merge_group",
 ) -> tuple[int, str]:
-    """Run the CLI against two hosted workflows that claim overall success."""
+    """Run the CLI against hosted workflows; the first two claim overall success."""
+    changed = dict(override or {})
+    coverage = changed.pop("coverage", "success")
     run = {
         "id": 42,
         "head_sha": HEAD,
@@ -111,9 +114,15 @@ def replay_landing(
         "status": "completed",
         "conclusion": "success",
         "run_attempt": 2,
-        **(override or {}),
+        **changed,
     }
     second = {**run, "id": 43, "path": f".github/workflows/{SECOND_WORKFLOW}"}
+    third = {
+        **run,
+        "id": 44,
+        "path": f".github/workflows/{COVERAGE_WORKFLOW}",
+        "conclusion": coverage,
+    }
     rust_jobs = [
         job(name)
         for name in (
@@ -133,6 +142,11 @@ def replay_landing(
             ]
         if endpoint == "repos/example/project/actions/runs/43/attempts/2/jobs?per_page=100":
             return [{"total_count": 1, "jobs": [{**job("conformance"), "run_id": 43}]}]
+        if endpoint == "repos/example/project/actions/runs/44/attempts/2/jobs?per_page=100":
+            measured = {**job("Coverage of the changed code"), "run_id": 44}
+            return [{"total_count": 1, "jobs": [measured]}]
+        if endpoint == f"repos/example/project/actions/workflows/{COVERAGE_WORKFLOW}/runs?{query}":
+            return [{"total_count": 1, "workflow_runs": [third]}]
         if endpoint == f"repos/example/project/actions/workflows/{WORKFLOW}/runs?{query}":
             workflow_run = run_calls.pop(0)
             return [{"total_count": 1, "workflow_runs": [workflow_run]}]
@@ -195,6 +209,13 @@ class TestRequiredCIJobs(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(message, errors)
 
+    def test_a_red_coverage_check_stops_the_landing(self) -> None:
+        code, errors = replay_landing(
+            job(RUST_JOB), event="pull_request", override={"coverage": "failure"}
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(f"{COVERAGE_WORKFLOW}: workflow concluded failure", errors)
+
     def test_pull_request_proof_uses_the_pull_request_event(self) -> None:
         self.assertEqual(replay_landing(job(RUST_JOB), event="pull_request"), (0, ""))
         self.assertEqual(
@@ -219,9 +240,14 @@ class TestRequiredCIJobs(unittest.TestCase):
         self.assertEqual(
             step["env"]["PROOF_HEAD"], "${{ github.event.pull_request.head.sha || github.sha }}"
         )
-        self.assertEqual(set(required_ci.LANDING_JOBS), {WORKFLOW, SECOND_WORKFLOW})
-        for name in (WORKFLOW, SECOND_WORKFLOW):
+        required = {WORKFLOW, SECOND_WORKFLOW, COVERAGE_WORKFLOW}
+        self.assertEqual(set(required_ci.LANDING_JOBS), required)
+        for name in required:
             self.assertEqual(workflow(name)[True]["merge_group"], trigger)
+        # A pull request the coverage check skips by path would wait here for ever.
+        self.assertIsNone(workflow(COVERAGE_WORKFLOW)[True]["pull_request"])
+        [check] = workflow(COVERAGE_WORKFLOW)["jobs"].values()
+        self.assertEqual(required_ci.LANDING_JOBS[COVERAGE_WORKFLOW], (check["name"],))
 
     def test_candidate_rejects_a_missing_or_skipped_desktop_matrix_leg(self) -> None:
         inputs = release_defaults()

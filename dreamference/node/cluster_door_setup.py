@@ -257,6 +257,7 @@ class ClusterDoorSetup:
         if name is not None:
             try:
                 ClusterName.set(name)
+                cls._tell_nodes()
             except ValueError as error:
                 cls._say(f"❌ {error}")
                 return NAME_NEEDED
@@ -272,6 +273,14 @@ class ClusterDoorSetup:
         elif not NodeAdvertiser.run_privileged(cls.command(), "open the cluster's door", yes=yes):
             return 1
         return cls.opened()
+
+    @staticmethod
+    def _tell_nodes() -> None:
+        """Puts the new name where a machine that joins reads it (`/ragon/v1/info`)."""
+        from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
+
+        if GATE_DIR.is_dir():
+            ModelGate.write_node_info()
 
     @classmethod
     def opened(cls) -> int:

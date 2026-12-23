@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
-import { NATIVE_STRINGS } from "./strings";
+import { fillText } from "./strings";
 
 export const ACCEPT_DIFF_COMMAND = "ragon.acceptDiff";
 export const DECLINE_DIFF_COMMAND = "ragon.declineDiff";
@@ -162,7 +162,7 @@ export class ApprovalSession {
   async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
     const item = itemKey(shown.turn, shown.item);
     const requests = [...this.pending.values()].filter((request) => request.item === item);
-    if (requests.length !== 1) return NATIVE_STRINGS.approvalGone;
+    if (requests.length !== 1) return this.documents.strings.approvalGone;
     const [request] = requests;
     if (decision === "accept") {
       const seen = new Set(shown.files.map(canonicalFile));
@@ -173,15 +173,15 @@ export class ApprovalSession {
       // One answer covers the whole request, also what this diff does not show.
       if (unseen.length || request.grantRoot !== null) {
         const detail = [
-          ...(unseen.length ? [NATIVE_STRINGS.approvalAlso(unseen)] : []),
-          ...(request.grantRoot !== null ? [NATIVE_STRINGS.approvalGrant(request.grantRoot)] : []),
+          ...(unseen.length ? [fillText(this.documents.strings.approvalAlso, { files: unseen.join(", ") })] : []),
+          ...(request.grantRoot !== null ? [fillText(this.documents.strings.approvalGrant, { folder: request.grantRoot })] : []),
         ].join("\n");
         const answer = await vscode.window.showWarningMessage(
-          NATIVE_STRINGS.approvalWhole, { modal: true, detail }, NATIVE_STRINGS.approvalAccept);
-        if (answer !== NATIVE_STRINGS.approvalAccept) return null;
+          this.documents.strings.approvalWhole, { modal: true, detail }, this.documents.strings.approvalAccept);
+        if (answer !== this.documents.strings.approvalAccept) return null;
         // The question can stay open for long: what was agreed to must still be what is asked.
         if (this.pending.get(JSON.stringify(request.id)) !== request || !this.documents.current(shown)) {
-          return NATIVE_STRINGS.approvalGone;
+          return this.documents.strings.approvalGone;
         }
         const now = this.dirtyBlock(item);
         if (now) return now;
@@ -230,7 +230,7 @@ export class ApprovalSession {
 
   private dirtyBlock(item: string): string | null {
     const [first] = this.dirtyIn(item);
-    return first ? NATIVE_STRINGS.approvalDirty(vscode.workspace.asRelativePath(first)) : null;
+    return first ? fillText(this.documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
   }
 
   /** A change landed on a file with unsaved edits: the editor keeps them, and the user hears of it. */
@@ -239,8 +239,8 @@ export class ApprovalSession {
     if (!dirty.length) return;
     const names = dirty.map((uri) => vscode.workspace.asRelativePath(uri));
     const choice = await vscode.window.showWarningMessage(
-      NATIVE_STRINGS.dirtyLanded(names), NATIVE_STRINGS.dirtyCompare);
-    if (choice !== NATIVE_STRINGS.dirtyCompare) return;
+      fillText(this.documents.strings.dirtyLanded, { files: names.join(", ") }), this.documents.strings.dirtyCompare);
+    if (choice !== this.documents.strings.dirtyCompare) return;
     for (const uri of dirty) {
       let text = "";
       try {
@@ -250,11 +250,11 @@ export class ApprovalSession {
       } catch (error) {
         // A file the change deleted compares with nothing; one that cannot be read is not shown as empty.
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          await vscode.window.showWarningMessage(NATIVE_STRINGS.nativeDiffUnavailable);
+          await vscode.window.showWarningMessage(this.documents.strings.nativeDiffUnavailable);
           continue;
         }
       }
-      await this.documents.compare(uri, text, NATIVE_STRINGS.dirtyCompareTitle(path.basename(uri.fsPath)));
+      await this.documents.compare(uri, text, fillText(this.documents.strings.dirtyCompareTitle, { file: path.basename(uri.fsPath) }));
     }
   }
 }
@@ -265,7 +265,7 @@ export function registerApprovals(documents: DiffDocuments): vscode.Disposable[]
     const shown = documents.shown(uri);
     const problem = shown?.session.approvals
       ? await shown.session.approvals.answerShown(shown, decision)
-      : NATIVE_STRINGS.approvalGone;
+      : documents.strings.approvalGone;
     if (problem) await vscode.window.showWarningMessage(problem);
   };
   return [

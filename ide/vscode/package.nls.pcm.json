@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: open am for editor tab",
   "ragon.description": "Write code for your editor wit Ragon, your local coding partner.",
-  "ragon.executableSetting": "Di full path to di `ragon` program (`~` no dey expand). Leave am empty make e find am for PATH or for di installer folders. Na machine setting: workspace no fit set am."
+  "ragon.executableSetting": "Di full path to di `ragon` program (`~` no dey expand). Leave am empty make e find am for PATH or for di installer folders. Na machine setting: workspace no fit set am.",
+  "ragon.openNativeDiff": "Ragon: Open di native diff",
+  "ragon.undoTurnChanges": "Ragon: Undo di changes for dis turn",
+  "ragon.acceptDiff": "Accept am",
+  "ragon.declineDiff": "Decline am"
 }

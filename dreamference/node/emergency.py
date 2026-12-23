@@ -235,7 +235,7 @@ def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> s
     Raises:
         ValueError: No candidate opened with this passphrase (the first refusal's reason).
     """
-    from dreamference.admin.backups import MAX_BYTES, AdminBackups
+    from dreamference.admin.backups import MAX_BYTES, NODE_SECTIONS, AdminBackups
 
     if backups is None:
         backups = AdminBackups()
@@ -256,7 +256,8 @@ def _restore_newest(passphrase: str, backups: "AdminBackups | None" = None) -> s
         if ACCOUNTS not in opened:
             continue
         with contextlib.redirect_stdout(io.StringIO()):
-            backups.restore(name, passphrase, destination=place)
+            # Not the old primary's identity: this node takes over under its own.
+            backups.restore(name, passphrase, destination=place, only=NODE_SECTIONS)
         return name
     if refusals:
         raise ValueError(refusals[0])

@@ -21,6 +21,10 @@ use tower::ServiceExt;
 
 const HOST: &str = "127.0.0.1:3100";
 
+/// An access token whose session number is 9, and the cookie secret the service gives with it.
+const SESSION_NINE: &str = "h.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjogeyJzaWQiOiA5fX0.s";
+const DEVICE: &str = "dddddddddddddddddddddddddddddddddddddddddd1";
+
 /// Request line, peer header and body of every call the stand-in got.
 type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
 
@@ -51,7 +55,15 @@ async fn accounts(seen: Seen) -> String {
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             seen.lock().unwrap().push((first.clone(), peer, body.clone()));
             let slow = json!({ "error": "rate-limited", "error_description": "Too many attempts.", "retry_after": 17 });
-            let (status, answer) = if body["purpose"] == "busy" || body["username"] == "busy" {
+            // The service's own word on a page that asks to be opened: account 7 signed in.
+            let asked = body["browser_home"].as_str();
+            let (status, answer) = if asked.is_some_and(|home| home != "7") {
+                (403, json!({ "error": "wrong-account" }))
+            } else if asked.is_some() {
+                (200, json!({ "access_token": SESSION_NINE, "refresh_token": "rt9", "browser_cookie": DEVICE }))
+            } else if first.contains("/ragon/v1/users/me") {
+                (200, json!({ "user_id": "7", "username": "ann", "role": "user" }))
+            } else if body["purpose"] == "busy" || body["username"] == "busy" {
                 (429, slow)
             } else if body["code"] == "busy" {
                 (200, json!({ "ok": false, "purpose": "signin", "reason": "rate-limited", "message": "Too many attempts.", "retry_after": 17 }))
@@ -293,6 +305,74 @@ async fn a_home_drops_the_tokens_of_an_account_it_does_not_serve() {
     assert_eq!(got.status(), StatusCode::FORBIDDEN);
     let body = text(got).await;
     assert!(body.contains("wrong-account") && !body.contains("home-at"), "{body}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn serve_account(server: &Server, user: &str) {
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), json!({ "user_id": user, "username": "x" }).to_string()).unwrap();
+}
+
+fn cookies_of(response: &Response) -> Vec<String> {
+    response.headers().get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap().to_string()).collect()
+}
+
+/// tracker #1289: a company sign-in that asks to be remembered gets the cookie that opens the web page.
+#[tokio::test]
+async fn a_company_sign_in_of_the_served_account_sets_the_web_pages_cookie_and_never_shows_it() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    serve_account(&server, "7");
+    let origin = "http://127.0.0.1:3100";
+    let home = format!("ragon_home={}", "a".repeat(32));
+    for (path, cookie, spent) in [
+        ("/auth/enterprise/session", "ragon_enterprise=handle-1", "ragon_enterprise=;"),
+        ("/auth/enterprise/home/session", home.as_str(), "ragon_home=;"),
+    ] {
+        // The account in the request is not believed: the server names the one it serves.
+        let got = send(&server, post(path, origin, cookie, json!({ "remember_device": true, "browser_home": "8" }))).await;
+        assert_eq!(got.status(), StatusCode::OK, "{path}");
+        let cookies = cookies_of(&got);
+        assert!(cookies.iter().any(|c| c.starts_with(spent) && c.contains("Max-Age=0")), "{path}: {cookies:?}");
+        let device = cookies.iter().find(|c| c.starts_with("ragon_browser_device_9=")).unwrap_or_else(|| panic!("{path}: {cookies:?}"));
+        assert!(device.contains(DEVICE) && device.contains("; HttpOnly; SameSite=Strict; Path=/;"), "{device}");
+        let body = text(got).await;
+        assert!(body.contains("rt9") && !body.contains(DEVICE) && !body.contains("browser_cookie"), "{body}");
+        assert_eq!(seen.lock().unwrap().iter().rfind(|(line, _, _)| line.contains("enterprise")).unwrap().2["browser_home"], "7");
+        // A page that does not ask gets no such cookie, and the service is not asked for one.
+        let plain = send(&server, post(path, origin, cookie, json!({}))).await;
+        assert!(!cookies_of(&plain).iter().any(|c| c.starts_with("ragon_browser_device")), "{path}");
+        assert!(seen.lock().unwrap().iter().rfind(|(line, _, _)| line.contains("enterprise")).unwrap().2["browser_home"].is_null());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_company_sign_in_of_another_account_or_on_a_server_with_none_sets_no_web_cookie() {
+    let seen = Seen::default();
+    let (server, dir) = web(seen.clone()).await;
+    let origin = "http://127.0.0.1:3100";
+    let ask = || post("/auth/enterprise/session", origin, "ragon_enterprise=handle-1", json!({ "remember_device": true }));
+    // No account served yet: a new identity names none by itself, and its sign-in is not spent.
+    let none = send(&server, ask()).await;
+    assert_eq!(none.status(), StatusCode::FORBIDDEN);
+    assert!(cookies_of(&none).is_empty() && seen.lock().unwrap().is_empty());
+    serve_account(&server, "8");
+    let other = send(&server, ask()).await;
+    assert_eq!(other.status(), StatusCode::FORBIDDEN);
+    assert!(!cookies_of(&other).iter().any(|c| c.starts_with("ragon_browser_device")));
+    assert!(text(other).await.contains("wrong-account"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_locked_front_page_has_the_company_button() {
+    let (server, dir) = web(Seen::default()).await;
+    serve_account(&server, "7");
+    let page = send(&server, get("/", "")).await;
+    assert_eq!(page.status(), StatusCode::UNAUTHORIZED);
+    let page = text(page).await;
+    assert!(page.contains("id=\"do-company\"") && page.contains("id=\"home-box\"") && page.contains("id=\"signin-form\""), "{page}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

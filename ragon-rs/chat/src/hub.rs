@@ -2277,7 +2277,12 @@ impl Hub {
                 let resolved: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.request == request && (thread.is_empty() || p.thread == thread)).map(|(id, _)| id.clone()).collect();
                 for id in resolved {
                     if let Some(pending) = self.approvals.remove(&id) {
-                        self.close(pending.chat, id, "Answered elsewhere.");
+                        let outcome = if pending.method == "mcpServer/elicitation/request" && pending.deadline <= Instant::now() {
+                            "Declined: no answer in time."
+                        } else {
+                            "Answered elsewhere."
+                        };
+                        self.close(pending.chat, id, outcome);
                     }
                 }
             }
@@ -3366,6 +3371,7 @@ impl Hub {
             },
             None => path.to_string(),
         };
+        let mut deadline = Instant::now() + self.config.approval_timeout;
         let (mut text, options, replies, free_text) = match method {
             "item/commandExecution/requestApproval" => {
                 let mut text = "Ragon wants to run a command".to_string();
@@ -3476,6 +3482,22 @@ impl Hub {
             "mcpServer/elicitation/request" if ragon_web_server::phone_browser::is_question(method, &json!({ "params": &params })) => {
                 let waiting = self.approvals.values().filter(|pending| pending.method == method).count();
                 let proof = self.browser_marks().and_then(|marks| ragon_airgapped::bridge_proof(&marks, &thread));
+                let now = Instant::now();
+                let remaining = params
+                    .pointer("/_meta/ragonApprovalExpiresAtMs")
+                    .and_then(Value::as_u64)
+                    .map(|expires_at| expires_at.saturating_sub(now_ms()));
+                let Some(remaining) = remaining else {
+                    agent.respond(id, json!({ "action": "decline" }));
+                    self.notice(&chat, "Ragon's browser did not provide an approval deadline, so the question was refused.");
+                    return;
+                };
+                if remaining == 0 {
+                    agent.respond(id, json!({ "action": "decline" }));
+                    self.notice(&chat, "Ragon's browser question expired before it could be shown.");
+                    return;
+                }
+                deadline = deadline.min(now + Duration::from_millis(remaining).min(self.config.approval_timeout));
                 match (browser_question(&params), proof) {
                     (Some((text, options, replies)), Some(proof)) if waiting < MAX_BROWSER_QUESTIONS => {
                         params = json!({ "proof": proof });
@@ -3521,7 +3543,7 @@ impl Hub {
                 params,
                 replies,
                 free_text,
-                deadline: Instant::now() + self.config.approval_timeout,
+                deadline,
                 seq: self.next_approval,
                 link: Some(agent.id()),
                 group: ask,

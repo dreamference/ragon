@@ -700,6 +700,26 @@ describe("the transport (a loopback server with its own certificate)", () => {
     await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
   });
 
+  it("reads the primary's public certificate authority without a token, and says when there is none", async () => {
+    const seen: AdminRequest[] = [];
+    const headers = { "x-ragon-lan-web": "https://box.local:8443" };
+    const replies = [{ status: 200, body: "PEM", headers }, { status: 404, body: "no certificate" }, { status: 500, body: "x" }];
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => { seen.push(request); return replies[seen.length - 1]!; },
+      async () => CA,
+    );
+    const ask = () => forwarder.forward({ type: "admin/public/authority" });
+    const origin = "https://primary.example:3100";
+    const own = { web: headers["x-ragon-lan-web"] };
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own } });
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, web: null } });
+    expect(await ask()).toEqual({ status: 500, body: {} });
+    expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, headers: {}, body: null });
+    await expect(forwarder.forward({ type: "admin/public/authority", path: "/x" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(3);
+  });
+
   it("forwards vetted admin/bundleDownload binary archives and refuses malformed bundleDownload messages", async () => {
     const seen: AdminRequest[] = [];
     const gzipPayload = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xaa, 0xbb, 0xcc, 0xdd]);
