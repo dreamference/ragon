@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, restartDriven, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, credentials, expectSignedInAs, launchOverCdp, packagedApp, restartDriven, welcomed, type DrivenApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 
 const mode = process.env.RAGON_GATE_ADMIN_CASE;
@@ -30,6 +30,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
   let app: DrivenApp | null = null;
   try {
     app = await launchOverCdp(exe, env, 60_000, home => {
+      welcomed(home);
       if (mode === "local") {
         const config = path.join(home, ".config", "dreamference");
         fs.mkdirSync(config, { recursive: true });
@@ -58,7 +59,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
       await app.page.locator("#account-username").fill(login!.user);
       await app.page.locator("#account-password").fill(login!.password);
       await app.page.locator(".account-gate button[type=submit]").click();
-      await expect(app.page.locator(".account-chip .account-name")).toHaveText(login!.user);
+      await expectSignedInAs(app.page, login!.user);
       app = await restartDriven(app, exe, env);
     }
     if (mode === "company") {
@@ -85,7 +86,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         await browser.close();
       }
     }
-    if (login) await expect(app.page.locator(".account-chip .account-name")).toHaveText(login.user, { timeout: 60_000 });
+    if (login) await expectSignedInAs(app.page, login.user);
     await app.page.getByRole("button", { name: "Admin", exact: true }).click();
     await expect(app.page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 });
   } finally {
