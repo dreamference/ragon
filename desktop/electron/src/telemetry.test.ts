@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ForView } from "./api";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
-import { Producer, QUEUE_MAX_RECORDS, TurnTraces, endpoint, telemetryDir, telemetryOn, type SpanRecord } from "./telemetry";
+import { Producer, QUEUE_MAX_RECORDS, TurnTraces, endpoint, telemetryDir, telemetryOn, type FirstWordRecord, type SpanRecord } from "./telemetry";
 
 const VECTORS = path.join(import.meta.dirname, "../../../ragon-rs/vectors/logging");
 const read = (file: string) => JSON.parse(fs.readFileSync(path.join(VECTORS, file), "utf8"));
@@ -36,12 +36,14 @@ const done = (turn: string, status: string, thread = "t1") => ({ threadId: threa
 
 describe("a turn's two spans", () => {
   let spans: SpanRecord[];
+  let words: FirstWordRecord[];
   let time: ReturnType<typeof fixed>;
   let traces: TurnTraces;
   beforeEach(() => {
     spans = [];
     time = fixed();
-    traces = new TurnTraces((span) => spans.push(span), time.sources);
+    words = [];
+    traces = new TurnTraces((record) => ("severity" in record ? words.push(record) : spans.push(record)), time.sources);
   });
   const short = () => spans.map((s) => [s.operation, s.outcome, s.error_kind]);
 
@@ -62,6 +64,25 @@ describe("a turn's two spans", () => {
     traces.response({ id: 3, error: { code: -32600, message: texts[0] } });
     expect(spans).toEqual(read("desktop-spans.json"));
     expect(spans[1].bytes).toBe(SENTINELS.reduce((sum, s) => sum + s.expected_bytes, 0));
+  });
+
+  it("say once how long the first word took, from the click, also when it comes before the turn's name", () => {
+    const say = (turnId: string, delta: string, threadId = "t1") => traces.notification("item/agentMessage/delta", { threadId, turnId, itemId: "m", delta });
+    traces.begin(start(1), 5);
+    time.pass(20);
+    traces.response({ id: 1, result: { turn: { id: "u1" } } });
+    time.pass(400);
+    say("other", "x");
+    say("u1", "");
+    expect(words).toEqual([]);
+    say("u1", "secret words");
+    time.pass(100);
+    say("u1", "more");
+    expect(words).toEqual(read("desktop-first-word.json"));
+    traces.begin(start(2, "t2"), 0);
+    time.pass(7);
+    say("u2", "early", "t2");
+    expect(words.map((w) => w.duration_ns)).toEqual([425_000_000, 7_000_000]);
   });
 
   it("end when the turn ends before its answer came, and when the server goes away", () => {
@@ -260,7 +281,7 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     const where = path.join(dir, "w");
     const producer = new Producer(endpoint(where, "app"));
     const spans: SpanRecord[] = [];
-    const traces = new TurnTraces((span) => spans.push(span));
+    const traces = new TurnTraces((span) => spans.push(span as SpanRecord));
     traces.begin(start(1), undefined);
     traces.unsent(1);
     for (let i = 0; i < QUEUE_MAX_RECORDS + 10; i++) producer.emit(spans[0]);

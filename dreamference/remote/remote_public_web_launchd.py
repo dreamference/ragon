@@ -24,6 +24,9 @@ RENEW_LABEL: Final[str] = PREFIX + "ragon-web-public-renew"
 WEB_LABEL: Final[str] = PREFIX + "ragon-web"  # `LAUNCHD_LABEL` of ragon-rs/web
 STATE_ABSENT: Final[str] = "absent"
 ABSENT: Final[int] = 113  # `launchctl print` for a service the domain does not have
+# The same for a user who is not signed in at the screen, whose domain does not exist: "Could not find
+# domain" and "Domain does not support specified action". An agent lives only in that domain.
+NO_DOMAIN: Final[tuple[int, ...]] = (112, 125)
 TIMEOUT_S: Final[int] = 60
 UNLOAD_WAIT_S: Final[float] = 40.0  # the web server's own shutdown may take 30 s
 UNLOAD_PAUSE_S: Final[float] = 0.2
@@ -70,6 +73,15 @@ class PublicWebLaunchd:
     @classmethod
     def _print(cls, label: str) -> subprocess.CompletedProcess[str]:
         return cls._run(["launchctl", "print", f"{cls.domain()}/{label}"])
+
+    @staticmethod
+    def _absent(printed: subprocess.CompletedProcess[str]) -> bool:
+        """Whether launchd said for certain that the user has no such agent.
+
+        Root has no domain of its own here, so a missing one tells root nothing about the user's agent.
+        """
+        no_domain = printed.returncode in NO_DOMAIN and os.getuid() != 0
+        return printed.returncode == ABSENT or no_domain
 
     @classmethod
     def install(cls, label: str, job: dict[str, object]) -> bool:
@@ -132,11 +144,11 @@ class PublicWebLaunchd:
     @classmethod
     def unload(cls, label: str) -> bool:
         """Stops the agent; True only once launchd says that it has no such service."""
-        if cls._print(label).returncode == ABSENT:
+        if cls._absent(cls._print(label)):
             return True
         cls._run(["launchctl", "bootout", f"{cls.domain()}/{label}"])
         deadline = time.monotonic() + UNLOAD_WAIT_S
-        while cls._print(label).returncode != ABSENT:
+        while not cls._absent(cls._print(label)):
             if time.monotonic() >= deadline:
                 return False
             time.sleep(UNLOAD_PAUSE_S)
@@ -153,7 +165,7 @@ class PublicWebLaunchd:
     def state(cls, label: str) -> str:
         """Launchd's word (`running`, `not running`, …); `absent` when it does not have the agent."""
         printed = cls._print(label)
-        if printed.returncode == ABSENT:
+        if cls._absent(printed):
             return STATE_ABSENT
         found = _STATE.search(printed.stdout or "")
         return found[1] if printed.returncode == 0 and found else "unknown"

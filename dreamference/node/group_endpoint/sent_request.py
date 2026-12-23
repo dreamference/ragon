@@ -10,7 +10,7 @@ class SentRequest:
     Attributes:
         request_id: The request, as `Placement.arrive` numbered it.
         node_id: The node to forward it to.
-        reason: ``HOME``, ``LEAST_LOADED`` or ``PRIMARY``, the constants of ``placement``.
+        reason: ``HOME``, ``PARENT``, ``LEAST_LOADED`` or ``PRIMARY``, the constants of ``placement``.
     """
 
     request_id: int

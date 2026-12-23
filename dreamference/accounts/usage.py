@@ -172,6 +172,7 @@ class UsageCounters:
         end: str,
         by: str = "user",
         groups: Mapping[str, str] | None = None,
+        routed: Mapping[tuple[str, str], int] | None = None,
     ) -> list[dict[str, Any]]:
         """Counts for the days `start` to `end` (UTC, both included).
 
@@ -185,6 +186,8 @@ class UsageCounters:
             end: The last day, `YYYY-MM-DD`.
             by: `user`, `group` or `day`.
             groups: User name to group name, from the groups store (row A10).
+            routed: Tokens that are not in the store, by day and user id
+                (`RoutingLog.tokens`); those of an id that is no live user are left out.
 
         Returns:
             list[dict[str, Any]]: One row per user, group or day, sorted by that key.
@@ -198,7 +201,7 @@ class UsageCounters:
             raise AccountsError(TEXT["bad_period"])
         if by not in GROUPINGS:
             raise AccountsError(TEXT["bad_by"])
-        daily = self._daily(start, end)
+        daily = self._with_routed(self._daily(start, end), routed or {})
         if by == BY_DAY:
             return self._sum_by(daily, "day", lambda row: row["day"])
         per_user = self._peak_by_user(daily)
@@ -249,6 +252,24 @@ class UsageCounters:
             (start, end, start, end),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def _with_routed(
+        self, daily: list[dict[str, Any]], routed: Mapping[tuple[str, str], int]
+    ) -> list[dict[str, Any]]:
+        """`_daily`'s rows with the tokens of `routed` added, and rows for users who had none."""
+        if not routed:
+            return daily
+        names = dict(
+            self.store.db.execute(
+                "SELECT user_id, username FROM users WHERE removed IS NULL AND service = 0"
+            ).fetchall()
+        )
+        rows = {(row["day"], row["user"]): row for row in daily}
+        for (day, user_id), tokens in routed.items():
+            if (name := names.get(user_id)) is not None:
+                empty = {"user": name, "day": day} | dict.fromkeys(COUNTERS, 0)
+                rows.setdefault((day, name), empty)["tokens"] += tokens
+        return list(rows.values())
 
     @classmethod
     def _peak_by_user(cls, daily: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -1,9 +1,9 @@
 // Verifies the desktop Scheduled form's RRULE parser, presets and next-runs preview against the
-// shared vector file `tests/data/automations/rrule_vectors.json` (AUTOMATIONS §6.1).
+// shared vector file `ragon-rs/vectors/automations/rrule_vectors.json` (AUTOMATIONS §6.1).
 
 import { describe, expect, it } from "vitest";
 
-import vectorDoc from "../../../tests/data/automations/rrule_vectors.json";
+import vectorDoc from "../../../ragon-rs/vectors/automations/rrule_vectors.json";
 import { buildPresetRrule, describeRrule, parseRrule, previewRrule } from "./rrule";
 
 describe("shared RFC 5545 RRULE vectors (§6.1)", () => {

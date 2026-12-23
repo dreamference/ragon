@@ -474,6 +474,7 @@ def test_no_probe_without_a_route_secret(probes, monkeypatch) -> None:
     assert listener.headers == []
 
 
+@pytest.mark.usefixtures("systemd_page")
 def test_the_main_process_is_the_units(monkeypatch) -> None:
     for text, pid in ((b"812\n".decode(), 812), ("0\n", 0), ("", 0), (None, 0)):
         monkeypatch.setattr(

@@ -641,6 +641,24 @@ def test_desktop_release_runs_the_ssh_project_on_the_bundled_ragon() -> None:
     assert "vitest run src/ssh-project.real.test.ts" in proof
 
 
+def test_desktop_release_runs_real_ragon_docs_against_staged_binaries() -> None:
+    """Tracker #23 / b-file-01: real-ragon.test.ts and docs.test.ts run with RAGON_REAL_DOCS=1."""
+    steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}
+    bundled = steps["Bundled binaries"]["run"]
+    assert 'gunzip -c "dist/ragon-docs-$target.gz" > "$RUNNER_TEMP/ragon-docs"' in bundled
+    calls = steps["Desktop calls against the bundled ragon"]
+    assert calls.get("continue-on-error") in (None, False)
+    assert "if" not in calls
+    run = calls["run"]
+    assert 'test -x "$RUNNER_TEMP/ragon-docs"' in run
+    assert 'RAGON_REAL_BIN="$PWD/resources/ragon"' in run
+    assert 'RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"' in run
+    assert "RAGON_REAL_DOCS=1" in run
+    assert "src/real-ragon.test.ts" in run
+    assert "src/docs.test.ts" in run
+    assert 'export RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs"' in steps["Electron e2e specs"]["run"]
+
+
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     """Audit row 46: the Electron specs and the Admin/Ask suites run in CI, headed, and fail on a skip."""
     steps = {s.get("name"): s for s in workflow("release-build.yml")["jobs"]["desktop"]["steps"]}

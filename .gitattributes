@@ -27,3 +27,5 @@ tests/fixtures/sglang/*.txt text eol=lf
 tests/golden/windows_service/service.json text eol=lf
 # The committed gate slice list is compared byte for byte with the script output (LF).
 docs/dev/swe-bench/gate-slice-100.txt text eol=lf
+# Many branches append a line to the list of open bugs with a failing test.
+tests/known_bugs.txt merge=union

@@ -62,6 +62,7 @@ class FrontDoor:
         certificates: Path,
         settings: Callable[[], dict[str, Any] | None],
         ask: Ask,
+        held: Callable[[], str],
     ) -> None:
         """Create it without nodes; `follow` starts it.
 
@@ -71,11 +72,12 @@ class FrontDoor:
             certificates: The folder of the primary's certificates.
             settings: Admin's settings (`GatePlacement.node_settings`).
             ask: The report of this machine's gate (`ModelGateReport.report`).
+            held: What holds the primary's own model now (`OwnModel.held`).
         """
         self._own_engine = own
         self._primary = own().node_id
         self._state_dir = state_dir
-        self._placement = Placement(self._primary)
+        self._placement = Placement(self._primary, held=held)
         self._settings = settings
         self._states = NodeStates(
             self._placement,
@@ -84,7 +86,7 @@ class FrontDoor:
             self._pool_step,
             certificates=functools.partial(ClusterTls.status, certificates),
         )
-        self._own = OwnModel(self._placement, self._primary, ask, self._pool_step)
+        self._own = OwnModel(self._placement, self._primary, ask, self._pool_step, held)
         self._forwarder = Forwarder(certificates)
         # Set once each node and the own model were asked, so that "no node" can be told.
         self._known = asyncio.Event()
@@ -161,13 +163,14 @@ class FrontDoor:
             How it ended. The client has had its answer or its error.
         """
         self._states.follow_settings()
+        self._own.follow_hold()
         largest = self._placement.largest()
         if self._known.is_set() and largest is not None and asked.shortest > largest:
             return await self._refuse(client, GroupEndpointError.context_length_exceeded(largest))
         before = self._waited_out.waited(asked)
         request_id, step = self._placement.arrive(
             asked.user,
-            asked.session,
+            asked.history,
             self._length(asked, largest),
             asked.klass,
             asked.group,
@@ -307,6 +310,9 @@ class FrontDoor:
         if largest is not None and asked.shortest > largest:  # the nodes with more room left
             return GroupEndpointError.context_length_exceeded(largest)
         self._waited_out.add(asked, waited_s)
+        held = self._own.held() if largest is None else ""
+        if held:  # no node is left, and the own model may not be used
+            return GroupEndpointError.all_held(held)
         if self._placement.at_user_cap(asked.user, asked.group or asked.session):
             return GroupEndpointError.user_sessions(self._placement.user_sessions, waited_s)
         return GroupEndpointError.overloaded(waited_s)
@@ -345,6 +351,7 @@ class FrontDoor:
             judged = node.tested or bool(node.problem)
             if was is not None and not known and not judged:  # removed and paired again
                 self._states.remove(node_id)
+            self._placement.set_speed(node_id, node.speed)
             self._states.add(node_id, node.host, node.port, tested=node.tested)
             if judged and not known:
                 self._states.tested(node_id, node.problem, node.passed)

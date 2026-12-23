@@ -6,7 +6,7 @@ export const areas = localized({
   accounts: "Accounts", usage: "Usage", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
+  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", traces: "Traces", developer: "Developer",
 });
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
 export const catalogueText = localized({
@@ -35,7 +35,6 @@ export const catalogueText = localized({
     "node.id": "Show node ID",
     "node.enable": "Enable node membership",
     "node.disable": "Disable node membership",
-    "node.join-code": "Create a node join code",
     "node.add": "Add a node",
     "node.remove": "Remove node",
     "node.set": "Set node options",
@@ -230,6 +229,7 @@ export const en = localized({
   connecting: "Connecting to Admin…", connectFailed: "Admin could not connect to the primary.",
   primary: "Primary", member: "Member", online: "Online", offline: "Offline", unknown: "Unknown",
   preview: "Preview with sample nodes. Actions only change sample data.",
+  publicPage: (name: string, command: string) => msg("This node's page is on the internet at {name}. Anyone who knows or guesses the address and a password can reach the sign-in page, the chat and work threads, the admin pages and Full Access. To close it, run {command} on the primary.", { name, command }),
   unavailable: "This node offers no actions in this area.", away: "This node is offline.",
   fleetOverview: "Fleet overview", fleetAudit: "Fleet audit log",
   connectionHeading: "Primary unreachable", connectionFailed: "Admin could not connect to the primary.",
@@ -396,6 +396,7 @@ export const unavailableArea = localized({
   energy: ["Energy telemetry is unavailable for this node.", "Select a node that reports power and temperature."],
   labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
   audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
+  traces: ["Telemetry is off on the primary, so no traces are shown.", "Turn on telemetry in the primary's configuration, then open Admin again."],
   developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
 } as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>);
 

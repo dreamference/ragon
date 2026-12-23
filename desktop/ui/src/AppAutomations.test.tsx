@@ -21,7 +21,7 @@ const RUN = sampleRun({ run_id: "run-1" });
 const SKIPPED = sampleRun({ run_id: "run-2", state: "skipped", thread_id: null, worktree: null, branch: null, findings: false, error: "skipped 3 times in a row", final_message: null });
 
 /** The main process and the app-server behind it; `asked` holds every `automations/request`. */
-function fakeBridge(on: boolean, target: Record<string, unknown> | null = null) {
+function fakeBridge(on: boolean, target: Record<string, unknown> | null = null, notRun?: string) {
   const asked: string[] = [];
   const answers: Record<string, unknown> = {
     "config/read": { config: on ? { features: { scheduled_view: true } } : {} },
@@ -44,7 +44,7 @@ function fakeBridge(on: boolean, target: Record<string, unknown> | null = null) 
       if (message.type === "night/status") return { timer: "off", window: null };
       if (message.type === "automations/request") {
         asked.push(`${message.method} ${message.path}`);
-        if (message.path === "/api/automations") return { machine: "node-a", automations: [sampleAutomation({ id: "daily" })] };
+        if (message.path === "/api/automations") return { machine: "node-a", automations: [sampleAutomation({ id: "daily" })], not_run_here: notRun };
         if (message.path?.startsWith("/api/automations/runs/")) return message.method === "GET" ? { run_id: "run-1", branch: null, diff_stat: null, diff: null } : { run: { ...RUN, read: true } };
         return { runs: [RUN, SKIPPED], latest: null };
       }
@@ -71,6 +71,7 @@ afterEach(() => {
   act(() => root.unmount());
   box.remove();
   localStorage.clear();
+  vi.restoreAllMocks();
 });
 
 const settle = () => act(async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -83,7 +84,19 @@ const scheduled = () => box.querySelector('[aria-label="Scheduled"].page');
 const banner = () => box.querySelector(".automation-run-banner");
 
 describe("with scheduled_view off", () => {
+  const onSystem = (words: string) => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(`Mozilla/5.0 (${words}) AppleWebKit/537.36`);
+
+  it("names the automations saved on a Mac, and says that nothing runs them (#1296)", async () => {
+    onSystem("Macintosh; Intel Mac OS X 10_15_7");
+    const asked = fakeBridge(false, null, "Scheduled automations run on Linux only.");
+    await start();
+    await link(null);
+    expect(scheduled()?.textContent).toContain("Scheduled automations run on Linux only. Saved here: Task daily.");
+    expect(asked).toEqual(["GET /api/automations"]);
+  });
+
   it("opens Scheduled for either link, and asks nothing about automations", async () => {
+    onSystem("X11; Linux x86_64");
     const asked = fakeBridge(false);
     await start();
     for (const run of [null, "run-1"]) {

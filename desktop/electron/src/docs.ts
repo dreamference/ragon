@@ -47,8 +47,79 @@ function ragonDocs(ragon: string, args: string[]): Promise<string> {
  * `ragon docs status --json` gives them; adding a folder, removing a collection (its index only, never
  * the files) and rebuilding one go through `ragon docs` too, which applies every rule of §5.
  */
-export async function docsStatus(ragon: string): Promise<unknown> {
-  return JSON.parse(await ragonDocs(ragon, ["status", "--json"])) as unknown;
+export interface DocsCounts {
+  documents: number;
+  indexed: number;
+  pending: number;
+  failed: number;
+  duplicates: number;
+  skipped: number;
+  chunks: number;
+  embedded: number;
+  needs_ocr_pages: number;
+  needs_ocr_documents: number;
+}
+
+export interface DocsCollection {
+  name: string;
+  root: string;
+  enabled: boolean;
+  default: boolean;
+  counts: DocsCounts;
+  last_status: string | null;
+  last_run: number | null;
+  disk_bytes: number;
+}
+
+export interface DocsStatus {
+  collections: DocsCollection[];
+  runtime_missing: string | null;
+}
+
+const COUNT_KEYS: readonly (keyof DocsCounts)[] = [
+  "documents",
+  "indexed",
+  "pending",
+  "failed",
+  "duplicates",
+  "skipped",
+  "chunks",
+  "embedded",
+  "needs_ocr_pages",
+  "needs_ocr_documents",
+];
+
+function validCollection(entry: unknown): entry is DocsCollection {
+  if (!entry || typeof entry !== "object") return false;
+  const c = entry as Record<string, unknown>;
+  if (typeof c.name !== "string" || !COLLECTION.test(c.name)) return false;
+  if (typeof c.root !== "string" || !path.isAbsolute(c.root)) return false;
+  if (typeof c.enabled !== "boolean" || typeof c.default !== "boolean") return false;
+  if (c.last_status !== null && typeof c.last_status !== "string") return false;
+  if (c.last_run !== null && typeof c.last_run !== "number") return false;
+  if (typeof c.disk_bytes !== "number") return false;
+  if (!c.counts || typeof c.counts !== "object") return false;
+  const counts = c.counts as Record<string, unknown>;
+  return COUNT_KEYS.every((key) => typeof counts[key] === "number");
+}
+
+export async function docsStatus(ragon: string): Promise<DocsStatus> {
+  const raw = await ragonDocs(ragon, ["status", "--json"]);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("the local file index gave no answer");
+  }
+  if (!parsed || typeof parsed !== "object") throw new Error("the local file index gave no answer");
+  const answer = parsed as Record<string, unknown>;
+  if (!Array.isArray(answer.collections) || !answer.collections.every(validCollection)) {
+    throw new Error("the local file index gave no answer");
+  }
+  if (answer.runtime_missing !== null && typeof answer.runtime_missing !== "string") {
+    throw new Error("the local file index gave no answer");
+  }
+  return answer as unknown as DocsStatus;
 }
 
 export function docsAdd(ragon: string, folder: unknown): Promise<string> {

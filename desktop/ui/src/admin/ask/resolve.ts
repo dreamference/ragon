@@ -47,6 +47,8 @@ export function resolveTarget(transport: AdminTransport, target: AskTarget, curr
   // The Developer tools build from the source checkout: a node known to have none has no such place (r7 row 62).
   const developer = target.area === "developer" || (typeof target.control === "string" && /^settings\.developer(\.|$)/.test(target.control));
   if (developer && nodeSourceCapability(transport, node)?.hasSource === false) return null;
+  // The Traces page is there only while the primary has telemetry on.
+  if (target.area === "traces" && transport.telemetry?.() !== true) return null;
   if (target.control === undefined) return { area: target.area, node, place: areas[target.area] };
   const control = target.control;
   if (typeof control !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(control)) return null;

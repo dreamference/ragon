@@ -13,9 +13,10 @@
 #   present, null, no, absent   an answer's field, event, error or header
 # `target` is `works|partly` where the token count rows say less than the message rows.
 #
-# A gap has `today`, what the node does until it is closed, and `why`: the tracker issue that closes
-# it, `table` where the row itself looks wrong, or `no issue`. Both verdicts pass, so closing a gap
-# breaks nothing. The two web result rules have it for what the branch of 912 does today.
+# A gap has `today`, what the node does until it is closed, and `why`: the number of the tracker
+# issue that closes it. Both verdicts pass, so closing a gap breaks nothing. A row that is wrong is
+# corrected in the table's builder instead. The two web result rules have it for what the branch of
+# 912 does today.
 #
 # `name` is what `ragon-compat` must call it, or one of several with `|` between.
 #
@@ -85,14 +86,22 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "c
 [[rule]]
 scope = "(messages|count_tokens)"
 kind = "body"
-case = "messages\\.<SystemMessageParam>\\.clear_at(\\.=(?P<value>\\w+))?"
+case = "messages\\.<SystemMessageParam>\\.clear_at\\.=never"
 target = "works|partly"
 expect = ["served"]
-send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}]}'
-without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}]}'
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "never"}, {"role": "user", "content": "c"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}, {"role": "user", "content": "c"}]}'
 name = "clear_at"
-today = "ignored"
-why = "no issue"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<SystemMessageParam>\\.clear_at(\\.=next_user_message)?"
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}, {"role": "user", "content": "c"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}, {"role": "user", "content": "c"}]}'
+name = "clear_at"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -120,9 +129,6 @@ target = "partly|not supported"
 expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "$type"}]}]}'
 name = "$type"
-says = "expected a string or text blocks"
-today = "refused"
-why = "no issue"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -243,12 +249,10 @@ name = "output_config.task_budget"
 scope = "(messages|count_tokens)"
 kind = "body"
 case = "thinking\\.<ThinkingConfig(?P<config>\\w+)>\\.display\\.=omitted"
-target = "not supported"
-expect = ["ignored"]
+target = "partly"
+expect = ["mapped"]
 send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"}}'
 name = "thinking"
-today = "mapped"
-why = "table"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -383,9 +387,9 @@ scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
 target = "partly"
-expect = ["refused"]
-block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}]}}'
-says = "takes images as base64 data only, not by url"
+expect = ["served", "mapped"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "url", "url": "http://example.com/a.png"}}]}}'
+name = "document"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -394,7 +398,7 @@ case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Do
 target = "not supported"
 expect = ["refused"]
 block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "file", "file_id": "f"}}]}}'
-says = "takes images as base64 data only, not by file"
+says = "takes images as base64 data or by url, not by file"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -489,9 +493,8 @@ scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
 target = "partly"
-expect = ["refused"]
-block = '{"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}'
-says = "takes images as base64 data only, not by url"
+expect = ["served"]
+block = '{"type": "image", "source": {"type": "url", "url": "http://example.com/a.png"}}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -500,7 +503,7 @@ case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.sour
 target = "not supported"
 expect = ["refused"]
 block = '{"type": "image", "source": {"type": "file", "file_id": "f"}}'
-says = "takes images as base64 data only, not by file"
+says = "takes images as base64 data or by url, not by file"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -699,14 +702,14 @@ expect = ["ignored"]
 block = '{"type": "$type", "data": "x"}'
 name = "$type"
 
-# `$signature` is the one the node gave the same text in an answer.
+# `$thought` and `$signature` are the thinking of one of the node's own answers.
 [[rule]]
 scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ThinkingBlockParam>(\..*)?'
 target = "partly"
 expect = ["served"]
-block = '{"type": "thinking", "thinking": "b", "signature": "$signature"}'
+block = '{"type": "thinking", "thinking": "$thought", "signature": "$signature"}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -775,17 +778,6 @@ target = "partly|not supported"
 expect = ["ignored"]
 block = '{"type": "$type"}'
 name = "$type"
-
-[[rule]]
-scope = "(messages|count_tokens)"
-kind = "body"
-case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
-target = "works"
-expect = ["served", "mapped"]
-block = '{"type": "$type"}'
-name = "$type"
-today = "ignored"
-why = "table"
 
 # -- the Messages request: tools -------------------------------------------------------------------
 
@@ -1127,7 +1119,7 @@ says = "this version is not a known one"
 [[rule]]
 scope = "anthropic-beta"
 kind = "beta"
-case = "(?P<name>context-1m-.*|effort-.*|interleaved-thinking-.*|output-300k-.*|structured-outputs-.*)"
+case = "(?P<name>context-1m-.*|effort-.*|interleaved-thinking-.*|mid-conversation-system-clear-at-.*|output-300k-.*|structured-outputs-.*)"
 target = "partly"
 expect = ["answered", "mapped", "ignored"]
 see = "header"
@@ -1211,16 +1203,6 @@ see = "answer header"
 [[rule]]
 scope = "HTTP"
 kind = "error|error-type"
-case = "(429:)?rate_limit_error"
-target = "not supported"
-expect = ["absent"]
-see = "error"
-today = "present"
-why = "table"
-
-[[rule]]
-scope = "HTTP"
-kind = "error|error-type"
 case = "(504:)?timeout_error"
 target = "partly"
 expect = ["present"]
@@ -1236,16 +1218,6 @@ see = "error"
 
 [[rule]]
 scope = "(messages|models?|count_tokens|HTTP)"
-kind = "error|error-code"
-case = "(400:)?(available_tools_limit_exceeded|image_dimensions_too_large)"
-target = "partly"
-expect = ["present"]
-see = "error"
-today = "absent"
-why = "no issue"
-
-[[rule]]
-scope = "(messages|models?|count_tokens|HTTP)"
 kind = "error|error-code|error-type"
 case = ".*"
 target = "not supported"
@@ -1256,11 +1228,9 @@ see = "error"
 scope = "HTTP error"
 kind = "response"
 case = 'error\.details(\..*)?'
-target = "partly"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "no issue"
 
 [[rule]]
 scope = "HTTP error"
@@ -1368,21 +1338,17 @@ see = "body"
 scope = "messages"
 kind = "response"
 case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<ThinkingDelta>\.estimated_tokens'
-target = "partly"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "no issue"
 
 [[rule]]
 scope = "messages"
 kind = "response"
 case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<SignatureDelta>(\..*)?'
-target = "not supported"
-expect = ["absent"]
+target = "partly"
+expect = ["present"]
 see = "body"
-today = "present"
-why = "table"
 
 [[rule]]
 scope = "messages"
@@ -1396,11 +1362,9 @@ see = "body"
 scope = "messages"
 kind = "response"
 case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?input_transformations(\..*)?'
-target = "partly"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "no issue"
 
 [[rule]]
 scope = "messages"
@@ -1445,41 +1409,33 @@ see = "body"
 scope = "messages"
 kind = "response"
 case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<(MCPTool\w+|AdvisorToolResultBlock|FallbackBlock|ContainerUploadBlock)>(\..*)?'
-target = "works|partly"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "table"
 
 [[rule]]
 scope = "messages"
 kind = "response"
 case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<ToolUseBlock>\.(caller|toolset_name)(\..*)?'
-target = "partly"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "table"
 
 [[rule]]
 scope = "messages"
 kind = "response"
 case = '<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?(usage\.fallback_credit(\..*)?|stop_reason\.=schema_enforcement_failed)'
-target = "works|partly"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "table"
 
 [[rule]]
 scope = "messages"
 kind = "response"
 case = '<Message>(\.<Raw\w+Event>(\.(index|delta|content_block)(\.<(TextDelta|InputJSONDelta|TextBlock|ToolUseBlock)>(\.partial_json)?)?)?)?'
-target = "not supported"
-expect = ["absent"]
+target = "works"
+expect = ["present"]
 see = "body"
-today = "present"
-why = "table"
 
 [[rule]]
 scope = "messages"
@@ -1511,21 +1467,17 @@ see = "body"
 scope = "models?"
 kind = "response"
 case = '<ModelInfo>(\.lifecycle(\.=active)?)?'
-target = "not supported"
-expect = ["absent"]
+target = "works"
+expect = ["present"]
 see = "body"
-today = "present"
-why = "table"
 
 [[rule]]
 scope = "models?"
 kind = "response"
 case = 'data\.(allowed_fallback_models|line\.=.*|lifecycle\.=(deprecated|retired))'
-target = "works"
-expect = ["present"]
+target = "not supported"
+expect = ["absent"]
 see = "body"
-today = "absent"
-why = "table"
 
 [[rule]]
 scope = "models?"
@@ -1635,11 +1587,9 @@ see = "route"
 scope = "count_tokens"
 kind = "response"
 case = "<MessageTokensCount>"
-target = "not supported"
-expect = ["absent"]
+target = "partly"
+expect = ["present"]
 see = "body"
-today = "present"
-why = "table"
 
 [[rule]]
 scope = "count_tokens"

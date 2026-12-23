@@ -3,7 +3,7 @@ import { askAnchor } from "../../ask/anchors";
 import { formatAdminNumber } from "../../../i18n";
 import type { AdminTransport } from "../../transport";
 import { usageText as t } from "./text";
-import { countColumns, groupings, loadUsage, toCsv, totals, validPeriod, type Grouping, type UsageRow } from "./usage";
+import { countColumns, groupings, loadUsage, toCsv, totals, validPeriod, type Grouping, type UsageReport, type UsageRow } from "./usage";
 
 const headers = () => ({ key: t.key, devices: t.devices, sessions: t.sessions, tokens: t.tokens, keys: t.keys });
 const label = (grouping: Grouping): string => ({ user: t.by_user, group: t.by_group, day: t.by_day })[grouping];
@@ -20,7 +20,7 @@ export function UsagePage({ transport, node, today = new Date().toISOString().sl
   transport: AdminTransport; node: string; today?: string; download?(name: string, csv: string): void;
 }) {
   const [query, setQuery] = useState({ from: today, to: today, by: "user" as Grouping });
-  const [report, setReport] = useState<{ query: typeof query; rows: UsageRow[] } | null>(null);
+  const [report, setReport] = useState<UsageReport & { query: typeof query } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const ok = validPeriod(query);
@@ -28,7 +28,7 @@ export function UsagePage({ transport, node, today = new Date().toISOString().sl
     if (busy) return;
     setBusy(true);
     setError("");
-    try { setReport({ query, rows: await loadUsage(transport, node, query) }); }
+    try { setReport({ query, ...await loadUsage(transport, node, query) }); }
     catch { setReport(null); setError(t.failed); } finally { setBusy(false); }
   };
   return <section aria-label={t.title}><p>{t.scope}</p><p>{t.countsOnly}</p>
@@ -40,5 +40,5 @@ export function UsagePage({ transport, node, today = new Date().toISOString().sl
     <button {...askAnchor("usage", "usage.export")} data-admin-control="usage.export" disabled={busy || !report?.rows.length} onClick={() => report && download?.(`usage-${report.query.from}-${report.query.to}-${report.query.by}.csv`, toCsv(report.rows, { ...headers(), key: label(report.query.by) }))}>{t.export}</button>
     {!ok && <p role="alert">{t.badPeriod}</p>}
     {error && <p role="alert">{error}</p>}
-    {report && <><h2>{t.period(report.query.from, report.query.to, label(report.query.by))}</h2><UsageTable rows={report.rows} /></>}</section>;
+    {report && <><h2>{t.period(report.query.from, report.query.to, label(report.query.by))}</h2>{report.since && <p role="status">{t.since(report.since)}</p>}<UsageTable rows={report.rows} /></>}</section>;
 }
