@@ -3,7 +3,8 @@
 #
 #   timing  exclusive: nobody else runs a model or a build while it lives (speed measurements).
 #   shared  correctness work (output-identity tests, no-weights checks, builds): any number of
-#           shared holds may live together, never beside a timing hold.
+#           shared holds may live together, never beside a timing hold. The installed node (programs
+#           under /usr/local/lib/ragon/) may run beside them; it still refuses a timing hold.
 # Every hold has an expiry; a hold whose expiry passed, or whose --pid died, is dropped by the next call.
 #
 # Compatible with the older convention on these boxes: ~/ragon-gpu.lock taken with `lockf -k -t 0` by
@@ -38,6 +39,7 @@ D=${MAC_HOLD_DIR:-$HOME/.mac-hold}
 L=${MAC_HOLD_LEGACY:-$HOME/ragon-gpu.lock}
 PROCS=${MAC_HOLD_PROCS:-'ragon-serve|ragon-metal-run|llama-server|mlx_lm|mlx_vlm|engine/splash|launcher.py serve|cmake --build|ninja|cargo (build|test)|xcodebuild'}
 MARKER_TTL=${MAC_HOLD_MARKER_TTL:-21600}
+NODE_ROOT=/usr/local/lib/ragon/   # the installed node (release installer)
 WAITERS=${MAC_HOLD_WAITERS:-'guard.sh|run2.sh|chain.sh|lockf .*ragon-gpu.lock'}
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 mkdir -p "$D/holds" "$D/requests"
@@ -224,6 +226,8 @@ verdict() {  # verdict KIND LABEL -> prints "" when free for LABEL, else the rea
     echo "label marker '${mk%% *}' in ~/ragon-gpu.lock, $(( ${mk##* } / 60 )) min old"; return
   fi
   procs=$(busy_procs)
+  # The installed node does not refuse a shared hold: its program path (never an argument) is under NODE_ROOT.
+  [ "$kind" = shared ] && procs=$(echo "$procs" | egrep -v "^ *[0-9]+ +$NODE_ROOT")
   if [ -n "$procs" ]; then
     if [ "$kind" = timing ] || [ -z "$(holds_of shared)" ]; then
       echo "engine/build process with no hold: $(echo "$procs" | head -1 | cut -c1-90)"; return
@@ -419,6 +423,6 @@ case $cmd in
   request) [ $# -ge 2 ] || die "request KIND LABEL [MINUTES]"; do_request "$@";;
   wanted) do_wanted "${1:-}";;
   _keep) keep "$1" "$2";;   # a third argument (the state dir) only marks the keeper's owner for sweep_orphans
-  -h|--help|help) sed -n '2,32p' "$0";;
+  -h|--help|help) sed -n '2,33p' "$0";;
   *) die "unknown command $cmd (status|hold|release|run|request|wanted)";;
 esac

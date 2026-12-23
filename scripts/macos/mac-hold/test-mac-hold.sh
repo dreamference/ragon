@@ -65,6 +65,38 @@ $H hold timing lane-u 10 >/dev/null; ok $? 0 "hold without a legacy file (record
 [ -e "$MAC_HOLD_LEGACY" ]; ok $? 1 "legacy file never created"
 $H hold shared lane-v 10 >/dev/null 2>&1; ok $? 75 "shared refused beside timing (records only)"
 $H release lane-u >/dev/null
+# The installed node (program under /usr/local/lib/ragon/) does not refuse a shared hold. Fake `ps`, temporary HOME,
+# the default process pattern.
+mkdir -p "$T/fakebin" "$T/home"
+printf '#!/bin/sh\ncat "$FAKE_PS"\n' > "$T/fakebin/ps"; chmod +x "$T/fakebin/ps"
+FAKE_PS=$T/ps.txt
+fh() { env -u MAC_HOLD_PROCS -u MAC_HOLD_LEGACY -u MAC_HOLD_DIR HOME="$T/home" PATH="$T/fakebin:$PATH" FAKE_PS="$FAKE_PS" $H "$@"; }
+node_procs() {
+  echo "  332 /usr/local/lib/ragon/bin/ragon server run --name ragon-node --engine /usr/local/lib/ragon/engine/bin/ragon-serve"
+  echo "  340 /usr/local/lib/ragon/engine/bin/ragon-serve --model /tmp/model"
+}
+node_procs > "$FAKE_PS"
+fh hold shared node-a 10 >/dev/null 2>&1; ok $? 0 "first shared hold beside the installed node"
+fh hold shared node-b 10 >/dev/null 2>&1; ok $? 0 "second shared hold beside the installed node"
+fh status | grep -q "^shared: FREE"; ok $? 0 "status says shared is free beside the installed node"
+fh release node-a >/dev/null; fh release node-b >/dev/null
+fh hold timing node-t 10 >/dev/null 2>&1; ok $? 75 "timing refused beside the installed node"
+rm -f "$T"/home/.mac-hold/requests/*.req
+for other in "/opt/other/bin/ragon-serve --model /tmp/m" \
+             "/opt/other/bin/ragon-serve --draft /usr/local/lib/ragon/engine/bin/ragon-serve" \
+             "/tmp/usr/local/lib/ragon/engine/bin/ragon-serve" \
+             "/usr/local/lib/ragon-dev/engine/bin/ragon-serve"; do
+  { node_procs; echo "  900 $other"; } > "$FAKE_PS"
+  fh hold shared node-c 10 >/dev/null 2>&1; ok $? 75 "shared refused: $other"
+  fh hold timing node-d 10 >/dev/null 2>&1; ok $? 75 "timing refused: $other"
+  fh release node-c >/dev/null; rm -f "$T"/home/.mac-hold/requests/*.req
+done
+: > "$FAKE_PS"
+fh hold shared node-e 10 >/dev/null 2>&1; ok $? 0 "shared hold on an idle box"
+{ node_procs; echo "  900 /opt/other/bin/ragon-serve"; } > "$FAKE_PS"
+fh hold shared node-f 10 >/dev/null 2>&1; ok $? 0 "a further shared hold joins a live one, as before"
+fh release node-e >/dev/null; fh release node-f >/dev/null
+[ -e "$T/home/ragon-gpu.lock" ]; ok $? 1 "no lock file created in the temporary HOME"
 echo "passed $pass, failed $fail"
 rm -rf "$T"
 [ $fail = 0 ]
