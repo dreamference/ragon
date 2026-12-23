@@ -31,8 +31,11 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     let received = outer.path().join("received");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&tools).unwrap();
-    // A folder its group could change is not used, and the account's umask may allow that.
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A folder its group could change, itself or one above it, is not used, and the account's umask
+    // may allow that.
+    for folder in [outer.path(), &dir] {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let codex_home = home.join(".ragon");
     let held = pin::path(&codex_home, "n1");
     let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
