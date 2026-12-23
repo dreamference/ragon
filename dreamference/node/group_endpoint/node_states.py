@@ -15,7 +15,7 @@ import ssl
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 from dreamference.node.cluster_tls import (
     EXPIRED,
@@ -25,6 +25,7 @@ from dreamference.node.cluster_tls import (
     ClusterTlsError,
 )
 from dreamference.node.group_endpoint import node_failed_error
+from dreamference.node.group_endpoint.node_reader import NodeReader
 from dreamference.node.group_endpoint.node_report import READY as SERVING
 from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.node_report_error import (
@@ -60,23 +61,13 @@ OWN: Final[str] = "primary-"
 NODE_ROLE: Final[str] = "node"
 
 
-class Reader(Protocol):
-    """The check: `ReportReader`, or a stand-in."""
-
-    async def read(self, node_id: str, host: str, port: int) -> tuple[NodeReport, PlacementStep]:
-        """Ask a node for its report."""
-
-    def forget(self, node_id: str) -> None:
-        """Forget a removed node."""
-
-
 class NodeStates:
     """The nodes of the cluster without the primary's own model."""
 
     def __init__(
         self,
         placement: Placement,
-        reader: Reader,
+        reader: NodeReader,
         settings: Callable[[], dict[str, Any] | None],
         on_step: Callable[[PlacementStep], None],
         *,
