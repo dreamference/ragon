@@ -6,7 +6,7 @@ export const areas = localized({
   accounts: "Accounts", usage: "Usage", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
+  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", traces: "Traces", developer: "Developer",
 });
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
 export const catalogueText = localized({
@@ -396,6 +396,7 @@ export const unavailableArea = localized({
   energy: ["Energy telemetry is unavailable for this node.", "Select a node that reports power and temperature."],
   labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
   audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
+  traces: ["Telemetry is off on the primary, so no traces are shown.", "Turn on telemetry in the primary's configuration, then open Admin again."],
   developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
 } as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>);
 

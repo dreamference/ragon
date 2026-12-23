@@ -60,7 +60,7 @@ export function literalAnchors(source: string): Registration[] {
  * than from one form per catalogue action.
  */
 export const CUSTOM_PAGES: ReadonlySet<Area> = new Set<Area>(
-  ["jobs", "accounts", "keys", "audit", "backups", "energy", "forge", "host", "sidecars", "server", "labs"]);
+  ["jobs", "accounts", "keys", "audit", "traces", "backups", "energy", "forge", "host", "sidecars", "server", "labs"]);
 
 /** The catalogue actions a custom page still shows as a form (ActionForm), by page. */
 export const CUSTOM_FORMS: Readonly<Partial<Record<Area, readonly string[]>>> = {

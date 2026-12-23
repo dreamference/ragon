@@ -1975,5 +1975,8 @@
   "admin.nodes.pairingText.stale": "اس درخواست کی میعاد ختم ہو گئی یا یہ پہلے ہی منظور ہو چکی ہے۔",
   "admin.nodes.pairingText.denied": "آپ کا ایڈمن سیشن یہ درخواست منظور نہیں کر سکا۔",
   "admin.nodes.pairingText.unread": "جوڑنے کی درخواستیں پڑھی نہیں جا سکیں۔ دوبارہ کوشش کرنے کے لیے درخواستیں تازہ کریں۔",
-  "admin.nodes.pairingText.failed": "جوڑنے کی درخواست اپ ڈیٹ نہیں ہو سکی۔ حالت دیکھنے کے لیے درخواستیں تازہ کریں۔"
+  "admin.nodes.pairingText.failed": "جوڑنے کی درخواست اپ ڈیٹ نہیں ہو سکی۔ حالت دیکھنے کے لیے درخواستیں تازہ کریں۔",
+  "admin.shell.areas.traces": "ٹریس",
+  "admin.shell.unavailableArea.traces.0": "پرائمری پر ٹیلی میٹری بند ہے، اس لیے کوئی ٹریس نہیں دکھایا جاتا۔",
+  "admin.shell.unavailableArea.traces.1": "پرائمری کی ترتیبات میں ٹیلی میٹری آن کریں، پھر ایڈمن دوبارہ کھولیں۔"
 }

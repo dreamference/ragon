@@ -1975,5 +1975,8 @@
   "admin.nodes.pairingText.stale": "انتهت صلاحية هذا الطلب أو سبقت الموافقة عليه.",
   "admin.nodes.pairingText.denied": "لم تتمكن جلسة المدير من الموافقة على هذا الطلب.",
   "admin.nodes.pairingText.unread": "تعذّرت قراءة طلبات الإقران. حدّث الطلبات للمحاولة مرة أخرى.",
-  "admin.nodes.pairingText.failed": "تعذّر تحديث طلب الإقران. حدّث الطلبات للتحقق من حالته."
+  "admin.nodes.pairingText.failed": "تعذّر تحديث طلب الإقران. حدّث الطلبات للتحقق من حالته.",
+  "admin.shell.areas.traces": "التتبعات",
+  "admin.shell.unavailableArea.traces.0": "القياس عن بُعد متوقف على العقدة الرئيسية، لذلك لا تُعرض أي تتبعات.",
+  "admin.shell.unavailableArea.traces.1": "فعّل القياس عن بُعد في إعدادات العقدة الرئيسية، ثم افتح الإدارة من جديد."
 }

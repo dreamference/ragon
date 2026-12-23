@@ -1975,5 +1975,8 @@
   "admin.nodes.pairingText.stale": "Ombi hili limeisha muda au tayari limeidhinishwa.",
   "admin.nodes.pairingText.denied": "Kipindi chako cha msimamizi hakikuweza kuidhinisha ombi hili.",
   "admin.nodes.pairingText.unread": "Maombi ya kuoanisha hayakuweza kusomwa. Sasisha maombi ili kujaribu tena.",
-  "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake."
+  "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake.",
+  "admin.shell.areas.traces": "Ufuatiliaji",
+  "admin.shell.unavailableArea.traces.0": "Telemetria imezimwa kwenye nodi kuu, kwa hiyo hakuna ufuatiliaji unaoonyeshwa.",
+  "admin.shell.unavailableArea.traces.1": "Washa telemetria katika usanidi wa nodi kuu, kisha fungua Usimamizi tena."
 }

@@ -1975,5 +1975,8 @@
   "admin.nodes.pairingText.stale": "Diese Anfrage ist abgelaufen oder wurde bereits freigegeben.",
   "admin.nodes.pairingText.denied": "Ihre Verwaltungs-Sitzung konnte diese Anfrage nicht freigeben.",
   "admin.nodes.pairingText.unread": "Die Kopplungsanfragen konnten nicht gelesen werden. Aktualisieren Sie die Anfragen, um es erneut zu versuchen.",
-  "admin.nodes.pairingText.failed": "Die Kopplungsanfrage konnte nicht aktualisiert werden. Aktualisieren Sie die Anfragen, um den Status zu prüfen."
+  "admin.nodes.pairingText.failed": "Die Kopplungsanfrage konnte nicht aktualisiert werden. Aktualisieren Sie die Anfragen, um den Status zu prüfen.",
+  "admin.shell.areas.traces": "Ablaufspuren",
+  "admin.shell.unavailableArea.traces.0": "Die Telemetrie ist auf dem Primärknoten ausgeschaltet, daher werden keine Ablaufspuren angezeigt.",
+  "admin.shell.unavailableArea.traces.1": "Schalten Sie die Telemetrie in der Konfiguration des Primärknotens ein und öffnen Sie die Verwaltung erneut."
 }

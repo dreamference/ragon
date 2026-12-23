@@ -1975,5 +1975,8 @@
   "admin.nodes.pairingText.stale": "Wannan buƙatar ta ƙare ko an riga an amince da ita.",
   "admin.nodes.pairingText.denied": "Zaman Gudanarwarka bai iya amincewa da wannan buƙatar ba.",
   "admin.nodes.pairingText.unread": "Ba a iya karanta buƙatun haɗawa ba. Sabunta buƙatu don sake gwadawa.",
-  "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta."
+  "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta.",
+  "admin.shell.areas.traces": "Bin diddigi",
+  "admin.shell.unavailableArea.traces.0": "An kashe telemetry a babban node, don haka ba a nuna bin diddigi ba.",
+  "admin.shell.unavailableArea.traces.1": "Kunna telemetry a saitunan babban node, sannan ka sake buɗe shafin gudanarwa."
 }
