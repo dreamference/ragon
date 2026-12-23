@@ -27,6 +27,7 @@ import re
 import secrets
 import stat
 import time
+import tomllib
 from collections.abc import Awaitable, Callable
 from itertools import islice
 from pathlib import Path
@@ -44,6 +45,10 @@ def bounded_text(value: str, limit: int) -> bool:
 
 
 CLOUD_FILE: Final[str] = "cloud.json"
+FEATURES_FILE: Final[str] = "config.toml"
+PRE_APPLY_PATCH: Final[str] = "pre_apply_patch"
+STARTING_DIFF: Final[str] = "starting_diff"
+STARTING_DIFF_LIMIT: Final[int] = 128 * 1024
 STORE_DIR: Final[str] = "cloud-store"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
@@ -63,6 +68,8 @@ TURNS_MAX: Final[int] = 200
 TASKS_PER_USER: Final[int] = 200
 ACTIVE_PER_USER: Final[int] = 4
 STATE_LIMIT: Final[int] = 64 << 20
+# What one member's tasks may take of the store, as stored JSON; the rest stays for the others.
+USER_LIMIT: Final[int] = 16 << 20
 CONFIG_LIMIT: Final[int] = 64 << 10
 CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
@@ -149,8 +156,8 @@ class CloudTasks:
     # -- the file ---------------------------------------------------------------------------
 
     @staticmethod
-    def read_document(path: Path, limit: int) -> Any:  # noqa: ANN401
-        """Read a bounded JSON document from the same regular file inspected before opening."""
+    def read_file(path: Path, limit: int) -> bytes:
+        """Read bounded data from the same regular file inspected before opening."""
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise ValueError("unusable cloud file")
@@ -162,8 +169,13 @@ class CloudTasks:
             data = stream.read(opened.st_size + 1)
         if len(data) != opened.st_size:
             raise ValueError("cloud file changed during read")
+        return data
+
+    @classmethod
+    def read_document(cls, path: Path, limit: int) -> Any:  # noqa: ANN401
+        """Read a bounded JSON document."""
         try:
-            return json.loads(data)
+            return json.loads(cls.read_file(path, limit))
         except RecursionError as error:
             raise ValueError("cloud file nesting exceeds limit") from error
 
@@ -174,6 +186,17 @@ class CloudTasks:
         except (OSError, ValueError):
             return False
         return isinstance(document, dict) and document.get("enabled") is True
+
+    def starting_diff_enabled(self) -> bool:
+        """Read the primary gate's default-off `features.remote_sessions` switch."""
+        try:
+            document = tomllib.loads(
+                self.read_file(self.state_dir / FEATURES_FILE, CONFIG_LIMIT).decode()
+            )
+        except (OSError, ValueError, RecursionError):
+            return False
+        features = document.get("features")
+        return isinstance(features, dict) and features.get("remote_sessions") is True
 
     def store_dir(self) -> Path:
         """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`."""
@@ -394,8 +417,12 @@ class CloudTasks:
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
-            return self.bad("The prompt is missing or too long.")
+        try:
+            if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
+                raise ValueError("The prompt is missing or too long.")
+            starting_diff = self.starting_diff_of(items) if self.starting_diff_enabled() else None
+        except ValueError as error:
+            return self.bad(str(error))
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
             mine = self.make_room(user, state)  # only a request that can be taken drops history
@@ -425,15 +452,28 @@ class CloudTasks:
             "turns": [],
             "diff": "",
             "error": None,
-            "secret": secret,  # handed to the node once, then dropped by `placed`
+            "secret": secret,  # handed to the node once, then dropped
         }
+        if starting_diff is not None:
+            state["tasks"][identifier][STARTING_DIFF] = starting_diff
         return self.stored(state, identifier)
 
     def stored(self, state: dict[str, Any], identifier: str) -> tuple[int, dict[str, Any]]:
-        """The `create` answer once the new task is saved; 503 when the store cannot be written."""
+        """The `create` answer once the new task is saved.
+
+        429 when the member's limit is reached, 503 when the store is full or cannot be written.
+        """
+        if not self.fit(state["tasks"][identifier]["user"], state, identifier):
+            return HTTP_TOO_MANY, {
+                "error": {
+                    "message": "Your unfinished cloud tasks use all of your storage limit. "
+                    "Try again when one has finished.",
+                    "code": "too_many_tasks",
+                }
+            }
         try:
             self.save(state)
-        except OSError:
+        except (OSError, ValueError):  # not writable, or full
             return 503, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
@@ -457,6 +497,28 @@ class CloudTasks:
         return [t for t in tasks.values() if t.get("user") == user]
 
     @classmethod
+    def fit(cls, user: str, state: dict[str, Any], keep: str) -> bool:
+        """Keep one member within `USER_LIMIT`: their oldest finished tasks make way.
+
+        False when the unfinished tasks and `keep` alone are over the limit; nothing is dropped.
+        """
+        tasks = state["tasks"]
+        sizes = {k: len(json.dumps(t)) for k, t in tasks.items() if t.get("user") == user}
+        finished = sorted(
+            (k for k in sizes if k != keep and tasks[k].get("status") not in (PENDING, RUNNING)),
+            key=lambda k: tasks[k].get("created_at", 0),
+        )
+        over = sum(sizes.values()) - USER_LIMIT
+        if over > sum(sizes[k] for k in finished):
+            return False
+        for key in finished:
+            if over <= 0:
+                break
+            over -= sizes[key]
+            tasks.pop(key)
+        return True
+
+    @classmethod
     def prompt_of(cls, items: list[Any]) -> str:
         """The text of the first user message in the input items; empty when there is none."""
         for item in items:
@@ -468,6 +530,23 @@ class CloudTasks:
                 ]
                 return "\n".join(t for t in texts if isinstance(t, str))
         return ""
+
+    @staticmethod
+    def starting_diff_of(items: list[Any]) -> str | None:
+        """Read the optional pinned-client pre_apply_patch item."""
+        patches = [
+            item.get("output_diff")
+            for item in items
+            if isinstance(item, dict) and item.get("type") == PRE_APPLY_PATCH
+        ]
+        if not patches:
+            return None
+        if len(patches) != 1 or not isinstance(patches[0], dict):
+            raise ValueError("Expected one starting patch with an output_diff object.")
+        patch = patches[0].get("diff")
+        if not isinstance(patch, str) or not patch or not bounded_text(patch, STARTING_DIFF_LIMIT):
+            raise ValueError("The starting patch is missing, invalid or too large.")
+        return patch
 
     def listing(
         self, user: str, state: dict[str, Any], query: dict[str, str]
@@ -636,8 +715,8 @@ class CloudTasks:
             if self._update_pause(task, task.get("node_id") in away, now):
                 changed = True
         if changed:
-            # A store that cannot be written must not fail the request that ran this sync.
-            with contextlib.suppress(OSError):
+            # A store that is full or cannot be written must not fail the request that ran this.
+            with contextlib.suppress(OSError, ValueError):
                 self.save(state)
 
     @staticmethod
@@ -679,11 +758,12 @@ class CloudTasks:
                     updated_at=now,
                     secret=None,
                 )
+                task.pop(STARTING_DIFF, None)
                 changed = True
         if changed:
-            # A store that cannot be written must not fail the read that noticed the expiry; the
-            # next write that works keeps it.
-            with contextlib.suppress(OSError):
+            # A store that is full or cannot be written must not fail the read that noticed the
+            # expiry; the next write that works keeps it.
+            with contextlib.suppress(OSError, ValueError):
                 self.save(state)
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
@@ -722,6 +802,11 @@ class CloudTasks:
             "prompt": task["prompt"],
             "report_secret": secret,
         }
+        if STARTING_DIFF in task:
+            job[STARTING_DIFF] = task.pop(STARTING_DIFF)
+            if len(json.dumps(job).encode()) > JOB_BODY_LIMIT:
+                self.settle(user, identifier, FAILED)
+                return False
         # Running before the hand-over, so a fast node's report is not refused as "not running".
         now = self.clock()
         task.update(
@@ -744,6 +829,7 @@ class CloudTasks:
         if task is None:
             return
         task["secret"] = None
+        task.pop(STARTING_DIFF, None)
         if status == FAILED and task["status"] in (PENDING, RUNNING):
             task.update(status=FAILED, error="No node took the job.", updated_at=self.clock())
         self.save(state)
@@ -799,9 +885,13 @@ class CloudTasks:
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
+        if not self.fit(task["user"], state, task["id"]):
+            # Accepted, so the node stops resending a result that can never be stored.
+            error = "The result is larger than your cloud task storage limit."
+            task.update(status=FAILED, turns=[], diff="", error=error)
         try:
             self.save(state)
-        except OSError:
+        except (OSError, ValueError):
             return 503, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
@@ -868,8 +958,13 @@ class CloudTasks:
 
     @classmethod
     def job_ok(cls, job: object) -> bool:
-        """True for a well formed job document: exactly the six keys, every value checked."""
-        if not isinstance(job, dict) or set(job) != JOB_KEYS:
+        """True for a well formed job with the required keys and optional starting diff."""
+        if not isinstance(job, dict) or job.keys() - {STARTING_DIFF} != JOB_KEYS:
+            return False
+        patch = job.get(STARTING_DIFF)
+        if STARTING_DIFF in job and (
+            not isinstance(patch, str) or not patch or not bounded_text(patch, STARTING_DIFF_LIMIT)
+        ):
             return False
         secret, setup, prompt = job["report_secret"], job["setup_script"], job["prompt"]
         branch = job["branch"]

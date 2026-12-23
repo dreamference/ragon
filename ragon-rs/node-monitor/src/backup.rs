@@ -1274,9 +1274,9 @@ enabled = false
     #[test]
     fn a_real_folder_tree_is_probed_with_the_real_host() {
         use crate::host::RealHost;
-        let base = std::env::temp_dir().join(format!("fm08a-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap().join("backup");
+        std::fs::create_dir(&base).unwrap();
         let path = base.to_string_lossy().to_string();
         let source = Source {
             origin: Origin::File,
@@ -1295,14 +1295,15 @@ enabled = false
         // Even a symlink to a valid, nonempty file is never counted.
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("/proc/self/exe", bundles.join("linked.bundle")).unwrap();
+            let target = temp.path().join("outside.bundle");
+            std::fs::write(&target, b"outside the backup").unwrap();
+            std::os::unix::fs::symlink(target, bundles.join("linked.bundle")).unwrap();
             assert!(probe_source(&host, &source).detail.contains("0 bytes"));
         }
         std::fs::write(bundles.join("repo.bundle"), b"bundle").unwrap();
         let item = probe_source(&host, &source);
         assert_eq!(item.state, State::Ok);
         assert_eq!(item.values["newest_bytes"], 6);
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

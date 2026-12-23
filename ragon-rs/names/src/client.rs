@@ -36,6 +36,18 @@ impl Transport for HttpTransport {
     }
 }
 
+/// A transport with its own TLS roots (a test's stand-in certificate authority, or a pinned one).
+pub struct TlsTransport {
+    pub base: String,
+    pub config: std::sync::Arc<rustls::ClientConfig>,
+}
+
+impl Transport for TlsTransport {
+    fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
+        http::post_with(&self.base, path, body, Some(&self.config))
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub name: String,

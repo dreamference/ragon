@@ -234,7 +234,8 @@ are kept in `~/.config/dreamference/node-power.json`.
 ## Cloud tasks on your nodes
 
 `ragon cloud` runs background coding tasks as isolated jobs on your own nodes rather than on a
-vendor's servers. Turn cloud tasks on and register an environment on the primary:
+vendor's servers. Tasks run on Linux nodes only: one placed on a macOS or Windows node ends as
+failed, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
 
 ```bash
 ragon-admin cloud on
@@ -254,8 +255,29 @@ ragon cloud list
 ragon apply <task_id>
 ```
 
+To include uncommitted changes when submitting a cloud task, enable the default-off switch in
+`~/.local/state/dreamference/model-gate/config.toml` on the primary:
+
+```toml
+[features]
+remote_sessions = true
+```
+
+Set `CODEX_STARTING_DIFF` to a Git patch against the target branch when running
+`ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The node applies
+it in the isolated checkout before setup and execution. The returned diff contains the changes made
+after that starting patch. If the task also edits a file you changed locally, stage your local
+version before using `ragon apply` so Git's three-way apply can use it.
+
 When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
 finishes.
+
+Each member's stored tasks, prompts and results together, are limited to 16 MB. The member's oldest
+finished tasks are dropped to make room; a result too large to fit ends the task as failed.
+
+A task goes only to a node that the member's account may use under the per-node rules, and no task
+is handed over while the primary is under maintenance. A node reserved for a group takes cloud tasks
+from that group's members only.
 
 On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
 node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6

@@ -697,6 +697,50 @@ mod tests {
         assert!(store.enqueue_notice(101, &empty).is_err(), "a notice with no lines is refused");
     }
 
+    #[test]
+    fn a_full_outbox_refuses_a_broadcast_notice_and_keeps_nothing_of_it() {
+        let mut store = Store::in_memory().unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO notice_outbox(ts, recipient, events) VALUES (1, 'filler', printf('%*s', ?1, ''))",
+                [OUTBOX_CAP_BYTES + 4096],
+            )
+            .unwrap();
+        assert_eq!(store.count("notice_outbox"), 1);
+        let notice = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "expired")],
+        };
+        let refused = store.enqueue_notice(200, &notice).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::StorageFull);
+        // The transaction was rolled back: the caller may retry once there is room.
+        assert_eq!(store.count("notice_outbox"), 1);
+    }
+
+    #[test]
+    fn a_notice_for_one_admin_is_not_read_by_another_but_a_broadcast_is_read_by_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let mine = Notice {
+            recipient: "alice",
+            events: vec![crate::fleet_alerts::Event::notice("node", "backup", "private")],
+        };
+        let all = Notice {
+            recipient: crate::fleet_alerts::BROADCAST,
+            events: vec![crate::fleet_alerts::Event::notice("node", "public-web-certificate", "shared")],
+        };
+        store.enqueue_notice(10, &mine).unwrap();
+        store.enqueue_notice(11, &all).unwrap();
+        let (alice, _) = Store::read_recipient_notices(&db, 0, "alice").unwrap();
+        let reasons: Vec<_> = alice.notices.iter().map(|n| n.events[0].reason.as_str()).collect();
+        assert_eq!(reasons, ["private", "shared"]);
+        let (bob, _) = Store::read_recipient_notices(&db, 0, "bob").unwrap();
+        let reasons: Vec<_> = bob.notices.iter().map(|n| n.events[0].reason.as_str()).collect();
+        assert_eq!(reasons, ["shared"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn new_and_upgraded_databases_keep_notice_files_owner_only() {
@@ -1168,5 +1212,29 @@ mod tests {
         let err = store.enqueue_notice(200, &second).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::StorageFull);
         assert_eq!(store.count("notice_outbox"), 1, "the refused notice was rolled back");
+    }
+
+    #[test]
+    fn a_recipients_feed_skips_other_admins_notices_but_keeps_broadcasts_and_honours_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let note = |recipient, reason| Notice {
+            recipient,
+            events: vec![crate::fleet_alerts::Event::notice("node", "c", reason)],
+        };
+        store.enqueue_notice(1, &note("recipient-1", "for-recipient-1")).unwrap();
+        store.enqueue_notice(2, &note(crate::fleet_alerts::BROADCAST, "for-all")).unwrap();
+        store.enqueue_notice(3, &note("recipient-2", "for-recipient-2")).unwrap();
+        let reasons = |who: &str, after: i64| -> Vec<String> {
+            let (batch, _) = Store::read_recipient_notices(&db, after, who).unwrap();
+            batch.notices.iter().map(|n| n.events[0].reason.clone()).collect()
+        };
+        assert_eq!(reasons("recipient-1", 0), ["for-recipient-1", "for-all"]);
+        assert_eq!(reasons("recipient-2", 0), ["for-all", "for-recipient-2"]);
+        assert_eq!(reasons("recipient-3", 0), ["for-all"]);
+        // Row ids are 1, 2, 3: a cursor past the broadcast leaves only what follows it.
+        assert_eq!(reasons("recipient-1", 2), Vec::<String>::new());
+        assert_eq!(reasons("recipient-2", 2), ["for-recipient-2"]);
     }
 }

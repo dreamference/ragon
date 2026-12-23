@@ -8,12 +8,14 @@ import asyncio
 import importlib.util
 import json
 import os
+import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from test_remote_control_t15 import CodexHost
+from test_remote_control_t15 import CodexHost, require_ragon_binary
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "remote_control_box_proof.py"
@@ -156,3 +158,350 @@ def test_a_cleanup_step_that_times_out_does_not_skip_the_removal(monkeypatch):
     assert box.ssh("h", "kill -- -1", check=False) == ""
     with pytest.raises(subprocess.TimeoutExpired):
         box.ssh("h", "kill -- -1")
+
+
+def _free_tcp_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _bwrap_usable(tmp_path: Path) -> bool:
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        return False
+    probe_dir = tmp_path / "bwrap-probe"
+    probe_dir.mkdir(mode=0o700, exist_ok=True)
+    done = subprocess.run(
+        [
+            bwrap,
+            "--bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--bind",
+            str(probe_dir),
+            "/tmp",
+            "--",
+            "true",
+        ],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    return done.returncode == 0
+
+
+def _container_cmd(
+    use_bwrap: bool,
+    container_tmp: Path,
+    ro_binds: list[tuple[str, str]],
+    inner_argv: list[str],
+) -> list[str]:
+    if not use_bwrap:
+        return inner_argv
+    bwrap = shutil.which("bwrap")
+    assert bwrap is not None
+    cmd = [
+        bwrap,
+        "--die-with-parent",
+        "--bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--bind",
+        str(container_tmp),
+        "/tmp",
+    ]
+    for src, dst in ro_binds:
+        target = Path(container_tmp, dst.removeprefix("/tmp/"))
+        if Path(src).is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch(exist_ok=True)
+        cmd.extend(["--ro-bind", src, dst])
+    cmd.append("--")
+    cmd.extend(inner_argv)
+    return cmd
+
+
+def _stage_host_homes(host_tmp: Path, ready: dict, forward_port: int) -> None:
+    homes = host_tmp / "homes"
+    for leg, owner in proof.LEGS.items():
+        pin = homes / f"ragon-home-{leg}" / "nodes" / proof.PRIMARY_ID
+        pin.mkdir(parents=True, exist_ok=True)
+        (pin / "ca.pem").write_text(ready["ca"], encoding="utf-8")
+        entry = {
+            "version": 2,
+            "active": proof.PRIMARY_ID,
+            "entries": {proof.PRIMARY_ID: ready["entries"][owner]},
+        }
+        (pin.parent.parent / "auth.json").write_text(json.dumps(entry), encoding="utf-8")
+    codex_home = homes / "codex-home"
+    codex_home.mkdir(parents=True, exist_ok=True)
+    (codex_home / "auth.json").write_text(
+        json.dumps(ready["entries"][proof.LEGS["codex"]]), encoding="utf-8"
+    )
+    forward = f"http://127.0.0.1:{forward_port}"
+    (codex_home / "config.toml").write_text(
+        f'chatgpt_base_url = "{forward}/backend-api/"\n'
+        f'model = "{proof.STUB_MODEL}"\nmodel_provider = "primary"\n'
+        "check_for_update_on_startup = false\n\n[model_providers.primary]\n"
+        f'name = "primary"\nbase_url = "{forward}/v1"\nwire_api = "responses"\n'
+        "requires_openai_auth = true\n",
+        encoding="utf-8",
+    )
+    sys_bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+    prefix = sys_bundle.read_text(encoding="utf-8") + "\n" if sys_bundle.is_file() else ""
+    (homes / "trust.pem").write_text(prefix + ready["ca"], encoding="utf-8")
+    for item in homes.rglob("*"):
+        item.chmod(0o700 if item.is_dir() else 0o600)
+
+
+def _stop_procs(procs: list[tuple[subprocess.Popen, object]]) -> None:
+    for proc, handle in reversed(procs):
+        handle.close()
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def _start_staged_codex_leg(
+    use_bwrap: bool,
+    host_tmp: Path,
+    binaries: tuple[str, str | None],
+    ports: tuple[int, int],
+) -> list[tuple[subprocess.Popen, object]]:
+    ragon_bin, codex_bin = binaries
+    gate_port, forward_port = ports
+    view_root = "/tmp" if use_bwrap else str(host_tmp)
+    ragon_view = "/tmp/bin/ragon" if use_bwrap else ragon_bin
+    codex_src = codex_bin or ragon_bin
+    codex_view = "/tmp/bin/codex" if use_bwrap else codex_src
+    binds = [(ragon_bin, "/tmp/bin/ragon"), (codex_src, "/tmp/bin/codex")]
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ")}
+    preexec = (lambda: os.umask(0o022)) if hasattr(os, "umask") and os.name != "nt" else None
+
+    fwd_log = (host_tmp / "relay-forward.log").open("w", encoding="utf-8")
+    fwd_cmd = _container_cmd(
+        use_bwrap,
+        host_tmp,
+        binds,
+        [
+            ragon_view,
+            "relay-forward",
+            "--port",
+            str(forward_port),
+            "--to",
+            f"https://localhost:{gate_port}",
+        ],
+    )
+    fwd_proc = subprocess.Popen(
+        fwd_cmd,
+        env={
+            **keep,
+            "HOME": f"{view_root}/home",
+            "CODEX_HOME": f"{view_root}/homes/ragon-home-codex",
+            "TMPDIR": f"{view_root}/rc-tmp",
+            "RUST_LOG": "off",
+        },
+        stdin=subprocess.DEVNULL,
+        stdout=fwd_log,
+        stderr=subprocess.STDOUT,
+        preexec_fn=preexec,
+    )
+
+    host_env = {
+        **keep,
+        "HOME": f"{view_root}/home",
+        "CODEX_HOME": f"{view_root}/homes/codex-home",
+        "TMPDIR": f"{view_root}/rc-tmp",
+        "CODEX_REFRESH_TOKEN_URL_OVERRIDE": f"http://127.0.0.1:{forward_port}/oauth/token",
+        "RUST_LOG": "off",
+    }
+    if codex_bin is None:
+        host_env["RAGON_UPSTREAM_TESTS"] = "1"
+    rc_log = (host_tmp / "codex-host.log").open("w", encoding="utf-8")
+    rc_cmd = _container_cmd(use_bwrap, host_tmp, binds, [codex_view, "remote-control"])
+    rc_proc = subprocess.Popen(
+        rc_cmd,
+        env=host_env,
+        stdin=subprocess.DEVNULL,
+        stdout=rc_log,
+        stderr=subprocess.STDOUT,
+        preexec_fn=preexec,
+    )
+    return [(fwd_proc, fwd_log), (rc_proc, rc_log)]
+
+
+def _run_ragon_leg(
+    use_bwrap: bool,
+    host_tmp: Path,
+    ragon_bin: str,
+    gate_port: int,
+) -> list[tuple[subprocess.Popen, object]]:
+    view_root = "/tmp" if use_bwrap else str(host_tmp)
+    ragon_view = "/tmp/bin/ragon" if use_bwrap else ragon_bin
+    binds = [(ragon_bin, "/tmp/bin/ragon")]
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ")}
+    preexec = (lambda: os.umask(0o022)) if hasattr(os, "umask") and os.name != "nt" else None
+    rc_log = (host_tmp / "ragon-host.log").open("w", encoding="utf-8")
+    rc_cmd = _container_cmd(use_bwrap, host_tmp, binds, [ragon_view, "remote-control"])
+    rc_proc = subprocess.Popen(
+        rc_cmd,
+        env={
+            **keep,
+            "HOME": f"{view_root}/home",
+            "CODEX_HOME": f"{view_root}/homes/ragon-home-ragon",
+            "TMPDIR": f"{view_root}/rc-tmp",
+            "DREAMFERENCE_VLLM_HOST": f"https://localhost:{gate_port}",
+            "SSL_CERT_FILE": f"{view_root}/homes/trust.pem",
+            "CODEX_CA_CERTIFICATE": f"{view_root}/homes/ragon-home-ragon/nodes/{proof.PRIMARY_ID}/ca.pem",
+            "RUST_LOG": "off",
+        },
+        stdin=subprocess.DEVNULL,
+        stdout=rc_log,
+        stderr=subprocess.STDOUT,
+        preexec_fn=preexec,
+    )
+    return [(rc_proc, rc_log)]
+
+
+def _assert_leg_passes(
+    front: object,
+    leg_info: tuple[str, str, str],
+    audit_path: str,
+    procs: list[tuple[subprocess.Popen, object]],
+    log_files: tuple[Path, ...],
+) -> None:
+    leg, owner, owner_id = leg_info
+    try:
+        verdicts = asyncio.run(
+            asyncio.wait_for(proof.control_leg(front, leg, owner, owner_id, audit_path, 30), 90)
+        )
+        if verdicts != ["pass"] * 9:
+            logs = "\n".join(
+                path.read_text(encoding="utf-8", errors="replace")[-500:] for path in log_files
+            )
+            raise AssertionError(f"{leg} leg failed ({verdicts}):\n{logs}")
+    finally:
+        _stop_procs(procs)
+
+
+def _wait_for_stand_ready(stand: subprocess.Popen, primary_tmp: Path, stand_log_path: Path) -> dict:
+    ready_file = primary_tmp / "work" / "stand.json"
+    for _ in range(300):
+        if ready_file.exists() and ready_file.stat().st_size:
+            return json.loads(ready_file.read_text(encoding="utf-8"))
+        assert stand.poll() is None, stand_log_path.read_text(encoding="utf-8")
+        asyncio.run(asyncio.sleep(0.1))
+    raise AssertionError("stand did not write stand.json in time")
+
+
+@pytest.mark.installed_binary
+def test_the_stand_and_both_real_binary_legs_pass_in_loopback_containers(tmp_path):
+    ragon_bin = require_ragon_binary()
+    codex_env = os.environ.get("RAGON_CONFORM_CODEX", "")
+    codex_bin = codex_env if codex_env and Path(codex_env).is_file() else None
+    use_bwrap = _bwrap_usable(tmp_path)
+
+    primary_tmp = tmp_path / "primary-container"
+    host_tmp = tmp_path / "host-container"
+    for folder in (
+        primary_tmp / "work",
+        primary_tmp / "home",
+        host_tmp / "home",
+        host_tmp / "rc-tmp",
+    ):
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+    stand_cmd = _container_cmd(
+        use_bwrap,
+        primary_tmp,
+        [(str(REPO), "/tmp/repo")],
+        [
+            sys.executable,
+            "/tmp/repo/scripts/remote_control_box_proof.py" if use_bwrap else str(SCRIPT),
+            "stand",
+            "--name",
+            "localhost",
+            "--port",
+            "0",
+            "--work",
+            "/tmp/work" if use_bwrap else str(primary_tmp / "work"),
+            "--bind",
+            "127.0.0.1",
+        ],
+    )
+    stand_log_path = tmp_path / "stand.log"
+    stand_log = stand_log_path.open("w", encoding="utf-8")
+    stand = subprocess.Popen(
+        stand_cmd,
+        env={**os.environ, "HOME": "/tmp/home" if use_bwrap else str(primary_tmp / "home")},
+        stdin=subprocess.DEVNULL,
+        stdout=stand_log,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        ready = _wait_for_stand_ready(stand, primary_tmp, stand_log_path)
+        if use_bwrap:
+            isolated = subprocess.run(
+                _container_cmd(
+                    use_bwrap, host_tmp, [], ["test", "!", "-e", "/tmp/work/stand.json"]
+                ),
+                check=False,
+                timeout=10,
+            )
+            assert isolated.returncode == 0
+        ca = tmp_path / "ca.pem"
+        ca.write_text(ready["ca"], encoding="utf-8")
+        front = proof.Front("localhost", ready["port"], str(ca), ready["entries"])
+        audit_path = str(primary_tmp / "work" / "audit.jsonl")
+
+        forward_port = _free_tcp_port()
+        _stage_host_homes(host_tmp, ready, forward_port)
+        codex_procs = _start_staged_codex_leg(
+            use_bwrap, host_tmp, (ragon_bin, codex_bin), (ready["port"], forward_port)
+        )
+        _assert_leg_passes(
+            front,
+            ("codex", "owner-a", ready["ids"]["owner-a"]),
+            audit_path,
+            codex_procs,
+            (host_tmp / "relay-forward.log", host_tmp / "codex-host.log"),
+        )
+
+        ragon_procs = _run_ragon_leg(use_bwrap, host_tmp, ragon_bin, ready["port"])
+        _assert_leg_passes(
+            front,
+            ("ragon", "owner-b", ready["ids"]["owner-b"]),
+            audit_path,
+            ragon_procs,
+            (host_tmp / "ragon-host.log",),
+        )
+
+        entries = proof.audit_actions(audit_path)
+        assert [a["action"] for a in entries] == [
+            "session.watch.start",
+            "session.watch.end",
+            "session.watch.start",
+            "session.watch.end",
+        ]
+    finally:
+        stand_log.close()
+        stand.terminate()
+        try:
+            stand.wait(10)
+        except subprocess.TimeoutExpired:
+            stand.kill()
+            stand.wait()

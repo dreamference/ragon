@@ -88,3 +88,24 @@ pub fn sha256_reader(mut reader: impl std::io::Read) -> std::io::Result<(String,
 pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
     Ok(sha256_reader(std::fs::File::open(path)?)?.0)
 }
+
+#[cfg(test)]
+mod digest_tests {
+    #[test]
+    fn hex_is_lower_case_and_zero_padded() {
+        assert_eq!(super::hex(&[0x00, 0x0a, 0xff]), "000aff");
+        assert_eq!(super::hex(&[]), "");
+    }
+
+    #[test]
+    fn the_reader_digest_matches_the_slice_digest_and_counts_bytes_across_pieces() {
+        let empty = super::sha256_reader(std::io::empty()).unwrap();
+        assert_eq!(empty.0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(empty.1, 0);
+        // More than one 1 MiB read piece.
+        let big = vec![7u8; (1 << 20) + 5];
+        let (sum, size) = super::sha256_reader(&big[..]).unwrap();
+        assert_eq!(size, big.len() as u64);
+        assert_eq!(sum, super::hex_sha256(&big));
+    }
+}

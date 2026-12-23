@@ -281,6 +281,28 @@ mod tests {
     }
 
     #[test]
+    fn read_capped_accepts_exactly_the_cap_and_refuses_one_byte_more_or_bad_utf8() {
+        assert_eq!(read_capped(&b"abcd"[..], 4, "x").unwrap(), "abcd");
+        assert!(read_capped(&b"abcde"[..], 4, "x").unwrap_err().contains("larger than 4"));
+        assert!(read_capped(&[0xff, 0xfe][..], 4, "x").unwrap_err().contains("could not read x"));
+    }
+
+    #[test]
+    fn parse_sums_skips_lines_without_a_name_and_keeps_names_with_spaces() {
+        let sums = parse_sums("ABCD  one.zip
+
+lonely
+ef01 *two.zip
+1234   spaced name.zip  
+5678  
+");
+        assert_eq!(sums.get("one.zip").map(String::as_str), Some("abcd"));
+        assert_eq!(sums.get("two.zip").map(String::as_str), Some("ef01"));
+        assert_eq!(sums.get("spaced name.zip").map(String::as_str), Some("1234"));
+        assert_eq!(sums.len(), 3, "{sums:?}");
+    }
+
+    #[test]
     fn the_signed_sums_must_name_the_archive_with_its_checksum() {
         let dir = tmp();
         let zip = dir.join("a.zip");
@@ -393,8 +415,10 @@ mod tests {
         let dir = tmp();
         let zip = dir.join("a.zip");
         let mut files = voice_files();
-        let big = vec![b' '; (DESCRIPTOR_CAP as usize) + 1];
-        files[0].1 = &big;
+        // Use valid JSON so a missing size check cannot be masked by a parse error.
+        let mut padded = VOICE_JSON.to_vec();
+        padded.resize(DESCRIPTOR_CAP as usize + 1, b' ');
+        files[0].1 = &padded;
         write_zip(&zip, &files, None);
         assert!(open(&zip).err().unwrap().contains("is larger than"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -477,6 +501,13 @@ mod tests {
         assert_eq!(std::fs::read(tree.join("bin/ragon.exe")).unwrap(), b"release");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn join_splits_a_manifest_path_into_native_components() {
+        let root = Path::new("root");
+        assert_eq!(join(root, "bin/voice/a.dll"), root.join("bin").join("voice").join("a.dll"));
+        assert_eq!(join(root, "bin"), root.join("bin"));
+    }
 }
 
 #[cfg(test)]
@@ -485,12 +516,13 @@ mod gap_tests {
 
     #[test]
     fn sums_lines_accept_both_marks_and_skip_lines_without_a_name() {
-        let text = "ABC123  a.zip\r\ndef456 *b.zip\n\nlonelyword\n789abc   \n  0f  c d.zip\n";
+        let text = "ABC123  a.zip\r\ndef456 *b.zip\n\nlonelyword\n789abc   \n  0f  c d.zip\nFEDC \t*d.zip  \n";
         let sums = parse_sums(text);
         assert_eq!(sums.get("a.zip").map(String::as_str), Some("abc123"), "checksums are lower-cased, CRLF trimmed");
         assert_eq!(sums.get("b.zip").map(String::as_str), Some("def456"), "the binary-mode star is dropped");
         assert!(!sums.contains_key("lonelyword") && !sums.contains_key(""), "{sums:?}");
-        assert_eq!(sums.len(), 3, "{sums:?}");
+        assert_eq!(sums.get("d.zip").map(String::as_str), Some("fedc"));
+        assert_eq!(sums.len(), 4, "{sums:?}");
     }
 
     #[test]
@@ -545,6 +577,8 @@ mod gap_tests {
         zip.write_all(b"MZ").unwrap();
         zip.finish().unwrap();
         let err = open(&path).err().unwrap();
+        assert!(err.contains(&format!("has no {MANIFEST}")), "{err}");
+        let err = verify_contents(&path).err().unwrap();
         assert!(err.contains(&format!("has no {MANIFEST}")), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
     }
