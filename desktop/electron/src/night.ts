@@ -202,11 +202,16 @@ function parseNightStatusJson(raw: string): NightStatusAnswer {
   return { timer, window: timer === "on" ? window : null };
 }
 
+/** Whether an installed `ragon-admin` older than `night status --json` refused the flag (its argparse message). */
+function lacksJsonStatus(error: unknown): boolean {
+  return error instanceof Error && /error: unrecognized arguments: --json\s*$/.test(error.message);
+}
+
 /**
  * Whether Night Shift runs by itself, and in which window: on Linux with `ragon-admin` present,
  * `ragon-admin night status --json` (dreamference/night_shift/night_shift_scheduler.py); without
- * `ragon-admin` (a client-only install), the `night-shift` automation or legacy `ragon-night.timer`
- * file directly. Elsewhere than Linux there is no timer.
+ * `ragon-admin` (a client-only install), or with one too old to know `--json`, the `night-shift`
+ * automation or legacy `ragon-night.timer` file directly. Elsewhere than Linux there is no timer.
  */
 export async function nightStatus(
   home: string,
@@ -222,8 +227,11 @@ export async function nightStatus(
       HOME: home,
       USERPROFILE: home,
       CODEX_HOME: codexHome,
+    }).catch((error: unknown) => {
+      if (lacksJsonStatus(error)) return null;
+      throw error;
     });
-    return parseNightStatusJson(raw);
+    if (raw !== null) return parseNightStatusJson(raw);
   }
   const automation = await automationWindow(codexHome);
   if (automation) return automation.active ? { timer: "on", window: automation.window } : { timer: "off", window: null };
