@@ -278,6 +278,26 @@ def test_machines_for_remote_sessions_are_declared_when_they_are_paired(cluster)
     assert "127.0.0.3:8000" not in declared
 
 
+def test_a_place_the_gate_refuses_to_dial_is_not_declared(cluster, monkeypatch):
+    front, _, _ = cluster
+    (front.folder / NODES_FILE).unlink()
+    found = {"away.example": ["192.168.1.20", "8.8.8.8"], "near.example": ["192.168.1.21"]}
+    monkeypatch.setattr(
+        cluster_connections.socket,
+        "getaddrinfo",
+        lambda host, _port: [(0, 0, 0, "", (address, 0)) for address in found[host]],
+    )
+    for host, declared in (
+        ("8.8.8.8", {}),
+        ("away.example", {}),
+        ("near.example", {"192.168.1.21:8000": NODE}),
+        ("100.64.0.7", {"100.64.0.7:8000": NODE}),
+    ):
+        peers = [{"node_id": NODE, "host": host, "port": 8000}]
+        (front.folder / PLACEMENT_FILE).write_text(json.dumps({"peers": peers}))
+        assert ClusterConnections().declared == declared, host
+
+
 def test_a_machine_that_is_no_primary_is_audited_as_before(monkeypatch):
     def never():
         raise AssertionError("looked for a gate")

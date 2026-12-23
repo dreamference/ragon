@@ -66,14 +66,15 @@ class ClusterConnections:
         """Return `addr:port` of each paired node, with its id.
 
         The model requests go to the addresses in the gate's list of nodes, remote sessions to the
-        ones in `placement.json`. A machine in either file that is not paired is not declared.
+        ones in `placement.json`. A machine in either file that is not paired is not declared, nor
+        is a place the gate refuses: one with an address off the local network and the overlay.
 
         Raises:
             ValueError: One of the files is damaged. A missing one is an empty list.
         """
         from dreamference.node.door_node_list import DoorNodeList
         from dreamference.node.node_pairing import NodePairing
-        from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE
+        from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE, is_local_address
 
         with contextlib.suppress(FileNotFoundError):
             json.loads(DoorNodeList.path().read_text(encoding="utf-8"))  # `rows` takes it as empty
@@ -83,6 +84,7 @@ class ClusterConnections:
             places += [
                 (peer["node_id"], peer["host"], peer["port"])
                 for peer in json.loads(text).get("peers", [])
+                if all(is_local_address(address) for address in cls._addresses(peer["host"]))
             ]
         return {
             cls._target(address, port): name
