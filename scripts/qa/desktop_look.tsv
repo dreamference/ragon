@@ -261,6 +261,8 @@ N049	settings-general	.setting-title	fontWeight	500
 V121,V165	settings-general	.setting-title	fontSize	13px
 V165	settings-notifications	.setting-note	fontSize	12px
 V122,L051	settings-general	.setting-row	h	60.5
+V125	settings-general	code.setting-path	fontFamily	~mono
+V125	settings-general	[aria-label="Change the terminal shell"]	h	28
 V122	settings-general	.setting-row	pad	12px 16px 12px 16px
 L050	settings-git	.setting-row @2 .setting-text	w	510
 L052	settings-general	*	var:--link	rgb(44, 103, 197)
@@ -416,6 +418,11 @@ L042	ask-home	h1	lineHeight	33.6px
 L042	ask-home	.ask-empty svg	h	56.4
 V025	ask-home	.ask-empty p	count	0
 V022,V056,V066	ask-home	.bar .title	count	0
+V022,V056	ask-home	.bar .new-tab .icon	w	28
+V022,V056	ask-home	.bar .new-tab .icon	h	28
+V022,V056	ask-home	.bar .new-tab .icon	borderTopLeftRadius	12.5px
+V022,V056	ask-home	.bar .new-tab svg	w	16
+V022,V056	work-home	.bar .new-tab .icon	count	1
 V027,V052,L044	ask-home	.start-row	backgroundColor	rgb(246, 246, 246)
 L044,V027	ask-home	.start-row	w	710
 V245,V247,V251	ask-home	.start-row	x	450
