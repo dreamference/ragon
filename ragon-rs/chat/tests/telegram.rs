@@ -405,9 +405,10 @@ async fn an_approval_whose_html_is_refused_still_shows_its_buttons() {
 
 #[tokio::test]
 async fn telegram_starts_even_when_it_does_not_answer_yet() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let api = TelegramApi::new(&format!("http://127.0.0.1:{port}"), TOKEN);
     let (hub, _inbound) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
