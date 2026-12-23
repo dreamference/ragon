@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Admin kilidini aç",
   "admin.shell.en.idleUnlocking": "Kilit açılıyor…",
   "admin.shell.en.idleUnlockFailed": "Parola kabul edilmedi.",
+  "admin.shell.en.companyAccount": "Admin, şirket hesapları için uygulamada henüz açılmıyor.",
   "admin.shell.unavailableArea.title": "Alan kullanılamıyor",
   "admin.shell.unavailableArea.offline": "Seçilen düğüm çevrimdışı.",
   "admin.shell.unavailableArea.reconnect": "Devam etmek için düğümü yeniden çevrimiçi yapın veya başka bir hedef seçin.",

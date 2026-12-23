@@ -21,15 +21,17 @@ function setup() {
   const opened: string[] = [];
   const signIn = vi.fn(async () => ({ ok: true as const, username: "ada", role: "user", mustChangePassword: false }));
   const clear = vi.fn();
+  const state = vi.fn(async () => ({ wants: "password" as const, binding: "asked-1", account: "ada", node: "box" }));
+  const adminSignIn = vi.fn(async () => ({ ok: true as const }));
   const ipc: AccountIpc = {
     server,
     ragon: () => null,
     locale: () => "en-US",
-    session: { signIn, clear },
+    session: { signIn, state, adminSignIn, clear },
     companyLogin: new CompanyLogin(async (url) => void opened.push(url)),
     stopServer: vi.fn(),
   };
-  return { calls, opened, signIn, clear, ipc };
+  return { calls, opened, signIn, adminSignIn, clear, ipc };
 }
 
 describe("the account router", () => {
@@ -59,6 +61,17 @@ describe("the account router", () => {
     await expect(accountMessage({ type: "account/signOut" }, ipc)).resolves.toEqual({ ok: true, message: null });
     expect(clear).toHaveBeenCalledTimes(1);
     expect(calls.map((c) => c.method)).toEqual(["account/login/start", "account/login/cancel", "account/logout"]);
+  });
+
+  it("asks Admin's session about the password and hands it that password with what it was asked for", async () => {
+    const { calls, adminSignIn, ipc } = setup();
+    await expect(accountMessage({ type: "account/adminState" }, ipc)).resolves.toEqual({ wants: "password", binding: "asked-1", account: "ada", node: "box" });
+    await expect(accountMessage({ type: "account/adminSignIn", password: "pw", binding: "asked-1" }, ipc)).resolves.toEqual({ ok: true });
+    expect(adminSignIn).toHaveBeenCalledWith("pw", "asked-1");
+    await expect(accountMessage({ type: "account/adminSignIn", password: "pw" }, ipc)).rejects.toThrow();
+    await expect(accountMessage({ type: "account/adminSignIn", username: "ada", password: "pw", binding: "asked-1" }, ipc)).rejects.toThrow();
+    expect(adminSignIn).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
   });
 
   it("passes a sign-in's fields on only after the shared policy has vetted them", async () => {

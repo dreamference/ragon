@@ -50,6 +50,9 @@ export type FromView =
   | { type: "account/signOut" }
   /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
   | { type: "account/trustPrimary"; certificate: string }
+  /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password with the `binding` it was asked under. */
+  | { type: "account/adminState" }
+  | { type: "account/adminSignIn"; password: string; binding: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }

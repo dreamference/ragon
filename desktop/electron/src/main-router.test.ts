@@ -487,6 +487,9 @@ const cases = {
     return [{ certificate }, value({ ok: true, message: null })];
   },
   "remote-sessions": () => [{ action: "devices" }, value({ on: false })],
+  // Nobody is signed in here: Admin asks for nothing, and a password typed all the same goes nowhere.
+  "account/adminState": () => [{}, value({ wants: null })],
+  "account/adminSignIn": () => [{ password: "fixture-only", binding: "fixture" }, value({ ok: false, reason: "unreachable" })],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyCancel": () => [{}, value({ ok: true })],
   "ssh-project/enabled": ({ agent }) => {
