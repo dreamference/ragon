@@ -39,14 +39,22 @@ echo "mark on the app: $(xattr -p com.apple.quarantine "$app/Contents/MacOS/Rago
 
 # Whether opening the app as a double click does starts it. What started is stopped again.
 opens_from_finder() {
-    local pids=""
-    open -n "$app" 2>&1 || true
+    local pids="" opener
+    # In the background: where Gatekeeper shows its dialog, `open` waits for somebody to answer it.
+    open -n "$app" > "$work/open.log" 2>&1 &
+    opener=$!
     for _ in $(seq 1 "${OPEN_WAIT_S:-30}"); do
         # A marked app that does run is moved first, so the folder is not part of the pattern.
         pids="$(pgrep -f 'Ragon.app/Contents/MacOS/Ragon')" && break
         sleep 1
     done
-    [[ -n "$pids" ]] || return 1
+    cat "$work/open.log"
+    if [[ -z "$pids" ]]; then
+        kill "$opener" 2>/dev/null || true
+        # The dialog goes with its process, which macOS starts again when it is next needed.
+        killall CoreServicesUIAgent 2>/dev/null || true
+        return 1
+    fi
     # shellcheck disable=SC2086
     kill -9 $pids 2>/dev/null || true
     sleep 2
