@@ -126,6 +126,8 @@ async function page(url: string, storage: Record<string, string> = {}) {
   for (const [name, value] of Object.entries(storage)) window.localStorage.setItem(name, value);
   // The page's own fetch goes to the live server, as a browser on that origin would.
   (window as unknown as { fetch: unknown }).fetch = (target: string, init: RequestInit = {}) => browse(target, init);
+  // This DOM has no locks of its own. One tab is open: every request gets its turn at once.
+  Object.defineProperty(window.navigator, "locks", { value: { request: async (_name: string, turn: () => unknown) => turn() } });
   window.eval(script);
   const element = <T = { value: string; hidden: boolean; textContent: string; click(): void; dispatchEvent(e: unknown): void }>(selector: string): T => {
     const found = window.document.querySelector(selector);
