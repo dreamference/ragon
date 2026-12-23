@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadPlacement, mockPlacement, placementLines, reservedLabel, setDrain, setRule, type PlacementView } from "./placementFlow";
 import { placementText as t } from "./text";
+import { connectAdmin, webAdminMessage } from "../../production";
 
 const view: PlacementView = {
   nodes: [
@@ -62,5 +63,25 @@ describe("placement page flow", () => {
     expect(reservedLabel(null)).toBe("Anyone");
     expect(reservedLabel({ kind: "group", name: "team" })).toBe("Group team");
     expect(reservedLabel({ kind: "user", name: "ann" })).toBe("User ann");
+  });
+});
+
+describe("a placement save through the app's own transport", () => {
+  it("keeps the set-aside notice of the reply", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    vi.stubGlobal("fetch", async (url: string) => {
+      const reply = url === "/api/admin/nodes" ? { primary: "n1", nodes: [{ id: "n1", name: "One" }] }
+        : url === "/api/admin/catalogue" ? { actions: { "placement.set": { risk: "change", inputs: { node: "text", accepts: "bool" } } } }
+          : url === "/api/admin/run" ? { ok: true, result: { summary: "Saved.", fields: { setAside: "Set aside, not applied: ..." } } }
+            : { summary: "Saved.", changed: true };
+      return new Response(JSON.stringify(reply), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      let noticed = 0;
+      const api = { run: (id: string, inputs: Record<string, string | boolean>) => transport.run({ node: "n1", action: id, inputs }) };
+      expect(await setRule(api, "n1", true, null, () => { noticed += 1; })).toBe(true);
+      expect(noticed).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

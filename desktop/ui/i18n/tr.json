@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "Bir seferde en fazla {max} dosya eklenebilir.",
   "app.projectText.notAdded": "Proje oluşturuldu ancak {count, plural, one {# dosya} other {# dosya}} eklenemedi.",
   "admin.shell.en.serverResidentSessions": "Bellekteki oturumlar",
-  "admin.shell.en.serverActiveRequests": "Etkin istekler"
+  "admin.shell.en.serverActiveRequests": "Etkin istekler",
+  "admin.placement.placementText.admin.placement.setAside": "Eski bir sürümün kaydettiği düğüm kuralları kenara ayrıldı ve uygulanmıyor."
 }

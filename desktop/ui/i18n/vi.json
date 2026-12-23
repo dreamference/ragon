@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "Mỗi lần chỉ thêm được tối đa {max} tệp.",
   "app.projectText.notAdded": "Dự án đã được tạo, nhưng {count, plural, other {# tệp}} chưa được thêm.",
   "admin.shell.en.serverResidentSessions": "Phiên trong bộ nhớ",
-  "admin.shell.en.serverActiveRequests": "Yêu cầu đang xử lý"
+  "admin.shell.en.serverActiveRequests": "Yêu cầu đang xử lý",
+  "admin.placement.placementText.admin.placement.setAside": "Các quy tắc nút do phiên bản cũ lưu đã được để riêng và không được áp dụng."
 }

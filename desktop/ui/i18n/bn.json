@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "একবারে সর্বোচ্চ {max}টি ফাইল যোগ করা যায়।",
   "app.projectText.notAdded": "প্রজেক্ট তৈরি হয়েছে, কিন্তু {count, plural, one {# টি ফাইল} other {# টি ফাইল}} যোগ করা যায়নি।",
   "admin.shell.en.serverResidentSessions": "মেমরিতে থাকা সেশন",
-  "admin.shell.en.serverActiveRequests": "সক্রিয় অনুরোধ"
+  "admin.shell.en.serverActiveRequests": "সক্রিয় অনুরোধ",
+  "admin.placement.placementText.admin.placement.setAside": "পুরোনো সংস্করণে সংরক্ষিত নোডের নিয়মগুলি সরিয়ে রাখা হয়েছে এবং প্রয়োগ করা হচ্ছে না।"
 }

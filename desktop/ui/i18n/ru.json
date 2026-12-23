@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "За один раз можно добавить не больше {max} файлов.",
   "app.projectText.notAdded": "Проект создан, но {count, plural, one {# файл не добавлен} few {# файла не добавлены} many {# файлов не добавлено} other {# файла не добавлено}}.",
   "admin.shell.en.serverResidentSessions": "Сеансы в памяти",
-  "admin.shell.en.serverActiveRequests": "Активные запросы"
+  "admin.shell.en.serverActiveRequests": "Активные запросы",
+  "admin.placement.placementText.admin.placement.setAside": "Правила узлов, сохранённые старой версией, отложены и не применяются."
 }

@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "एक बार में अधिकतम {max} फ़ाइलें जोड़ी जा सकती हैं।",
   "app.projectText.notAdded": "प्रोजेक्ट बन गया, लेकिन {count, plural, one {# फ़ाइल नहीं जोड़ी गई} other {# फ़ाइलें नहीं जोड़ी गईं}}।",
   "admin.shell.en.serverResidentSessions": "मेमोरी में मौजूद सत्र",
-  "admin.shell.en.serverActiveRequests": "सक्रिय अनुरोध"
+  "admin.shell.en.serverActiveRequests": "सक्रिय अनुरोध",
+  "admin.placement.placementText.admin.placement.setAside": "पुराने संस्करण द्वारा सहेजे गए नोड नियम अलग रख दिए गए हैं और लागू नहीं हैं।"
 }
