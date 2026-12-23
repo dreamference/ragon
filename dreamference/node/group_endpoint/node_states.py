@@ -1,0 +1,287 @@
+"""The primary checks its nodes and keeps their states (specs/DREAMFERENCE_FRONTDOOR.md §2.6, R46).
+
+Each node is asked for its report every 3 s, counted from start to start, with a limit of 2 s
+(OP41). So a node that falls silent right after a good check is Down 8 s later. A request that
+found no node there takes it out at once and starts a check.
+
+`NodeStates` is the only one that puts nodes into the pool of the placement policy and takes them
+out. Everything runs in one event loop; only the checks wait.
+"""
+
+import asyncio
+import contextlib
+import logging
+import ssl
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Final, Protocol
+
+from dreamference.node.cluster_tls import (
+    EXPIRED,
+    MISSING,
+    CertificateStatus,
+    ClusterTls,
+    ClusterTlsError,
+)
+from dreamference.node.group_endpoint import node_failed_error
+from dreamference.node.group_endpoint.node_report import READY as SERVING
+from dreamference.node.group_endpoint.node_report import NodeReport
+from dreamference.node.group_endpoint.node_report_error import (
+    NOT_A_REPORT,
+    REFUSED,
+    UNREACHABLE,
+    NodeReportError,
+)
+from dreamference.node.group_endpoint.node_state import READY, UNPAIRED, NodeState
+from dreamference.node.group_endpoint.placement import Placement
+from dreamference.node.group_endpoint.placement_step import PlacementStep
+from dreamference.node.group_endpoint.watched_node import WatchedNode
+
+LOG: Final[logging.Logger] = logging.getLogger(__name__)
+
+EVERY_S: Final[float] = 3.0
+LIMIT_S: Final[float] = 2.0
+# SGLang and vLLM do not say how many requests they run at once. A node is never overfilled.
+SEATS_UNKNOWN: Final[int] = 1
+
+# The failures of a request that mean that nobody is there. After an error status
+# (`node_failed_error.NODE_ERROR`) the node is only checked: it did answer, and one request that
+# every engine fails at must not take one node after the other out for everybody.
+GONE: Final[frozenset[str]] = frozenset(
+    {node_failed_error.UNREACHABLE, node_failed_error.LOST, node_failed_error.STALLED}
+)
+
+# OpenSSL's X509_V_ERR_CERT_HAS_EXPIRED and X509_V_ERR_CERT_REVOKED.
+VERIFY_REASONS: Final[Mapping[int, str]] = {10: "node-expired", 23: "node-revoked"}
+CERTIFICATE_REFUSED: Final[str] = "refused"
+OWN: Final[str] = "primary-"
+# The role of a certificate that this machine shows as a node, not as the primary.
+NODE_ROLE: Final[str] = "node"
+
+
+class Reader(Protocol):
+    """The check: `ReportReader`, or a stand-in."""
+
+    async def read(self, node_id: str, host: str, port: int) -> tuple[NodeReport, PlacementStep]:
+        """Ask a node for its report."""
+
+    def forget(self, node_id: str) -> None:
+        """Forget a removed node."""
+
+
+class NodeStates:
+    """The nodes of the cluster without the primary's own model."""
+
+    def __init__(
+        self,
+        placement: Placement,
+        reader: Reader,
+        settings: Callable[[], dict[str, Any] | None],
+        on_step: Callable[[PlacementStep], None],
+        *,
+        certificates: Callable[[], Sequence[CertificateStatus]] = ClusterTls.status,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Create it without nodes.
+
+        Args:
+            placement: The policy whose pool follows the states.
+            reader: The check.
+            settings: Admin's settings (`GatePlacement.node_settings`); None when unusable.
+            on_step: Gets each step of the policy that a change of a node led to.
+            certificates: How long the primary's own certificates last.
+            clock: Seconds source that never goes back.
+        """
+        self._placement = placement
+        self._reader = reader
+        self._settings = settings
+        self._on_step = on_step
+        self._certificates = certificates
+        self._clock = clock
+        self._nodes: dict[str, WatchedNode] = {}
+        # Unknown until the settings could be read once: then every node counts as drained.
+        self._drained: frozenset[str] | None = None
+
+    def add(self, node_id: str, host: str, port: int, *, tested: bool) -> None:
+        """Watch a paired node, or note its new address. Needs a running event loop.
+
+        Args:
+            node_id: The node.
+            host: Its address.
+            port: Its link port.
+            tested: It passed its self-test before; else it is Testing until `tested`. Of no
+                effect on a node that is watched already.
+        """
+        node = self._nodes.get(node_id)
+        if node is not None:
+            node.host, node.port = host, port
+            return
+        node = WatchedNode(node_id, host, port, NodeState(tested=tested), self._clock())
+        self._nodes[node_id] = node
+        node.task = asyncio.create_task(self._watch(node))
+
+    def remove(self, node_id: str) -> None:
+        """Forget a node that left the cluster; what still runs there fails now."""
+        node = self._nodes.pop(node_id, None)
+        if node is None:
+            return
+        self._stop(node)
+        self._reader.forget(node_id)
+        self._on_step(self._placement.node_removed(node_id))
+        node.lost.set()
+
+    def close(self) -> None:
+        """Stop all checks."""
+        for node in self._nodes.values():
+            self._stop(node)
+
+    def tested(self, node_id: str, problem: str = "") -> None:
+        """A node's self-test passed, or it is held out for a problem (R41, R42)."""
+        node = self._nodes.get(node_id)
+        if node is not None:
+            word = node.state.word
+            node.state.tested(problem)
+            self._apply(node, word)
+
+    def request_failed(self, node_id: str, kind: str) -> None:
+        """A forwarded request failed on a node.
+
+        Args:
+            node_id: The node.
+            kind: `NodeFailedError.kind`.
+        """
+        node = self._nodes.get(node_id)
+        if node is None:
+            return
+        word = node.state.word
+        if kind in GONE:
+            node.state.request_failed(kind)
+        elif kind == node_failed_error.REFUSED:
+            node.state.request_refused(CERTIFICATE_REFUSED)
+        node.wake.set()
+        self._apply(node, word)
+
+    def follow_settings(self) -> None:
+        """Take over the drains Admin saved.
+
+        Each check does it. Call it before a request is placed too, and a drain counts at once.
+        While the settings cannot be read, the last ones stay.
+        """
+        found = self._settings()
+        if found is not None:
+            nodes = found["nodes"]
+            self._drained = frozenset(name for name in nodes if nodes[name].get("drain"))
+        for node in self._nodes.values():
+            word = node.state.word
+            node.state.drain(self._drained is None or node.node_id in self._drained)
+            self._apply(node, word)
+
+    def word(self, node_id: str) -> str:
+        """Return the state of a node, `UNPAIRED` for one that is not of this cluster."""
+        node = self._nodes.get(node_id)
+        return UNPAIRED if node is None else node.state.word
+
+    def node(self, node_id: str) -> WatchedNode | None:
+        """Return what is known of a node; read only."""
+        return self._nodes.get(node_id)
+
+    def nodes(self) -> tuple[WatchedNode, ...]:
+        """Return all nodes; read only."""
+        return tuple(self._nodes.values())
+
+    @staticmethod
+    def _stop(node: WatchedNode) -> None:
+        if node.task is not None:
+            node.task.cancel()
+
+    async def _watch(self, node: WatchedNode) -> None:
+        while True:
+            due = self._clock() + EVERY_S
+            node.wake.clear()
+            self.follow_settings()
+            await self._check(node)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(node.wake.wait(), max(0.0, due - self._clock()))
+
+    async def _check(self, node: WatchedNode) -> None:
+        report, why, cause = None, UNREACHABLE, None
+        try:
+            async with asyncio.timeout(LIMIT_S):
+                report, step = await self._reader.read(node.node_id, node.host, node.port)
+            self._on_step(step)
+        except NodeReportError as error:
+            why, cause = error.reason, error.__cause__
+        except ClusterTlsError:
+            why = REFUSED
+        except TimeoutError:
+            pass
+        except Exception:  # a check that ends for good would leave the node in the pool
+            LOG.exception("the check of node %s failed", node.node_id)
+        word = node.state.word
+        if report is not None:
+            self._answered(node, report)
+        else:
+            self._silent(node, why, cause)
+        self._apply(node, word)
+
+    def _answered(self, node: WatchedNode, report: NodeReport) -> None:
+        if self._room(report) is None:
+            node.state.missed(NOT_A_REPORT)
+            return
+        node.report = report
+        hold = str(report.hold.get("kind")) if report.hold else ""
+        if report.state == SERVING:
+            node.state.good(hold)
+        else:
+            node.state.missed(report.state, hold)
+
+    def _silent(self, node: WatchedNode, why: str, cause: BaseException | None) -> None:
+        # The node may just close on a primary whose certificate ended, so silence is looked at too.
+        own = self._own_certificate() if why in (UNREACHABLE, REFUSED) else ""
+        if own:
+            node.state.refused(own)
+        elif why == REFUSED:
+            code = cause.verify_code if isinstance(cause, ssl.SSLCertVerificationError) else 0
+            node.state.refused(VERIFY_REASONS.get(code, CERTIFICATE_REFUSED))
+        else:
+            node.state.missed(why)
+
+    def _own_certificate(self) -> str:
+        """What is wrong with the primary's own certificates, or an empty string."""
+        try:
+            rows = self._certificates()
+        except ImportError:  # no `cryptography` here: the dates cannot be read
+            return ""
+        for row in rows:
+            if row["role"] != NODE_ROLE and row["state"] in (EXPIRED, MISSING):
+                return OWN + row["state"]
+        return ""
+
+    @staticmethod
+    def _room(report: NodeReport) -> tuple[int, int] | None:
+        """The seats and the longest request; None when the node sent something else."""
+        seats = SEATS_UNKNOWN if report.cap is None else report.cap
+        longest = sys.maxsize if report.max_length is None else report.max_length
+        usable = type(seats) is int and seats >= 0 and type(longest) is int
+        usable = usable and (report.hold is None or isinstance(report.hold, dict))
+        return (seats, longest) if usable else None
+
+    def _apply(self, node: WatchedNode, before: str) -> None:
+        """Bring the pool, `lost` and the log in line with a node's state."""
+        word = node.state.word
+        if word != before:
+            node.since = self._clock()
+            LOG.info("node %s: %s -> %s %s", node.node_id, before, word, node.state.reason)
+        room = self._room(node.report) if word == READY and node.report is not None else None
+        if node.state.answers and node.lost.is_set():
+            node.lost = asyncio.Event()
+        if room != node.room:
+            node.room = room
+            if room is None:
+                step = self._placement.node_out(node.node_id)
+            else:
+                step = self._placement.node_ready(node.node_id, seats=room[0], max_length=room[1])
+            self._on_step(step)
+        if node.state.dead:
+            node.lost.set()
