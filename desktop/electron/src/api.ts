@@ -173,7 +173,7 @@ export type FromView =
   | { type: "node/use"; choice: string }
   /** Settings › Connections › SSH: local discovery and desktop-only choices. */
   | { type: "ssh/list" }
-  | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" }
+  | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" | "listed" }
   /** Settings › Notifications, Connections: read-only status of the messenger bridges or the paired devices (nodes.ts). */
   | { type: "status/text"; kind: "messengers" | "devices" }
   /** Quit and start again, so the agent's server resolves the node chosen (Settings › Node). */
@@ -195,6 +195,9 @@ export type FromView =
   /** A link's folder checked, and a project's origin remote (DESKTOP §16 B19). */
   | { type: "folder/check"; dir: string }
   | { type: "git/origin"; dir: string }
+  /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
+  | { type: "desk/undo-list"; dir: string }
+  | { type: "desk/undo"; dir: string; target: "change" | "task" }
   | { type: "night/list" }
   | { type: "night/report"; name: string; archived?: boolean }
   | { type: "night/add"; repo: string; task: string; test: string | null; on?: string | null; bestOf?: number | null }

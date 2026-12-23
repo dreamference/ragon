@@ -1246,3 +1246,178 @@ sys.exit({"ok": 0, "active": 0, "inactive": 3}.get(answer, 1))
         );
     }
 }
+
+/// Audit gap TG15-3 (#15 part 3 / #257): the Accounts and Keys panes of Admin in a real Chromium
+/// against the compiled `ragon web` server and real Python accounts service + admin runner.
+/// The Accounts pane issues an invitation through `ragon-admin` on the real accounts store;
+/// redeeming it creates the invited account, verified in server state and on the Accounts pane.
+/// The Keys pane mints a scoped Admin API key with password step-up, verified in the server's
+/// `KeyStore` (in memory and persisted on disk), at the accounts service, and against `/api/admin/v1`;
+/// revoking it from the Keys pane removes it from server state and refuses subsequent requests.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
+async fn the_accounts_and_keys_panes_create_an_account_and_a_key_and_revoking_the_key_refuses_it() {
+    use ragon_web_server::admin::Clock;
+    use ragon_web_server::admin::KeyStore;
+    use std::sync::Arc;
+
+    let modules = env("RAGON_BROWSER_E2E_MODULES").expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let scratch = tempfile::tempdir().expect("create isolated Accounts and Keys browser fixture");
+    let dir = scratch.path();
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let node_cfg = home.join(".config/dreamference");
+    std::fs::create_dir_all(&node_cfg).unwrap();
+    std::fs::write(node_cfg.join("node-id"), "11111111-1111-4111-8111-111111111111\n").unwrap();
+
+    // Place the accounts database where the shipped Python admin runner resolves it under HOME.
+    let store = home.join(".local/share/dreamference/accounts/accounts.db");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let users = seed(dir, &store);
+    let accounts_port = free_port();
+    let _accounts = start_accounts(dir, &store, accounts_port);
+
+    // Install `ragon-admin` under HOME/.local/bin invoking the shipped Python CLI controller.
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let shim = bin.join("ragon-admin");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nPYTHONPATH='{root}' exec '{py}' -c 'from dreamference.cli.dreamference_cli_controller import main; main()' \"$@\"\n",
+            root = repo_root().display(),
+            py = python(),
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let web_port = listener.local_addr().unwrap().port();
+    let config = Config {
+        accounts_addr: format!("127.0.0.1:{accounts_port}"),
+        accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+        ..Config::for_test(dir, home.join(".ragon"), web_port)
+    };
+    let served = Server::new(config).unwrap();
+    ragon_web_server::admin::runtime::install(&served, &home);
+    let keys_path = dir.join("admin-keys.json");
+    let keys = Arc::new(KeyStore::new(Arc::new(Clock::default()), Some(keys_path.clone())));
+    let held = keys.clone();
+    served.admin.set_parts(move |parts| parts.keys = held);
+    std::fs::write(
+        served.config.state_dir.join("served-account.json"),
+        json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(served.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let driver_cfg = json!({
+        "url": format!("http://127.0.0.1:{web_port}"),
+        "accounts": format!("http://127.0.0.1:{accounts_port}"),
+        "modules": modules,
+        "ann": users["ann"],
+    });
+    let ann_id = users["ann"]["user_id"].as_str().unwrap().to_string();
+    let verdict = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+            .arg(repo_root().join("scripts/qa/web_browser_e2e_panes_drive.mjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node runs the panes driver");
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{driver_cfg}").unwrap();
+        let mut checks: Vec<(String, bool, String)> = Vec::new();
+        let mut finished = false;
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            let Ok(seen) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(name) = seen.get("probe").and_then(Value::as_str) {
+                let value = match name {
+                    "keys" => {
+                        let mem: Vec<String> = keys.list(&ann_id).into_iter().map(|r| r.name).collect();
+                        let disk: Vec<String> = KeyStore::new(Arc::new(Clock::default()), Some(keys_path.clone()))
+                            .list(&ann_id)
+                            .into_iter()
+                            .map(|r| r.name)
+                            .collect();
+                        json!({ "memory": mem, "disk": disk })
+                    }
+                    who if who.starts_with("user:") => {
+                        let username = &who["user:".len()..];
+                        let out = Command::new(python())
+                            .args(["-I", "scripts/qa/web_browser_e2e_redeem.py", "--check"])
+                            .arg(&store)
+                            .arg(repo_root())
+                            .arg(username)
+                            .current_dir(repo_root())
+                            .env("HOME", &home)
+                            .output()
+                            .expect("python3 checks account");
+                        if out.status.success() {
+                            serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+                        } else {
+                            Value::Null
+                        }
+                    }
+                    redeem if redeem.starts_with("redeem:") => {
+                        let out = Command::new(python())
+                            .args(["-I", "scripts/qa/web_browser_e2e_redeem.py"])
+                            .arg(&store)
+                            .arg(repo_root())
+                            .arg(&redeem["redeem:".len()..])
+                            .args(["newbie", "newbie-first-password"])
+                            .current_dir(repo_root())
+                            .env("HOME", &home)
+                            .output()
+                            .expect("python3 redeems invite");
+                        json!(out.status.success())
+                    }
+                    other => panic!("the panes driver asked for an unknown probe {other}"),
+                };
+                writeln!(stdin, "{}", json!({ "value": value })).unwrap();
+            } else if let Some(name) = seen.get("check").and_then(Value::as_str) {
+                let ok = seen["ok"].as_bool().unwrap_or(false);
+                let detail = seen["detail"].as_str().unwrap_or("").to_string();
+                println!("{} {name} {detail}", if ok { "ok  " } else { "FAIL" });
+                checks.push((name.to_string(), ok, detail));
+            } else if seen.get("done").is_some() {
+                finished = true;
+            }
+        }
+        let status = child.wait().expect("wait for the panes driver");
+        (checks, finished, status)
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    let _ = serving.await;
+
+    let (checks, finished, status) = verdict;
+    assert!(finished, "the panes driver did not reach its end");
+    let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+    assert!(status.success(), "the panes driver exited with {status}");
+    for row in [
+        "TG15-3 the Accounts pane created an invitation",
+        "TG15-3 the invited account exists in server state",
+        "TG15-3 the Accounts pane lists the new account",
+        "TG15-3 the Keys pane minted an API key",
+        "TG15-3 the server key store holds the minted key",
+        "TG15-3 the minted key is accepted by ragon web and accounts",
+        "TG15-3 revoking the key from the Keys pane removes it from server state",
+        "TG15-3 the revoked key is refused by ragon web and accounts",
+    ] {
+        assert!(checks.iter().any(|(n, ok, _)| *ok && n.starts_with(row)), "no passing check {row}");
+    }
+}
