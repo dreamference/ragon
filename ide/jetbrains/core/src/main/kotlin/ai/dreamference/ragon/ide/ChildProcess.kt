@@ -78,7 +78,7 @@ class ChildProcess(
         val child = try {
             builder.start()
         } catch (e: Exception) {
-            events.stderr("could not start ${command.first()}: ${e.message}")
+            events.stderr(Messages.text("couldNotStart", "command" to command.first(), "message" to e.message.toString()))
             scheduleAfterExit(null, gen)
             return
         }
@@ -106,7 +106,7 @@ class ChildProcess(
                 if (!complete) {
                     val failed = synchronized(lock) { process.takeIf { generation == gen } }
                     failed?.destroyForcibly()
-                    if (failed != null) events.stderr("the bridge exceeded its frame limit")
+                    if (failed != null) events.stderr(Messages.text("frameLimit"))
                 }
             } catch (_: java.io.IOException) {
                 // The pipe closed under a stopped child.

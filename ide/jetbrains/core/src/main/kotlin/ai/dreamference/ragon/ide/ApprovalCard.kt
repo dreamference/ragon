@@ -28,8 +28,8 @@ class ApprovalCard(
     onDiff: () -> Unit = {},
     onAnswer: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
-    val accept = JButton("Accept")
-    val decline = JButton("Decline")
+    val accept = JButton(Messages.text("accept"))
+    val decline = JButton(Messages.text("decline"))
     val more = JLabel(ApprovalText.MORE_DETAILS)
     val scroll: JScrollPane
     private val footer = JPanel(BorderLayout())
@@ -54,7 +54,7 @@ class ApprovalCard(
         accept.addActionListener { onAnswer("accept") }
         decline.addActionListener { onAnswer("decline") }
         if (approval.kind == ApprovalKind.FILE_CHANGE) {
-            buttons.add(JButton("Open diff").apply { addActionListener { onDiff() } })
+            buttons.add(JButton(Messages.text("openDiff")).apply { addActionListener { onDiff() } })
         }
         buttons.add(accept)
         buttons.add(decline)

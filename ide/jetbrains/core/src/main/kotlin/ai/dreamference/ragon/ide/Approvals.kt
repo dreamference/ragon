@@ -28,16 +28,16 @@ data class UndoOutcome(val displayPath: String, val done: Boolean, val reason: S
 fun restoreUndoText(path: String, text: String, document: () -> ((String) -> Unit)?,
                     relocate: () -> Unit, rollback: () -> Unit): UndoOutcome {
     return try {
-        val write = document() ?: error("no writable document")
+        val write = document() ?: error(Messages.text("undoNotWritable"))
         relocate()
         write(text)
         UndoOutcome(path, true)
     } catch (failure: Exception) {
         try {
             rollback()
-            UndoOutcome(path, false, failure.message ?: "could not restore the document")
+            UndoOutcome(path, false, failure.message ?: Messages.text("undoNotRestored"))
         } catch (_: Exception) {
-            UndoOutcome(path, false, "partially changed; could not roll back", partial = true)
+            UndoOutcome(path, false, Messages.text("undoPartial"), partial = true)
         }
     }
 }
@@ -111,12 +111,27 @@ data class FileChangeRecord(
 )
 
 object ApprovalText {
-    fun saveOrRevertFirst(file: String) = "Save or revert $file first"
+    /** Why an answer was not sent, in words: the reason codes are never shown. */
+    fun refusal(result: AnswerResult.Lost): String =
+        result.message ?: Messages.text(
+            when (result.reason) {
+                "alreadyResolved" -> "approvalAlreadyResolved"
+                "identityMismatch" -> "approvalIdentityMismatch"
+                "invalidDecision" -> "approvalInvalidDecision"
+                "sendFailed" -> "approvalSendFailed"
+                "dirtyBuffer" -> "approvalUnsavedEdits"
+                "staleDiff" -> "staleDiff"
+                "sessionLimit" -> "sessionLimit"
+                else -> "approvalRefused"
+            },
+        )
+
+    fun saveOrRevertFirst(file: String) = Messages.text("saveOrRevertFirst", "file" to file)
     fun undoSkippedNote(skipped: List<UndoSkipped>) =
-        "Not undone: " + skipped.joinToString("; ") { "${it.path} (${it.reason})" }
-    const val NO_ACTIVE_THREAD = "No thread is open"
-    const val NO_TURN_TO_UNDO = "No turn with file changes to undo"
-    const val WAITING_FOR_DETAILS = "Waiting for the change details: Accept stays off until the files can be checked"
+        Messages.text("notUndone", "list" to skipped.joinToString("; ") { "${it.path} (${it.reason})" })
+    val NO_ACTIVE_THREAD get() = Messages.text("noActiveThread")
+    val NO_TURN_TO_UNDO get() = Messages.text("noTurnToUndo")
+    val WAITING_FOR_DETAILS get() = Messages.text("waitingForDetails")
     fun cardLines(approval: PendingApproval): List<String> = buildList {
         val command = approval.command
         val host = approval.networkHost
@@ -124,23 +139,26 @@ object ApprovalText {
         approval.dirtyMessage?.let { add(it) }
         when {
             approval.kind == ApprovalKind.FILE_CHANGE ->
-                add("Ragon wants to change " + approval.files.joinToString().ifEmpty { "files" })
+                add(
+                    if (approval.files.isEmpty()) Messages.text("wantsChangeFiles")
+                    else Messages.text("wantsChange", "files" to approval.files.joinToString()),
+                )
             host != null -> {
                 val protocol = approval.networkProtocol?.let { " ($it)" }.orEmpty()
-                add("Ragon requests network access to $host$protocol")
-                command?.let { add("Command: $it") }
+                add(Messages.text("wantsNetwork", "host" to "$host$protocol"))
+                command?.let { add(Messages.text("cardCommand", "command" to it)) }
             }
-            command != null -> add("Ragon wants to run $command")
-            else -> add("Ragon requests command approval")
+            command != null -> add(Messages.text("wantsRun", "command" to command))
+            else -> add(Messages.text("wantsCommand"))
         }
-        approval.cwd?.let { add("Working directory: $it") }
-        approval.reason?.let { add("Reason: $it") }
-        approval.grantRoot?.let { add("Grant write access to: $it") }
+        approval.cwd?.let { add(Messages.text("cardFolder", "cwd" to it)) }
+        approval.reason?.let { add(Messages.text("cardReason", "reason" to it)) }
+        approval.grantRoot?.let { add(Messages.text("cardGrant", "root" to it)) }
     }
 
-    const val MORE_DETAILS = "Scroll to read the rest"
-    const val STALE_CARD = "This approval is out of date: review the updated card"
-    const val STALE_DIFF = "This diff is out of date: open it again"
+    val MORE_DETAILS get() = Messages.text("moreDetails")
+    val STALE_CARD get() = Messages.text("staleCard")
+    val STALE_DIFF get() = Messages.text("staleDiff")
 }
 
 /**
@@ -359,7 +377,7 @@ class ApprovalCoordinator(
         if (pendingFiles.values.any { it.threadId == thread && it.itemId == id }) return
         val dirty = dirtyFiles(thread, id)
         if (dirty.isNotEmpty()) {
-            events.add(ApprovalEvent.DirtyWarning(thread, id, dirty.map { it.displayPath }, "Ragon changed ${dirty.joinToString { it.displayPath }}, which has unsaved edits. Compare the editor's copy with the disk."))
+            events.add(ApprovalEvent.DirtyWarning(thread, id, dirty.map { it.displayPath }, Messages.text("dirtyWarning", "files" to dirty.joinToString { it.displayPath })))
         }
     }
 
@@ -565,7 +583,7 @@ class ApprovalCoordinator(
      */
     fun planUndo(threadId: String, turnId: String): UndoPlan {
         val records = synchronized(lock) {
-            if (overloaded) return UndoPlan(emptyList(), listOf(UndoSkipped("turn", "session limit exceeded")))
+            if (overloaded) return UndoPlan(emptyList(), listOf(UndoSkipped("turn", Messages.text("sessionLimit"))))
             items.values.filter { it.threadId == threadId && it.turnId == turnId && it.status == "completed" }.reversed()
         }
         val steps = ArrayList<UndoStep>()
@@ -577,18 +595,18 @@ class ApprovalCoordinator(
                 val move = UnifiedDiff.moveTargetOf(c.kind)
                 val origin = resolve(c.path, threadId)
                 val current = if (move != null) resolve(move, threadId) else origin
-                if (origin == null || current == null) { skipped.add(UndoSkipped(c.path, "outside the project")); continue }
-                if (buffers.isDirty(current.fsPath) || buffers.isDirty(origin.fsPath)) { skipped.add(UndoSkipped(origin.displayPath, "has unsaved edits")); continue }
+                if (origin == null || current == null) { skipped.add(UndoSkipped(c.path, Messages.text("undoOutsideProject"))); continue }
+                if (buffers.isDirty(current.fsPath) || buffers.isDirty(origin.fsPath)) { skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoUnsavedEdits"))); continue }
                 if (WorkspaceFiles.hasSymlinkSegment(current.rootPath, current.fsPath, fs) || WorkspaceFiles.hasSymlinkSegment(origin.rootPath, origin.fsPath, fs)) {
-                    skipped.add(UndoSkipped(origin.displayPath, "path is a symbolic link")); continue
+                    skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoSymbolicLink"))); continue
                 }
                 val now = try {
                     if (move != null && origin.fsPath != current.fsPath && read(origin.fsPath) != null) {
-                        skipped.add(UndoSkipped(origin.displayPath, "the original name is taken")); continue
+                        skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoNameTaken"))); continue
                     }
                     read(current.fsPath)
                 } catch (_: java.io.IOException) {
-                    skipped.add(UndoSkipped(origin.displayPath, "cannot safely read the file")); continue
+                    skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoUnreadable"))); continue
                 }
                 when (val out = UnifiedDiff.applyReverse(now, c)) {
                     is PatchOutcome.Failed -> skipped.add(UndoSkipped(origin.displayPath, out.reason))
@@ -615,7 +633,7 @@ class ApprovalCoordinator(
         val skipped = ArrayList(plan.skipped)
         for ((i, s) in plan.steps.withIndex()) {
             val o = outcomes.getOrNull(i)?.takeIf { it.displayPath == s.displayPath }
-            if (o != null && o.done) applied.add(s.displayPath) else skipped.add(UndoSkipped(s.displayPath, o?.reason ?: "not applied"))
+            if (o != null && o.done) applied.add(s.displayPath) else skipped.add(UndoSkipped(s.displayPath, o?.reason ?: Messages.text("undoNotApplied")))
         }
         val note = if (skipped.isNotEmpty()) ApprovalText.undoSkippedNote(skipped) else null
         return UndoResult(applied, skipped, note, applied.isNotEmpty() || outcomes.any { it.partial })
