@@ -21,6 +21,12 @@ from typing import Any, ClassVar, Final
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.fleet import Fleet
 from dreamference.admin.fleet_file import ACCOUNTS, FleetFile
+from dreamference.admin.fleet_nodes import (
+    FLEET_CAP_SET,
+    NODE_DRAIN,
+    NODE_UNDRAIN,
+    FleetNodes,
+)
 from dreamference.admin.fleet_routes import FleetRoutes
 from dreamference.admin.fleet_transport import FleetTransport
 from dreamference.config.admin_settings import SECTIONS, AdminSettings
@@ -127,6 +133,7 @@ class AdminClusterIndexActions:
             MAINTENANCE_OFF: cls.maintenance_off,
             FLEET_EXPORT: cls.fleet_export,
             FLEET_IMPORT: cls.fleet_import,
+            **FleetNodes.runner_handlers(),
         }
 
     @staticmethod
@@ -905,5 +912,9 @@ class AdminClusterIndexActions:
                 if tagged not in known:
                     known.append(tagged)
             resolved.setdefault(NODE_LIST_NAME, known)
+        if action in (FLEET_CAP_SET, NODE_DRAIN, NODE_UNDRAIN):
+            from dreamference.admin.local_reads import AdminLocalReads
+
+            resolved.setdefault(NODE_LIST_NAME, AdminLocalReads.known_node_ids())
         if action.startswith("index."):
             resolved.setdefault(INDEX_DIRS_LIST, cls.index_dirs())
