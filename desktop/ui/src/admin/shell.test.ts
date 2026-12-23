@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
+import { AdminConnecting, AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
@@ -512,6 +512,24 @@ it("shows messenger group controls on the primary and refuses a stale member sel
 
 it("gives a primary connection failure its own page heading", () => {
   expect(render(h(AdminConnection, { failed: true }))).toContain("<h1>Primary unreachable</h1>");
+});
+
+it("asks for the account's password in place of a retry when Admin only lacks its grant", () => {
+  const signIn = async () => ({ ok: true as const });
+  const asked = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "password", binding: "asked-1", account: "ada", node: "box" }, signIn }));
+  expect(asked).toContain('type="password"');
+  expect(asked).toContain("Your account password");
+  expect(asked).not.toContain("Primary unreachable");
+  // Not known is not "a password": the connection failure stands, with its retry.
+  for (const state of [{ wants: null }, { wants: "unknown" as const, binding: "asked-1", account: "ada", node: "box" }, null]) {
+    const failed = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state, signIn }));
+    expect(failed).toContain("Primary unreachable");
+    expect(failed).toContain("<button");
+    expect(failed).not.toContain('type="password"');
+  }
+  const company = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "company", binding: "asked-1", account: "ada", node: "box" }, signIn }));
+  expect(company).toContain("Admin does not open in the app for company accounts yet.");
+  expect(company).not.toContain('type="password"');
 });
 
 it("renders each offered catalogue family and retains conditional risk and target", async () => {

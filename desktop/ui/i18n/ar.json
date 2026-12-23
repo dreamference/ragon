@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "فتح قفل الإدارة",
   "admin.shell.en.idleUnlocking": "جارٍ فتح القفل…",
   "admin.shell.en.idleUnlockFailed": "لم تُقبل كلمة المرور.",
+  "admin.shell.en.companyAccount": "لا يفتح Admin في التطبيق لحسابات المؤسسات حتى الآن.",
   "admin.shell.unavailableArea.title": "القسم غير متاح",
   "admin.shell.unavailableArea.offline": "العقدة المحددة غير متصلة.",
   "admin.shell.unavailableArea.reconnect": "أعد العقدة إلى الاتصال أو اختر هدفاً آخر للمتابعة.",

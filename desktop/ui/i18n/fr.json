@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Déverrouiller Admin",
   "admin.shell.en.idleUnlocking": "Déverrouillage…",
   "admin.shell.en.idleUnlockFailed": "Le mot de passe n’a pas été accepté.",
+  "admin.shell.en.companyAccount": "Admin ne s’ouvre pas encore dans l’application pour les comptes d’entreprise.",
   "admin.shell.unavailableArea.title": "Section indisponible",
   "admin.shell.unavailableArea.offline": "Le nœud sélectionné est hors ligne.",
   "admin.shell.unavailableArea.reconnect": "Remettez le nœud en ligne ou sélectionnez une autre cible pour continuer.",

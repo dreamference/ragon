@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Buɗe Gudanarwa",
   "admin.shell.en.idleUnlocking": "Ana buɗewa…",
   "admin.shell.en.idleUnlockFailed": "Ba a karɓi kalmar sirri ba.",
+  "admin.shell.en.companyAccount": "Gudanarwa ba ta buɗewa a cikin manhaja ga asusun kamfani tukuna.",
   "admin.shell.unavailableArea.title": "Sashe ba ya samuwa",
   "admin.shell.unavailableArea.offline": "Node ɗin da aka zaɓa ba ya kan layi.",
   "admin.shell.unavailableArea.reconnect": "Dawo da node kan layi ko zaɓi wani wurin don ci gaba.",

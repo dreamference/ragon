@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "ایڈمن کھولیں",
   "admin.shell.en.idleUnlocking": "کھولا جا رہا ہے…",
   "admin.shell.en.idleUnlockFailed": "پاس ورڈ قبول نہیں کیا گیا۔",
+  "admin.shell.en.companyAccount": "کمپنی اکاؤنٹس کے لیے ایپ میں ایڈمن ابھی نہیں کھلتا۔",
   "admin.shell.unavailableArea.title": "شعبہ دستیاب نہیں",
   "admin.shell.unavailableArea.offline": "منتخب نوڈ آف لائن ہے۔",
   "admin.shell.unavailableArea.reconnect": "جاری رکھنے کے لیے نوڈ کو واپس آن لائن لائیں یا کوئی دوسرا ہدف چنیں۔",

@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Разблокировать Admin",
   "admin.shell.en.idleUnlocking": "Разблокировка…",
   "admin.shell.en.idleUnlockFailed": "Пароль не принят.",
+  "admin.shell.en.companyAccount": "Для корпоративных учётных записей Admin в приложении пока не открывается.",
   "admin.shell.unavailableArea.title": "Раздел недоступен",
   "admin.shell.unavailableArea.offline": "Выбранный узел не в сети.",
   "admin.shell.unavailableArea.reconnect": "Верните узел в сеть или выберите другой узел, чтобы продолжить.",
