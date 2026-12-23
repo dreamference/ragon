@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "重启服务器",
   "admin.shell.en.startEffect": "在 {node} 上以其配置选项启动模型服务器。",
   "admin.shell.en.restartEffect": "在 {node} 上以其配置选项重启模型服务器。正在运行的会话将会结束。",
+  "admin.shell.en.typeOnNode": "Web 服务器无法执行此操作。请在 {node} 的终端中输入该命令。",
   "admin.shell.en.serverControlsUnavailable": "此节点不支持服务器生命周期任务。",
   "admin.shell.en.serverUnsafe": "主机安全检查拒绝了模型加载。",
   "admin.shell.en.port": "服务器端口",

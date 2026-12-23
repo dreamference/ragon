@@ -5,6 +5,7 @@ import { en } from "./english";
 import { askAnchor, type AskAnchor } from "./ask/anchors";
 import { fieldKey } from "./help/helpText";
 import { Help } from "./help/Help";
+import { nodeCommand } from "./nodeCommands";
 import { AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, inputRisk, needsStepUp, typedNodeName, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 // The last control focused at all and the last one outside a dialog: a dialog that appears after a wait
@@ -429,12 +430,30 @@ export function Field({ id: given, kind, label, value, picks, update, error, hel
     onChange={event => update(range ? numberInput(event.target) : event.target.value === "" ? undefined : event.target.value)} />);
 }
 
-export function ActionForm({ action, node, session, transport, openJob, unanchored }: {
+/** What to type on the node, in place of the form of an action the web server refuses (nodeCommands.ts). */
+export function NodeCommand({ action, label = action.label, node, command, unanchored }: {
+  action: Pick<Action, "id" | "area" | "label">; label?: string; node: NodeInfo; command: string; unanchored?: boolean;
+}) {
+  return <section className="admin-action" data-admin-command={action.id} {...(unanchored ? {} : askAnchor(action.area, action.id))}>
+    <OnceValueRow label={translate(label)} value={command} />
+    <p>{en.typeOnNode(node.name)}</p>
+  </section>;
+}
+
+interface ActionFormProps {
   action: Action; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
   /** A second form of an action already anchored on the page (Restart beside Start): no Ask anchors, so the
    * action's destination stays one control. */
   unanchored?: boolean;
-}) {
+}
+
+export function ActionForm(props: ActionFormProps) {
+  const command = nodeCommand(props.action);
+  return command === undefined ? <RunnableForm {...props} />
+    : <NodeCommand action={props.action} node={props.node} command={command} unanchored={props.unanchored} />;
+}
+
+function RunnableForm({ action, node, session, transport, openJob, unanchored }: ActionFormProps) {
   const anchorOf = (id: string) => unanchored ? {} : askAnchor(action.area, id);
   const [inputs, setInputs] = useState<Inputs>({});
   const [errors, setErrors] = useState<Record<string, string>>({});

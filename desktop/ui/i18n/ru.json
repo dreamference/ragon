@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Перезапустить сервер",
   "admin.shell.en.startEffect": "Запустите сервер моделей на узле {node} с настроенными параметрами.",
   "admin.shell.en.restartEffect": "Перезапустите сервер моделей на узле {node} с настроенными параметрами. Активные сеансы завершатся.",
+  "admin.shell.en.typeOnNode": "Веб-сервер не может это выполнить. Введите команду в терминале на {node}.",
   "admin.shell.en.serverControlsUnavailable": "На этом узле недоступны задачи жизненного цикла сервера.",
   "admin.shell.en.serverUnsafe": "Проверка безопасности хоста не допустила загрузку модели.",
   "admin.shell.en.port": "Порт сервера",

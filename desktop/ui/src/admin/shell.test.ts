@@ -53,7 +53,7 @@ describe("T15 shared renderer", () => {
         expect(html.match(/<h1>/g)).toHaveLength(1);
         if (area === "server") {
           expect(html).toContain("<h2>Model Server</h2>");
-          expect(html).toContain('<button disabled="">Restart server</button>');
+          expect(html).toContain("<b>Restart server</b> <output>ragon-admin server stop");
           continue;
         }
         if (area === "forge") {
@@ -338,8 +338,11 @@ describe("A27 model server production projection", () => {
       area: "server", node: transport.nodes[1], session: admin, transport, openJob: noop,
     }));
     expect(html).toContain("<dt>Session holders</dt><dd>Unavailable</dd>");
-    expect(html).toContain('<button disabled="">Start server</button>');
-    expect(html).toContain('<button disabled="">Restart server</button>');
+    // The web server refuses `server.start`: the page says what to type, with no button for it.
+    expect(html).toContain("<b>Start server</b> <output>ragon-admin server start</output>");
+    expect(html).toContain("<b>Restart server</b> <output>ragon-admin server stop &amp;&amp; ragon-admin server start</output>");
+    expect(html).toContain("Type the command in a terminal on Member.");
+    expect(html).not.toMatch(/<button[^>]*>(Start|Restart) server</);
     expect(html).toContain('<button disabled="">Stop server</button>');
     expect(html).toContain("Server lifecycle jobs are unavailable on this node.");
   });

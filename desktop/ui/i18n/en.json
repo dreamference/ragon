@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Restart server",
   "admin.shell.en.startEffect": "Start the model server on {node} with its configured options.",
   "admin.shell.en.restartEffect": "Restart the model server on {node} with its configured options. Running sessions will end.",
+  "admin.shell.en.typeOnNode": "The web server cannot do this. Type the command in a terminal on {node}.",
   "admin.shell.en.serverControlsUnavailable": "Server lifecycle jobs are unavailable on this node.",
   "admin.shell.en.serverUnsafe": "The host safety check refused to load the model.",
   "admin.shell.en.port": "Server port",

@@ -272,6 +272,7 @@ export const en = localized({
   startServer: "Start server", restartServer: "Restart server",
   startEffect: (node: string) => msg("Start the model server on {node} with its configured options.", { node }),
   restartEffect: (node: string) => msg("Restart the model server on {node} with its configured options. Running sessions will end.", { node }),
+  typeOnNode: (node: string) => msg("The web server cannot do this. Type the command in a terminal on {node}.", { node }),
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
