@@ -70,9 +70,9 @@ def _say(*parts: object) -> None:
 
 DEFAULT_MAX_MODEL_LEN: Final[int] = 16384
 SPECULATIVE_CONFIG_KEY: Final[str] = "speculative_config"
-# Told the context (tokens) a start settles on, as soon as it does: the Admin job keeps it in its
-# record, so that a retry never has to read it back from a log that is cut.
-CONTEXT_SINK: Final[ContextVar[Callable[[int], None] | None]] = ContextVar(
+# Told the context (tokens) a start settles on, and None whenever it is not known: the Admin job
+# keeps the last word in its record, so that a retry never has to read it back from a log that is cut.
+CONTEXT_SINK: Final[ContextVar[Callable[[int | None], None] | None]] = ContextVar(
     "vllm_start_context_sink", default=None
 )
 # Longest process line a refused start prints: ten full command lines can push the refusal itself
@@ -1948,11 +1948,29 @@ class VLLMServerManager:
         return {**recipe, "max_model_len": min(cap, cls.context_of(recipe))}
 
     @staticmethod
-    def _tell_context(tokens: int) -> None:
-        """Hands the context this start settled on to whoever runs it."""
+    def _tell_context(tokens: int | None) -> None:
+        """Hands the context this start settled on, or None for unknown, to whoever runs it."""
         sink = CONTEXT_SINK.get()
         if sink is not None:
             sink(tokens)
+
+    @classmethod
+    def planned_context(cls, plan: dict[str, int], recipe: dict[str, Any]) -> int:
+        """The context the engine's plan serves, never above the recipe's."""
+        return min(int(plan["max_context"]), cls.context_of(recipe))
+
+    @staticmethod
+    def refuse_small_context(max_context: int | None) -> None:
+        """Ends a start that asks for less context than this machine serves.
+
+        Raises:
+            SystemExit: `max_context` is below the platform's smallest (32,768 on Strix Halo).
+        """
+        if max_context is not None and max_context < smallest_context():
+            raise SystemExit(
+                f"❌ A context of {max_context:,} tokens is below the {smallest_context():,} this "
+                "machine serves at least. Nothing was started."
+            )
 
     @staticmethod
     def platform_plan_of(recipe: dict[str, Any]) -> tuple[int, int, int] | None:
@@ -2002,6 +2020,7 @@ class VLLMServerManager:
         recipe: dict[str, Any],
         available_gb: float,
         extra_gb: float,
+        planned: int,
     ) -> int | None:
         """Finds the most sessions below the recipe's that fit, and warns that it cut them.
 
@@ -2011,21 +2030,29 @@ class VLLMServerManager:
             recipe: The model's `engine: ragon` recipe.
             available_gb: MemAvailable now.
             extra_gb: What a start needs beside the plan: the engine's reserve, the load peak, side services.
+            planned: The context of the recipe's own plan, which did not fit.
 
         Returns:
             int | None: The session count to start with, or None when not even one fits (or no plan).
         """
+        refused = [planned]
         for n in range(QWEN38_RAGON_SESSIONS - 1, 0, -1):
             plan = self.ragon_serve_plan(docker_image, model, self.with_ragon_sessions(recipe, n))
             if plan is None:
+                self._tell_context(None)
                 return None
+            # Fewer sessions may come with another context: the start's is the one it launches with,
+            # or the smallest that did not fit.
+            refused.append(self.planned_context(plan, recipe))
             if available_gb >= self.host_plan_gb(plan) + extra_gb:
                 sys.stdout.write(
                     f"⚠️  Only {n} of {QWEN38_RAGON_SESSIONS} sessions fit in the memory available "
                     f"({available_gb:.1f} GB). Starting with {n}; close other programs and "
                     f"restart the server to get all {QWEN38_RAGON_SESSIONS}.\n"
                 )
+                self._tell_context(refused[-1])
                 return n
+        self._tell_context(min(refused))
         return None
 
     @staticmethod
@@ -2185,11 +2212,8 @@ class VLLMServerManager:
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
         """
-        if max_context is not None and max_context < smallest_context():
-            raise SystemExit(
-                f"❌ A context of {max_context:,} tokens is below the {smallest_context():,} this "
-                "machine serves at least. Nothing was started."
-            )
+        self._tell_context(None)
+        self.refuse_small_context(max_context)
 
         if not self.is_docker_available():
             raise RuntimeError(
@@ -2408,7 +2432,9 @@ class VLLMServerManager:
                     f"at {context:,} tokens (KV pool {pool_mb} MiB). Starting with that.\n"
                 )
             overrides = self.with_platform_plan(overrides) or overrides
-        self._tell_context(self.context_of(overrides))
+        if not engine_plans:
+            # ragon-serve may plan less than its recipe: its context is told with its plan below.
+            self._tell_context(self.context_of(overrides))
         if not engine_plans and actual_free_gb < required_gb:
             # The arena is a fraction of total memory, so the fix is expressed as the fraction
             # that would fit — otherwise the operator is left to work backwards from four numbers.
@@ -2498,7 +2524,7 @@ class VLLMServerManager:
                     "recipe's arena.\n"
                 )
             else:
-                self._tell_context(min(int(plan["max_context"]), self.context_of(overrides)))
+                self._tell_context(self.planned_context(plan, overrides))
                 basis_gb = self.host_plan_gb(plan)
                 basis = (
                     f"ragon-serve's plan: {plan['sessions']} sessions x {plan['max_context']:,} tokens, "
@@ -2527,6 +2553,7 @@ class VLLMServerManager:
                     overrides,
                     actual_free_gb,
                     reserve_gb + transient_gb + side_gb,
+                    self.planned_context(plan, overrides),
                 )
             if not ragon_sessions and actual_free_gb < required_gb:
                 _abort(
