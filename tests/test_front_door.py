@@ -115,6 +115,7 @@ class Cluster:
         self.own_up = True
         self.door = None
         self.saved = {"nodes": {}}
+        self.held = ""
 
     async def __aenter__(self):
         await self.a.__aenter__()
@@ -157,9 +158,12 @@ class Cluster:
         def settings():
             return self.saved
 
+        def held():
+            return self.held
+
         if self.door is not None:
             self.door.close()
-        self.door = FrontDoor(own, self.folder, self.links / PRIMARY, settings, ask)
+        self.door = FrontDoor(own, self.folder, self.links / PRIMARY, settings, ask, held)
         self.door.follow()
 
     async def ready(self, *names):
@@ -799,5 +803,109 @@ def test_a_request_that_waits_for_the_largest_node_goes_on_without_it(cluster):
                 made.follow(made.a)
                 assert (await asyncio.wait_for(browser.head(), 3))[0] == 200
                 assert (await work).node_id == NODE
+
+    run(scenario())
+
+
+def test_a_hold_of_the_primary_counts_for_the_next_request_and_not_for_the_running_one(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            await soon(made.ready(NODE, PRIMARY))
+            made.follow()
+            assert await made.where("s1") == PRIMARY
+            made.follow(made.a)
+            await soon(made.ready(NODE, PRIMARY))
+            made.own.hold.clear()
+            async with Browser() as browser:
+                work = made.ask(browser, "s1")
+                while not made.own.running:
+                    await asyncio.sleep(0.01)
+                made.held = "a job runs"
+                assert await made.where("s1") == NODE, "no check has seen the hold yet"
+                made.own.hold.set()
+                assert (await browser.head())[0] == 200
+                assert await browser.body() == ANSWER
+                assert (await work).node_id == PRIMARY
+            made.held = ""
+            await asyncio.wait_for(made.ready(NODE, PRIMARY), 5)  # the next check
+
+    run(scenario())
+
+
+def test_no_change_of_the_nodes_sends_a_waiting_request_to_a_held_primary(cluster, monkeypatch):
+    monkeypatch.setattr(own_model, "EVERY_S", 600)  # no check of the own model sees the hold
+
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            home = await made.where("s1")
+            gone, stays = (made.a, made.b) if home == NODE else (made.b, made.a)
+            async with contextlib.AsyncExitStack() as full, Browser() as browser:
+                for node in (made.a, made.b):
+                    node.hold.clear()
+                for _ in range(2 * CAP):
+                    other = await full.enter_async_context(Browser())
+                    made.ask(other, user="v", group="g")
+                while made.a.running + made.b.running < 2 * CAP:
+                    await asyncio.sleep(0.01)
+                work = made.ask(browser, "s1")
+                await asyncio.sleep(0.1)
+                assert made.door._placement.waiting(), "it waits for its home"
+                made.held = "a job runs"
+                made.follow(stays)
+                await asyncio.sleep(0.3)
+                assert made.own.requests == [], "the home is gone, and the primary is held"
+                assert not work.done()
+                stays.hold.set()
+                assert (await browser.head())[0] == 200
+                assert await browser.body() == ANSWER
+                assert (await work).node_id == stays.node_id
+            assert gone.node_id not in made.door._placement._pool
+            made.held = ""
+            await made.door._own.check()
+            assert PRIMARY in made.door._placement._pool, "the end of the hold brings it back"
+
+    run(scenario())
+
+
+def test_with_all_nodes_out_and_the_primary_held_a_request_waits_and_hears_why(
+    cluster, monkeypatch
+):
+    limits = PlacementLimits(interactive_wait_s=0.5)
+    monkeypatch.setattr(front_door, "Placement", functools.partial(Placement, limits=limits))
+    monkeypatch.setattr(own_model, "EVERY_S", 0.1)
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+
+            async def refusal():
+                began = time.monotonic()
+                async with Browser() as browser:
+                    work = made.ask(browser)
+                    status, head = await browser.head()
+                    body = json.loads(await browser.body())["error"]
+                    assert (await work).outcome == "refused"
+                    assert status == 503 and "retry-after: 0" in head
+                    return body["code"], body["message"], time.monotonic() - began
+
+            await soon(made.ready(NODE, PRIMARY))
+            made.held = "a job runs"
+            async with made.running(made.a), made.running(made.a):
+                assert (await refusal())[0] == "server_overloaded", "the node is only full"
+            made.saved = {"nodes": {NODE: {"drain": True}}}
+            async with Browser() as browser:
+                work = made.ask(browser, text="released")
+                await asyncio.sleep(0.2)
+                assert not work.done()
+                made.held = ""
+                assert (await browser.head())[0] == 200
+                await browser.body()
+                assert (await work).node_id == PRIMARY
+            made.held = "a job runs"
+            made.door._waited_out._ended.clear()
+            code, message, took = await refusal()
+            assert (code, message) == ("server_held", "a job runs") and took >= 0.5
+            code, message, took = await refusal()
+            assert (code, message) == ("server_held", "a job runs") and took < 0.4
 
     run(scenario())

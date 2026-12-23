@@ -226,9 +226,17 @@ class ModelGateClaudeRoute:
         if call.method != POST:
             call.status = HTTP_METHOD_NOT_ALLOWED
             raise ClaudeError(claude.INVALID, "Method Not Allowed")
+        self.refuse_in_maintenance(call)
         if call.path == claude.COUNT_PATH:
             return await self.count(call)
         return await self.messages(call)
+
+    def refuse_in_maintenance(self, call: ClaudeCall) -> None:
+        """Refuses a request that would run on a primary with nodes while it is in maintenance."""
+        held = self.gate.maintenance_here(call.state, call.peer, call.method)
+        if held is not None:
+            self.gate.log(f"refused {call.method} {call.path} from {call.peer} (maintenance)")
+            raise ClaudeError(claude.OVERLOADED, held.message)
 
     async def sign_in(self, call: ClaudeCall) -> None:
         """The gate's own credential check, refused in the API's shape (CL-31).

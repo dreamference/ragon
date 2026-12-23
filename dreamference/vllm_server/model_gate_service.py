@@ -1493,6 +1493,9 @@ class ModelGateService:
         engine_head = self.note(trace, "forwarding", head) or head
         answered = await self.answered_by_node(reader, writer, request, caller)
         if answered is None:
+            if await self.refuse_held(reader, writer, request, caller):
+                self.note(trace, "refused")
+                return None
             return engine_head
         self.note(trace, "by_node", answered.outcome, answered.status)
         return None
@@ -1518,8 +1521,53 @@ class ModelGateService:
         if self.nodes is None or (plan is not None and plan.functions):
             return None
         peer_address, (user, subject, forward) = context
+        run_networks = self.state(self.state_dir).get("networks") or []
+        if self.from_networks(peer_address, run_networks):
+            return None  # the run's own, paused or not: it measures this machine's engine
         caller = (user, subject, peer_address)
         return await self.nodes.answer(reader, writer, request, caller, forward)
+
+    def maintenance_here(self, state: dict[str, Any], peer: str, method: str) -> "Decision | None":
+        """The refusal of what only the own engine of a primary under maintenance could answer.
+
+        None without nodes, as maintenance then stops no model request, and for a run's own.
+        """
+        if method != POST or self.nodes is None or not self.nodes.active():
+            return None
+        if self.from_networks(peer, state.get("networks") or []):
+            return None
+        return self.placement.check_maintenance()
+
+    async def refuse_held(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, tuple[str, str | None, tuple[bytes, bytes | None, Any]]],
+    ) -> bool:
+        """Refuses what only the own engine could answer while it is held; True when it did.
+
+        During a run `divert` let the request in because the cluster has nodes. Maintenance holds
+        the engine of a primary with nodes too; without nodes it stops no model request. The
+        arguments are those of `answered_by_node`.
+        """
+        if self.nodes is None:
+            return False
+        method, path, headers = request
+        peer_address, (_, _, forward) = context
+        state = self.state(self.state_dir)
+        framing = self.framing(headers) if forward[1] is None else ("none", 0)  # the body was read
+        waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        if self.allows(state, peer_address, method, path):
+            maintenance = self.maintenance_here(state, peer_address, method)
+            if maintenance is None:
+                return False
+            self.log(f"refused {method} {path} from {peer_address} (maintenance)")
+            await self.drain(reader, framing, waits)
+            await self.respond_placement_refusal(writer, maintenance)
+            return True
+        await self.refuse(reader, writer, state, framing, waits, (method, path, peer_address))
+        return True
 
     # -- the remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6) -------
 
@@ -2184,7 +2232,7 @@ class ModelGateService:
     async def respond_placement_refusal(
         self, writer: asyncio.StreamWriter, decision: "Decision"
     ) -> None:
-        """Answers an attach placement refused."""
+        """Answers what placement or maintenance refused."""
         reasons = {401: "Unauthorized", 502: "Bad Gateway", 503: "Service Unavailable"}
         await self.respond(
             writer,
@@ -2896,7 +2944,9 @@ class ModelGateService:
         if method == METHOD_OPTIONS:
             await self.respond_preflight(writer, head)
             return True
-        if not self.allows(state, peer_address, method, path):
+        if not self.allows(state, peer_address, method, path) and not (
+            self.nodes is not None and self.nodes.open_while_held(method, path, framing)
+        ):
             await self.refuse(
                 reader, writer, state, framing, expects_continue, (method, path, peer_address)
             )

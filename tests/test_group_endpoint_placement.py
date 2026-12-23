@@ -354,3 +354,36 @@ def test_a_waiting_request_can_be_measured_again() -> None:
     assert [sent.node_id for sent in door.policy.measured(second, 5).sent] == ["b"]
     assert door.policy.waiting() == ()
     assert door.policy.measured(first, 99) == PlacementStep(), "it runs"
+
+
+def test_no_event_sends_to_the_primary_while_it_is_held() -> None:
+    held = {"why": ""}
+    events = {
+        "arrive": lambda policy, _: policy.arrive("w", None, 1)[1],
+        "end": lambda policy, runs: policy.end(runs),
+        "retry": lambda policy, runs: policy.retry(runs),
+        "ready": lambda policy, _: policy.node_ready("p", seats=9, max_length=1000),
+        "out": lambda policy, _: policy.node_out("a"),
+        "removed": lambda policy, _: policy.node_removed("a"),
+        "dropped": lambda policy, _: policy.history_dropped("a", "u", "s"),
+        "reported": lambda policy, _: policy.histories_dropped("a", None, 0)[0],
+        "cap": lambda policy, _: policy.set_user_sessions(50),
+        "tick": lambda policy, _: policy.tick(),
+    }
+    for name, event in events.items():
+        held["why"] = ""
+        policy = Placement("p", user_sessions=9, clock=lambda: 0.0, held=lambda: held["why"])
+        policy.node_ready("a", seats=1, max_length=1000)
+        runs, _ = policy.arrive("u", "s", 1)
+        waits, step = policy.arrive("u", "s", 1)
+        assert step == PlacementStep(), "it waits for its home"
+        policy.node_ready("p", seats=9, max_length=1000)
+        held["why"] = "a job runs"
+        step = event(policy, runs)
+        assert "p" not in [s.node_id for s in step.sent], name
+        assert policy.room("p") is None, name
+        held["why"] = ""
+        policy.end(runs)
+        policy.node_out("a")
+        policy.node_ready("p", seats=9, max_length=1000)
+        assert waits not in policy.waiting(), name
