@@ -55,6 +55,8 @@ jobs:
         run: |
           pip install --no-deps -e .
           pip install rich requests toml pyyaml
+          # tests/pairing_live.rs starts the accounts service, which imports these two.
+          pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
