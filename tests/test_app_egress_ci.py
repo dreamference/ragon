@@ -131,16 +131,26 @@ if "advise" in sys.argv or os.environ.get("FAKE_SEARCH_BY") in sys.argv:
         question = r"\\0\\0\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0" + service + r"\\0\\0\\f\\0\\1"
         address = os.environ.get("FAKE_SEARCH_ADDRESS", "224.0.0.251")
         wake = os.environ.get("FAKE_WAKE", "Command Browse")
+        port = os.environ.get("FAKE_SEARCH_PORT", "5353")
+        wake_port = os.environ.get("FAKE_WAKE_PORT", "48224")
+        # The browse library asks from a thread of its own, and wakes it over a loopback socket it owns.
+        tid = pid + 10_000_000
+        flags = os.environ.get("FAKE_SEARCH_CLONE", "CLONE_VM|CLONE_FS|CLONE_SIGHAND|CLONE_THREAD")
+        emit(
+            f'{{pid}} getsockname(22<UDP:[127.0.0.1:48224]>, {{{{sa_family=AF_INET, sin_port=htons(48224), '
+            f'sin_addr=inet_addr("127.0.0.1")}}}}, [128 => 16]) = 0'
+        )
+        emit(f'{{pid}} clone3({{{{flags={{flags}}, exit_signal=0}}}}, 88) = {{tid}}')
         emit(
             f'{{pid}} sendto(23<UDP:[127.0.0.1:40329]>, "{{wake}}", 14, MSG_NOSIGNAL, '
-            f'{{{{sa_family=AF_INET, sin_port=htons(48224), sin_addr=inet_addr("127.0.0.1")}}}}, 16) = 14'
+            f'{{{{sa_family=AF_INET, sin_port=htons({{wake_port}}), sin_addr=inet_addr("127.0.0.1")}}}}, 16) = 14'
         )
         emit(
-            f'{{pid}} sendto(23<UDP:[0.0.0.0:5353]>, "{{question}}", 40, 0, '
-            f'{{{{sa_family=AF_INET, sin_port=htons(5353), sin_addr=inet_addr("{{address}}")}}}}, 16) = 40'
+            f'{{tid}} sendto(23<UDP:[0.0.0.0:5353]>, "{{question}}", 40, 0, '
+            f'{{{{sa_family=AF_INET, sin_port=htons({{port}}), sin_addr=inet_addr("{{address}}")}}}}, 16) = 40'
         )
         emit(
-            f'{{pid}} sendto(25<UDPv6:[[::]:5353]>, "{{question}}", 40, 0, '
+            f'{{tid}} sendto(25<UDPv6:[[::]:5353]>, "{{question}}", 40, 0, '
             '{{sa_family=AF_INET6, sin6_port=htons(5353), sin6_flowinfo=htonl(0), '
             'inet_pton(AF_INET6, "ff02::fb", &sin6_addr), sin6_scope_id=if_nametoindex("lo")}}, 28) = 40'
         )
@@ -357,6 +367,10 @@ def test_fetch_control_rejects_pre_exec_wrapper_traffic_before_the_app_starts(
         # The node search is `ragon advise --status`'s alone, and goes to the two multicast groups alone.
         ("FAKE_SEARCH_BY", "app-server"),
         ("FAKE_SEARCH_ADDRESS", "224.0.0.5"),
+        # Nor another port, a child process of it, or a loopback socket it does not own.
+        ("FAKE_SEARCH_PORT", "5354"),
+        ("FAKE_SEARCH_CLONE", "CLONE_VM|CLONE_VFORK"),
+        ("FAKE_WAKE_PORT", "48225"),
     ],
 )
 def test_fetch_control_rejects_unrelated_findings_and_incomplete_sessions(
@@ -398,6 +412,30 @@ def test_clean_mode_rejects_egress_or_incomplete_sessions(
     monkeypatch.setenv(env_name, env_value)
     with _LoopbackModelStub() as stub:
         assert _run_mode("clean", app_bin, ragon_bin, stub.port) == 1
+
+
+def test_a_node_search_whose_sender_or_receiver_is_ambiguous_stays_in_the_trace() -> None:
+    thread = "10 clone3({flags=CLONE_VM|CLONE_THREAD, exit_signal=0}, 88) = 11\n"
+    ask = (
+        r'11 sendto(5<UDP:[0.0.0.0:5353]>, "\0\0\0\0\0\1\0\0\0\0\0\0\v_ragon-node\4_tcp\5local\0\0\f\0\1", '
+        '40, 0, {sa_family=AF_INET, sin_port=htons(5353), sin_addr=inet_addr("224.0.0.251")}, 16) = 40\n'
+    )
+    peer = '{sa_family=AF_INET, sin_port=htons(4000), sin_addr=inet_addr("127.0.0.1")}'
+    own = f"10 getsockname(4<UDP:[127.0.0.1:4000]>, {peer}, [128 => 16]) = 0\n"
+    wake = (
+        f'10 sendto(6<UDP:[127.0.0.1:4001]>, "Command Exit", 12, MSG_NOSIGNAL, {peer}, 16) = 12\n'
+    )
+    start = '10 execve("/r/ragon", ["/r/ragon", "advise", "--status"], 0x1 /* 9 vars */) = 0\n'
+    known = start + thread + own
+    assert CI._without_node_search(known + wake + ask, "/r/ragon") == known
+    # A thread id used twice; a process that became another program; a port two processes had; no owner.
+    for unsure, packet in (
+        ("99 clone3({flags=CLONE_VM, exit_signal=0}, 88) = 11\n" + known, ask),
+        (known + '10 execve("/r/other", ["/r/other"], 0x1 /* 9 vars */) = 0\n', ask + wake),
+        (known + own.replace("10 ", "99 ", 1), wake),
+        (start + thread, wake),
+    ):
+        assert CI._without_node_search(unsure + packet, "/r/ragon") == unsure + packet
 
 
 def test_trace_failure_without_display_fails_both_modes(
