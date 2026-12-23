@@ -151,6 +151,9 @@ def build_image(base: str | None = None) -> tuple[int, dict[str, Any]]:
 def cloud_status(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
     """Inspect this node's cloud-task switch, role, environments, tasks and local queues.
 
+    While cloud tasks are off nothing is started, and `missing` is None: it was not looked for.
+    `cloud on` looks before it turns them on.
+
     Args:
         state_dir: Optional override for the gate state folder.
 
@@ -169,10 +172,11 @@ def cloud_status(state_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
         key: sum(t.get("status") == key for t in tasks)
         for key in (PENDING, RUNNING, COMPLETED, FAILED)
     }
+    enabled = cloud.enabled()
     return 0, {
         "ok": True,
-        "enabled": cloud.enabled(),
-        "missing": missing_for_tasks(state_dir),
+        "enabled": enabled,
+        "missing": missing_for_tasks(state_dir) if enabled else None,
         "role": config.role if config is not None else "standalone",
         "node_id": config.node_id if config is not None else None,
         "environments": len(state["environments"]),
