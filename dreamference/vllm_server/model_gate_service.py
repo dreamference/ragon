@@ -310,6 +310,13 @@ CLOSE_BRACE: Final[int] = ord("}")
 # Answered by the gate itself, open to anyone, even while a run holds the gate: who this node is
 # and the CA its certificate is signed by (specs/DREAMFERENCE_AUTH.md §5.1, §6).
 INFO_PATH: Final[str] = "/ragon/v1/info"
+# The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
+CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
+PRIMARY_ONLY_CODE: Final[str] = "primary_only"
+PRIMARY_ONLY: Final[str] = (
+    "This machine is a node of a Ragon cluster and serves only its primary, {primary}. "
+    "Use {primary} instead: update Ragon on this computer, or set its address to that of {primary}."
+)
 VERSION_PATH: Final[str] = "/ragon/v1/version"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
@@ -408,6 +415,7 @@ class ModelGateService:
         self.state_dir = state_dir
         self.server: asyncio.AbstractServer | None = None
         self.report: Any = None  # the port the primary asks (`--link`)
+        self.cluster_dir: Path | None = None  # this node's cluster certificate (`--cluster-tls`)
         self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
@@ -1121,6 +1129,79 @@ class ModelGateService:
                 cls.copy_body(reader, framing, None, DRAIN_LIMIT), DRAIN_TIMEOUT_S
             )
 
+    def primary_only(self, node: dict[str, Any]) -> bool:
+        """Whether this node accepts only its primary: `NodePrimaryOnly.on`, read here again.
+
+        Args:
+            node: The node's own record, `node.json`.
+        """
+        folder = self.cluster_dir
+        return (
+            folder is not None
+            and node.get("secondary") is True
+            and all((folder / name).is_file() for name in CLUSTER_FILES)
+        )
+
+    @classmethod
+    def from_container(cls, peer: str) -> bool:
+        """Whether a caller is in one of the networks Docker has on this machine."""
+        try:
+            networks = list(GateDoor.docker_gateways().values())
+        except (ImportError, OSError, AttributeError):  # Windows
+            return False
+        return cls.from_networks(peer, networks)
+
+    async def refuse_other_machine(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        caller: tuple[str, bytes],
+    ) -> bool:
+        """Refuses other machines on a paired node (FRONTDOOR R36, R59); True when it did.
+
+        The primary does not come here: it has the link port (`model_gate_report.py`). Who the node
+        is stays readable, because a client finds the primary with it.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            caller: The client's address and the raw head.
+        """
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        if not self.primary_only(node):
+            return False
+        method, path, headers = request
+        peer, head = caller
+        route = path.split("?", 1)[0]
+        if route == INFO_PATH and method in (METHOD_GET, METHOD_HEAD):
+            return False
+        here = self.on_this_machine(writer, peer) or self.from_container(peer)
+        if here and self.relayed_local(head):
+            return False
+        self.log(f"refused {method} {route} from {peer}: only the primary is served")
+        primary = node.get("follows_name") or node.get("follows") or "the primary"
+        # Answered first: a client may send no body before it hears from the gate.
+        await self.respond(
+            writer,
+            FORBIDDEN,
+            "Forbidden",
+            {
+                "type": "error",  # with it the Claude clients show the message too
+                "error": {
+                    "message": PRIMARY_ONLY.format(primary=primary),
+                    "type": "permission_error",
+                    "code": PRIMARY_ONLY_CODE,
+                    "param": None,
+                },
+            },
+            head_only=method == METHOD_HEAD,
+        )
+        waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        await self.drain(reader, self.framing(headers), waits)
+        return True
+
     @classmethod
     def is_loopback(cls, peer: str) -> bool:
         """True for a loopback peer, IPv4, IPv6 or IPv4-mapped."""
@@ -1486,6 +1567,7 @@ class ModelGateService:
             context = (peer_address, state, head)
             if (
                 await self.refuse_unpaired(reader, writer, request, peer_address)
+                or await self.refuse_other_machine(reader, writer, request, (peer_address, head))
                 or await self.answer_here(reader, writer, request, context)
                 or await self.answer_claude(reader, writer, request, context)
             ):
@@ -4001,6 +4083,7 @@ def main(argv: list[str] | None = None) -> int:
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
     service.local_only = args.local_only
+    service.cluster_dir = Path(args.cluster_tls) if args.cluster_tls else None
     if args.link and args.cluster_tls:
         # The node's report to its primary (FRONTDOOR R35, R66), copied beside this file too. It is
         # loaded here because it needs `dreamference.node`, which imports this module's package.
