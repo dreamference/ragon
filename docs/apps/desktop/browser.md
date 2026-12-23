@@ -2,6 +2,8 @@
 
 Ask Ragon to inspect a web page from a Work chat, or open a page yourself in the desktop app's preview tab.
 
+![A Work chat with the preview tab open beside it, showing a page from a local development server.](../../assets/desktop/browser.png){ width="1280" height="800" loading="lazy" }
+
 ## Ask Ragon to inspect a page
 
 1. Open a [Work](use.md) chat on a computer with a supported Chromium-based browser.

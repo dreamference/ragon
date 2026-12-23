@@ -7,6 +7,8 @@ Use the Files view in a Work chat to follow a document task and preview the resu
 3. Give Ragon a document task. Try “Create a one-page meeting agenda as a Word document and save it in this folder.”
 4. Open the file under **What Ragon made** to preview it. Use **Steps** to follow the task as it runs.
 
+![The Files view: the chat, the documents in the folder, a preview of the meeting agenda, and the finished step.](../../assets/desktop/desk.png){ width="1280" height="800" loading="lazy" }
+
 The Files view shows the folder's documents and the files created or changed by the task. Select **Show details** to inspect the work in more detail, or **Show as code** to return to the code view. Ragon remembers the view for that folder.
 
 If a chat has checked pages of a document as pictures, they appear under **What Ragon looked at**. Compare them with the preview, and open the file in your office program before you send it to someone. **Show in folder** opens the place where it is stored.

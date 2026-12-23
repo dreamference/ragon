@@ -526,6 +526,88 @@ test.describe("packaged desktop languages", () => {
     }
   });
 
+  test("translates the command menu, the menu names, dictation and the answers of /status, /advisor and /airgapped", async () => {
+    const { page } = await start(true);
+    // A recording needs a microphone: this one is a silent stream of the page's own.
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+    });
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+
+    if (process.platform !== "darwin") {
+      await expect(page.getByRole("menubar", { name: "Menu da aplicação" }).getByRole("menuitem")).toHaveText(["Arquivo", "Editar", "Exibir", "Ajuda"]);
+    }
+    await expect(page.locator(".airgap-mark")).toHaveText("Isolado da rede");
+    await expect(page.locator(".advisor-line")).toHaveText(/^Conselheiro: (desligado|ligado|desconhecido)/);
+
+    await page.keyboard.press("ControlOrMeta+K");
+    const palette = page.getByRole("dialog", { name: "Menu de comandos" });
+    await expect(palette.getByPlaceholder("Digite um comando, uma conversa ou um projeto")).toBeFocused();
+    await expect(palette.locator(".command-label").first()).toHaveText("Abrir uma nova janela");
+    const rows = await palette.locator("li").evaluateAll((items) => items.map((item) => ["kind", "command-label", "command-detail"].map((name) => item.querySelector(`.${name}`)?.textContent ?? "")));
+    expect(rows.length).toBe(60);
+    expect(rows.flat().filter((text) => /^(Command|Chats?|Project|Settings|General|Input|Workspace)$|^(Open|Go|Toggle|Show|Close|Copy|Find|Switch|Focus|Make|Start|Mark) /.test(text))).toEqual([]);
+    await palette.getByRole("textbox").fill("barra lateral");
+    await expect(palette.locator(".command-label")).toHaveText(["Mostrar ou ocultar a barra lateral"]);
+    await page.keyboard.press("Escape");
+
+    const mic = page.locator(".icon.mic");
+    await mic.click();
+    await expect(mic).toHaveAttribute("title", "Parar e escrever o que você disse");
+    await expect(mic).toHaveAttribute("aria-label", "Parar de ditar");
+    await mic.click();
+    await expect(mic).toHaveAttribute("aria-label", "Ditar", { timeout: 60_000 });
+
+    const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
+    const answer = async (command: string, title: string) => {
+      await box.fill(command);
+      await box.press("Enter");
+      const panel = page.getByRole("region", { name: title, exact: true });
+      await expect(panel).toBeVisible({ timeout: 30_000 });
+      const text = await panel.innerText();
+      await panel.getByRole("button", { name: "Fechar" }).click();
+      await expect(panel).toHaveCount(0);
+      return text;
+    };
+    const status = await answer("/status", "Estado");
+    for (const label of ["Modelo", "Permissões", "Pasta", "Isolamento da rede", "Conselheiro", "Contexto", "nenhum turno ainda", "Mensagens seguintes", "Conversa"]) expect(status).toContain(label);
+    expect(status).not.toMatch(/Permissions|Folder|Follow-ups|none yet|no turn yet|unknown/);
+    expect(await answer("/advisor", "Conselheiro")).toContain("Pergunte algo: /advisor <question>. Conselheiro: ");
+    expect(await answer("/airgapped", "Isolamento da rede")).toMatch(/O isolamento da rede está (on|off) \(/);
+  });
+
+  test("gives the place and the refused permission in the chosen language", async () => {
+    test.setTimeout(120_000);
+    const running = await start(true);
+    const { page } = running;
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
+    await box.fill("/airgapped default on");
+    await box.press("Enter");
+    await expect(page.getByRole("region", { name: "Isolamento da rede", exact: true })).toBeVisible({ timeout: 30_000 });
+    const work = await openWork(running);
+    await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
+    // A worktree is offered only in a Git project: the folder the app proposes is made one.
+    const folder = path.join(fs.realpathSync(running.home), "Documents", "Ragon");
+    fs.mkdirSync(folder, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: folder });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: folder });
+    await work.locator(".project-chip").click();
+    await work.getByRole("menuitem", { name: "Nova tarefa numa pasta…" }).click();
+    await work.getByRole("dialog").getByRole("button", { name: /^Use / }).click();
+    await work.locator(".location-chip").click();
+    await work.getByRole("menuitemradio", { name: "Árvore de trabalho" }).click();
+    await expect(work.locator(".location-chip")).toHaveText("Árvore de trabalho");
+    await work.locator(".permission-chip").click();
+    const refused = work.getByRole("menuitemradio", { name: /^Acesso total/ });
+    await expect(refused).toBeDisabled({ timeout: 30_000 });
+    await expect(refused).toContainText("o isolamento da rede está ligado, e o Acesso total executa comandos sem a proteção que lhes retira a rede");
+  });
+
   test("keeps English and hides the picker with the switch omitted", async () => {
     const running = await start(false);
     const { page } = running;

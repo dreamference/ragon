@@ -139,7 +139,8 @@ class SecondaryPairing:
         if installer and not address and not primaries:
             sys.stdout.write(NONE_FOUND + "\n")
             if input(OFFER_FIRST).strip().lower() in ("", "y", "yes"):
-                NodeSettings.write_value(UNPAIRED, None)
+                # Keep the answer distinguishable from a join stopped before `node wait`.
+                NodeSettings.write_value(UNPAIRED, False)
                 return FIRST_MACHINE
         host_key = cls._host_key()
         if host_key is None:

@@ -29,6 +29,8 @@ Automations in the app are switched off by default. Without the switch, **Schedu
 4. Choose up to ten projects. With **Dedicated background worktree**, a run works in its own copy and leaves your checkout alone. **Local project directory** works in the folder itself.
 5. Read **Unattended permissions**: it shows what a run may do without asking. Then select **Create automation**.
 
+![The New automation form: name, instructions, a weekday schedule with its next five runs, the project and where it runs.](../../assets/desktop/automations.png){ width="1280" height="800" loading="lazy" }
+
 **Model, limits and notifications** holds the time limit (30 minutes unless you change it, 90 at most; waiting for a free seat on the model does not count, up to 30 minutes), what happens to a missed run, and when you are notified.
 
 ## Read the results
