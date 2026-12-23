@@ -451,6 +451,7 @@ jobs:
       # and every user set up before must get them too. A stand-in second profile holds a passwords
       # file from before; after this user's setup it must hold the new one, and this user's sandbox runs.
       - name: Sandbox setup on a PC with two users
+        if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -477,6 +478,7 @@ jobs:
       # permission profile denies cannot be read. The same commands with the sandbox off must do
       # both, or the refusals would prove nothing.
       - name: The sandbox refuses writes outside and protected reads
+        if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"

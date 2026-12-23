@@ -96,3 +96,19 @@ def test_a_language_without_a_report_fails_the_run(tmp_path):
     assert run.returncode == 1
     assert run.stderr == "Not measured: typescript\n"
     assert "desktop-ui: exit 0" in run.stdout
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #1322: a run whose steps all die returns the report an earlier run left in --out",
+)
+def test_a_dead_run_does_not_read_an_earlier_report(full, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "python.json").write_text("{}", encoding="utf-8")
+    for folder in ("desktop-ui", "desktop-electron"):
+        (out / folder).mkdir()
+        (out / folder / "coverage-summary.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(full, "run", lambda argv, cwd, log, env=None: 1)
+    assert full.measure_python(out, 1) == []
+    assert full.measure_typescript(out, 1) == []

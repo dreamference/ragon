@@ -21,8 +21,18 @@ use std::time::{Duration, Instant};
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
 
+/// A free port that no other drill of this program was given: the kernel can hand out the same one
+/// again before the drill that asked for it listens there.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut given = GIVEN.lock().unwrap();
+        if !given.contains(&port) {
+            given.push(port);
+            return port;
+        }
+    }
 }
 
 fn state_dir(name: &str) -> PathBuf {
@@ -350,7 +360,11 @@ fn a_terminated_supervisor_stops_the_engine_and_exits_cleanly() {
 fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
     use ragon_log::telemetry::{Operation, Producer, Record, Severity};
     for on in [true, false] {
-        let dir = state_dir(if on { "tel-on" } else { "tel-off" });
+        // Not state_dir: a macOS temporary folder (/var/folders/...) makes the sockets' paths longer
+        // than a Unix socket's name may be (104 bytes there), and the writer rightly does not start.
+        let dir = PathBuf::from(format!("/tmp/ragon-tel-{on}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let port = free_port();
         std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
         let mut sup = Command::new(SUPERVISOR)
@@ -516,7 +530,8 @@ fn the_canary_passes_against_the_stand_in_and_fails_where_nothing_answers() {
     let _ = standin.kill();
     let _ = standin.wait();
     assert!(verdict.is_ok(), "{verdict:?}");
-    assert!(canary::run("127.0.0.1", free_port(), Duration::from_secs(5)).is_err());
+    // Port 1: no drill beside this one can be given it, so nothing answers.
+    assert!(canary::run("127.0.0.1", 1, Duration::from_secs(5)).is_err());
 }
 
 /// A model copy received by the forced command's code is taken in by the supervising service:

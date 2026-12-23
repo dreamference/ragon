@@ -39,6 +39,7 @@ pub mod wechat_media;
 pub use cli::Environment;
 pub use cli::SupervisedDirs;
 pub use cli::check_primary_role;
+pub use cli::check_primary_role_in;
 pub use cli::is_bridge_command;
 pub use cli::run_cli;
 pub use cli::run_cli_supervised;

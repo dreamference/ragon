@@ -64,6 +64,8 @@ fn acceptor(ca: &Ca, names: &[&str]) -> TlsAcceptor {
 /// What a fake node does with `/ragon/v1/info`.
 #[derive(Clone, Copy)]
 enum Info {
+    /// The info of a node that follows this primary.
+    Follows(&'static str),
     Answer,
     Redirect(SocketAddr),
     /// The right info with a megabyte behind it.
@@ -93,6 +95,9 @@ async fn node(ca: &Ca, names: &[&str], id: &str, info: Info) -> (SocketAddr, Req
                 log.lock().unwrap().push(request.clone());
                 let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
                 let reply = match (path.as_str(), info) {
+                    ("/ragon/v1/info", Info::Follows(primary)) => {
+                        json(&format!(r#"{{"node_id":"{id}","name":"spark-1","primary_id":null,"follows":"{primary}"}}"#))
+                    }
                     ("/ragon/v1/info", Info::Redirect(to)) => {
                         format!("HTTP/1.1 302 Found\r\nLocation: http://{to}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     }
@@ -109,6 +114,25 @@ async fn node(ca: &Ca, names: &[&str], id: &str, info: Info) -> (SocketAddr, Req
         }
     });
     (addr, seen)
+}
+
+/// One address for two nodes, as two machines with the same model port have: a connection goes to
+/// `named` when its TLS greeting, which is plain text, asks for `name`, else to `other`.
+async fn by_name(name: &'static str, named: SocketAddr, other: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut greeting = vec![0u8; 16384];
+                let Ok(size) = stream.peek(&mut greeting).await else { return };
+                let meant = greeting[..size].windows(name.len()).any(|part| part == name.as_bytes());
+                let Ok(mut to) = TcpStream::connect(if meant { named } else { other }).await else { return };
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut to).await;
+            });
+        }
+    });
+    addr
 }
 
 fn json(body: &str) -> String {
@@ -248,10 +272,10 @@ async fn a_squatter_with_the_name_under_another_ca_is_refused_without_advising_a
 #[test]
 async fn a_node_that_answers_as_another_node_is_refused() {
     let gate = ca("gate");
-    let (addr, _) = node(&gate, &[OVERLAY], "22222222-bbbb", Info::Answer).await;
+    let (addr, _) = node(&gate, &[OVERLAY], "22222222-2222-4222-8222-222222222222", Info::Answer).await;
     let home = home("otherid", Some((NODE, &gate)));
     let refused = auth::prove_overlay(&resolves_to(addr), OVERLAY, addr.port(), &home, NODE).await.unwrap_err();
-    assert!(matches!(&refused, OverlayProof::Failed(why) if why.contains("22222222-bbbb")), "{refused:?}");
+    assert!(matches!(&refused, OverlayProof::Failed(why) if why.contains("22222222-2222-4222-8222-222222222222")), "{refused:?}");
 }
 
 #[test]
@@ -451,7 +475,10 @@ async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
     // §16.5: "no answer" and "busy" are not the proof's failure.
     let gate = ca("gate");
     let home = home("silent", Some((NODE, &gate)));
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = socket.local_addr().unwrap();
     let refused = auth::prove_overlay(&resolves_to(closed), OVERLAY, closed.port(), &home, NODE).await.unwrap_err();
     assert!(matches!(refused, OverlayProof::NoAnswer(_)), "{refused:?}");
 }
@@ -473,6 +500,54 @@ async fn the_session_url_is_https_at_the_overlay_name_and_a_failed_proof_leaves_
     let refused = ragon_launcher::node::overlay_session(&resolves_to(squatter), Some(&home), &remembered(squatter)).await.unwrap_err();
     assert!(refused.to_string().contains("did not prove it is") && !refused.to_string().contains("reset-pin"), "{refused}");
     assert!(proxy::overlay_binding().is_none());
+}
+
+#[test]
+async fn a_remembered_overlay_machine_that_joined_a_cluster_leads_to_its_primary() {
+    // Tracker #1109: only the primary is used, over the VPN too, and it proves itself under its own pin.
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    const PRIMARY: &str = "22222222-2222-4222-8222-222222222222";
+    const PRIMARY_NAME: &str = "ragon-22222222-2222-4222-8222-222222222222.netbird.selfhosted";
+    let (gate, primary_gate) = (ca("gate"), ca("primary"));
+    let (member, sent) = node(&gate, &[OVERLAY], NODE, Info::Follows(PRIMARY)).await;
+    let (primary, _) = node(&primary_gate, &[PRIMARY_NAME], PRIMARY, Info::Answer).await;
+    // The primary is asked at the model port of the remembered machine.
+    let both = by_name(PRIMARY_NAME, primary, member).await;
+    let resolver = move |name: &str, _: u16| {
+        assert!([OVERLAY, PRIMARY_NAME].contains(&name), "only the two overlay names may be resolved: {name}");
+        vec![both]
+    };
+    let peer = || ragon_node_locator::node_peer(PRIMARY_NAME).unwrap();
+    let start = async |home: &std::path::Path, peers: Vec<ragon_node_locator::Node>| {
+        ragon_launcher::node::overlay_primary_session(&resolver, Some(home), &remembered(both), || peers).await
+    };
+    let home = home("joined", Some((NODE, &gate)));
+
+    // The primary has no address on the VPN, or two machines claim it: one sentence that says what to do.
+    for peers in [vec![], vec![peer(), peer()]] {
+        let refused = start(&home, peers).await.unwrap_err().to_string();
+        assert!(refused.contains("(node-22222222) has no address of its own on the VPN: start ragon once on"), "{refused}");
+        assert!(proxy::overlay_binding().is_none());
+    }
+    // It has one, but this computer never met it: refused like every unproven machine.
+    assert!(start(&home, vec![peer()]).await.unwrap_err().to_string().contains(auth::NO_PIN_OVERLAY));
+    assert!(proxy::overlay_binding().is_none());
+
+    let pin = auth::pin::path(&home, PRIMARY);
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(pin, primary_gate.cert.pem()).unwrap();
+    let (url, used) = start(&home, vec![peer()]).await.expect("the primary");
+    assert_eq!((url, used.unwrap().node), (format!("https://{PRIMARY_NAME}:{}", both.port()), PRIMARY.to_string()));
+    assert!(proxy::overlay_binding().is_some_and(|bound| bound.node_id == PRIMARY));
+    assert!(sent.lock().unwrap().iter().all(|request| request.starts_with("GET /ragon/v1/info ")), "the node was only asked who it is");
+    proxy::bind_overlay(None);
+
+    // A machine that follows no primary is used itself.
+    let (alone, _) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
+    let resolver = resolves_to(alone);
+    let (url, used) = ragon_launcher::node::overlay_primary_session(&resolver, Some(&home), &remembered(alone), || panic!("not asked")).await.unwrap();
+    assert_eq!((url, used), (format!("https://{OVERLAY}:{}", alone.port()), None));
+    proxy::bind_overlay(None);
 }
 
 #[test]

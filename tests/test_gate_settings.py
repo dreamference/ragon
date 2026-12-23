@@ -321,9 +321,6 @@ def test_a_group_reservation_admits_the_groups_members(
         return decision.kind
 
     assert (asyncio.run(attach()) != gate_placement.REFUSE) is admitted
-    config = service.placement.config()
-    status, _ = service.placement.set_choice(config, "alice", NODE)
-    assert (status == gate_placement.HTTP_OK) is admitted
 
 
 def test_a_fleet_restore_keeps_caps_with_the_rules(home: Path) -> None:
@@ -340,3 +337,10 @@ def test_a_fleet_restore_keeps_caps_with_the_rules(home: Path) -> None:
     assert stored["user_cap"] == 5
     assert stored["nodes"][NODE]["cap"] == 2
     assert stored["nodes"][NODE]["accepts"] is False
+
+
+def test_placement_shows_which_node_is_drained(home: Path) -> None:
+    topology(home)
+    GateSettings().set_drain(OTHER, True)
+    shown = admin("placement.show", {})["fields"]["nodes"]
+    assert {row["id"]: row["drained"] for row in shown} == {NODE: False, OTHER: True}

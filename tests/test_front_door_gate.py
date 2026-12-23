@@ -4,6 +4,8 @@ Each gate runs as its container runs it: the files `ModelGate.start` copies, iso
 of its own. A primary and two nodes have real certificates; their engines are stand-ins.
 """
 
+import asyncio
+import contextlib
 import http.server
 import json
 import re
@@ -22,12 +24,14 @@ from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_claude_keys import GROUP_FILE, KEYS_FILE, ThinkingKeys
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
-from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL, GateSettings
 from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -356,6 +360,77 @@ def test_a_conversation_without_a_session_id_stays_on_its_node(machines):
     assert b"prompt_cache_key" not in bodies, "a start must not bind a session of the engine"
 
 
+@pytest.fixture
+def admin(machines, monkeypatch):
+    """Runs an Admin action on the primary; its settings folder is the one its gate reads."""
+    folder = Path.home() / GATE_DIR_REL  # a folder of the test
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.symlink_to(machines[0].folder)
+    monkeypatch.setattr(model_gate, "GATE_DIR", folder)
+    paired = [{"node": NODE, "name": "a"}, {"node": OTHER, "name": "b"}]
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda _cls: paired))
+
+    def run(action, **inputs):
+        done = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux")
+        assert done["ok"], done
+        return done["fields"]
+
+    return run
+
+
+def test_the_gate_uses_a_cap_and_a_drain_that_admin_saves(machines, admin):
+    """The first look at the nodes is no request: an idle cluster has states too."""
+    front, a, b = machines
+    body = {"model": "m", "input": "hi", "stream": True}
+
+    def rows():
+        return {row["id"]: row for row in admin("fleet.nodes")["nodes"]}
+
+    front.until(lambda: rows()[NODE]["state"] == rows()[OTHER]["state"] == "ready")
+    admin("node.drain", name=OTHER)
+    front.until(lambda: rows()[OTHER]["state"] == "draining")
+    assert (rows()[OTHER]["reason"], rows()[OTHER]["drained"]) == ("admin", True)
+    admin("fleet.cap.set", node=NODE, cap=1)
+    a.engine.free.clear()
+    with front.send(body, "thread-id: t1", "session-id: g1"):
+        front.until(lambda: a.engine.running == 1)
+        assert front.turn("t2") == "m", "the node has two seats; Admin lowered it to one"
+        front.until(lambda: rows()[NODE]["sessions"] == 1)
+        assert (rows()[NODE]["seats"], rows()[NODE]["cap"]) == (2, 1)
+        assert b.engine.bodies == []
+        admin("fleet.cap.set", node=NODE)
+        with front.send(body, "thread-id: t3", "session-id: g3"):
+            front.until(lambda: a.engine.running == 2)
+    a.engine.free.set()
+    front.until(lambda: a.engine.running == 0)
+    admin("node.undrain", name=OTHER)
+    front.until(lambda: rows()[OTHER]["state"] == "ready")
+    a.engine.free.clear()
+    with front.send(body, "thread-id: t1", "session-id: g1"):
+        front.until(lambda: a.engine.running == 1)
+        assert front.turn("t4") == "b", "it takes requests again"
+
+
+def test_the_cap_on_a_user_that_admin_saves_counts_at_once(machines, admin):
+    front, a, b = machines
+    front.turn()
+    a.engine.free.clear()
+    b.engine.free.clear()
+    body = {"model": "m", "input": "hi", "stream": True}
+    assert admin("fleet.user-cap.set", cap=1) == {"userCap": 1, "changed": True}
+    assert admin("fleet.nodes")["userCap"] == 1
+    with front.send(body, "session-id: g1", "thread-id: t1"):
+        front.until(lambda: a.engine.running + b.engine.running == 1)
+        with front.send(body, "session-id: g2", "thread-id: t2") as waits:
+            time.sleep(0.3)
+            assert a.engine.running + b.engine.running == 1
+            assert admin("fleet.user-cap.set")["userCap"] == 4
+            front.until(lambda: a.engine.running + b.engine.running == 2)
+            a.engine.free.set()
+            b.engine.free.set()
+            assert b"Hello" in b"".join(iter(lambda: waits.recv(65536), b""))
+
+
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     front, a, b = machines
     home = front.turn("s1")
@@ -367,6 +442,30 @@ def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     second.stop()
     assert front.turn("s1") in ("m", first.engine.model)
     second.start()
+
+
+def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_named(machines):
+    front, a, b = machines
+    home = front.turn("s1")
+    (first, _), (second, second_id) = ((a, NODE), (b, OTHER))[:: 1 if home == "a" else -1]
+    body = {"model": "m", "input": "hi", "stream": True}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1") as asked:
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("s2") == second.engine.model, "the other node is there to take over"
+        before = len(second.engine.bodies)
+        first.process.kill()
+        answer = b"".join(iter(lambda: asked.recv(65536), b""))
+        front.until(lambda: first.engine.left == 1)
+    assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer, answer
+    assert set(re.findall(rb'"model": "([^"]+)"', answer)) == {second.engine.model.encode()}
+    assert len(second.engine.bodies) == before + 1
+    assert front.engine.bodies == [], "the primary's own model answered nothing"
+
+    front.until(lambda: any(row["retries"] for row in routed(front)))
+    (row,) = [row for row in routed(front) if row["retries"]]
+    assert (row["node"], row["outcome"], row["status"]) == (second_id, "finished", 200)
+    assert row["retries"] == 1
 
 
 def test_the_answers_of_a_node_have_what_the_gate_adds_to_its_own(machines):
@@ -640,6 +739,158 @@ def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: 
     assert sse("m")[1] in answers[0]
 
 
+def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, primary):  # noqa: F811
+    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    settings = GateSettings(machine.folder)
+    engine = machine.engine
+    body = {"model": "m", "input": "hi", "stream": True}
+
+    def second_waits():
+        """Whether the second of two sessions of a user waits for the end of the first."""
+        engine.free.clear()
+        with machine.send(body, "session-id: g1") as one:
+            machine.until(lambda: engine.running == 1)
+            with machine.send(body, "session-id: g2") as two:
+                time.sleep(0.5)
+                together = engine.running
+                engine.free.set()
+                for link in (one, two):
+                    assert b"Hello" in b"".join(iter(lambda each=link: each.recv(65536), b""))
+        machine.until(lambda: engine.running == 0)
+        return together == 1
+
+    assert not second_waits()
+    settings.set_user_cap(1)
+    assert second_waits()
+    settings.set_user_cap(None)
+    assert not second_waits()
+    settings.set_node_cap(PRIMARY, 1)
+    assert second_waits()
+
+    maintain(machine)
+    assert machine.turn("s1") == "m", "without nodes maintenance stops no model request"
+    hold(machine)
+    answer = machine.post(body)
+    assert answer.startswith(b"HTTP/1.1 503 ") and b"benchmark_running" in answer
+    machine.close()
+
+
+@pytest.mark.parametrize("cap", ["own model", "user"])
+@pytest.mark.parametrize("path", [RESPONSES, "/v1/chat/completions"])
+def test_a_request_that_runs_when_the_first_cap_is_saved_counts(tmp_path, primary, cap, path):  # noqa: F811
+    """It went to the engine before anything was scheduled, and its seat is taken all the same."""
+    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    settings, engine = GateSettings(machine.folder), machine.engine
+    talk = (
+        {"input": "hi"} if path == RESPONSES else {"messages": [{"role": "user", "content": "hi"}]}
+    )
+    body = {"model": "m", **talk, "stream": True}
+
+    def whole(link):
+        return b"".join(iter(lambda: link.recv(65536), b""))
+
+    for left in (False, True):  # the first request ends, or its client leaves
+        engine.free.clear()
+        with machine.send(body, "session-id: g1", path=path) as one:
+            machine.until(lambda: engine.running == 1)
+            if cap == "user":
+                settings.set_user_cap(1)
+            else:
+                settings.set_node_cap(PRIMARY, 1)
+            two = machine.send(body, "session-id: g2", path=path)
+            time.sleep(0.5)
+            assert engine.running == 1, "the only seat is taken"
+            if left:
+                one.close()
+                machine.until(lambda: (engine.left, engine.running) == (1, 1))
+            engine.free.set()
+            assert left or b"Hello" in whole(one)
+            assert whole(two).startswith(b"HTTP/1.1 200 ")
+            two.close()
+        machine.until(lambda: engine.running == 0)
+        settings.set_user_cap(None)
+        settings.set_node_cap(PRIMARY, None)
+        assert machine.turn("s3") == "m", "the caps are gone again, and nothing is left over"
+    machine.close()
+
+
+def test_a_request_takes_one_seat_when_placing_begins_as_it_goes_to_the_engine(tmp_path):
+    """The gate remembers it, then looks for a seat; the first cap is saved between the two."""
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    made, seats = ModelGateNodes(gate, None, tmp_path), []
+
+    class Front:
+        active = False
+        begins = False
+
+        def follow(self):
+            self.active = self.begins
+
+        def runs_already(self, user, _headers):
+            seats.append(user)
+            return 7
+
+        def over(self, number):
+            seats.append(number)
+
+        @contextlib.contextmanager
+        def own_seat(self):
+            seats.append("own")
+            yield
+
+    made.front = front = Front()
+
+    async def request():
+        made.goes_direct(("POST", RESPONSES, []), "alice", "10.0.0.9")
+        front.begins = True
+        with made.seat("POST", RESPONSES):
+            assert seats == ["alice"]
+
+    async def later():
+        with made.seat("POST", RESPONSES):
+            pass
+
+    async def both():
+        await asyncio.create_task(request())
+        await asyncio.create_task(later())
+
+    asyncio.run(both())
+    assert seats == ["alice", 7, "own"]
+
+
+def test_a_running_request_counts_when_the_front_door_sees_the_first_cap_itself(tmp_path):
+    """After the last node left, it still reads Admin's settings every few seconds."""
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    made, seats = ModelGateNodes(gate, None, tmp_path), []
+
+    class Front:
+        active = False
+
+        def follow(self):
+            pass
+
+        def runs_already(self, user, _headers):
+            seats.append(user)
+            return 7
+
+        def over(self, number):
+            seats.append(number)
+
+    made.front = front = Front()
+
+    async def request():
+        made.goes_direct(("POST", RESPONSES, []), "alice", "10.0.0.9")
+        front.active = True
+        assert made.active() and made.active()
+        assert seats == ["alice"]
+
+    async def one():
+        await asyncio.create_task(request())
+
+    asyncio.run(one())
+    assert seats == ["alice", 7]
+
+
 def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):
     gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
     made = ModelGateNodes(gate, None, tmp_path)
@@ -785,10 +1036,18 @@ class ChatEngine(Engine):
         call.wfile.write(b"".join([*rest, b"data: [DONE]\n\n"]))
 
 
+def start_all(front, *others):
+    """Start the nodes and then the primary: with the Messages API on it asks them at once."""
+    for machine in others:
+        machine.start()
+        machine.until(lambda machine=machine: machine.is_open(machine.link))
+    front.start()
+
+
 @pytest.fixture
-def messages(machines, tmp_path):
-    """The machines with the Messages API on, and a key of an account of the primary."""
-    front, *others = machines
+def chatting(machines, tmp_path):
+    """The machines with chat engines, stopped; the primary has the Messages API and a key."""
+    front = machines[0]
     for machine in machines:
         model = machine.engine.model
         machine.stop()
@@ -803,13 +1062,16 @@ def messages(machines, tmp_path):
     front.accounts = accounts.server_address[1]
     settings = json.loads((front.folder / "node.json").read_text())
     (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
-    for machine in machines:
-        machine.start()
-    for machine in others:
-        machine.until(lambda machine=machine: machine.is_open(machine.link))
     yield machines
     accounts.shutdown()
     accounts.server_close()
+
+
+@pytest.fixture
+def messages(chatting):
+    """The machines with the Messages API on at the primary."""
+    start_all(*chatting)
+    return chatting
 
 
 def ask(front, *headers, **fields):
@@ -865,6 +1127,26 @@ def test_a_messages_session_keeps_its_node_and_one_without_a_name_has_none(messa
     seen += b"".join(first.engine.bodies + second.engine.bodies).decode()
     seen += (front.folder / "runtime" / "routing.jsonl").read_text() + front.log
     assert "RAWNAME" not in seen and front.key not in seen
+
+
+def test_a_claude_request_that_runs_when_the_first_cap_is_saved_counts(messages):
+    front, *_ = messages
+    front.stop()
+    (front.folder / NODES_FILE).write_text('{"version": 1, "nodes": {}}', encoding="utf-8")
+    front.start()
+    engine = front.engine
+    engine.free.clear()
+    body, sent = ask(front, "x-claude-code-session-id: one", stream=True)
+    with front.send(body, *sent, path=MESSAGES) as one:
+        front.until(lambda: engine.running == 1)
+        GateSettings(front.folder).set_user_cap(1)
+        with front.send(body, *sent[:2], "x-claude-code-session-id: two", path=MESSAGES) as two:
+            time.sleep(0.5)
+            assert engine.running == 1, "the user's only session runs"
+            engine.free.set()
+            for link in (one, two):
+                assert b"message_stop" in b"".join(iter(lambda each=link: each.recv(65536), b""))
+    assert answered_by(front) == "m"
 
 
 def test_what_a_key_uses_on_the_nodes_is_counted(messages):
@@ -989,6 +1271,43 @@ def held_words(answer):
     status = int(answer.split()[1])
     error = json.loads(answer.partition(b"\r\n\r\n")[2])["error"]
     return status, error["type"], error["message"]
+
+
+def alone(front):
+    """The primary of `messages`, without its nodes."""
+    front.stop()
+    (front.folder / NODES_FILE).write_text('{"version": 1, "nodes": {}}', encoding="utf-8")
+    front.start()
+
+
+def test_a_run_on_a_capped_primary_without_nodes_refuses_a_claude_client(messages):
+    front, *_ = messages
+    alone(front)
+    hold(front)
+    body, sent = ask(front)
+    before = held_words(front.post(body, *sent, path=MESSAGES))
+    GateSettings(front.folder).set_user_cap(1)
+    assert held_words(front.post(body, *sent, path=MESSAGES)) == before
+    assert before[:2] == (403, "permission_error")
+    assert front.engine.heads == [], "nothing reached the engine that the run holds"
+
+
+def test_requests_of_one_claude_session_share_the_seat_of_the_one_that_ran_already(messages):
+    """The first cap is saved while the session's first request runs."""
+    front, *_ = messages
+    alone(front)
+    engine = front.engine
+    engine.free.clear()
+    body, sent = ask(front, "x-claude-code-session-id: one", stream=True)
+    with front.send(body, *sent, path=MESSAGES) as one:
+        front.until(lambda: engine.running == 1)
+        GateSettings(front.folder).set_user_cap(1)
+        with front.send(body, *sent, path=MESSAGES) as two:
+            front.until(lambda: engine.running == 2)
+            engine.free.set()
+            for link in (one, two):
+                answer = b"".join(iter(lambda each=link: each.recv(65536), b""))
+                assert b"message_stop" in answer
 
 
 def test_a_hold_on_the_primary_leaves_the_nodes_to_a_claude_client(messages):
@@ -1127,3 +1446,115 @@ def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_pa
     assert sum(row["tokens"] for row in shown("t-alice", "day")["fields"]["rows"]) == 39
     refused = shown("t-bob", "user")
     assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)
+
+
+# -- a session with thinking that moves to another node (RAGON_CLAUDE_API CL-27) ------------------
+
+
+def reasons(call, body):
+    """An engine's answer whose model reasoned."""
+    message = {"role": "assistant", "content": "Yes.", "reasoning_content": "Let me see."}
+    choice = {"index": 0, "message": message, "finish_reason": "stop"}
+    call.reply(200, json.dumps({"id": "c", "choices": [choice], "usage": COUNTS}).encode())
+
+
+@pytest.fixture
+def thinkers(chatting):
+    """The machines with the Messages API on at the nodes too, and with models that reason."""
+    front, *others = chatting
+    for machine in chatting:
+        machine.engine.answer = reasons
+    for node in others:
+        node.accounts = front.accounts
+        known = json.loads((node.folder / "node.json").read_text())
+        (node.folder / "node.json").write_text(json.dumps({**known, "claude_api": True}))
+    start_all(*chatting)
+    return chatting
+
+
+def group_file(node):
+    return node.folder / "runtime" / GROUP_FILE
+
+
+def think(machine, key, *earlier):
+    """One Messages turn at a machine's own gate: the answer's thinking block and what was dropped."""
+    user = {"role": "user", "content": "hi"}
+    said = {"role": "assistant", "content": [*earlier, {"type": "text", "text": "Yes."}]}
+    turns = [user, said, user] if earlier else [user]
+    body = {"model": machine.engine.model, "max_tokens": 64, "messages": turns}
+    headers = (f"x-api-key: {key}", "anthropic-version: 2023-06-01")
+    answer = machine.post(body, *headers, path=MESSAGES)
+    head, _, text = answer.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200 "), answer
+    return json.loads(text)["content"][0], b"ignored=thinking" in head
+
+
+def reasoning_seen(machines):
+    """Whether a request to one of the engines had the earlier reasoning in it."""
+    return any(b"Let me see." in body for machine in machines for body in machine.engine.bodies)
+
+
+def test_a_session_keeps_its_thinking_on_every_node_of_the_group(thinkers):
+    front, a, b = thinkers
+    front.until(lambda: group_file(a).is_file() and group_file(b).is_file())
+    for first in thinkers:
+        block, _ = think(first, front.key)
+        assert (block["type"], block["thinking"]) == ("thinking", "Let me see.")
+        for other in thinkers:
+            for machine in thinkers:
+                machine.engine.bodies.clear()
+            assert think(other, front.key, block)[1] is False, (first.folder, other.folder)
+            assert reasoning_seen(thinkers), "the model gets its reasoning back"
+            assert think(other, front.key, {**block, "thinking": "Another."})[1] is True
+    # The key is in the two files only their gate's user reads, and in no log.
+    (row,) = json.loads((front.folder / "runtime" / KEYS_FILE).read_text())["keys"]
+    assert all(row["key"] in group_file(node).read_text() for node in (a, b))
+    assert not any(row["key"] in machine.log for machine in thinkers)
+
+
+def test_a_node_takes_the_groups_new_key_and_loses_it_when_it_leaves(thinkers):
+    front, a, _ = thinkers
+    front.until(lambda: group_file(a).is_file())
+    old, _ = think(a, front.key)
+    # A month later, for the primary: its key is too old to sign, and still accepted.
+    front.stop()
+    path = front.folder / "runtime" / KEYS_FILE
+    (row,) = json.loads(path.read_text())["keys"]
+    path.write_text(json.dumps({"keys": [{**row, "made": row["made"] - 31 * 86400}]}))
+    front.start()
+    front.until(lambda: len(json.loads(group_file(a).read_text())["keys"]) == 2)
+    new, dropped = think(a, front.key, old)
+    assert not dropped and new["signature"] != old["signature"]
+    assert think(front, front.key, new)[1] is False
+    # A restarted node still has them. One that left the group has not, and says so.
+    a.stop()
+    a.start()
+    assert think(a, front.key, new)[1] is False
+    (a.certificates / "node.pem").unlink()
+    a.until(lambda: not group_file(a).exists())
+    own, dropped = think(a, front.key, new)
+    assert dropped and think(a, front.key, own)[1] is False
+
+
+def report(node, *lines, context=True):
+    head = "\r\n".join(["GET /ragon/v1/load HTTP/1.1", "Host: node", *lines, "", ""])
+    tls = ClusterTls.primary_client_context() if context else None
+    return _raw(node.link, head.encode(), tls)
+
+
+def test_only_the_primary_hands_keys_over_and_only_to_a_node_with_the_api_on(messages, tmp_path):
+    front, node, _ = messages
+    front.stop()  # so that only this test asks
+    line = "ragon-thinking-keys: " + ThinkingKeys(str(tmp_path)).for_node([])
+    # The nodes of `messages` have the API off: the report is as it was, and nothing is kept.
+    assert b"thinking_keys" not in report(node, line) and not group_file(node).exists()
+    known = json.loads((node.folder / "node.json").read_text())
+    (node.folder / "node.json").write_text(json.dumps({**known, "claude_api": True}))
+    assert b'"thinking_keys": []' in report(node)
+    assert report(node, line, context=False) == b"", "without the primary's certificate"
+    node.post(b"", line, path="/ragon/v1/load")  # nor at the port the clients use
+    assert b'"thinking_keys": []' in report(node, "ragon-thinking-keys: e30=")
+    assert not group_file(node).exists()
+    held = re.search(rb'"thinking_keys": \["([0-9a-f]{8})"\]', report(node, line))
+    assert held and group_file(node).is_file()
+    assert held[1].decode() in (tmp_path / KEYS_FILE).read_text()

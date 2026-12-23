@@ -7,6 +7,7 @@ Below: no real `docker` command that changes something, no sudo and no systemd u
 """
 
 import contextlib
+import functools
 import ipaddress
 import os
 import re
@@ -15,7 +16,7 @@ import socketserver
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from weakref import WeakKeyDictionary
@@ -2213,6 +2214,23 @@ def _installed_binary(program) -> str:
         if any(candidate == d or candidate.startswith(d + os.sep) for d in INSTALLED_BINARY_DIRS):
             return candidate
     return ""
+
+
+@pytest.fixture(scope="session")
+def built_example(tmp_path_factory) -> Callable[[str], str]:
+    """Copies a Rust test example out of the build's target directory and returns the copy's path.
+
+    The release build makes its examples in `~/.cache/dreamference/ragon-codex/target`, one of
+    INSTALLED_BINARY_DIRS, where no unmarked test may start a program. An example is not the
+    installed ragon, and the `installed_binary` mark would also lift the ban on the network.
+    """
+
+    @functools.cache
+    def staged(binary: str) -> str:
+        folder = tmp_path_factory.mktemp("built-example")
+        return str(shutil.copy2(binary, folder / Path(binary).name))
+
+    return staged
 
 
 # The model server's public port and the engine's behind the gate (vllm_server/model_gate.py).

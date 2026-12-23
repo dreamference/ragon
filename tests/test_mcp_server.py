@@ -214,7 +214,7 @@ def test_web_search_hands_the_category_time_range_and_language_to_the_program():
         patch.object(WebTools, "_run", return_value={}) as run,
     ):
         WebTools.search("climate summit", categories="social", time_range="week")
-    name, arguments, echo = run.call_args.args
+    name, arguments, echo, _ = run.call_args.args
     assert name == "ragon-search" and echo == {"query": "climate summit"}
     assert arguments[arguments.index("-c") + 1] == "social"
     assert arguments[arguments.index("-t") + 1] == "week" and "-l" not in arguments

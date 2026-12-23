@@ -8,6 +8,7 @@ use regex::bytes::Regex;
 use serde::Serialize;
 
 use crate::html_text::html_to_text;
+use crate::public_only::PublicOnly;
 use crate::share_links::{self, Walked};
 use crate::take_chars;
 
@@ -89,6 +90,20 @@ pub fn request_error(error: ureq::Error) -> String {
 /// A Google share link is resolved to the search or place it opens, without requesting Google's
 /// page (`share_links`); where its redirects lead anywhere else, that page is read as any other.
 pub fn fetch(url: &str, max_chars: i64) -> Result<FetchedPage, String> {
+    fetch_within(url, max_chars, None)
+}
+
+/// [`fetch`] from public addresses only, within the guard's domains; `guard` says afterwards why it
+/// refused one.
+pub fn fetch_public(url: &str, max_chars: i64, guard: &PublicOnly) -> Result<FetchedPage, String> {
+    fetch_within(url, max_chars, Some(guard))
+}
+
+fn fetch_within(
+    url: &str,
+    max_chars: i64,
+    guard: Option<&PublicOnly>,
+) -> Result<FetchedPage, String> {
     require_http_url(url)?;
     let proxy = crate::proxy_for(url, |name| std::env::var(name).ok())?;
     // Redirects are followed by the walk, which refuses a `Location` ureq would panic on.
@@ -97,7 +112,15 @@ pub fn fetch(url: &str, max_chars: i64) -> Result<FetchedPage, String> {
     } else {
         |_: &str| None
     };
-    let response = match share_links::walk(&crate::agent_with_redirects(proxy, 0), url, classify)? {
+    let agent = match guard {
+        Some(guard) => crate::public_agent(guard),
+        None => crate::agent_with_redirects(proxy, 0),
+    };
+    let allow = |address: &str| match guard {
+        Some(guard) => guard.check_url(address, |name| std::env::var(name).ok()),
+        None => Ok(()),
+    };
+    let response = match share_links::walk_allowed(&agent, url, allow, classify)? {
         Walked::Target {
             final_url,
             status,
@@ -159,6 +182,7 @@ pub fn download_pdf(
         &crate::agent_with_redirects(proxy, 0),
         url,
         &[("Accept", "application/pdf,*/*;q=0.8")],
+        |_| Ok(()),
         |_| None,
     )? {
         Walked::Response(response) => response,
@@ -349,6 +373,109 @@ pub fn render_text(page: &FetchedPage, max_chars: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public_only::{Domains, Internet, Refused};
+    use std::io::{BufRead, Write};
+    use std::sync::{Arc, Mutex};
+
+    /// Serves every address of a test's internet; the requests it saw, as `host path`.
+    fn internet(names: Vec<(&'static str, &'static str)>) -> (Internet, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = std::io::BufReader::new(stream.unwrap());
+                let (mut path, mut host) = (String::new(), String::new());
+                loop {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(rest) = line.strip_prefix("GET ") {
+                        path = rest.split(' ').next().unwrap().to_string();
+                    } else if let Some(rest) = line.strip_prefix("Host: ") {
+                        host = rest.trim().to_string();
+                    }
+                }
+                log.lock().unwrap().push(format!("{host} {path}"));
+                // `/to/<host>` leads to that host's page.
+                let head = match path.strip_prefix("/to/") {
+                    Some(next) => format!("302 Found\r\nLocation: http://{next}/page"),
+                    None => "200 OK".to_string(),
+                };
+                let answer = format!(
+                    "HTTP/1.1 {head}\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\
+                     Connection: close\r\n\r\na page"
+                );
+                let _ = stream.get_mut().write_all(answer.as_bytes());
+            }
+        });
+        (Internet { names, server }, seen)
+    }
+
+    #[test]
+    fn a_guarded_fetch_asks_no_host_it_may_not_ask() {
+        let list = |entries: &[&str]| -> Vec<String> {
+            entries.iter().map(|one| one.to_string()).collect()
+        };
+        let only = |entries: &[&str]| Domains {
+            allowed: list(entries),
+            blocked: Vec::new(),
+        };
+        let not = |entries: &[&str]| Domains {
+            allowed: Vec::new(),
+            blocked: list(entries),
+        };
+        let start = "http://docs.example/to/";
+        for (domains, last, refused) in [
+            (Domains::default(), "other.example", None),
+            (
+                Domains::default(),
+                "inside.example",
+                Some(Refused::NotPublic),
+            ),
+            (Domains::default(), "10.0.0.1", Some(Refused::NotPublic)),
+            (only(&["docs.example"]), "www.docs.example", None),
+            (
+                only(&["docs.example"]),
+                "other.example",
+                Some(Refused::NotAllowed),
+            ),
+            (not(&["other.example"]), "www.docs.example", None),
+            (
+                not(&["other.example"]),
+                "other.example",
+                Some(Refused::NotAllowed),
+            ),
+            // A host with a slash is the same rule.
+            (only(&["docs.example/"]), "www.docs.example", None),
+            (
+                not(&["other.example/"]),
+                "other.example",
+                Some(Refused::NotAllowed),
+            ),
+        ] {
+            let (net, seen) = internet(vec![
+                ("docs.example", "93.184.215.14"),
+                ("www.docs.example", "93.184.215.15"),
+                ("other.example", "1.1.1.1"),
+                ("inside.example", "192.168.1.1"),
+            ]);
+            let mut guard = PublicOnly::within(domains.clone());
+            guard.internet = Some(Arc::new(net));
+            let page = fetch_public(&format!("{start}{last}"), 100, &guard);
+            assert_eq!(guard.refused(), refused, "{domains:?} {last}: {page:?}");
+            let mut asked = vec![format!("docs.example /to/{last}")];
+            if refused.is_none() {
+                asked.push(format!("{last} /page"));
+                assert_eq!(page.unwrap().text.trim(), "a page");
+            } else {
+                assert!(page.is_err());
+            }
+            assert_eq!(*seen.lock().unwrap(), asked, "{domains:?} {last}");
+        }
+    }
 
     #[test]
     fn a_download_is_kept_only_when_it_is_a_pdf_within_the_cap() {

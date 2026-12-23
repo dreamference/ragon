@@ -1,6 +1,6 @@
 # FrontDoor: the primary is the one door of a cluster
 
-**Status:** decided by the owner, 2026-12-22 (106 answers); nothing of the balancing is wired yet. **Release:** the MVP is a release gate of 0.9.12; the later stages are in §4. **Tracker:** ragon-tracker #1086.
+**Status:** decided by the owner, 2026-12-22 (106 answers); the balancing is wired since item 10 of §7. **Release:** the MVP is a release gate of 0.9.12; the later stages are in §4. **Tracker:** ragon-tracker #1086.
 
 **How to read this.** `[A12]` is answer 12 of the owner's question rounds of 2026-12-22. `[A0]` is the owner's ruling of the same day, before the rounds: a session returns to the node that holds its history, else the least loaded node; a node is never overfilled; when the primary is down, clients wait and the watchdog repairs it; nodes accept only the primary. `OP3` is open point 3 in §6: a question the answers do not settle. Where the text needs a value that is still open, it uses the recommended default and names the open point.
 "Audit" is the read-only audit of 2026-12-22. Its file and line numbers are those of next/0.9.12 at commit 1ac256987e. A statement that something exists today cites it.

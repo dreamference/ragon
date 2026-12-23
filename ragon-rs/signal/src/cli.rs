@@ -85,12 +85,16 @@ pub struct Invocation {
     pub bridge_commands: bool,
     /// Where the node's files are read: `/`, or a scratch folder in tests.
     pub host: Host,
+    /// The user's home, where this box's role is kept: a paired node refuses `setup` and `start`.
+    pub home: Option<PathBuf>,
+    /// A Windows node's service home, the other place the role is kept.
+    pub service_home: Option<PathBuf>,
 }
 
 impl Invocation {
     /// On the node itself.
     pub fn new(bridge: Option<PathBuf>, bridge_commands: bool) -> Invocation {
-        Invocation { bridge, bridge_commands, host: Host::system() }
+        Invocation { bridge, bridge_commands, host: Host::system(), home: ragon_node_locator::home_dir(), service_home: ragon_node_locator::this_service_home() }
     }
 }
 
@@ -244,6 +248,12 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         validate_arguments(command, args.get(1..).unwrap_or_default())
     {
         eprintln!("{problem}\n{USAGE}");
+        return 2;
+    }
+    // Before the Windows path below and before any process starts. `ragon signal` also asks in the
+    // launcher, which can find the primary's name; this covers `ragon-signal` run by itself.
+    if let Some(refusal) = ragon_node_locator::signal_refusal(invocation.home.as_deref(), invocation.service_home.as_deref(), args, &|_| None) {
+        eprintln!("{refusal}");
         return 2;
     }
     #[cfg(windows)]
@@ -1807,7 +1817,7 @@ mod tests {
         }
 
         fn invocation(&self) -> Invocation {
-            Invocation { bridge: std::env::current_exe().ok(), bridge_commands: false, host: self.host() }
+            Invocation { bridge: std::env::current_exe().ok(), bridge_commands: false, host: self.host(), home: None, service_home: None }
         }
     }
 
@@ -1869,6 +1879,24 @@ mod tests {
         assert_eq!(run(&args(&["help"]), &present), 0);
         // Nothing was made.
         assert!(node.host().instances().is_empty());
+    }
+
+    #[test]
+    fn setup_is_refused_on_a_paired_node_and_unchanged_on_a_single_box_and_the_primary() {
+        let node = Node::new("role").with("default");
+        let home = node.0.join("home");
+        let role = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(role.parent().unwrap()).unwrap();
+        let invocation = Invocation { home: Some(home), ..node.invocation() };
+        let setup = args(&["setup", "--name", "work", "--dry-run"]);
+        assert_eq!(run(&setup, &invocation), 0, "no role file: a single box");
+        std::fs::write(&role, r#"{"auth": "primary"}"#).unwrap();
+        assert_eq!(run(&setup, &invocation), 0, "the primary");
+        std::fs::write(&role, r#"{"primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#).unwrap();
+        assert_eq!(run(&setup, &invocation), 2);
+        assert_eq!(run(&args(&["setup", "--refresh", "--dry-run"]), &invocation), 2);
+        assert_eq!(run(&args(&["start"]), &invocation), 2);
+        assert_eq!(run(&args(&["help"]), &invocation), 0);
     }
 
     #[test]
@@ -2036,7 +2064,7 @@ mod tests {
 
     #[test]
     fn the_signature_check_fails_closed() {
-        let invocation = Invocation { bridge: None, bridge_commands: true, host: Host::system() };
+        let invocation = Invocation { bridge: None, bridge_commands: true, host: Host::system(), home: None, service_home: None };
         assert_eq!(run(&args(&["verify-signal-cli", "--file", "/nonexistent/a.tar.gz"]), &invocation), 2);
         assert_eq!(run(&args(&["verify-signal-cli", "--file", "/nonexistent/a.tar.gz", "--signature", "/nonexistent/a.tar.gz.asc"]), &invocation), 1);
         // The real signature over anything but the real tarball.
@@ -2056,7 +2084,7 @@ mod tests {
         let node = Node::new("account");
         let state = node.0.join("state");
         std::fs::create_dir_all(&state).unwrap();
-        let bridge = Invocation { bridge: None, bridge_commands: true, host: node.host() };
+        let bridge = Invocation { bridge: None, bridge_commands: true, host: node.host(), home: None, service_home: None };
         let init = [
             "init", "--state", &state.to_string_lossy(), "--account", "+15550000", "--signal-cli", "/x/signal-cli", "--version", "0.14.9",
             "--linked", "--own-uuid", "aci-1", "--own-device", "4", "--instance", "work", "--user", "owner",

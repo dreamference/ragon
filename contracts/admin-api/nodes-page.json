@@ -1,0 +1,41 @@
+{
+ "comment": "What Admin's Nodes page reads and sends (spec FrontDoor R42, R54, R55, R57; tracker #1119). `answer` is a whole answer of the read `fleet.nodes`: one row for each state the page shows. The server's test compares its keys and words with this file, the page's test draws it. `userCap` is the cap on each user's sessions that counts now: the saved one, else the default; null on a primary without nodes and without any saved cap, where sessions are not counted. `userCapDefault` is what counts once the saved cap is cleared, null in the same case.",
+ "actions": {
+  "fleet.nodes": {"risk": "read", "inputs": {}},
+  "fleet.cap.set": {"risk": "change", "inputs": {"node": "node id", "cap": "whole number from 1 to `seats`; left out: the measured cap again"}},
+  "fleet.user-cap.set": {"risk": "change", "inputs": {"cap": "whole number from 1; left out: the default again"}},
+  "node.drain": {"risk": "risky", "inputs": {"name": "node id"}},
+  "node.undrain": {"risk": "risky", "inputs": {"name": "node id"}}
+ },
+ "states": ["ready", "testing", "held-out", "draining", "down", "certificate", "unpaired", "unknown"],
+ "row": {
+  "id": "the node's id",
+  "name": "its name; the id when it has none",
+  "primary": "true for the primary's own row",
+  "state": "one of `states`; `unknown` when the primary's model server does not report the nodes now",
+  "reason": "the word beside the state (`version`, `admin`, ...), empty when there is none",
+  "detail": "the reason as a sentence, empty when there is none",
+  "drained": "true while Admin's drain is saved, whatever the state is",
+  "version": "its Ragon version, null when it is not known",
+  "sessions": "sessions that hold a seat now, null when it is not known",
+  "seats": "seats of its hardware tier, null when it is not known",
+  "cap": "the lowered cap, null when it is not lowered; above `seats` it changes nothing",
+  "lastError": "{when: UTC time, text} or null",
+  "secretsLeft": "true: the node is removed and the cluster's secrets are still on it"
+ },
+ "answer": {
+  "userCap": 4,
+  "userCapDefault": 4,
+  "nodes": [
+   {"id": "node-a", "name": "alpha", "primary": true, "state": "ready", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 3, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false},
+   {"id": "node-b", "name": "beta", "primary": false, "state": "ready", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 8, "seats": 12, "cap": 8, "lastError": {"when": "2026-12-23T09:15:00Z", "text": "The node did not answer in time."}, "secretsLeft": false},
+   {"id": "node-c", "name": "gamma", "primary": false, "state": "testing", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 0, "seats": null, "cap": null, "lastError": null, "secretsLeft": false},
+   {"id": "node-d", "name": "delta", "primary": false, "state": "held-out", "reason": "version", "detail": "The node runs 0.9.11, the primary runs 0.9.12.", "drained": false, "version": "0.9.11", "sessions": 0, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false},
+   {"id": "node-e", "name": "epsilon", "primary": false, "state": "draining", "reason": "admin", "detail": "", "drained": true, "version": "0.9.12", "sessions": 2, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false},
+   {"id": "node-f", "name": "zeta", "primary": false, "state": "down", "reason": "unreachable", "detail": "The node does not answer.", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": {"when": "2026-12-23T10:01:00Z", "text": "The node does not answer."}, "secretsLeft": false},
+   {"id": "node-g", "name": "eta", "primary": false, "state": "certificate", "reason": "node-expired", "detail": "", "drained": false, "version": "0.9.12", "sessions": null, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false},
+   {"id": "node-h", "name": "theta", "primary": false, "state": "unpaired", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": true},
+   {"id": "node-i", "name": "iota", "primary": false, "state": "unknown", "reason": "", "detail": "The primary's model server does not report the state of the nodes now.", "drained": false, "version": "0.9.12", "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": false}
+  ]
+ }
+}

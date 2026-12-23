@@ -23,43 +23,6 @@ import tr from "./i18n/tr.json";
 
 export const STRINGS = en;
 
-/** The native diff and undo texts, English only: not yet part of the 20 language files. */
-export const NATIVE_STRINGS = {
-  nativeDiffAll: "Open all available diffs",
-  nativeDiffProposed: "Proposed change",
-  nativeDiffCompleted: "Completed change",
-  nativeDiffUnavailable: "No native diff is available. The changes card can still show the patch text.",
-  nativeUndoUnavailable: "There is no completed turn available to undo.",
-  nativeUndoTurn: (id: string) => `Undo changes from turn ${id}?`,
-  nativeUndoDetail: "Files the turn created are deleted, and files it deleted or moved are put back, on disk right away. Other files are changed in the editor, with Auto Save off: review them there before saving.",
-  nativeUndoConfirm: "Undo changes",
-  nativeUndoFailed: "The editor could not complete every edit. Review the affected files.",
-  nativeUndoSkipped: (files: string[]) => `Undo skipped ${files.join("; ")}.`,
-  nativeUndoSkipDetail: (file: string, reason: string) => `${file} (${reason})`,
-  nativeUndoIncomplete: "change did not complete",
-  nativeUndoUnsafePath: "path is outside the workspace or invalid",
-  nativeUndoUnverified: "file or patch could not be verified",
-  nativeUndoReplaced: "the file was there before the turn, which replaced it",
-  nativeUndoMaybeReplaced: "it is not known whether the file was there before the turn",
-  nativeUndoLinked: "its change belongs with a file that is skipped",
-  nativeUndoLineEndings: "the original file mixes line endings, which the editor cannot restore",
-  nativeUndoInterrupted: "the workspace or turn is no longer active",
-  nativeUndoChanged: "file changed since the turn",
-  nativeUndoEditor: "could not open the file in an editor",
-  nativeUndoDirty: "editor has unsaved changes",
-  nativeUndoAutoSave: "Auto Save is on",
-  approvalDirty: (file: string) => `Save or revert ${file} first`,
-  approvalGone: "This diff has no change waiting for an answer, or the change is no longer as shown. Answer in the Ragon panel.",
-  approvalWhole: "Accept the whole request?",
-  approvalAccept: "Accept",
-  approvalAlso: (files: string[]) => `It also changes files this diff does not show: ${files.join(", ")}`,
-  approvalGrant: (folder: string) => `It also allows writing in ${folder} for the rest of the session.`,
-  dirtyLanded: (files: string[]) => `Ragon changed ${files.join(", ")} on disk. Your unsaved edits are still in the editor; saving them replaces that change.`,
-  dirtyCompare: "Compare",
-  dirtyCompareTitle: (file: string) => `${file} (on disk ↔ your unsaved edits)`,
-} as const;
-
-
 /** Shell commands, the same in every language. */
 export const INSTALL_COMMANDS = {
   posix: "bash install.sh",
@@ -90,4 +53,9 @@ export function languageOf(id: string | undefined): Language {
 /** The strings for a VS Code UI language id. */
 export function stringsFor(id: string | undefined): Strings {
   return TABLES[languageOf(id)];
+}
+
+/** `text` with each `{name}` replaced by its value, in one pass: a value that holds braces stays as it is. */
+export function fillText(text: string, values: Record<string, string>): string {
+  return text.replace(/\{(\w+)\}/g, (all, name: string) => values[name] ?? all);
 }

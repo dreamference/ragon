@@ -2212,8 +2212,11 @@ class VLLMServerManager:
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
         """
+        from dreamference.node.unpaired_node import UnpairedNode
+
         self._tell_context(None)
         self.refuse_small_context(max_context)
+        UnpairedNode.refuse_start()
 
         if not self.is_docker_available():
             raise RuntimeError(
@@ -2698,6 +2701,7 @@ class VLLMServerManager:
                     )
                     cmd = self.build_launch_command(**launch, gate=False)
                 ModelGate.remove(port)
+                ModelGate.stop_web()  # One left from a launch with the gate.
 
         _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
 
@@ -2813,6 +2817,7 @@ class VLLMServerManager:
         with contextlib.suppress(OSError):
             ModelGate.stop(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
 
     def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
         """Stops the vLLM Docker container for the given port.
@@ -2834,6 +2839,7 @@ class VLLMServerManager:
 
         ModelGate.stop(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
         _say(f"✅ Container {container_name} stopped.")
 
     def remove_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
@@ -2852,6 +2858,7 @@ class VLLMServerManager:
 
         ModelGate.remove(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
         _say(f"✅ Container {container_name} removed.")
 
     def show_request_logs(self, port: int = DEFAULT_MODEL_PORT) -> None:

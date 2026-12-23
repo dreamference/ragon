@@ -470,4 +470,4 @@ def test_install_ps1_verifies_the_plugin_mirror_against_sha256sums_before_instal
         'checksum in SHA256SUMS; nothing was installed." }'
     ) in text
     assert '$MirrorStage = Join-Path $MirrorParent ".$MirrorName.new"' in text
-    assert '$NodeMirrorDest = Join-Path $NodePaths.Root "plugins-mirror.tar.zst"' in text
+    assert '$NodeMirrorDest = Join-Path $Paths.Root "plugins-mirror.tar.zst"' in text
