@@ -109,7 +109,7 @@ async fn rig(tag: &str, groups: bool) -> Rig {
     let (hub, inbound) = mpsc::unbounded_channel();
     let api = MatrixApi::new(&root, "bot-token");
     let (syncer, renderer) = ragon_chat::matrix::pair_for_tests(api.clone(), dir.clone(), BOT, hub);
-    let syncer = syncer.with_groups(groups);
+    let (syncer, renderer) = (syncer.with_groups(groups), renderer.with_groups(groups));
     stand.people(ROOM, &[(BOT, "join"), (OWNER, "join"), (FRIEND, "join"), (EVE, "join")]);
     Rig { stand, api, dir, config, syncer, renderer, inbound }
 }
@@ -249,8 +249,8 @@ async fn invited_people_make_a_group_and_the_pairing_does_not_move_there() {
 #[tokio::test]
 async fn direct_conversations_work_as_before_with_groups_on() {
     let mut rig = rig("direct", true).await;
+    rig.stand.people("!dm:x", &[(BOT, "join"), (OWNER, "join"), (EVE, "leave")]);
     rig.events("!dm:x", None, vec![plain(OWNER, "hello")]).await;
-    assert!(rig.stand.calls("/members").is_empty());
     rig.stand.people("!other:x", &[(BOT, "join"), (OWNER, "join")]);
     rig.events("!other:x", None, vec![plain(OWNER, "over here")]).await;
     let text = |chat: &str, text: &str| Inbound::Text { chat: chat.into(), text: text.into() };
@@ -275,6 +275,58 @@ async fn a_direct_room_cannot_become_a_group() {
     assert_eq!(rig.stand.calls("/leave").len(), 3);
     assert!(rig.stand.calls("/send/").iter().all(|(_, body)| body["body"].as_str().unwrap().contains("Create a new room")));
     assert_eq!(run_command(&rig.dir, "matrix", &["allow".to_string(), ROOM.to_string()]).0, 0);
+}
+
+/// The joined count stays two while a third person is only invited.
+#[tokio::test]
+async fn a_direct_room_somebody_is_invited_to_is_left_before_anything_is_read() {
+    let mut rig = rig("invited-direct", true).await;
+    rig.stand.people("!dm:x", &[(BOT, "join"), (OWNER, "join"), (EVE, "invite")]);
+    rig.events("!dm:x", Some(2), vec![plain(OWNER, "something private")]).await;
+    assert!(rig.heard().is_empty());
+    assert_eq!(rig.stand.calls("/leave").len(), 1);
+    let invite = json!({ "type": "m.room.member", "sender": OWNER, "state_key": EVE, "content": { "membership": "invite" } });
+    rig.events("!dm:x", None, vec![invite]).await;
+    assert_eq!(rig.stand.calls("/leave").len(), 2, "the invitation alone is enough");
+}
+
+/// A new room's first batch may hold only joins and invitations: the pairing stays where it was, and
+/// the room is a group once more people are in it.
+#[tokio::test]
+async fn joining_and_inviting_do_not_move_the_pairing() {
+    let mut rig = rig("members-only", true).await;
+    let member = |who: &str, is: &str| json!({ "type": "m.room.member", "sender": OWNER, "state_key": who, "content": { "membership": is } });
+    rig.stand.people(ROOM, &[(BOT, "join"), (OWNER, "join")]);
+    rig.events(ROOM, Some(2), vec![member(OWNER, "join")]).await;
+    assert_eq!(Bindings::load(&rig.dir).get("matrix", OWNER).unwrap().chat, "matrix:!dm:x");
+    rig.stand.people(ROOM, &[(BOT, "join"), (OWNER, "join"), (FRIEND, "invite")]);
+    rig.events(ROOM, None, vec![member(FRIEND, "invite")]).await;
+    rig.events(ROOM, None, vec![tag(OWNER, "hello")]).await;
+    assert_eq!(rig.heard(), vec![group(OWNER, "hello")]);
+    assert_eq!(Bindings::load(&rig.dir).get("matrix", OWNER).unwrap().chat, "matrix:!dm:x");
+    assert!(rig.stand.calls("/leave").is_empty());
+}
+
+/// An answer or approval that was under way when somebody was invited is not sent there, nor one whose
+/// readers cannot be checked; a group gets its own.
+#[tokio::test]
+async fn a_private_answer_is_not_sent_once_somebody_else_is_invited() {
+    let rig = rig("pending-output", true).await;
+    let answer = |chat: &str| Outbound::Message { chat: chat.into(), markdown: "private".into() };
+    let approval = || Outbound::Approval { chat: "matrix:!dm:x".into(), id: "3".into(), text: "Run `make`?".into(), options: vec!["Approve once".into(), "Decline".into()] };
+    rig.renderer.render(answer("matrix:!dm:x")).await;
+    assert!(rig.stand.calls("/send/").is_empty(), "the members could not be read");
+    rig.stand.people("!dm:x", &[(BOT, "join"), (OWNER, "join")]);
+    rig.renderer.render(answer("matrix:!dm:x")).await;
+    rig.renderer.render(approval()).await;
+    assert_eq!(rig.stand.calls("/send/").len(), 2);
+    rig.stand.people("!dm:x", &[(BOT, "join"), (OWNER, "join"), (EVE, "invite")]);
+    rig.renderer.render(answer("matrix:!dm:x")).await;
+    rig.renderer.render(approval()).await;
+    assert_eq!(rig.stand.calls("/send/").len(), 2);
+    rig.events(ROOM, Some(4), vec![]).await;
+    rig.renderer.render(answer(CHAT)).await;
+    assert_eq!(rig.stand.calls("/send/").len(), 3);
 }
 
 #[tokio::test]

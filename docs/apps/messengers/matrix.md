@@ -40,7 +40,7 @@ matrix_groups = true
 
 1. Create a new, unencrypted room. Invite everyone and the bot before the first message. Only a user the bot already talks to can invite it.
 2. Mention the bot: `@ragon hello`. It answers once, with the command that allows this room and the room's ID.
-3. Run that command on the primary. Everyone in the room can read the answers.
+3. Run that command on the primary and type `yes`: everyone in the room can read the answers.
 4. Add the people who may start tasks with `ragon chat matrix group members add <group> <user ID>`, and [give the room a folder](groups.md#give-a-group-a-folder) if they should work in a repository.
 
 The bot reads a message that mentions it or replies to one of its messages, and nothing else. It does

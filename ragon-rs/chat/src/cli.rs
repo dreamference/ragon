@@ -570,6 +570,16 @@ pub async fn run_cli_with_browse_supervised(
     if let (Some(messenger), Some("group")) = (args.first().map(String::as_str), args.get(1).map(String::as_str))
         && crate::groups::MESSENGERS.contains(&messenger)
     {
+        // GR-5: at a terminal the owner confirms; the Admin page asks before it runs this command.
+        if messenger == "matrix"
+            && args.get(2).is_some_and(|arg| arg == "allow")
+            && args.len() >= 4
+            && stdin_is_terminal()
+            && !allow_confirmed(read_line(ALLOW_NOTICE, false).as_deref())
+        {
+            eprintln!("The group was not allowed.");
+            return 1;
+        }
         let _wecom_lock = if messenger == "wecom" {
             let lock = match wecom_lock(&dir) { Ok(lock) => lock, Err(code) => return code };
             if args.get(2).is_some_and(|arg| arg == "allow") && args.len() >= 4 {
@@ -577,7 +587,7 @@ pub async fn run_cli_with_browse_supervised(
                     eprintln!("Set up WeCom before allowing a group.");
                     return 1;
                 }
-                if !stdin_is_terminal() || read_line("Every member of the group can read the bot's answers. Type yes to allow the group: ", false).as_deref() != Some("yes") {
+                if !stdin_is_terminal() || !allow_confirmed(read_line(ALLOW_NOTICE, false).as_deref()) {
                     return 1;
                 }
             }
@@ -1402,6 +1412,13 @@ pub fn discord_options(text: &str) -> discord::Options {
         test_peer: discord_test_peer(text),
         groups: groups_on(text, "discord_groups"),
     }
+}
+
+/// What the owner confirms with a typed `yes` before a group is allowed (MESSENGER_GROUPS GR-5).
+const ALLOW_NOTICE: &str = "Every member of the group can read the bot's answers. Type yes to allow the group: ";
+
+fn allow_confirmed(answer: Option<&str>) -> bool {
+    answer == Some("yes")
 }
 
 /// Whether a messenger's bot serves groups: its own `[chat]` switch (`discord_groups`,
@@ -2861,6 +2878,15 @@ approval_timeout_s = 81
         assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_group_is_allowed_only_after_a_typed_yes() {
+        assert!(ALLOW_NOTICE.contains("can read the bot's answers"));
+        assert!(allow_confirmed(Some("yes")));
+        for no in [None, Some(""), Some("y"), Some("no")] {
+            assert!(!allow_confirmed(no), "{no:?}");
+        }
     }
 
     #[tokio::test]
