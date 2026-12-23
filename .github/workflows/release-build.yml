@@ -767,6 +767,8 @@ jobs:
           python -m pip install pytest
           export RAGON_DAEMON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest -q tests/test_codex_daemon_lifecycle.py
+          export RAGON_REQUIRE_CONFORM=1 RAGON_CONFORM_RAGON="$RAGON_DAEMON_TEST_BINARY"
+          python -m pytest -q tests/test_daemon_update.py
       - name: Experimental export matches the patched Rust protocol
         run: |
           sudo apt-get install -y --no-install-recommends zstd
