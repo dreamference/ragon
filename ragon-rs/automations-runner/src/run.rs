@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ragon_automations::{
     ADDITIONAL_CONTEXT_KEY, AutomationFile, AutomationInfo, AutomationKind, AutomationPatch,
-    AutomationStatus, AutomationStore, LoadedAutomation, MAX_ID_LEN, MAX_PROJECTS_PER_AUTOMATION,
+    AutomationStatus, AutomationStore, LoadedAutomation, MAX_ID_LEN,
     MAX_STANDALONE_PROMPT_CHARS, RunMode, RunRecord, RunState, THREAD_SOURCE_AUTOMATION,
     HEARTBEAT_CLIENT_ID_PREFIX, TURN_TRIGGER_CRON, TURN_TRIGGER_HEARTBEAT, format_automation_info, format_heartbeat_envelope,
     has_findings, parse_rrule, validate_automation_id, validate_heartbeat_prompt,
@@ -1127,6 +1127,30 @@ fn has_forbidden_permission_key(val: &Value) -> Option<&str> {
     }
 }
 
+/// The `cwds` a run may set on its own automation: folders already in its list, at least one.
+/// The list decides what later runs can write, their `/airgapped` level and which folders are
+/// trusted, and nobody is there to approve a wider one (spec section 5). A path is compared as
+/// written, so a folder below a listed one or a path with `..` counts as a new one.
+fn narrowed_cwds(current: &[String], wanted: &Value) -> Result<Vec<String>, String> {
+    let wanted = wanted.as_array().ok_or("cwds must be a list of folders")?;
+    let mut kept: Vec<String> = Vec::new();
+    for item in wanted {
+        let cwd = item.as_str().map(str::trim).unwrap_or_default();
+        if !current.iter().any(|known| known == cwd) {
+            return Err(format!(
+                "an automation run cannot add a folder to its cwds (`{cwd}`): only the user can, outside the run"
+            ));
+        }
+        if !kept.iter().any(|known| known == cwd) {
+            kept.push(cwd.to_owned());
+        }
+    }
+    if kept.is_empty() {
+        return Err("an automation run must keep at least one folder in its cwds".to_owned());
+    }
+    Ok(kept)
+}
+
 fn handle_in_run_tool_call(ctx: &Ctx<'_>, params: &Value) -> Value {
     let reply = |success: bool, text: String| {
         json!({
@@ -1228,18 +1252,11 @@ fn handle_in_run_tool_call(ctx: &Ctx<'_>, params: &Value) -> Value {
             if current.kind == AutomationKind::Heartbeat && args.contains_key("cwds") {
                 return reply(false, "a heartbeat automation cannot change cwds".to_owned());
             }
-            if let Some(cwds) = args.get("cwds").and_then(Value::as_array) {
-                let mut parsed_cwds = Vec::with_capacity(cwds.len());
-                for item in cwds {
-                    let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                        return reply(false, "cwds must contain non-empty strings".to_owned());
-                    };
-                    parsed_cwds.push(s.to_owned());
+            if let Some(cwds) = args.get("cwds").filter(|cwds| !cwds.is_null()) {
+                match narrowed_cwds(&current.cwds, cwds) {
+                    Ok(kept) => patch.cwds = Some(kept),
+                    Err(why) => return reply(false, why),
                 }
-                if parsed_cwds.len() > MAX_PROJECTS_PER_AUTOMATION {
-                    return reply(false, "too many projects in cwds".to_owned());
-                }
-                patch.cwds = Some(parsed_cwds);
             }
             match ctx.input.store.update(own_id, &patch, None, ctx.host.now_ms()) {
                 Ok(updated) => reply(

@@ -51,6 +51,8 @@ enum Turn {
     Approval,
     /// A dynamic tool call, then completion.
     ToolCall,
+    /// `automation_update` calls with these arguments, each answered before the next, then completion.
+    Updates(Vec<Value>),
     /// The server goes away after turn/start.
     Close,
     /// Commits a new file in the thread's folder, then completes.
@@ -198,6 +200,20 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         }
                         Turn::ToolCall => {
                             let _ = to_client.send(json!({"id": 901, "method": "item/tool/call", "params": {"tool": "automation_update"}}));
+                            said("done");
+                            done("completed", None);
+                        }
+                        Turn::Updates(calls) => {
+                            for (n, arguments) in calls.iter().enumerate() {
+                                let id = 920 + n;
+                                let _ = to_client.send(json!({"id": id, "method": "item/tool/call", "params": {
+                                    "threadId": active_thread_id, "namespace": "codex_app",
+                                    "tool": "automation_update", "arguments": arguments,
+                                }}));
+                                let Ok(answer) = from_client.recv() else { return };
+                                assert_eq!(answer["id"], id);
+                                seen.lock().unwrap().push(answer);
+                            }
                             said("done");
                             done("completed", None);
                         }
@@ -1458,6 +1474,89 @@ fn in_run_automation_update_enforces_self_only_rule() {
     assert_eq!(replies.iter().find(|m| m["id"] == 913).unwrap()["result"]["success"], true);
     assert_eq!(fx.store.load("other-auto").unwrap().file.unwrap().prompt, "Untouched.");
     assert_eq!(fx.store.load("daily-check").unwrap().file.unwrap().prompt, "Updated self check.");
+}
+
+/// Runs a scheduled automation on two projects whose run makes these `automation_update` calls.
+/// Answers what each call got and the definition file before and after.
+fn scheduled_run_updates(fx: &Fixture, calls: Vec<Value>) -> (Vec<bool>, String, String) {
+    let second = fx._tmp.path().join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    let mut auto = automation(fx, AutomationKind::Cron, "Check the build.", RunMode::Local);
+    let patch = ragon_automations::AutomationPatch {
+        cwds: Some([&fx.project, &second].map(|dir| dir.to_string_lossy().into_owned()).to_vec()),
+        ..Default::default()
+    };
+    auto = fx.store.update(&auto.id, &patch, None, 1_700_000_000_000).unwrap();
+    let toml = fx.codex_home.join("automations/daily-check/automation.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    let count = calls.len();
+    let (rec, log, _) = go(fx, &auto, Stub::new(Turn::Updates(calls)), false, None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    let log = log.lock().unwrap();
+    let answers = (920..920 + count)
+        .map(|id| log.iter().find(|m| m["id"] == id && m.get("result").is_some()).unwrap()["result"]["success"] == true)
+        .collect();
+    (answers, before, std::fs::read_to_string(&toml).unwrap())
+}
+
+#[test]
+fn a_scheduled_run_cannot_move_its_automation_to_another_folder() {
+    let fx = fixture();
+    let project = fx.project.to_string_lossy().into_owned();
+    let outside = fx._tmp.path().join("outside");
+    std::fs::create_dir_all(fx.project.join("sub")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let update = |cwds: Value| json!({"mode": "update", "id": "daily-check", "prompt": "Moved.", "cwds": cwds});
+    let calls = vec![
+        update(json!([outside])),
+        update(json!([project, outside])),
+        update(json!([format!("{project}/..")])),
+        update(json!([format!("{project}/sub")])),
+        update(json!(["/"])),
+        update(json!([])),
+        update(json!([""])),
+        update(json!([7])),
+        update(json!(outside)),
+    ];
+    let count = calls.len();
+    let (answers, before, after) = scheduled_run_updates(&fx, calls);
+    assert_eq!(answers, vec![false; count]);
+    // Nothing of a refused call is kept, its prompt neither.
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_scheduled_run_still_changes_its_prompt_and_schedule_and_can_drop_a_folder() {
+    let fx = fixture();
+    let project = fx.project.to_string_lossy().into_owned();
+    let second = fx._tmp.path().join("second").to_string_lossy().into_owned();
+    let (answers, _, _) = scheduled_run_updates(
+        &fx,
+        vec![
+            json!({"mode": "update", "id": "daily-check", "prompt": "Check the tests."}),
+            json!({"mode": "update", "id": "daily-check", "rrule": "RRULE:FREQ=HOURLY", "cwds": null}),
+            json!({"mode": "update", "id": "daily-check", "name": "Tests", "cwds": [project, second]}),
+        ],
+    );
+    assert_eq!(answers, [true, true, true]);
+    let file = fx.store.load("daily-check").unwrap().file.unwrap();
+    assert_eq!((file.prompt.as_str(), file.name.as_str()), ("Check the tests.", "Tests"));
+    assert!(file.rrule.contains("FREQ=HOURLY"), "{}", file.rrule);
+    assert_eq!(file.cwds, [project, second.clone()]);
+
+    let fx = fixture();
+    let second = fx._tmp.path().join("second").to_string_lossy().into_owned();
+    let project = fx.project.to_string_lossy().into_owned();
+    let (answers, _, _) = scheduled_run_updates(
+        &fx,
+        vec![
+            json!({"mode": "update", "id": "daily-check", "cwds": [second]}),
+            // A dropped folder does not come back from inside a run.
+            json!({"mode": "update", "id": "daily-check", "cwds": [project, second]}),
+        ],
+    );
+    assert_eq!(answers, [true, false]);
+    assert_eq!(fx.store.load("daily-check").unwrap().file.unwrap().cwds, [second]);
 }
 
 #[cfg(unix)]
