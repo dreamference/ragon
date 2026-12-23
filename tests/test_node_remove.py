@@ -7,19 +7,26 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
 
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_store import AccountsStore
-from dreamference.node import node_pairing
+from dreamference.node import node_pairing, node_remove
+from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_pool_check import NodePoolCheck
+from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_remove import NodeRemove
 from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_settings import NodeSettings
+from dreamference.node.removed_nodes import LIST, NODE, ROW, STEPS, RemovedNodes
 from dreamference.node.service_key import KEY_NAME
+from dreamference.vllm_server import model_gate
 
 NODE_ID = "0a1b2c3d-0000-4000-8000-00000000abcd"
 TAG = "0123456789abcdef"
@@ -637,3 +644,130 @@ def test_local_only_cannot_be_combined_with_wipe(paired, store, monkeypatch, cap
     assert "Choose either wipe or local-only cleanup." in capsys.readouterr().out
     assert paired == [] and _key_live(store)
     assert NodePairing.record_path(NODE_ID).exists()
+
+
+def test_an_old_record_without_any_pairing_id_is_removed(paired, store):
+    record = json.loads(NodePairing.record_path(NODE_ID).read_text())
+    assert not {"membership", "pairing_request", "pairing"} & set(record)
+    result = NodeRemove.remove(NODE_ID, store, local_only=True)
+    assert result["removed"] and result["failed"] == []
+    assert not NodePairing.record_path(NODE_ID).exists()
+
+
+@pytest.fixture
+def cluster(paired, monkeypatch, tmp_path):
+    """The machine is a primary; the revocation and the timers are stand-ins."""
+    NodeSettings.set_self_primary()
+    monkeypatch.setattr(NodeCertificate, "revoke", classmethod(lambda cls, node_id: None))
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodePoolTimer, "look_now", classmethod(lambda cls: True))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
+    return paired
+
+
+def _open_removal(*steps: str, record_stays: bool = False) -> dict:
+    """An open removal of the paired node, with these steps left."""
+    record = json.loads(NodePairing.record_path(NODE_ID).read_text())
+    DoorNodeList.place(NODE_ID, "127.0.0.1", 9)
+    removal = {**RemovedNodes.begin(record, ask_node=True), STEPS: list(steps)}
+    RemovedNodes._write(removal)
+    if not record_stays:
+        NodePairing.record_path(NODE_ID).unlink()
+    return removal
+
+
+def test_the_minute_check_leaves_a_node_that_is_being_paired_alone(cluster, monkeypatch):
+    _open_removal(ROW, NODE)
+    asked = []
+    monkeypatch.setattr(RemovedNodes, "_ask", lambda removal: asked.append(removal) or (True, ""))
+    entry = RemovedNodes.path(NODE_ID).read_text()
+    with NodePairing.member_lock(NODE_ID):
+        NodePoolCheck.tell_removed()
+        assert RemovedNodes.path(NODE_ID).read_text() == entry
+        assert asked == [] and NODE_ID in DoorNodeList.rows()
+    NodePoolCheck.tell_removed()
+    assert len(asked) == 1 and NODE_ID not in DoorNodeList.rows()
+    assert RemovedNodes.all() == []
+
+
+def test_a_request_to_leave_that_outlives_the_command_keeps_the_node_locked(
+    cluster, store, monkeypatch
+):
+    answered = threading.Event()
+
+    def ask(_removal):
+        assert answered.wait(30)
+        return False, "it said no"
+
+    monkeypatch.setattr(RemovedNodes, "_ask", ask)
+    monkeypatch.setattr(node_remove, "TELL_S", 0.2)
+    before = set(threading.enumerate())
+    try:
+        result = NodeRemove.remove(NODE_ID, store)
+        assert result["removed"] and result["unconfirmed"] == ["cluster-secrets"]
+        with pytest.raises(BlockingIOError), NodePairing.member_lock(NODE_ID, wait=False):
+            pytest.fail("the node can be paired while it is still asked to leave")
+    finally:
+        answered.set()
+        for thread in set(threading.enumerate()) - before:
+            thread.join(30)
+    with NodePairing.member_lock(NODE_ID, wait=False):
+        pass
+
+
+def test_a_follow_up_stops_when_the_node_has_a_record_again(cluster, monkeypatch):
+    removal = _open_removal(ROW, NODE, record_stays=True)
+    monkeypatch.setattr(RemovedNodes, "_ask", lambda _: pytest.fail("a paired node was asked"))
+    entry = RemovedNodes.path(NODE_ID).read_text()
+    record = NodePairing.record_path(NODE_ID).read_text()
+    RemovedNodes.tell(removal)
+    RemovedNodes.spread([removal])
+    RemovedNodes.give_up(removal)
+    read = {**removal, STEPS: [LIST], "why": "by hand"}
+    assert NODE_ID in DoorNodeList.rows()
+    assert RemovedNodes.path(NODE_ID).read_text() == entry
+    RemovedNodes._write(read)
+    entry = RemovedNodes.path(NODE_ID).read_text()
+    RemovedNodes.was_read(read)
+    assert RemovedNodes.path(NODE_ID).read_text() == entry
+    assert NodePairing.record_path(NODE_ID).read_text() == record
+
+
+def test_a_killed_removal_of_a_pushed_node_is_finished_by_the_same_command(
+    cluster, store, monkeypatch, capsys
+):
+    record = {"node": NODE_ID, "name": "box", "user": "u", "ssh_port": 22, "address": "192.0.2.7"}
+    NodePairing.publish({**record, "address_fixed": True, "paired_by_push": True})
+    monkeypatch.setattr(NodePairing, "_verified_push", lambda *_: True)
+
+    def push() -> bool:
+        return NodePairing._push_locked("192.0.2.7", "u", 22, None, "primary")
+
+    assert push() and "already paired" in capsys.readouterr().out
+
+    def killed(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(NodeRemove, "_revoke", killed)
+        with pytest.raises(KeyboardInterrupt):
+            NodeRemove.remove(NODE_ID, store, local_only=True)
+    assert not push()
+    said = capsys.readouterr().out
+    assert f"node remove {NODE_ID}" in said and "already paired" not in said
+    result = NodeRemove.remove(NODE_ID, store, local_only=True)
+    assert result["removed"], result
+    assert NodePairing.paired() == [] and RemovedNodes.all() == []
+
+
+def test_a_repeated_push_finishes_a_publication_that_stopped_halfway(cluster, monkeypatch, capsys):
+    record = {"node": NODE_ID, "name": "box", "user": "u", "ssh_port": 22, "address": "192.0.2.7"}
+    record |= {"address_fixed": True, "paired_by_push": True}
+    NodePairing.publish(dict(record))
+    removal = _open_removal(LIST, ROW, NODE)
+    NodePairing.publish(dict(record))
+    RemovedNodes._write(removal)  # The primary stopped before it deleted the entry.
+    monkeypatch.setattr(NodePairing, "_verified_push", lambda *_: True)
+    assert NodePairing._push_locked("192.0.2.7", "u", 22, None, "primary")
+    assert "already paired" in capsys.readouterr().out
+    assert NodePairing.is_member(NODE_ID)
