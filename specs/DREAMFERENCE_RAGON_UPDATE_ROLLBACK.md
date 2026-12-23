@@ -25,7 +25,7 @@ A rollback returns an installation to the version it ran before the last update,
 
 | Install | Kept by an update today | Way back today |
 |---|---|---|
-| Linux, Admin update | copies of `ragon` and most of its sibling programs, suffix `.rollback` (`dreamference/admin/update_power_actions.py`; `ragon-node-monitor` is not among them) | Admin action `update.rollback` copies them back. It does not restart or check a service, and does not cover the Python environment or the engine |
+| Linux, Admin update | copies of `ragon` and its sibling programs, suffix `.rollback` (`dreamference/admin/update_power_actions.py`) | Admin action `update.rollback` copies them back, and so does the accounts service's next start, or the next update, after an update that was cut off (RQ-30.2 of the Admin mode spec). It does not restart or check a service, and does not cover the Python environment or the engine |
 | Linux, `ragon update` | nothing | none |
 | Mac node | `bin/ragon.previous` and the previous `engine-<version>` folder (`ragon-rs/src/mac_node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
 | Windows node | the `previous` tree (`ragon-rs/src/node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
