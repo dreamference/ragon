@@ -15,7 +15,7 @@ import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseN
 import * as bridge from "./bridge";
 import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { StartRow, type StartNode } from "./StartRow";
+import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
@@ -606,7 +606,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
   const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
-  const [cloudTasks, setCloudTasks] = useState<bridge.CloudTaskRow[]>([]);
+  const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
@@ -3401,10 +3401,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
     void Promise.all([
       bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
-      bridge.cloud.tasks().catch((error) => ({ enabled: true, tasks: [], error: reason(error) })),
+      bridge.cloud.tasks().catch((error) => ({ enabled: true, ...NO_CLOUD_TASKS, error: reason(error) })),
     ]).then(([envs, tasks]) => {
       setCloudEnvs(envs.enabled ? envs.environments : []);
-      setCloudTasks(tasks.enabled ? tasks.tasks : []);
+      setCloudTasks(tasks.enabled ? tasks : NO_CLOUD_TASKS);
       setCloudError(
         envs.enabled && envs.error ? `Cloud is not available: ${envs.error}` : tasks.enabled && tasks.error ? `Earlier cloud tasks could not be read: ${tasks.error}` : null,
       );
@@ -3412,6 +3412,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
       }
     });
+  };
+  const olderCloudTasks = (cursor: string) => {
+    const failed = (reason: string) => setCloudError(`Earlier cloud tasks could not be read: ${reason}`);
+    bridge.cloud.tasks(cursor).then((more) => {
+      if (more.error) return failed(more.error);
+      setCloudError(null);
+      setCloudTasks((list) => (more.enabled ? withOlderTasks(list, cursor, more) : NO_CLOUD_TASKS));
+    }).catch((error) => failed(error instanceof Error ? error.message : String(error)));
   };
   /** Opens an earlier cloud task: read first, so the view never shows an empty answer for a finished one. */
   const openCloudTask = (row: bridge.CloudTaskRow) => {
@@ -4180,8 +4188,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
             cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
             cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
-            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks : []}
+            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks.tasks : []}
             onCloudTask={openCloudTask}
+            onMoreCloudTasks={view === "work" && HOST === "electron" && cloudTasks.cursor !== null ? () => olderCloudTasks(cloudTasks.cursor!) : null}
             cloudError={view === "work" && HOST === "electron" ? cloudError : null}
             onCloudEnvironment={(env) =>
               setNewChoice((current) => ({

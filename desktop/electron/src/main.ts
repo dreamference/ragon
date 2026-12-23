@@ -1026,7 +1026,7 @@ export function createMessageHandler({
       case "cloud/environments":
         return listCloudEnvironments(codexHome(), app.getPath("home"));
       case "cloud/tasks":
-        return listCloudTasks(codexHome(), app.getPath("home"));
+        return listCloudTasks(codexHome(), app.getPath("home"), message.cursor);
       case "cloud/create":
         return createCloudTask(codexHome(), app.getPath("home"), {
           environmentId: message.environmentId,
