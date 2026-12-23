@@ -158,6 +158,9 @@ def locked_for(env, name: str) -> int | None:
 
 
 def test_the_listing_reports_the_lock_the_service_set_and_an_unlock_clears_it(env):
+    config = ConfigPathResolver.user_path(env.home)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[accounts]\nshared_throttle = false\n")  # the in-memory limiter's lock
     store = env.open_store()
     unlocks = AccountsUnlocks(store)
     limiter = AccountsLimiter(store.audit, unlocks=unlocks.count, lock_note=unlocks.note_lock)

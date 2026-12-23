@@ -55,15 +55,18 @@ class AccountsService:
 
     @classmethod
     def shared_throttle_enabled(cls, path: Path | None = None) -> bool:
-        """Reads the default-off password throttle switch from the primary operator's config."""
+        """The password throttle switch in the primary operator's config, on unless set to off.
+
+        A config that cannot be read leaves it on: a broken file must not loosen sign-in.
+        """
         try:
             settings = tomllib.loads(
                 (path or ConfigPathResolver.user_path()).read_text(encoding="utf-8-sig")
             )
         except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-            return False
+            return True
         accounts = settings.get("accounts")
-        return isinstance(accounts, dict) and accounts.get("shared_throttle") is True
+        return not isinstance(accounts, dict) or accounts.get("shared_throttle", True) is True
 
     @classmethod
     def build(cls, store: AccountsStore, key_path: Path | None = None) -> AccountsOauth:

@@ -958,7 +958,9 @@ def test_admin_exec_cap_counts_bytes(monkeypatch):
     assert json.loads(out.getvalue())["refused"] == "request"
 
 
-def test_t15_labs_are_all_off_by_default_and_say_effect_and_rollback(monkeypatch, tmp_path):
+def test_t15_only_the_shared_throttle_is_on_by_default_and_each_says_effect_and_rollback(
+    monkeypatch, tmp_path
+):
     from dreamference.config.config_path_resolver import ConfigPathResolver
 
     monkeypatch.setattr(
@@ -967,7 +969,8 @@ def test_t15_labs_are_all_off_by_default_and_say_effect_and_rollback(monkeypatch
     out = run(monkeypatch, "labs.list", {}, platform="linux")
     switches = out["fields"]["switches"]
     assert out["ok"] and switches
-    assert all(s["on"] is False and s["effect"] and s["rollback"] for s in switches)
+    assert all(s["effect"] and s["rollback"] for s in switches)
+    assert {s["name"] for s in switches if s["on"]} == {"shared_throttle"}
     assert "diffusion_sidecar" in {s["name"] for s in switches}
 
 

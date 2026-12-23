@@ -1,4 +1,4 @@
-"""The Labs registry: experimental switches in the user settings file, all off by default.
+"""The Labs registry: experimental switches in the user settings file, off unless their `default` says on.
 
 Each switch names what it does and how to go back. `list_switches` answers the Labs page, `set_switch`
 writes one boolean, and `enabled` is the read side for code that honours a switch.
@@ -28,6 +28,7 @@ SWITCHES: Final[tuple[LabsSwitch, ...]] = (
         "Use the same password throttle for every sign-in client on the primary.",
         "Switch it off here and restart the primary accounts service.",
         table="accounts",
+        default=True,
     ),
 )
 ENGLISH: Final[dict[str, str]] = {
@@ -54,16 +55,19 @@ class LabsRegistry:
             return {}
 
     @classmethod
+    def _state(cls, switch: LabsSwitch, settings: dict[str, Any]) -> bool:
+        return cls._table_of(settings, switch.table).get(switch.name, switch.default) is True
+
+    @classmethod
     def enabled(cls, name: str, path: Path) -> bool:
-        """Whether one switch is on; an unknown name or an unset value is off."""
-        try:
-            switch = next((s for s in SWITCHES if s.name == name), None)
-            return (
-                switch is not None
-                and cls._table_of(cls._settings(path), switch.table).get(name) is True
-            )
-        except (OSError, ValueError):
+        """Whether one switch is on: its default when unset or unreadable; an unknown name is off."""
+        switch = next((s for s in SWITCHES if s.name == name), None)
+        if switch is None:
             return False
+        try:
+            return cls._state(switch, cls._settings(path))
+        except (OSError, ValueError):
+            return switch.default
 
     @classmethod
     def list_switches(cls, path: Path) -> dict[str, Any]:
@@ -73,7 +77,7 @@ class LabsRegistry:
             "switches": [
                 {
                     "name": s.name,
-                    "on": cls._table_of(settings, s.table).get(s.name) is True,
+                    "on": cls._state(s, settings),
                     "effect": s.effect,
                     "rollback": s.rollback,
                 }

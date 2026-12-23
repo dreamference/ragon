@@ -55,22 +55,26 @@ const RUNTIME_ROOT_ACTIONS: &[&str] = &[
     "host.root-helper.install",
     "host.root-helper.remove",
 ];
-const LAB_SWITCHES: &[(&str, &str, &str, &str)] = &[
+/// Name, config table, whether it is on when the config does not name it, effect and rollback.
+const LAB_SWITCHES: &[(&str, &str, bool, &str, &str)] = &[
     (
         "dflash2",
         "labs",
+        false,
         "Enable DFlash-2 speculative attention kernel when supported.",
         "Set switch off and restart the model server.",
     ),
     (
         "kv_fp8",
         "labs",
+        false,
         "Store KV cache pages in FP8 precision.",
         "Set switch off and restart the model server.",
     ),
     (
         "shared_throttle",
         "accounts",
+        true,
         "Use the same password throttle for every sign-in client on the primary.",
         "Switch it off here and restart the primary accounts service.",
     ),
@@ -504,7 +508,7 @@ fn default_lists(home: &Path) -> AdminLists {
     }
     lists.insert(
         "labs.list".into(),
-        LAB_SWITCHES.iter().map(|(name, _, _, _)| (*name).into()).collect(),
+        LAB_SWITCHES.iter().map(|(name, ..)| (*name).into()).collect(),
     );
     lists.insert(
         "cert.list".into(),
@@ -1271,13 +1275,12 @@ fn action_labs_list(home: &Path) -> Value {
         .unwrap_or_default();
     let switches: Vec<Value> = LAB_SWITCHES
         .iter()
-        .map(|(name, section, effect, rollback)| {
+        .map(|(name, section, default, effect, rollback)| {
             let on = table
                 .get(*section)
                 .and_then(toml::Value::as_table)
                 .and_then(|settings| settings.get(*name))
-                .and_then(toml::Value::as_bool)
-                .unwrap_or(false);
+                .map_or(*default, |value| value.as_bool() == Some(true));
             json!({
                 "name": name,
                 "on": on,
@@ -1299,7 +1302,7 @@ fn action_labs_set(home: &Path, inputs: &Value) -> Value {
     let Some(on) = inputs.get("on").and_then(Value::as_bool) else {
         return refused("Boolean `on` is required.", "inputs");
     };
-    let Some((_, section, _, _)) = LAB_SWITCHES.iter().find(|(known, _, _, _)| *known == name)
+    let Some((_, section, ..)) = LAB_SWITCHES.iter().find(|(known, ..)| *known == name)
     else {
         return refused("Unknown switch.", "inputs");
     };
@@ -2817,8 +2820,8 @@ mod tests {
                 .unwrap()["on"]
                 .clone()
         };
-        assert_eq!(listed(), false);
-        for on in [true, false] {
+        assert_eq!(listed(), true, "on by default");
+        for on in [false, true] {
             let inputs = json!({ "switch": "shared_throttle", "on": on });
             assert_eq!(action_labs_set(&home, &inputs)["ok"], true);
             assert_eq!(listed(), on);
@@ -2826,6 +2829,8 @@ mod tests {
             assert_eq!(settings["accounts"]["shared_throttle"].as_bool(), Some(on));
             assert_eq!(settings["accounts"]["other"].as_bool(), Some(true));
         }
+        atomic_write_bytes(&path, b"[accounts]\nshared_throttle = false\n[").unwrap();
+        assert_eq!(listed(), true, "a broken file shows what the accounts service does");
         let _ = std::fs::remove_dir_all(&home);
     }
 

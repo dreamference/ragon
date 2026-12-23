@@ -96,16 +96,31 @@ def test_set_switch_keeps_other_tables(tmp_path):
 
 def test_shared_throttle_uses_the_accounts_switch(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text("[accounts]\nother = true\n[labs]\nshared_throttle = true\n")
+    path.write_text("[accounts]\nother = true\n[labs]\nshared_throttle = false\n")
 
     def listed():
         switches = LabsRegistry.list_switches(path)["switches"]
         return next(s["on"] for s in switches if s["name"] == SHARED_THROTTLE)
 
-    assert listed() is False
-    assert AccountsService.shared_throttle_enabled(path) is False
-    for on in (True, False):
+    assert listed() is True, "on by default; only the accounts table has the switch"
+    assert LabsRegistry.enabled(SHARED_THROTTLE, path) is True
+    assert AccountsService.shared_throttle_enabled(path) is True
+    for on in (False, True):
         LabsRegistry.set_switch(SHARED_THROTTLE, on, path)
         assert listed() is on
         assert AccountsService.shared_throttle_enabled(path) is on
         assert "other = true" in path.read_text()
+
+
+@pytest.mark.parametrize("text", ["[accounts\n", "[accounts]\nshared_throttle = false\n["])
+def test_a_broken_file_reads_as_the_services_do_and_is_not_listed_or_overwritten(tmp_path, text):
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    assert LabsRegistry.enabled(DIFFUSION_SIDECAR, path) is False
+    assert LabsRegistry.enabled(SHARED_THROTTLE, path) is True
+    assert AccountsService.shared_throttle_enabled(path) is True
+    with pytest.raises(ValueError):
+        LabsRegistry.list_switches(path)
+    with pytest.raises(ValueError):
+        LabsRegistry.set_switch(SHARED_THROTTLE, False, path)
+    assert path.read_text(encoding="utf-8") == text

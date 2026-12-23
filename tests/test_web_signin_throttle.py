@@ -199,7 +199,7 @@ def test_the_hourly_limit_is_shared_across_password_clients(oauth, store, clock)
     assert sign_in(oauth, PASSWORD, address(60))[0] == 200
 
 
-@pytest.mark.parametrize("setting", ["", "false", "true"])
+@pytest.mark.parametrize("setting", ["", "false", "true", "true\n["])
 def test_account_config_switch_selects_whether_clients_share_delays(
     store, tmp_path, monkeypatch, setting
 ):
@@ -215,7 +215,7 @@ def test_account_config_switch_selects_whether_clients_share_delays(
     assert result[0] == 400 and wait_of(result) == 1
 
     native = sign_in(oauth, PASSWORD, source, username="T-ALICE")
-    assert (native[0], wait_of(native)) == ((400, 1) if setting == "true" else (200, 0))
+    assert (native[0], wait_of(native)) == ((200, 0) if setting == "false" else (400, 1))
     assert sign_in(oauth, PASSWORD, source, client="ragon-web")[0] == 400
 
 
