@@ -13,12 +13,12 @@ Ordinary pytest runs skip the node cases when that variable is unset.
 import http.client
 import json
 import os
-import socket
 import subprocess
 import threading
 from pathlib import Path
 
 import pytest
+from conftest import own_lan_address, reach_own_lan_address
 
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
@@ -28,17 +28,6 @@ needs_node = pytest.mark.skipif(
     not NODE,
     reason="RAGON_WEB_SIGNIN_NODE (the built signin_node example) is not set",
 )
-
-
-def lan_address() -> str | None:
-    """This machine's home-network address as a client of its own would use it, None when it has none."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        try:
-            probe.connect(("192.0.2.1", 9))
-            found = probe.getsockname()[0]
-        except OSError:
-            return None
-    return None if found.startswith("127.") else found
 
 
 class Client:
@@ -105,7 +94,7 @@ def world(tmp_path):
     httpd = AccountsService.server(oauth, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log = base / "web.log"
-    lan = lan_address()
+    lan = own_lan_address()
     try:
         args = [NODE, "0", f"127.0.0.1:{httpd.server_address[1]}", str(base / "node")]
         with (
@@ -258,12 +247,21 @@ def test_nothing_is_served_to_a_browser_without_a_session(world):
 
 
 @needs_node
+@pytest.mark.own_lan_address
 def test_ten_wrong_tries_from_the_home_network_address_lock_it_and_a_forged_header_changes_nothing(
-    world,
+    world, request
 ):
     lan = world["lan"]
     assert lan, "the sign-in gate needs a home-network address"
     secret = account(world, "t-real-lock")
+    with reach_own_lan_address(request, world["port"]):
+        _lock_from(lan, world, secret)
+    assert loopback(world).sign_in("t-real-lock", secret)[0] == 200, (
+        "the owner at the machine is never locked out"
+    )
+
+
+def _lock_from(lan: str, world, secret: str) -> None:
     for n in range(12):
         # a guesser that rotates a forged forwarding address on every try
         guesser = Client(lan, world["port"], {"X-Forwarded-For": f"203.0.113.{n}"})
@@ -275,9 +273,6 @@ def test_ten_wrong_tries_from_the_home_network_address_lock_it_and_a_forged_head
             (value for name, value in reply.items() if name.lower() == "retry-after"), "0"
         )
         assert 0 < int(retry_after) <= 900
-    assert loopback(world).sign_in("t-real-lock", secret)[0] == 200, (
-        "the owner at the machine is never locked out"
-    )
 
 
 @needs_node
