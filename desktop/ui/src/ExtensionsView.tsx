@@ -95,13 +95,13 @@ export function hookEnabledEdit(key: string, enabled: boolean): ConfigBatchWrite
 function NoSkills() {
   return (
     <>
-      <div className="skills-promo"><strong>No skills yet</strong><p>A skill is a folder with a SKILL.md that says how to do one kind of task. Put one in ~/.ragon/skills and it is listed here.</p></div>
+      <div className="skills-promo"><strong>No skills yet</strong><p>A skill is a folder with a SKILL.md that says how to do one kind of task. Import the ones you have, or ask Ragon to write one.</p></div>
       <div className="card-grid" aria-hidden="true">{[0, 1, 2, 3].map((each) => <div key={each} className="skeleton-card" />)}</div>
     </>
   );
 }
 
-export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean }) {
+export function ExtensionsView(props: { /** The app's place for this page's own sidebar (PageSide.tsx). */ sidebar?: HTMLElement | null; client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; thread?: string | null; embedded?: boolean; /** Opens Settings › Import. */ onImport?: () => void; noteHidden?: boolean; onHideNote?: () => void }) {
   const { client, cwd, notice } = props;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -245,33 +245,36 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
         {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); }} /> : null}
         {props.tab === "skills" ? (
           <>
-            <p className="dialog-note">Skills{cwd ? ` for ${cwd}` : ""}: type $ in the composer to use one. Skills of other agents are linked in at every start (~/.ragon/skills/from-…).</p>
+            {props.onImport && !props.noteHidden ? (
+              <aside className="page-banner" aria-label="Skills you already have">
+                <span className="page-banner-icon" aria-hidden="true"><Icon name="terminal" size={20} /></span>
+                <div><strong>Use the skills you already have</strong><p>Bring them over from another agent, then type $ in a chat to use one.</p></div>
+                <button className="page-add" onClick={props.onImport}>Import skills</button>
+                <button className="icon" aria-label="Dismiss the import card" title="Dismiss" onClick={props.onHideNote}><Icon name="x" size={16} /></button>
+              </aside>
+            ) : null}
             {skills === null ? <p className="empty small">…</p> : skills.length === 0 ? <NoSkills /> : (() => {
               const { installed, system } = splitSkills(skills);
               return (
                 <>
-                  {installed.length ? <><h3>Installed</h3><div className="card-grid">{installed.map((skill) => (
-                <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
-                  <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={16} /></span>
-                  <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
-                  <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description)}</span>
-                  <span className="card-action">
-                    <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
-                      onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? <Icon name="check" size={16} /> : "Off"}</button>
-                  </span>
-                </div>
-              ))}</div></> : null}
-                  {system.length ? <><h3>System</h3><div className="card-grid">{system.map((skill) => (
-                <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
-                  <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={16} /></span>
-                  <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
-                  <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description)}</span>
-                  <span className="card-action">
-                    <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
-                      onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? <Icon name="check" size={16} /> : "Off"}</button>
-                  </span>
-                </div>
-              ))}</div></> : null}
+                  {([["Installed", installed], ["System", system]] as const).map(([name, group]) => group.length ? (
+                    <details key={name} className="card-section" open>
+                      <summary><h3>{name}</h3><Icon name="chevronRight" size={16} /></summary>
+                      <div className="card-grid">
+                        {group.map((skill) => (
+                          <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
+                            <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={18} /></span>
+                            <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
+                            <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description) || skillSource(skill)}</span>
+                            <span className="card-action">
+                              <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
+                                onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}><Icon name={skill.enabled ? "check" : "plus"} size={16} /></button>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ) : null)}
                 </>
               );
             })()}
@@ -438,6 +441,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
           <div className="page-tools">
             {props.tab === "plugins" ? <input type="search" aria-label="Search plugins" placeholder="Search plugins" value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
             <button className="icon" aria-label="Refresh" title="Refresh" onClick={load}><Icon name="refresh" size={16} /></button>
+            {props.onImport ? <button className="icon" aria-label="Import settings" title="Import settings" onClick={props.onImport}><Icon name="settings" size={16} /></button> : null}
             {inPlugins ? (
               <span className="menu-anchor" ref={addRef}>
                 <button className="page-add" aria-label="Add a plugin or a server" aria-haspopup="menu" aria-expanded={addMenu} onClick={() => setAddMenu(!addMenu)}>Add<Icon name="chevronDown" size={14} /></button>
