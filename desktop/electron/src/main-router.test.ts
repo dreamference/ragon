@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -210,7 +211,7 @@ function fixture() {
     startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
-    home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow,
+    home, agent, ask, file, server, nodes, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
     taskEvent, adminTransport, request, remoteAwake, remoteSessions, sshProjects, closeSshProject,
   };
@@ -295,6 +296,19 @@ async function stubCloud(agent: string, answer: unknown) {
 
 function switchOn(agent: string, feature: string) {
   fs.writeFileSync(path.join(agent, "config.toml"), `[features]\n${feature} = true\n`);
+}
+
+/** A task folder with one snapshot of this thread and one of an earlier task, in the shown window. */
+function deskFolder(f: Fixture, undo?: string) {
+  switchOn(f.agent, "desk_work");
+  const folder = path.join(f.home, "task-folder");
+  const store = path.join(f.agent, "desk", "undo", createHash("sha256").update(folder).digest("hex"));
+  for (const dir of [folder, store]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(store, "snapshots.json"), "[]");
+  vi.spyOn(f.server, "threadFolder").mockImplementation((asked) => (asked === thread ? folder : undefined));
+  const mine = { id: 2, created_at: 2, task_id: thread, kind: "before_change", task_start: true };
+  stubRagon(f.home, [["desk", "undo", "-C", folder, "--list", "--json"], JSON.stringify([{ ...mine, id: 1, task_id: "earlier" }, mine])], ...(undo ? [[["desk", "undo", "-C", folder, "--change", "2", "--json"], undo] as Reply] : []));
+  return { folder, mine };
 }
 
 function switchOnFileEdit(home: string) {
@@ -1028,6 +1042,14 @@ const cases = {
   "project/folder-remove": ({ home }) => [{ folder: home }, value(expect.objectContaining({ code: "not-own" }))],
   "project/folder-own": ({ home }) => [{ folder: home }, value(false)],
   "project/file-write": ({ home }) => [{ folder: home, path: document, data }, value(expect.objectContaining({ code: "not-own" }))],
+  "desk/undo-list": (f) => {
+    const { folder, mine } = deskFolder(f);
+    return [{ dir: folder }, value([mine])];
+  },
+  "desk/undo": (f) => {
+    const { folder } = deskFolder(f, '{"restored":{"id":2},"saved_present":{"id":3}}');
+    return [{ dir: folder, target: "task" }, value({ restored: 2, savedPresent: 3 })];
+  },
   "cloud/environments": async ({ agent }) => {
     const asked = await stubCloud(agent, [{ id: "env-fixture", label: "Fixture", is_pinned: true, task_count: 2 }]);
     return [{}, value({ enabled: true, environments: [{ id: "env-fixture", label: "Fixture", isPinned: true, taskCount: 2 }], error: null }, () => {
@@ -1097,6 +1119,22 @@ it("keeps the pull-request and recall switches off by default", async () => {
   await expect(handle({ type: "recall/index" }, own)).resolves.toEqual({});
   expect(recallIndex(agent)).toEqual({});
   expect(offline).not.toHaveBeenCalled();
+  expect(desktop.execFile).not.toHaveBeenCalled();
+});
+
+it("runs Undo only with desk work on, in the folder of the chat this window composes for", async () => {
+  const f = fixture();
+  const { folder } = deskFolder(f, '{"restored":{"id":2}}');
+  const elsewhere = "Undo works only in the task folder of this window's composer";
+  await expect(f.handle({ type: "desk/undo", dir: f.ask, target: "change" }, f.own)).rejects.toThrow(elsewhere);
+  f.hub.open("2", "full");
+  f.hub.show("2", thread, true); // Another window took this chat's composer: this one only watches it.
+  await expect(f.handle({ type: "desk/undo", dir: folder, target: "change" }, f.own)).rejects.toThrow(elsewhere);
+  f.hub.show("1", null);
+  await expect(f.handle({ type: "desk/undo", dir: folder, target: "change" }, f.own)).rejects.toThrow(elsewhere);
+  expect(desktop.execFile).not.toHaveBeenCalled();
+  fs.rmSync(path.join(f.agent, "config.toml"));
+  await expect(f.handle({ type: "desk/undo", dir: folder, target: "change" }, f.own)).rejects.toThrow("Desk work is off");
   expect(desktop.execFile).not.toHaveBeenCalled();
 });
 
