@@ -667,6 +667,60 @@ async fn a_chat_that_asks_only_for_the_browser_refuses_another_servers_question(
     assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(72), json!({ "action": "decline" }))]);
 }
 
+/// A chat at `never` is asked nothing about a host outside the managed list. The policy that lets the
+/// browser ask makes the app-server ask, so the bridge refuses; a chat that does ask still sees it.
+#[tokio::test]
+async fn a_chat_that_asks_only_for_the_browser_refuses_an_unlisted_host_unasked() {
+    let host = json!({ "threadId": "th1", "turnId": "tu1", "itemId": "c1", "command": "curl https://files.example", "cwd": "/w",
+        "reason": "files.example is not in the allowed_domains", "networkApprovalContext": { "host": "files.example", "protocol": "https" } });
+    let browser_only = json!({ "granular": { "sandbox_approval": false, "rules": false, "mcp_elicitations": true } });
+    for (tag, policy, shown) in [("host-never", browser_only, false), ("host-asks", json!("on-request"), true)] {
+        let script: Script = Arc::new(move |method, params| match method {
+            "thread/start" => Ok(json!({ "thread": { "id": "th1" }, "approvalPolicy": policy })),
+            _ => default_script()(method, params),
+        });
+        let mut rig = rig(tag, script, false, |_| ());
+        rig.inbound.send(text(CHAT, "fetch it")).unwrap();
+        settle().await;
+        rig.events.send(json!({ "id": 73, "method": "item/commandExecution/requestApproval", "params": host })).unwrap();
+        settle().await;
+        let refused = vec![(json!(73), json!({ "decision": "decline" }))];
+        assert_eq!(*rig.log.responses.lock().unwrap(), if shown { Vec::new() } else { refused }, "{tag}");
+        let mut asked = 0;
+        while let Ok(out) = rig.telegram.try_recv() {
+            asked += usize::from(matches!(out, Outbound::Approval { .. }));
+        }
+        assert_eq!(asked, usize::from(shown), "{tag}");
+    }
+}
+
+/// A bridge killed during an answer leaves its mark; a page's turn would use the phone's browser.
+#[tokio::test]
+async fn a_starting_bridge_removes_the_marks_it_left_and_no_other_bridges() {
+    use ragon_chat::store::{ThreadRef, Threads};
+    let marks = scratch("old-marks-folder");
+    std::fs::create_dir_all(&marks).unwrap();
+    let proof = "a".repeat(64);
+    for thread in ["th-old", "th-older", "th-elsewhere"] {
+        ragon_airgapped::mark_bridge_thread(&marks, thread, &proof).unwrap();
+    }
+    let (home, kept) = (scratch("old-marks-home"), marks.clone());
+    let _rig = rig("old-marks", default_script(), false, move |config| {
+        let mut threads = Threads::load(&config.dir);
+        for id in ["th-older", "th-old"] {
+            threads.started(CHAT, ThreadRef { id: id.into(), name: id.into(), folder: None }, 10);
+        }
+        threads.save(&config.dir).unwrap();
+        // The switch may have been turned off since: there is no config.toml here.
+        config.browser_home = Some(home);
+        config.browser_marks = Some(kept);
+    });
+    settle().await;
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-old"), None);
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-older"), None, "also of a chat's earlier thread");
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-elsewhere"), Some(proof), "another bridge may be answering there");
+}
+
 #[tokio::test]
 async fn a_browser_question_that_cannot_be_shown_or_is_not_switched_on_is_refused() {
     let odd = [

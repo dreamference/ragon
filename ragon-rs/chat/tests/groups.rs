@@ -214,6 +214,24 @@ async fn messenger_groups_require_an_explicit_opt_in_before_starting_a_turn() {
     }
 }
 
+/// Nobody in a group may approve what the browser asks, so its turns get no browser.
+#[tokio::test]
+async fn a_groups_turn_is_not_marked_for_the_browser() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.toml"), "[features]\nremote_browser_approvals = true\n").unwrap();
+    let mut rig = rig_tweaked("browser-mark", false, false, |config| {
+        config.browser_home = Some(home.path().to_path_buf());
+        config.browser_marks = Some(home.path().to_path_buf());
+    });
+    rig.allow(&["42"]);
+    rig.say("42", true, "look it up").await;
+    assert_eq!(rig.texts("turn/start"), vec!["look it up"]);
+    assert_eq!(ragon_airgapped::bridge_proof(home.path(), "th1"), None);
+    // The same bridge marks a private chat's turn.
+    rig.hub.on_inbound(Inbound::Text { chat: "telegram:7".into(), text: "look it up".into() }).await;
+    assert!(ragon_airgapped::bridge_proof(home.path(), "th2").is_some());
+}
+
 #[tokio::test]
 async fn an_unknown_group_gets_one_line_and_then_silence() {
     let mut rig = rig("unknown", false);
