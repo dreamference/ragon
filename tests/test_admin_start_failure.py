@@ -756,7 +756,14 @@ def test_off_strix_a_typed_context_below_256_leaves_no_file(start_effects, state
 def test_every_other_typed_command_writes_its_log(
     start_effects, state_dir, monkeypatch, words, code, effects
 ):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
+
+    built: list[bool] = []
+    build = Cli.build_parser
+    monkeypatch.setattr(Cli, "build_parser", lambda: built.append(True) or build())
     assert _type_command(monkeypatch, *words) == code
+    # `night status --json` answers on a short path, and the old benchmark word is only refused.
+    assert bool(built) is (words[0] == "server")
     assert start_effects == effects
     log = state_dir / "dreamference" / "logs" / "admin.log"
     assert " admin INFO start version=" in log.read_text(encoding="utf-8")
