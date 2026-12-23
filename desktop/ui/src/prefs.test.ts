@@ -1,10 +1,13 @@
 // loadPrefs and savePrefs (prefs.ts) in both hosts: a missing, refusing or corrupt store falls back
-// to the defaults, a write that cannot be kept still answers, and the state an earlier version left
+// to the defaults (the shell-prompt Deny to off, unless nothing was stored), a write that cannot be kept still answers, and the state an earlier version left
 // behind (unknown keys, keys added since, values of the wrong kind) loads without throwing.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs } from "./prefs";
+
+/** What loads when the stored preferences cannot be read. */
+const UNREADABLE = { ...DEFAULT_PREFS, shellApprovalDeny: false };
 
 function stubWeb(storage: Partial<Storage> | undefined) {
   vi.stubGlobal("window", {});
@@ -23,19 +26,19 @@ describe("loadPrefs in a browser", () => {
     expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
   });
 
-  it("returns the defaults when the stored text is not JSON", async () => {
+  it("returns the defaults without the shell-prompt Deny when the stored text is not JSON", async () => {
     stubWeb({ getItem: () => "{not json" });
-    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(await loadPrefs()).toEqual(UNREADABLE);
   });
 
-  it("returns the defaults when reading storage throws", async () => {
+  it("returns the defaults without the shell-prompt Deny when reading storage throws", async () => {
     stubWeb({ getItem: () => { throw new Error("blocked"); } });
-    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(await loadPrefs()).toEqual(UNREADABLE);
   });
 
-  it("returns the defaults when there is no storage at all", async () => {
+  it("returns the defaults without the shell-prompt Deny when there is no storage at all", async () => {
     stubWeb(undefined);
-    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(await loadPrefs()).toEqual(UNREADABLE);
   });
 
   it("loads an older version's state: known keys kept, unknown dropped, new keys defaulted", async () => {
@@ -73,14 +76,14 @@ describe("loadPrefs in the desktop app", () => {
     expect(prefs).not.toHaveProperty("junk");
   });
 
-  it("returns the defaults when the main process refuses", async () => {
+  it("returns the defaults without the shell-prompt Deny when the main process refuses", async () => {
     stubDesktop({ sendMessageFromView: async () => { throw new Error("prefs.json unreadable"); } });
-    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(await loadPrefs()).toEqual(UNREADABLE);
   });
 
-  it("returns the defaults when the answer is not an object", async () => {
+  it("returns the defaults without the shell-prompt Deny when the answer is not an object", async () => {
     stubDesktop({ sendMessageFromView: async () => "oops" });
-    expect(await loadPrefs()).toEqual(DEFAULT_PREFS);
+    expect(await loadPrefs()).toEqual(UNREADABLE);
   });
 });
 

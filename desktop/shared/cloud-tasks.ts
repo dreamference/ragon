@@ -28,6 +28,8 @@ export interface CloudTaskRow {
 export interface CloudTasksAnswer {
   enabled: boolean;
   tasks: CloudTaskRow[];
+  /** Where the primary's next page of older tasks starts; null when there are none. */
+  cursor: string | null;
   error: string | null;
 }
 

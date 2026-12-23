@@ -659,6 +659,9 @@
 /dreamference/node/door_node_list.py             @dreamference/nodes
 /dreamference/node/node_certificate.py           @dreamference/nodes
 /dreamference/node/node_certificate_receiver.py  @dreamference/nodes
+/dreamference/node/node_leave.py                 @dreamference/nodes
+/dreamference/node/removed_nodes.py              @dreamference/nodes
+/tests/test_node_leave.py                        @dreamference/nodes
 /tests/test_cluster_certificates.py              @dreamference/nodes
 /dreamference/node/avahi_bus.py                  @dreamference/nodes
 /dreamference/node/cluster_door.py               @dreamference/nodes
@@ -1206,6 +1209,7 @@
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /desktop/electron/e2e/mcp-real.e2e.ts            @dreamference/desktop
 /desktop/electron/e2e/real-work-stop-revert.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-remote-sessions.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-continue.e2e.ts   @dreamference/desktop
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
@@ -1315,6 +1319,8 @@
 /tests/test_release_queue.py                    @dreamference/release
 /tests/test_night_shift_admin_exec_0911.py       @dreamference/quality
 /desktop/electron/src/remote-awake.ts @dreamference/desktop
+/desktop/electron/src/remote-switch.ts @dreamference/desktop
+/desktop/electron/src/remote-switch.test.ts @dreamference/desktop
 /desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
 /desktop/ui/src/i18n/desktop.tsx                 @dreamference/desktop
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop

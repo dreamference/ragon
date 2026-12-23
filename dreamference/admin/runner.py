@@ -243,6 +243,11 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
 )
 LINUX_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"backup.set", "audit.egress"})
 AUDIT_EGRESS: Final[str] = "audit.egress"
+# Switches an action always sets: a readable report, and no second question after the password.
+ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
+    AUDIT_EGRESS: ("json",),
+    "node.remove": ("yes",),
+}
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
 CLAUDE_MODE: Final[str] = "claude"
@@ -853,7 +858,7 @@ class AdminRunner:
                 namespace.compat = CLAUDE_MODE
             else:
                 setattr(namespace, surface, True)
-            namespace.json = True
+        vars(namespace).update(dict.fromkeys(ALWAYS_ON.get(action, ()), True))
         for field, value in inputs.items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 continue
@@ -991,8 +996,7 @@ class AdminRunner:
             shown = SECRET_PLACEHOLDER if kind in ("secret", "secret?") else value
             tokens = cls._tokens(option, shown)
             (words if option.option_strings else positional).extend(tokens)
-        if action == AUDIT_EGRESS:
-            words.append("--json")
+        words.extend(f"--{switch}" for switch in ALWAYS_ON.get(action, ()))
         return shlex.join([*words, *positional])
 
     @classmethod

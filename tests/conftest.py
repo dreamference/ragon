@@ -2765,6 +2765,7 @@ LINUX_ONLY_TESTS = {
         (
             "test_a_cancelled_job_holds_the_node_until_its_unit_stopped",
             "test_a_failed_or_interrupted_job_lets_the_node_go",
+            "test_a_forced_reboot_or_shutdown_passes_a_member_job",
             "test_a_held_member_still_reads_energy_and_labs_and_refuses_their_changes",
             "test_a_job_folder_half_pruned_never_holds_the_node",
             "test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_may_run",

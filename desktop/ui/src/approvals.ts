@@ -74,7 +74,7 @@ export function commandChoices(params: unknown, airgappedOn: boolean, offerDeny 
     }
     // The ordinary shell prompt (no `approvalId`) is built from `default_available_decisions`, which lists
     // `accept` and `cancel` (aborting the turn) while omitting `decline`, though the response handler
-    // accepts `decline` ("do not run it; the agent goes on"). Behind `shellApprovalDeny`, off by default. Core's explicit lists (WriteStdin and
+    // accepts `decline` ("do not run it; the agent goes on"). Behind `shellApprovalDeny`, on by default. Core's explicit lists (WriteStdin and
     // Execve: Approved/Abort, and they carry an `approvalId`) stay authoritative and get no Deny.
     if (offerDeny && plain.has("cancel") && !plain.has("decline") && (p.approvalId === undefined || p.approvalId === null)) plain.add("decline");
   } else {

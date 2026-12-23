@@ -262,7 +262,7 @@ export type FromView =
   | { type: "preview/clear" }
   /** Node-backed cloud tasks (cloud-tasks.ts), gated behind `[features] remote_sessions`. */
   | { type: "cloud/environments" }
-  | { type: "cloud/tasks" }
+  | { type: "cloud/tasks"; cursor: string | null }
   | { type: "cloud/create"; environmentId: string; environmentLabel: string; branch: string; prompt: string }
   | { type: "cloud/task"; id: string; environmentId: string; environmentLabel: string; branch: string; prompt: string };
 

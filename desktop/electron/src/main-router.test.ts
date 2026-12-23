@@ -1063,9 +1063,9 @@ const cases = {
     })];
   },
   "cloud/tasks": async ({ agent }) => {
-    const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: null });
-    return [{}, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], error: null }, () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20", key: "Bearer fixture", body: null }]);
+    const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: "60" });
+    return [{ cursor: "40" }, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], cursor: "60", error: null }, () => {
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20&cursor=40", key: "Bearer fixture", body: null }]);
     })];
   },
   "cloud/create": async ({ agent }) => {
