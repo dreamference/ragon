@@ -1768,6 +1768,27 @@ def test_new_node_with_terminal_input_and_output_to_a_file_takes_the_default(
     assert "node door --install --yes" in calls and "server start" in calls
 
 
+def test_taken_cluster_name_with_output_to_a_file_is_reported_without_prompt(
+    tmp_path, release_server
+):
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--role",
+        "node",
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_NAME_TAKEN": "1"},
+        terminal_input="office\n",
+        output_file=tmp_path / "redirected.log",
+    )
+    assert "Another name for this cluster" not in result.stdout
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "--name <name>` takes another" in result.stdout
+    doors = [call for call in admin_calls(tmp_path) if call.startswith("node door")]
+    assert doors == ["node door --install --yes"]
+    assert "node request --installer" not in admin_calls(tmp_path)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the question is the Linux installer's")
 def test_the_request_has_the_terminal_when_the_output_goes_to_tee(tmp_path, release_server):
     """`install.sh | tee log`: `node request` refuses unless its input and output are a terminal."""
