@@ -690,7 +690,7 @@ export function foreignUrls(entries: Entry[]): string[] {
     for (const source of decodedCandidates(name, text)) {
       for (const match of source.matchAll(URL_PATTERN)) {
         const url = match[0].replace(/[.:]+$/, "");
-        if (!URL_ALLOWLIST.has(url) && !(PANEL.test(name) && PANEL_NAMESPACES.has(url)) && !seen.has(url)) {
+        if (!URL_ALLOWLIST.has(url) && !(PANEL.test(name) && PANEL_NAMESPACES.has(match[0])) && !seen.has(url)) {
           seen.add(url);
           found.push(`${name}: ${url}`);
         }
@@ -1223,6 +1223,9 @@ test("the panel's reader catches every way to the network, by name, through an a
     ["media/preload.js", xlink],
     ["dist/extension.js", xlink],
     ["media/main.js", 'const n = "http://www.w3.org/1999/xlink/x";'],
+    ["media/main.js", 'const n = "http://www.w3.org/1999/xlink.";'],
+    ["media/main.js", 'const n = "http://www.w3.org/1998/Math/MathML:";'],
+    ["media/main.js", 'const n = "https://github.com/markedjs/marked.git";'],
     ["media/main.js", 'const n = "https://react.dev/errors/";'],
     ["media/main.js", 'const n = "http://" + host;'],
   ]) expect(foreignUrls([{ name, text }]), `${name}: ${text}`).not.toEqual([]);

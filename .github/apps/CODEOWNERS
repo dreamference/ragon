@@ -1141,4 +1141,6 @@
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
 /desktop/ui/vite.ide.config.ts                   @dreamference/desktop
 /desktop/ui/src/ide/absent.tsx                   @dreamference/desktop
+/desktop/ui/src/ide/addresses.ts                 @dreamference/desktop
+/desktop/ui/src/ide/addresses.test.ts            @dreamference/desktop
 /desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop
