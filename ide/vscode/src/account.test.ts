@@ -555,7 +555,15 @@ function freePort(): Promise<number> {
 
 function makeFakeJwt(username: string, role: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub: username, preferred_username: username, role })).toString("base64url");
+  // The claims a node signs (dreamference/accounts/accounts_jwt.py): the role is in the OpenAI claim.
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: username,
+      email: username,
+      preferred_username: username,
+      "https://api.openai.com/auth": { chatgpt_plan_type: role },
+    }),
+  ).toString("base64url");
   return `${header}.${payload}.sig`;
 }
 
