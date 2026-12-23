@@ -39,7 +39,13 @@ Setup needs the Advisor's engine program, `ragon-glm53-pair`, on the PATH. Relea
 
 Setup reports success only once the half it started listens on its own port. It does not wait for the other box: `status` tells whether the pair answers. If a step fails, or setup is interrupted, the boot target, the pairing files and an earlier setup are put back, and the downloaded model is kept. The engine's process waits until its number is recorded, so a setup that dies at any moment leaves nothing running that `remove` cannot stop. If `remove --purge` deletes the model while a setup is still downloading it, that setup fails and starts nothing. `remove`, unpairing and a new setup stop an answer that is being computed and return after its memory is free; an engine that does not stop is reported as an error.
 
-With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and the other box's half has just replied: half 0 asks half 1 over the stage link itself (mutual TLS with the pairing's keys; an open port alone does not count), and half 1 asks half 0 for its answer over the pair's ssh. The question does not disturb an answer that is being computed. It does not compare the two boxes' engine builds; boxes with different builds refuse each other at the first question. A status without the model on disk is never healthy. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
+With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and both halves are whole and belong together. Half 0 decides this, for its HTTP front, for its own `status` and for half 1, which asks it over the pair's ssh:
+
+- Each half checks itself: every model file that setup verified is there with its size, no other weight file lies beside them, and the engine program is the one setup recorded. This reads no weights, so a damaged file of the right size is found only by the next setup, which checks the hashes.
+- Half 0 asks half 1 over the stage link itself (mutual TLS with the pairing's keys; an open port alone does not count). The question does not disturb an answer that is being computed.
+- Half 0 then asks the other box over ssh which half its running engine process is, and with which program, model and layer split. Another program build, another model, another split or the same half on both boxes is not healthy.
+
+An engine program that was replaced or updated after setup is not healthy either, until setup has run again on both boxes. `status` says what to do when files are missing. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
 
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
@@ -48,7 +54,8 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
    verifies their hashes and converts this box's half. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
 3. Setup switches each box to text-only (no desktop) to free memory. Users are told before it happens, and the
    change is reversible.
-4. The pair stays loaded. While it is loaded the two boxes serve the Advisor only; a command switches them back.
+4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
+   boxes serve it only; a command switches them back.
 
 ## In a session
 
