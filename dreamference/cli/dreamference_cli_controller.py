@@ -6378,9 +6378,9 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
-    if argv is None:
-        InstalledVersion().hand_over()
     try:
+        if argv is None:
+            InstalledVersion().hand_over()
         with command_span():
             DreamferenceCLIController.run_cli(argv, log_startup=True)
     except KeyboardInterrupt:
