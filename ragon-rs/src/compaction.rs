@@ -478,31 +478,31 @@ pub fn with_ledger_hook(existing: &str, config_path: &Path, command: &str, enabl
 
 /// The file name of the program of a command line the launcher could have written for `hook`:
 /// `<program> <subcommand>`, with one plain argument when the hook takes one. The program is a single
-/// word, quoted as [`quote_program`] does, so `python3 /opt/ragon guard` is not one.
-fn registered_program(command: &str, hook: &SessionHook) -> Option<String> {
+/// path written exactly as [`quote_program`] writes it, so neither `python3 /opt/ragon guard` nor
+/// `format-report|/opt/ragon guard` is one.
+fn registered_program(command: &str, hook: &SessionHook, windows: bool) -> Option<String> {
     let before = |text: &str| Some(text.strip_suffix(hook.subcommand)?.strip_suffix(' ')?.to_string());
     let plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     let program = before(command).or_else(|| {
         let (head, argument) = command.rsplit_once(' ')?;
         if hook.takes_argument && plain(argument) { before(head) } else { None }
     })?;
-    let path = if let Some(quoted) = program.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
-        let path = quoted.replace(r"'\''", "\0");
-        if path.contains('\'') {
-            return None;
-        }
-        path.replace('\0', "'")
-    } else if let Some(quoted) = program.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
-        if quoted.contains('"') {
-            return None;
-        }
-        quoted.to_string()
-    } else if program.contains(|c: char| c.is_whitespace() || "'\"".contains(c)) {
-        return None;
-    } else {
-        program
+    let quote = if windows { '"' } else { '\'' };
+    let quoted = program.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote));
+    let path = match quoted {
+        Some(path) if windows => path.to_string(),
+        Some(path) => path.replace(r"'\''", "'"),
+        None => program.clone(),
     };
-    let name = path.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    // Writing the path again must give the same text: whatever else a shell would read in it (an
+    // operator, a second word, a substitution) comes back quoted, and so differs.
+    // A plain word needs no quotes on Windows either, though the launcher writes them there.
+    let written = quote_program(&path, windows) == program || quote_program(&path, false) == program;
+    if !written || (windows && path.contains('"')) {
+        return None;
+    }
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let name = path.rsplit(separators).next()?.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     (!name.is_empty()).then(|| name.to_string())
 }
@@ -552,8 +552,9 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
     let groups = hooks[hook.event].or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     let Some(groups) = groups.as_array_of_tables_mut() else { return Ok(existing.to_string()) };
 
-    let launcher = registered_program(command, hook);
-    let runs_ours = |text: &str| launcher.is_some() && registered_program(text, hook) == launcher;
+    let program_of = |text: &str| registered_program(text, hook, cfg!(windows));
+    let launcher = program_of(command);
+    let runs_ours = |text: &str| launcher.is_some() && program_of(text) == launcher;
     let is_ours = |group: &Table| {
         group.get("matcher").and_then(Item::as_str).unwrap_or_default() == hook.matcher
             && group
@@ -986,7 +987,7 @@ mod tests {
             ("/opt/ragon ledger", &LEDGER_HOOK, Some("ragon")),
             ("ragon ledger", &LEDGER_HOOK, Some("ragon")),
             (r"'/home/o'\''b c/ragon' ledger", &LEDGER_HOOK, Some("ragon")),
-            (r#""C:\Program Files\Ragon\ragon.exe" ledger"#, &LEDGER_HOOK, Some("ragon")),
+            ("'/opt/a|b/ragon' ledger", &LEDGER_HOOK, Some("ragon")),
             ("/opt/ragon guard", &guard, Some("ragon")),
             ("/opt/ragon guard tests.finish", &guard, Some("ragon")),
             ("/opt/ragon advise --hook Stop", &advise, Some("ragon")),
@@ -1001,9 +1002,50 @@ mod tests {
             (" ledger", &LEDGER_HOOK, None),
             ("python3 /opt/ragon ledger", &LEDGER_HOOK, None),
             ("'/bin/a' '/opt/ragon' ledger", &LEDGER_HOOK, None),
+            (r"'/bin/a'|'/opt/ragon' ledger", &LEDGER_HOOK, None),
             (r#""/bin/a" "/opt/ragon" ledger"#, &LEDGER_HOOK, None),
+            // Quoted otherwise than the launcher does: double quotes still substitute.
+            ("'/opt/ragon' ledger", &LEDGER_HOOK, None),
+            (r#""$(choose)/ragon" ledger"#, &LEDGER_HOOK, None),
         ] {
-            assert_eq!(registered_program(command, hook).as_deref(), program, "{command}");
+            assert_eq!(registered_program(command, hook, false).as_deref(), program, "{command}");
+        }
+        for operator in ["|", "||", ";", "&", "&&", ">", "<", "$(x)", "`x`", "*", "~", "#", "="] {
+            let command = format!("report{operator}/opt/ragon advise --hook Stop");
+            assert_eq!(registered_program(&command, &advise, false), None, "{command}");
+        }
+        for (command, program) in [
+            (r#""C:\Program Files\Ragon\ragon.exe" ledger"#, Some("ragon")),
+            (r"C:\Ragon\ragon.exe ledger", None),
+            (r#""C:\a.exe" | "C:\Ragon\ragon.exe" ledger"#, None),
+            (r"'C:\Ragon\ragon.exe' ledger", None),
+        ] {
+            assert_eq!(registered_program(command, &LEDGER_HOOK, true).as_deref(), program, "{command}");
+        }
+    }
+
+    /// The group of a user's own pipeline that ends in the launcher is theirs, switched on or off, and
+    /// a launcher that moved is still found.
+    #[test]
+    fn a_users_pipeline_is_kept_and_a_moved_launcher_is_found() {
+        let path = Path::new("/h/config.toml");
+        let new_place = format!("{} ledger", quote_program("/new place/ragon", cfg!(windows)));
+        for operator in ["|", ";", "&&", " | "] {
+            let theirs = format!(
+                "[[hooks.SessionStart]]\nmatcher = \"compact\"\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"report{operator}/opt/ragon ledger\"\n"
+            );
+            let before: toml::Table = theirs.parse().unwrap();
+            let groups = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["SessionStart"].as_array().unwrap().clone();
+            assert_eq!(with_ledger_hook(&theirs, path, "/opt/ragon ledger", false).unwrap(), theirs);
+            let on = with_ledger_hook(&theirs, path, "/opt/ragon ledger", true).unwrap();
+            let moved = with_ledger_hook(&on, path, &new_place, true).unwrap();
+            for (text, command) in [(&on, "/opt/ragon ledger"), (&moved, new_place.as_str())] {
+                let now = groups(text);
+                assert_eq!(now.len(), 2, "{text}");
+                assert_eq!(now[0], before["hooks"]["SessionStart"][0]);
+                assert_eq!(now[1]["hooks"][0]["command"].as_str(), Some(command));
+            }
+            assert_eq!(groups(&with_ledger_hook(&moved, path, "/opt/ragon ledger", false).unwrap()).len(), 1);
         }
     }
 
