@@ -567,6 +567,24 @@ fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// The file at `path`, made when missing and locked until it is dropped. `WouldBlock` when another
+/// process holds it.
+pub(crate) fn take_lock(path: &Path) -> io::Result<File> {
+    let lock = owner_only(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )
+    .open(path)?;
+    lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+        std::fs::TryLockError::Error(error) => error,
+    })?;
+    Ok(lock)
+}
+
 impl Ledger {
     pub fn new(dir: &Path) -> Self {
         Self {
@@ -600,19 +618,7 @@ impl Ledger {
     }
 
     fn take(&self) -> io::Result<File> {
-        let lock = owner_only(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false),
-        )
-        .open(self.dir.join(LOCK_FILE))?;
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
-            std::fs::TryLockError::Error(error) => error,
-        })?;
-        Ok(lock)
+        take_lock(&self.dir.join(LOCK_FILE))
     }
 
     fn fresh(&self, lock: File) -> Locked<'_> {

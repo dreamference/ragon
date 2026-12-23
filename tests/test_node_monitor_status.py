@@ -41,6 +41,12 @@ def _write_status(home: Path | None = None, payload: dict | str = SAMPLE_STATUS)
     return path
 
 
+def _write_config(text: str) -> None:
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def _write_node_id(home: Path, text: str) -> Path:
     path = home / ".config" / "dreamference" / "node-id"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -213,10 +219,43 @@ def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(ident
         snapshot["health"].update(identity)
         text = json.dumps(snapshot)
     _write_status().write_text(text, encoding="utf-8")
+    _write_config("[features]\nnode_health = true\n")
     assert NodeServe.serve("monitor-status") == 0
     out = capsys.readouterr().out
     assert out == text + "\n"
     assert json.loads(out)["health"]["version"] == 1
+
+
+@REQUIRES_POSIX
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "",
+        "[features]\nnode_health = false\n",
+        '[features]\nnode_health = "true"\n',
+        "[features]\nnode_health = 1\n",
+        "node_health = true\n",
+        "features = true\n",
+        "[features]\nnode_health = true\n[broken",
+    ],
+)
+def test_a_health_snapshot_left_behind_is_not_served_once_reporting_is_off(config, capsys):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    text = fixture.read_text(encoding="utf-8")
+    status = _write_status(payload=text)
+    if config is not None:
+        _write_config(config)
+    # Exit 1 without output is what the primary reads as "no report", as for a missing file.
+    assert NodeServe.serve("monitor-status") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "health reporting is switched off" in captured.err
+    assert status.read_text(encoding="utf-8") == text + "\n", "a read removes nothing"
+    # The status without a version is older than the switch and is served as before.
+    _write_status()
+    assert NodeServe.serve("monitor-status") == 0
+    assert json.loads(capsys.readouterr().out) == SAMPLE_STATUS
 
 
 @REQUIRES_POSIX

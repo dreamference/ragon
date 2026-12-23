@@ -13,6 +13,8 @@ stays well under §11.2's 1 s and 100 MiB bounds):
    anchored on open `O_DIRECTORY | O_NOFOLLOW` directory descriptors.
 3. Reads and prints `~/.local/share/dreamference/monitor/node/status.json` from the verified state
    directory descriptor (refusing symlinks, non-regular files, oversized files and malformed JSON).
+   A versioned health snapshot counts as missing while `[features] node_health` is off here, also
+   when the reporter that would remove it no longer runs.
 
 Handing the checked per-node list into `ragon-node-monitor`'s fleet round belongs to rows FM-07b
 and FM-12.
@@ -30,6 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Final
 
+from dreamference import toml_reader
 from dreamference.node.node_identity import NodeIdentity
 
 MONITOR_SUBPATH: Final[tuple[str, ...]] = (
@@ -41,6 +44,10 @@ MONITOR_SUBPATH: Final[tuple[str, ...]] = (
 )
 NODE_ID_DIR_SUBPATH: Final[tuple[str, ...]] = (".config", "dreamference")
 NODE_ID_FILE: Final[str] = "node-id"
+CONFIG_FILE: Final[str] = "config.toml"
+FEATURES_TABLE: Final[str] = "features"
+HEALTH_SWITCH: Final[str] = "node_health"
+HEALTH_KEY: Final[str] = "health"
 STATUS_FILE: Final[str] = "status.json"
 WATCHED_BY_FILE: Final[str] = "watched-by"
 WATCHED_BY_MODE: Final[int] = 0o600
@@ -248,13 +255,26 @@ class NodeMonitorStatus:
 
         Raises:
             OSError: If `status.json` is missing, not a regular file, a symlink or too large.
-            ValueError: If `status.json` is not a valid UTF-8 JSON object.
+            ValueError: If `status.json` is not a valid UTF-8 JSON object, or is a health snapshot
+                while health reporting is switched off on this node.
         """
         base = home if home is not None else Path.home()
         fd = cls._open_regular_in_subpath(base, MONITOR_SUBPATH, STATUS_FILE)
         raw = cls._read_bounded_regular_file(fd, MAX_STATUS_BYTES, STATUS_FILE)
-        cls._load_json_object(raw, MAX_STATUS_CONTAINERS)
+        document = cls._load_json_object(raw, MAX_STATUS_CONTAINERS)
+        if document.get(HEALTH_KEY) is not None and not cls._health_enabled(base):
+            raise ValueError("health reporting is switched off on this node")
         return raw.decode("utf-8").rstrip("\r\n")
+
+    @classmethod
+    def _health_enabled(cls, base: Path) -> bool:
+        """Read `[features] node_health` as the reporter does: on only when it is plainly true."""
+        try:
+            text = base.joinpath(*NODE_ID_DIR_SUBPATH, CONFIG_FILE).read_text(encoding="utf-8")
+            features = toml_reader.loads(text).get(FEATURES_TABLE)
+        except (OSError, ValueError):
+            return False
+        return isinstance(features, dict) and features.get(HEALTH_SWITCH) is True
 
     @classmethod
     def serve(

@@ -274,6 +274,60 @@ fn switched_on_it_restarts_the_dead_service_once_and_says_so() {
     );
 }
 
+/// How often the admins were told of this node, in the store that the alerts are read from.
+#[cfg(target_os = "linux")]
+fn told_of(db: &Path, node: impl Fn(&str) -> bool) -> usize {
+    let Ok(batch) = ragon_node_monitor::store::Store::read_notices(db, 0) else {
+        return 0;
+    };
+    let events = batch.notices.iter().flat_map(|notice| &notice.events);
+    events.filter(|event| node(&event.node)).count()
+}
+
+/// The admins hear of a peer's dead model server also from a sampler with a store of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peers_incident_is_told_with_another_store() {
+    let home = tempfile::tempdir().unwrap();
+    prepare(home.path(), "true");
+    let other = home.path().join("other/monitor.sqlite");
+    let _monitor = monitor(home.path(), &["--db", other.to_str().unwrap()]);
+    let state = home.path().join(".local/share/dreamference/monitor/node");
+    let ours = state.join("monitor.sqlite");
+    wait_for("the peer's incident is not told", || {
+        told_of(&ours, |node| node == "peer") == 1
+    });
+    let doc: serde_json::Value = serde_json::from_str(&states(&ours).unwrap()).unwrap();
+    assert_eq!(doc["incident"]["finding"]["topic"], "model");
+    assert_eq!(states(&other), None, "one store has the peers' states");
+    assert_eq!(told_of(&other, |_| true), 0);
+}
+
+/// Without a home there is no switch and nothing to repair; the sampler does not need one.
+#[test]
+fn without_a_home_the_sampler_runs_on() {
+    let home = tempfile::tempdir().unwrap();
+    prepare(home.path(), "true");
+    let db = home.path().join("other/monitor.sqlite");
+    let mut command = command(home.path());
+    command.env_remove("HOME").env_remove("USERPROFILE");
+    command.args(["run", "--port", "1", "--engine-port", "2", "--db"]);
+    let mut monitor = Monitor(command.arg(&db).spawn().unwrap());
+    let samples = || {
+        let store = ragon_node_monitor::store::Store::open(&db);
+        store.map_or(0, |store| store.sample_count())
+    };
+    wait_for("no sample", || db.exists() && samples() > 0);
+    let first = samples();
+    // The loop looks at its workers once a second.
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(
+        monitor.0.try_wait().unwrap().is_none(),
+        "the monitor keeps running"
+    );
+    assert!(samples() > first);
+}
+
 /// Two monitors with stores of their own, on one service manager: one start and one notice.
 #[cfg(target_os = "linux")]
 #[test]
@@ -291,17 +345,22 @@ fn two_monitors_with_other_stores_share_the_tries_and_the_notice() {
     let samples = |db: &Path| db.exists() && Store::open(db).is_ok_and(|s| s.sample_count() > 0);
     wait_for("both sample", || dbs.iter().all(|db| samples(db)));
     let ours = state.join("monitor.sqlite");
-    wait_for("no notice", || {
-        Store::read_notices(&ours, 0).is_ok_and(|batch| !batch.notices.is_empty())
-    });
+    wait_for("no notice", || told_of(&ours, |node| node != "peer") > 0);
     // A round of each after that.
     std::thread::sleep(Duration::from_secs(12));
     assert_eq!(restarts(home.path()).matches("start ragon-web").count(), 1);
     let record = Ledger::new(&state).view().unwrap();
     assert_eq!(record.open(ServiceKey::Web).unwrap().attempts.len(), 1);
-    assert_eq!(Store::read_notices(&ours, 0).unwrap().notices.len(), 1);
+    assert_eq!(told_of(&ours, |node| node != "peer"), 1);
+    // Both could judge the peer; one does, so its incident has one start and one notice.
+    wait_for("no notice of the peer", || {
+        told_of(&ours, |node| node == "peer") > 0
+    });
+    std::thread::sleep(Duration::from_secs(25));
+    assert_eq!(told_of(&ours, |node| node == "peer"), 1);
     for db in &dbs {
         assert!(Store::read_notices(db, 0).unwrap().notices.is_empty());
+        assert_eq!(states(db), None);
         assert!(!db.with_file_name("repair.json").exists());
     }
 }
