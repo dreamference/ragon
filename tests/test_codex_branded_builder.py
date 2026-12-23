@@ -563,6 +563,9 @@ def test_the_patches_stay_small():
     # 0052 (the Noise rendezvous dialers trust CODEX_CA_CERTIFICATE, 3,020 bytes) has its own
     # allowance, so it gives the rest of the series no extra room.
     assert sizes.pop("0052-rendezvous-ca-certificate.patch") <= 3_020
+    # 2026-12-22, owner, this patch only: #885's shared local daemon goes over the cap by its size.
+    assert sizes.pop("0053-ragon-implicit-daemon.patch", 0) <= 5_216
+    assert sum(sizes.values()) - sign_in_growth < 132_500
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
