@@ -47,9 +47,19 @@ With the program installed, half 1 listens for the link and half 0 answers `/v1/
 
 An engine program that was replaced or updated after setup is not healthy either, until setup has run again on both boxes. `status` says what to do when files are missing. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys, once the node has confirmed the removal or you chose local-only cleanup; until then the pairing and the Advisor stay as they are. When that node unpairs from its side, the Advisor stops here first and its key goes after that. If the Advisor does not stop, the key, the pairing and the setup's record all stay on the box that has to stop it, and the same command can be repeated. On Windows the service manager stops and removes the stage's service.
 
-A native Windows node (`ragon node serve-job`) cannot be half of a pair yet: it does not answer the requests `advisor-probe`, `advisor-key`, `advisor-status` and `advisor-record`. Setup looks at which program serves the paired keys of its own box and then asks the other box. When either is such a node, it says so in one sentence and writes nothing.
+Before a removal stops or leaves a stage, it compares the stage that is really there with the setup's record. On Windows that is the registered command: its half, peer, model folder and program. On Linux it is the process that this account's setup started.
 
-On Windows, `status` exits 0 only while the service runs, the model files that setup recorded are there and the registered stage program is the recorded one. It does not ask the other half.
+- The same setup: its pairing's removal stops it.
+- A Windows stage that was set up from another account's profile keeps running, and the removal says so.
+- A stage that nothing ties to one paired node, for example one set up by an older Ragon that kept no key of its peer: the pairing stays, on both boxes where possible, and one sentence says to run `ragon-admin advisor remove` on that box first.
+
+A wipe deletes the record and the model, so it stops this profile's stage whichever paired node asks for it.
+
+The same rule holds when a primary removes a node from its cluster, and on the node that leaves. The check comes first on both: while nothing tells whose stage it is, the primary revokes nothing, and the leaving node keeps its pairing and the cluster's files until `ragon-admin advisor remove` has run there. The primary asks that node again every minute.
+
+A native Windows node (`ragon node serve-job`) cannot be half of a pair yet: it does not answer the requests `advisor-probe`, `advisor-key`, `advisor-status` and `advisor-record`. Setup looks at which program serves the paired keys of its own box and then asks the other box. When either is such a node, it says so in one sentence and writes nothing. A native node refuses before it looks for the other box, and a node that was renamed since the pairing keeps its recorded name when setup refuses.
+
+On Windows, `status` exits 0 only while the service runs, the model files that setup recorded are there and the registered half, peer, model folder and stage program are the recorded ones. When the service runs a stage that was not set up from this profile, `status`, `start`, `stop` and `restart` say so and leave it alone; `remove` removes it. `status` does not ask the other half.
 
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
