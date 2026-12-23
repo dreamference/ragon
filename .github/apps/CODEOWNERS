@@ -705,7 +705,9 @@
 /dreamference/node/node_leave.py                 @dreamference/nodes
 /dreamference/node/removed_nodes.py              @dreamference/nodes
 /tests/test_node_leave.py                        @dreamference/nodes
+/dreamference/node/node_primary_only.py          @dreamference/nodes
 /tests/test_cluster_certificates.py              @dreamference/nodes
+/tests/test_node_primary_only.py                 @dreamference/nodes
 /dreamference/node/avahi_bus.py                  @dreamference/nodes
 /dreamference/node/cluster_door.py               @dreamference/nodes
 /dreamference/node/cluster_door_setup.py         @dreamference/nodes
