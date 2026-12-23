@@ -115,7 +115,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for crate in airgapped node-locator skills model-transfer; do
+          for crate in airgapped deny-read node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)

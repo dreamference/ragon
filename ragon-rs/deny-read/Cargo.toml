@@ -1,0 +1,34 @@
+# The Windows sandbox's read denials (patch 0059, tracker #1256): which ones Ragon added, which are
+# still needed, and taking the rest off again. The decisions (src/lib.rs) run on every system, so
+# their tests do too; src/windows.rs does the Windows calls.
+# Its own workspace root, like ../airgapped; the export lists it under `exclude`.
+[workspace]
+
+[package]
+name = "ragon-deny-read"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_deny_read"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"

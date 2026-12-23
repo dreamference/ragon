@@ -620,6 +620,9 @@ def test_the_patches_stay_small():
     # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
     # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    # Tracker #1256: 0059 hands the Windows sandbox's read denials to ragon-rs/deny-read. Its
+    # allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0059-windows-lift-deny-read.patch") <= 2_174
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
@@ -2651,6 +2654,7 @@ def test_the_automations_export_excludes_the_standalone_ragon_crates_from_the_wo
         "ragon/automations",
         "ragon/automations-sched",
         "ragon/airgapped",
+        "ragon/deny-read",
         "ragon/desk",
         "ragon/safegit",
     ):

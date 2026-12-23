@@ -929,6 +929,7 @@
 /ragon-rs/vectors/logging/                      @dreamference/security @dreamference/agent
 /ragon-rs/vectors/logging/telemetry-v1.json       @dreamference/docs @dreamference/security @dreamference/agent
 /ragon-rs/airgapped/                             @dreamference/security
+/ragon-rs/deny-read/                             @dreamference/agent
 /ragon-web-rs/src/airgapped.rs                   @dreamference/security
 /ragon-rs/src/remote_node_peer.rs                @dreamference/nodes @dreamference/security
 /ragon-rs/src/airgapped.rs                       @dreamference/security

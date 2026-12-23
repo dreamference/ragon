@@ -1042,13 +1042,13 @@ jobs:
             ~/.cargo/bin/cargo test --release -p ragon-sync --test live \
             real_app_server::live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/live-sync.log"
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
-      # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
+      # The crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
       - name: Test the standalone ragon-rs crates in the export
         run: |
           src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
-          for crate in airgapped automations automations-cli automations-runner automations-sched desk safegit; do
+          for crate in airgapped automations automations-cli automations-runner automations-sched deny-read desk safegit; do
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done

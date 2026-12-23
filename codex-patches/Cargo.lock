@@ -5405,6 +5405,7 @@ dependencies = [
  "glob",
  "pretty_assertions",
  "ragon-airgapped",
+ "ragon-deny-read",
  "rand 0.8.6",
  "serde",
  "serde_json",
@@ -13040,6 +13041,16 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.9.11+spec-1.1.0",
+]
+
+[[package]]
+name = "ragon-deny-read"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

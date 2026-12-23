@@ -1,0 +1,33 @@
+diff --git a/codex-rs/windows-sandbox-rs/Cargo.toml b/codex-rs/windows-sandbox-rs/Cargo.toml
+--- a/codex-rs/windows-sandbox-rs/Cargo.toml
++++ b/codex-rs/windows-sandbox-rs/Cargo.toml
+@@ -30,2 +30,3 @@ codex-http-client = { workspace = true }
+ ragon-airgapped = { path = "../ragon/airgapped" }
++ragon-deny-read = { path = "../ragon/deny-read" }
+ anyhow = "1.0"
+diff --git a/codex-rs/windows-sandbox-rs/src/elevated_impl.rs b/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
+--- a/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
++++ b/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
+@@ -147,2 +147,3 @@ mod windows_impl {
+         log_start(&command, logs_base_dir);
++        let _denied = ragon_deny_read::hold(codex_home, &deny_read_paths_override)?;
+         let sandbox_creds = require_logon_sandbox_creds(
+diff --git a/codex-rs/windows-sandbox-rs/src/lib.rs b/codex-rs/windows-sandbox-rs/src/lib.rs
+--- a/codex-rs/windows-sandbox-rs/src/lib.rs
++++ b/codex-rs/windows-sandbox-rs/src/lib.rs
+@@ -262,3 +262,7 @@ pub use deny_read_resolver::resolve_windows_deny_read_paths;
+ #[cfg(target_os = "windows")]
+-pub use deny_read_state::sync_persistent_deny_read_acls;
++/// Ragon: takes off only the denials it added and no command needs (ragon-rs/deny-read).
++pub unsafe fn sync_persistent_deny_read_acls(home: &std::path::Path, sid: &str, paths: &[std::path::PathBuf], psid: *mut std::ffi::c_void) -> anyhow::Result<Vec<std::path::PathBuf>> {
++    let note = |text: &str| log_note(text, Some(&sandbox_dir(home)));
++    Ok(unsafe { ragon_deny_read::sync(home, sid, paths, psid, &note) }?)
++}
+ #[cfg(target_os = "windows")]
+diff --git a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+--- a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
++++ b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+@@ -187,2 +187,3 @@ pub(crate) async fn spawn_windows_sandbox_session_elevated_for_permission_profil
+         )?;
++    let _denied = ragon_deny_read::hold(codex_home, &deny_read_paths_override)?;
+     let elevated = prepare_elevated_spawn_context_for_permissions(
