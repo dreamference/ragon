@@ -66,12 +66,38 @@
       {
         "command": "ragon.undoTurnChanges",
         "title": "Ragon: Undo turn’s changes"
+      },
+      {
+        "command": "ragon.acceptDiff",
+        "title": "Accept",
+        "category": "Ragon",
+        "icon": "$(check)"
+      },
+      {
+        "command": "ragon.declineDiff",
+        "title": "Decline",
+        "category": "Ragon",
+        "icon": "$(close)"
       }
     ],
     "menus": {
       "commandPalette": [
         { "command": "ragon.openNativeDiff", "when": "ragon.nativeDiffs" },
-        { "command": "ragon.undoTurnChanges", "when": "ragon.nativeDiffs" }
+        { "command": "ragon.undoTurnChanges", "when": "ragon.nativeDiffs" },
+        { "command": "ragon.acceptDiff", "when": "ragon.nativeDiffs && ragon.approvalPending" },
+        { "command": "ragon.declineDiff", "when": "ragon.nativeDiffs && ragon.approvalPending" }
+      ],
+      "editor/title": [
+        {
+          "command": "ragon.acceptDiff",
+          "group": "navigation@1",
+          "when": "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/"
+        },
+        {
+          "command": "ragon.declineDiff",
+          "group": "navigation@2",
+          "when": "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/"
+        }
       ]
     },
     "configuration": {
