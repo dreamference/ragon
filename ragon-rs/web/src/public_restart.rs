@@ -10,6 +10,10 @@ pub(crate) struct RestartPermit(File);
 
 impl RestartPermit {
     pub(crate) fn open(settings: &Path) -> Result<Self, String> {
+        #[cfg(windows)]
+        if !switched_on(&settings.with_file_name("config.toml")) {
+            return Err("the public page on Windows is off: set `public_web = true` under `[features]` in ~/.config/dreamference/config.toml first".into());
+        }
         Self::open_locked(&settings.with_extension("resume")).map_err(|e| {
             format!("cannot authorize this public start ({e}); run `ragon-admin web public enable`")
         })
@@ -18,7 +22,7 @@ impl RestartPermit {
     #[cfg(unix)]
     fn open_locked(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let mut file = File::options()
+        let file = File::options()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -34,6 +38,19 @@ impl RestartPermit {
                 "restart permission is not a private regular file",
             ));
         }
+        Self::unspent(file)
+    }
+
+    /// The file only this process's own account can open.
+    #[cfg(windows)]
+    fn open_locked(path: &Path) -> io::Result<Self> {
+        use crate::windows_access::{Readers, open};
+        Self::unspent(open(path, Readers::Own)?)
+    }
+
+    /// Takes the lock, then reads the grant under it.
+    #[cfg(any(unix, windows))]
+    fn unspent(mut file: File) -> io::Result<Self> {
         file.try_lock()?;
         let mut ready = [0; 1];
         if file.metadata()?.len() != 1 || file.read_exact(&mut ready).is_err() || ready != *b"1" {
@@ -44,7 +61,7 @@ impl RestartPermit {
         Ok(Self(file))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn open_locked(_path: &Path) -> io::Result<Self> {
         Err(io::Error::other(
             "private restart permissions are unavailable on this platform",
@@ -67,17 +84,92 @@ impl RestartPermit {
     }
 }
 
-#[cfg(all(test, unix))]
+/// The node's own `[features] public_web` (`NodeSettings.public_web`): only a written `true` is on.
+#[cfg(any(windows, test))]
+fn switched_on(config: &Path) -> bool {
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|table| table.get("features")?.get("public_web")?.as_bool())
+        == Some(true)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn permit_file(dir: &Path, body: &[u8], mode: u32) -> std::path::PathBuf {
         let settings = dir.join("web.json");
         let path = settings.with_extension("resume");
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         settings
+    }
+
+    /// The file closed to all but this account (0o600), or with a read right for the Users group;
+    /// the switch is on.
+    #[cfg(windows)]
+    fn permit_file(dir: &Path, body: &[u8], mode: u32) -> std::path::PathBuf {
+        let settings = dir.join("web.json");
+        std::fs::write(settings.with_file_name("config.toml"), "[features]\npublic_web = true\n").unwrap();
+        let path = settings.with_extension("resume");
+        std::fs::write(&path, body).unwrap();
+        let who = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let who = String::from_utf8_lossy(&who.stdout).trim().rsplit('"').nth(1).unwrap().to_string();
+        icacls(&path, &["/setowner", &format!("*{who}")]);
+        icacls(&path, &["/inheritance:r", "/grant:r", &format!("*{who}:F")]);
+        if mode != 0o600 {
+            icacls(&path, &["/grant", "*S-1-5-32-545:R"]);
+        }
+        settings
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) {
+        let done = std::process::Command::new("icacls").arg(path).args(args).output().unwrap();
+        assert!(done.status.success(), "icacls {args:?}: {}", String::from_utf8_lossy(&done.stdout));
+    }
+
+    #[test]
+    fn only_a_written_true_switches_the_windows_page_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        assert!(!switched_on(&config), "no file");
+        for (text, on) in [
+            ("[features]\npublic_web = true\n", true),
+            ("[features]\npublic_web = false\n", false),
+            ("[features]\npublic_web = \"true\"\n", false),
+            ("public_web = true\n", false),
+            ("[features\npublic_web = true\n", false),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(switched_on(&config), on, "{text}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_good_permission_is_refused_while_the_switch_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = permit_file(dir.path(), b"1", 0o600);
+        std::fs::remove_file(settings.with_file_name("config.toml")).unwrap();
+        let err = RestartPermit::open(&settings).unwrap_err();
+        assert!(err.contains("public_web = true"), "{err}");
+        assert_eq!(body(&settings), b"1", "nothing was spent");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_takes_its_access_from_the_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = permit_file(dir.path(), b"1", 0o600);
+        // Back to what a plain write leaves: the system and the administrators are let in too.
+        icacls(&settings.with_extension("resume"), &["/reset"]);
+        let err = RestartPermit::open(&settings).unwrap_err();
+        assert!(err.contains("has access to the file"), "{err}");
     }
 
     fn body(path: &Path) -> Vec<u8> {
@@ -90,8 +182,9 @@ mod tests {
         let settings = permit_file(dir.path(), b"1", 0o600);
         let permit = RestartPermit::open(&settings).unwrap();
         permit.spend().unwrap();
-        assert!(body(&settings).is_empty());
+        // Before the read: on Windows the lock also keeps readers out.
         drop(permit);
+        assert!(body(&settings).is_empty());
         let err = RestartPermit::open(&settings).unwrap_err();
         assert!(err.contains("ragon-admin web public enable"), "{err}");
     }
@@ -133,6 +226,21 @@ mod tests {
         assert!(RestartPermit::open(&settings).is_err(), "a second holder must not get the permit");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn open_refuses_a_hard_linked_file_and_one_in_use_cannot_be_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = permit_file(dir.path(), b"1", 0o600);
+        let path = settings.with_extension("resume");
+        let held = RestartPermit::open(&settings).unwrap();
+        assert!(std::fs::rename(&path, dir.path().join("elsewhere")).is_err());
+        drop(held);
+        std::fs::hard_link(&path, dir.path().join("second")).unwrap();
+        let err = RestartPermit::open(&settings).unwrap_err();
+        assert!(err.contains("more than one name"), "{err}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn open_refuses_a_symlink_and_a_hard_linked_file() {
         let dir = tempfile::tempdir().unwrap();
