@@ -1063,7 +1063,7 @@ jobs:
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_heartbeat_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/heartbeat.log"
-          grep -q '^1 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::the heartbeat test did not run"; exit 1; }
+          grep -q '^5 passed in ' "$RUNNER_TEMP/heartbeat.log" || { echo "::error::not all five heartbeat tests ran"; exit 1; }
       # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
       # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
       # release gate turns that into a failure, and a filter that matches no test fails on the count.
