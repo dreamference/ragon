@@ -1,5 +1,5 @@
 // Run with node --test src/admin/kvPool.e2e.mjs from desktop/ui, with the UI and Electron development
-// dependencies installed and a Python that can import `dreamference` (RAGON_PYTHON, else python3).
+// dependencies installed and a Python that can import dreamference (RAGON_PYTHON, else python3).
 //
 // Admin's Model Server shows the KV page pool of the node that is selected. Each node here has its own
 // engine, a loopback server answering /metrics, and the status the page reads is what the node's real
