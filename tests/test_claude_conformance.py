@@ -94,7 +94,7 @@ def test_every_type_the_node_sends_is_one_of_the_table(suite, plan):
     ]
     parts += [block for message in said.messages for block in message["content"]]
     sent = {part["type"] for part in parts if "type" in part}
-    assert {"text", "tool_use", "text_delta", "message_start"} <= sent
+    assert {"text", "thinking", "tool_use", "text_delta", "message_start"} <= sent
     assert sent - known == {"ping", "error"}  # events of the stream's own table
 
 

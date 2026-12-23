@@ -25,7 +25,30 @@ except ImportError:
 ClaudeTools = client_tools.ModelGateClaudeTools
 
 MESSAGES_PATH: Final[str] = "/v1/messages"
+COUNT_PATH: Final[str] = "/v1/messages/count_tokens"
 MODELS_PATH: Final[str] = "/v1/models"
+API_ROOT: Final[str] = "/v1/"
+CLOUD_ROOT: Final[str] = "/anthropic/v1/"  # where some clouds have the API
+# The first part of the paths the API has and this node does not serve (§12).
+OTHER_ROUTES: Final[frozenset[str]] = frozenset(
+    {
+        "agents",
+        "complete",
+        "compliance",
+        "deployment_runs",
+        "deployments",
+        "dreams",
+        "environments",
+        "files",
+        "memory_stores",
+        "organizations",
+        "sessions",
+        "skills",
+        "tunnels",
+        "user_profiles",
+        "vaults",
+    }
+)
 READ_METHODS: Final[tuple[str, ...]] = ("GET", "HEAD")
 VERSION_HEADER: Final[bytes] = b"anthropic-version"
 KEY_HEADER: Final[bytes] = b"x-api-key"
@@ -42,6 +65,8 @@ AUTHENTICATION: Final[str] = "authentication_error"
 PERMISSION: Final[str] = "permission_error"
 NOT_FOUND: Final[str] = "not_found_error"
 TOO_LARGE: Final[str] = "request_too_large"
+RATE_LIMIT: Final[str] = "rate_limit_error"
+TIMEOUT: Final[str] = "timeout_error"
 API: Final[str] = "api_error"
 OVERLOADED: Final[str] = "overloaded_error"
 # Each error type's HTTP status (CL-29).
@@ -51,9 +76,14 @@ STATUS: Final[dict[str, int]] = {
     PERMISSION: 403,
     NOT_FOUND: 404,
     TOO_LARGE: 413,
+    RATE_LIMIT: 429,
     API: 500,
+    TIMEOUT: 504,
     OVERLOADED: 529,
 }
+
+# The errors that pass by themselves, so the client may ask again.
+PASSING: Final[tuple[str, ...]] = (RATE_LIMIT, API, TIMEOUT, OVERLOADED)
 
 # The model names a Claude client sends that are no name of this node (CL-15).
 CLAUDE_PREFIX: Final[str] = "claude-"
@@ -62,8 +92,8 @@ CLAUDE_SHORT_NAMES: Final[tuple[str, ...]] = ("fable", "haiku", "mythos", "opus"
 # The suffix a Claude client puts on a name to ask for the longer context.
 LONG_CONTEXT: Final[str] = "[1m]"
 ADAPTER_MARKS: Final[str] = "+:"
-# Who ragon-serve's model list says owns its model. It reads no `continue_final_message`: a trailing
-# assistant turn reaches its model as one more user message.
+# Who ragon-serve's model list says owns its model. A build without the token count route reads no
+# `continue_final_message` either: a trailing assistant turn reaches its model as a user message.
 RAGON_SERVE_OWNER: Final[str] = "ragon-engine"
 PREFILL: Final[str] = "prefill"
 
@@ -77,6 +107,7 @@ DOCUMENT: Final[str] = "document"
 SEARCH_RESULT: Final[str] = "search_result"
 TOOL_USE: Final[str] = "tool_use"
 TOOL_RESULT: Final[str] = "tool_result"
+THINKING: Final[str] = "thinking"
 CACHE_CONTROL: Final[str] = "cache_control"
 CITATIONS: Final[str] = "citations"
 CONTENT: Final[str] = "content"
@@ -91,6 +122,10 @@ IDLE_TOOL_FIELDS: Final[tuple[str, ...]] = (
     "eager_input_streaming",
     "max_characters",
 )
+# Fields without effect of a tool call, of its result and of a system message in the conversation.
+IDLE_CALL_FIELDS: Final[tuple[str, ...]] = (CACHE_CONTROL, "caller", "toolset_name")
+IDLE_RESULT_FIELDS: Final[tuple[str, ...]] = (CACHE_CONTROL, "status", "toolset_name")
+IDLE_SYSTEM_FIELDS: Final[tuple[str, ...]] = ("clear_at", "output_config")
 INPUT_EXAMPLES: Final[str] = "input_examples"
 CUSTOM_TOOL: Final[str] = "custom"
 BASE64: Final[str] = "base64"
@@ -113,6 +148,7 @@ READ_FIELDS: Final[frozenset[str]] = frozenset(
         "stream",
         "system",
         "temperature",
+        "thinking",
         "tool_choice",
         "tools",
         "top_k",
@@ -125,6 +161,7 @@ SAMPLING: Final[dict[str, tuple[float, float]]] = {
     "top_k": (0.0, float("inf")),
 }
 FORMAT: Final[str] = "format"
+EFFORT: Final[str] = "effort"
 TOOL_NAME: Final[re.Pattern[str]] = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 CHOICE_TOOL: Final[str] = "tool"
 CHOICES: Final[dict[str, str]] = {"auto": "auto", "any": "required", "none": "none"}
@@ -147,10 +184,18 @@ OVERFLOW_TOTAL: Final[re.Pattern[str]] = re.compile(
 
 # An engine that gave no answer, or whose server says it is not up.
 NOT_UP: Final[tuple[int, ...]] = (0, 502, 503)
+# The API's error for an engine's status, and its words when the engine has none or is not quoted.
+OTHER_REFUSALS: Final[dict[int, tuple[str, str]]] = {
+    404: (NOT_FOUND, "The model is not served."),
+    408: (TIMEOUT, "The model server did not answer in time."),
+    429: (RATE_LIMIT, "The model server has too many requests."),
+    504: (TIMEOUT, "The model server did not answer in time."),
+}
 
 COMPAT_HEADER: Final[str] = "ragon-compat"
 SERVED_MODEL_HEADER: Final[str] = "ragon-served-model"
 REQUEST_ID_HEADER: Final[str] = "request-id"
+RETRY_HEADER: Final[str] = "x-should-retry"
 # A name taken from the request is put in an answer header only when it is one of these.
 COMPAT_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 COMPAT_OTHER: Final[str] = "other"
@@ -213,9 +258,16 @@ class ModelGateClaude:
 
     @classmethod
     def applies(cls, method: str, path: str, headers: list[tuple[bytes, bytes]]) -> bool:
-        """Whether a request is a Claude client's: a Messages route, or its model list (CL-17)."""
+        """Whether a request is a Claude client's: a Messages route, or its model list (CL-17).
+
+        So is any other route of the API, asked for with its version header (§12): it is refused in
+        the API's shape. Without that header it is another client's.
+        """
         if path == MESSAGES_PATH or path.startswith(MESSAGES_PATH + "/"):
             return True
+        first = path.removeprefix(API_ROOT).partition("/")[0]
+        if first in OTHER_ROUTES or path.startswith(CLOUD_ROOT):
+            return any(name == VERSION_HEADER for name, _ in headers)
         return (
             method in READ_METHODS
             and (path == MODELS_PATH or path.startswith(MODELS_PATH + "/"))
@@ -279,10 +331,10 @@ class ModelGateClaude:
         return found
 
     @classmethod
-    def continues(cls, listed: object) -> bool:
-        """Whether the engine with this model list continues a trailing assistant turn."""
+    def is_ragon_serve(cls, listed: object) -> bool:
+        """Whether the engine with this model list is ragon-serve."""
         rows = listed.get("data") if isinstance(listed, dict) else None
-        return not any(
+        return any(
             isinstance(row, dict) and row.get("owned_by") == RAGON_SERVE_OWNER for row in rows or ()
         )
 
@@ -303,7 +355,7 @@ class ModelGateClaude:
             version: The API version it is validated under.
             served: The served id each name of the node stands for, the default model first.
             notes: Takes what is ignored or mapped.
-            continues: Whether the engine continues a trailing assistant turn (`continues()`).
+            continues: Whether the engine continues a trailing assistant turn.
 
         Returns:
             dict[str, Any]: The body for `/v1/chat/completions`.
@@ -326,6 +378,7 @@ class ModelGateClaude:
         }
         if stream:
             chat["stream_options"] = {"include_usage": True}
+            chat["tool_stream"] = True  # A call's input as it is written (CL-8).
         if chat["messages"][-1]["role"] == ROLE_ASSISTANT:
             # The API continues a trailing assistant turn; an engine without the switch starts a new one.
             chat["continue_final_message"] = True
@@ -397,7 +450,7 @@ class ModelGateClaude:
             raise ClaudeError(
                 INVALID, "stop_sequences: each stop sequence must contain non-whitespace"
             )
-        return out | ({"stop": stops} if stops else {})
+        return out | ({"stop": stops, "return_matched_stop": True} if stops else {})
 
     @classmethod
     def output_format(cls, config: object, notes: ClaudeNotes) -> dict[str, Any]:
@@ -407,7 +460,7 @@ class ModelGateClaude:
         if not isinstance(config, dict):
             raise ClaudeError(INVALID, "output_config: Input should be an object")
         for name in config:
-            if name != FORMAT:
+            if name not in (FORMAT, EFFORT):
                 notes.ignore(f"output_config.{name}")
         wanted = config.get(FORMAT)
         if wanted is None:
@@ -551,7 +604,7 @@ class ModelGateClaude:
             raise ClaudeError(INVALID, "messages: Field required")
         if not isinstance(messages, list) or not messages:
             raise ClaudeError(INVALID, "messages: at least one message is required")
-        merged = cls.merged(messages)
+        merged = cls.merged(messages, notes)
         out: list[dict[str, Any]] = []
         calls: list[str] = []
         for role, blocks, where in merged:
@@ -579,7 +632,9 @@ class ModelGateClaude:
         return out
 
     @classmethod
-    def merged(cls, messages: list[Any]) -> list[tuple[str, list[dict[str, Any]], str]]:
+    def merged(
+        cls, messages: list[Any], notes: ClaudeNotes
+    ) -> list[tuple[str, list[dict[str, Any]], str]]:
         """Each turn's role, blocks and place, neighbouring turns of one role joined as the API does."""
         out: list[tuple[str, list[dict[str, Any]], str]] = []
         for index, message in enumerate(messages):
@@ -587,6 +642,9 @@ class ModelGateClaude:
             if not isinstance(message, dict):
                 raise ClaudeError(INVALID, f"{where}: Input should be an object")
             role = message.get("role")
+            for name in IDLE_SYSTEM_FIELDS if role == ROLE_SYSTEM else ():
+                if message.get(name) is not None:
+                    notes.ignore(name)
             if role not in ROLES:
                 raise ClaudeError(INVALID, f"{where}.role: expected user, assistant or system")
             blocks = cls.blocks(message.get("content"), f"{where}.content")
@@ -657,8 +715,9 @@ class ModelGateClaude:
         call = block.get("tool_use_id")
         if not isinstance(call, str):
             raise ClaudeError(INVALID, f"{where}.content.tool_result.tool_use_id: Field required")
-        if CACHE_CONTROL in block:
-            notes.ignore(CACHE_CONTROL)
+        for name in IDLE_RESULT_FIELDS:
+            if block.get(name) is not None:
+                notes.ignore(name)
         content = block.get("content")
         inner = [] if content is None else cls.blocks(content, f"{where}.content.tool_result")
         parts = cls.joined(cls.parts(inner, where, notes))
@@ -670,12 +729,18 @@ class ModelGateClaude:
     def assistant_turn(
         cls, blocks: list[dict[str, Any]], where: str, version: str, notes: ClaudeNotes
     ) -> dict[str, Any]:
-        """An assistant turn: its text, and its tool calls with their ids kept."""
+        """An assistant turn: its text, its reasoning, and its tool calls with their ids kept.
+
+        Its thinking blocks are this node's own: `ModelGateClaudeThinking.settle` left no other.
+        """
         calls = []
+        thoughts = []
         rest = []
         for block in blocks:
             if block["type"] == TOOL_USE:
                 calls.append(cls.tool_call(block, where, notes))
+            elif block["type"] == THINKING:
+                thoughts.append(block[THINKING])
             elif block["type"] == DOCUMENT and version == VERSION_2026:
                 raise ClaudeError(
                     INVALID, f"{where}.content: a document block is not supported in this turn"
@@ -690,6 +755,8 @@ class ModelGateClaude:
             "role": ROLE_ASSISTANT,
             "content": cls.content(cls.parts(rest, where, notes), ""),
         }
+        if any(thoughts):  # A block whose text was left out of the answer is empty.
+            turn["reasoning_content"] = "\n\n".join(filter(None, thoughts))
         if calls:
             turn["tool_calls"] = calls
         return turn
@@ -702,8 +769,9 @@ class ModelGateClaude:
             raise ClaudeError(
                 INVALID, f"{where}.content.tool_use: id, name and an input object are required"
             )
-        if CACHE_CONTROL in block:
-            notes.ignore(CACHE_CONTROL)
+        for idle in IDLE_CALL_FIELDS:
+            if block.get(idle) is not None:
+                notes.ignore(idle)
         arguments = json.dumps(given, ensure_ascii=False)
         return {
             "id": call,
@@ -843,13 +911,20 @@ class ModelGateClaude:
     # -- the answer ----------------------------------------------------------------------------
 
     @classmethod
-    def message(cls, answer: dict[str, Any], chat: dict[str, Any], model: str) -> dict[str, Any]:
+    def message(
+        cls,
+        answer: dict[str, Any],
+        chat: dict[str, Any],
+        model: str,
+        thinking: Any,  # noqa: ANN401 - a ModelGateClaudeThinking, whose module loads this one
+    ) -> dict[str, Any]:
         """The engine's chat completion as a message (CL-11).
 
         Args:
             answer: The engine's answer.
             chat: The request `to_chat` made, for its limit and stop sequences.
             model: The id of the model that answered (CL-15).
+            thinking: The request's thinking, which makes and signs the block of it.
 
         Returns:
             dict[str, Any]: The message.
@@ -865,7 +940,7 @@ class ModelGateClaude:
         usage = answer.get("usage")
         counts = cls.usage(usage if isinstance(usage, dict) else {})
         cut = choice.get("finish_reason") == FINISH_LENGTH
-        content: list[dict[str, Any]] = []
+        content: list[dict[str, Any]] = thinking.blocks(spoken)
         if isinstance(spoken.get("content"), str) and spoken["content"]:
             content.append({"type": TEXT, "text": spoken["content"], "citations": None})
         content += cls.tool_uses(spoken.get("tool_calls"), cut)
@@ -990,8 +1065,9 @@ class ModelGateClaude:
         text = cls.error_text(body)
         if status in NOT_UP:
             return ClaudeError(OVERLOADED, "The model server is starting or not answering.")
-        if status == STATUS[NOT_FOUND]:
-            return ClaudeError(NOT_FOUND, text or "The model is not served.")
+        if status in OTHER_REFUSALS:
+            kind, words = OTHER_REFUSALS[status]
+            return ClaudeError(kind, text or words)
         if not STATUS[INVALID] <= status < STATUS[API]:
             return ClaudeError(API, "The model server failed to answer.")
         if found := OVERFLOW_PROMPT_FIRST.search(text):
@@ -1009,7 +1085,7 @@ class ModelGateClaude:
 
     @classmethod
     def model_info(
-        cls, name: str, entry: dict[str, Any], pdf: bool, images: bool
+        cls, name: str, entry: dict[str, Any], pdf: bool, images: bool, budgets: bool
     ) -> dict[str, Any]:
         """One model in the API's shape, with the node's own limits and features (CL-17).
 
@@ -1018,6 +1094,7 @@ class ModelGateClaude:
             entry: The engine's entry of the model that serves it.
             pdf: Whether the node can read a PDF.
             images: Whether the engine sees images.
+            budgets: Whether the engine keeps to a thinking budget.
 
         Returns:
             dict[str, Any]: The model.
@@ -1028,9 +1105,9 @@ class ModelGateClaude:
         stamp = EPOCH
         if type(created) is int and 0 < created < 1 << 32:
             stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created))
-        no = {"supported": False}
+        no, yes = {"supported": False}, {"supported": True}
         efforts = ("low", "medium", "high", "xhigh", "max")
-        thinking = ("adaptive", "between_tools", "disabled", "enabled")
+        thinking = dict.fromkeys(("adaptive", "between_tools", "disabled"), yes)
         return {
             "type": "model",
             "id": name,
@@ -1048,12 +1125,12 @@ class ModelGateClaude:
                 "citations": no,
                 "code_execution": no,
                 "context_management": no,
-                "effort": no | dict.fromkeys(efforts, no),
+                "effort": yes | dict.fromkeys(efforts, yes),
                 "image_input": {"supported": images},
                 "pdf_input": {"supported": pdf},
                 "server_tools": no | {"code_execution": no, "web_search": no},
-                "structured_outputs": {"supported": True},
-                "thinking": no | {"types": dict.fromkeys(thinking, no)},
+                "structured_outputs": yes,
+                "thinking": yes | {"types": thinking | {"enabled": {"supported": budgets}}},
             },
         }
 
