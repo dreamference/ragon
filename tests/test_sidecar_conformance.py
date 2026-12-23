@@ -309,7 +309,7 @@ def test_live_scan_includes_unexpected_ports_only_for_the_owning_sidecar():
     live = sc.LivePlatform(
         "linux", pids={name: data["port"] for name, data in DATA["sidecars"].items()}
     )
-    no_docker = SimpleNamespace(process_iter=lambda attrs: [])
+    no_docker = SimpleNamespace(process_iter=lambda attrs: [], net_connections=lambda kind: [])
     assert live.listening("speech", process=Process, system=no_docker) == [
         (sc.LOOPBACK, DATA["sidecars"]["speech"]["port"]),
         (sc.LOOPBACK, 4567),
@@ -389,7 +389,8 @@ def test_live_scan_finds_what_another_users_container_publishes_too_widely():
     # The recorded port itself, whatever the command line says.
     del proxies[701]
     node = _other_users_node([(sc.LOOPBACK, SPEECH_PORT), (wide6, SPEECH_PORT)], proxies)
-    assert sc.non_loopback(_scan(node)) == [(wide6, SPEECH_PORT)]
+    with pytest.raises(ValueError, match=f"may be a sidecar's.*{wide6} port {SPEECH_PORT}$"):
+        _scan(node)
     # A proxy whose socket is gone.
     with pytest.raises(ValueError, match="does not own"):
         _scan(_other_users_node([], proxies))
@@ -442,10 +443,10 @@ def test_live_scan_tells_containers_apart_by_address_not_only_by_port(recwarn):
     }
     listeners = [own, (sc.LOOPBACK, 4567), other]
     assert _scan(_other_users_node(listeners, proxies)) == listeners[:2]
-    # One that no proxy names, on a port the container publishes, counts against it.
-    node = _other_users_node([*listeners, (wide, 4567)], proxies)
-    assert sc.non_loopback(_scan(node)) == [(wide, 4567)]
     assert not recwarn.list
+    # One that no proxy names, on a port the container publishes, fails.
+    with pytest.raises(ValueError, match=f"may be a sidecar's.*{wide} port 4567$"):
+        _scan(_other_users_node([*listeners, (wide, 4567)], proxies))
 
 
 @pytest.mark.parametrize("readable", [False, True])
@@ -468,6 +469,69 @@ def test_live_scan_fails_on_a_wildcard_listener_that_may_be_a_sidecars(readable)
         scan((wide, 4567), unread=[701])
     with pytest.warns(UserWarning, match="port 4567$"):
         assert scan((sc.LOOPBACK, 4567), unread=[701]) == [own]
+
+
+@pytest.mark.parametrize("port", [HTTP_PORT, SSH_PORT])
+@pytest.mark.parametrize("sidecar", ["forge", "speech"])
+def test_live_scan_fails_on_an_unowned_wildcard_on_a_port_the_forge_may_open(port, sidecar):
+    from ipaddress import IPv6Address
+
+    wide6 = str(IPv6Address(0))
+    own = [(sc.LOOPBACK, HTTP_PORT), (sc.LOOPBACK, SSH_PORT), (sc.LOOPBACK, SPEECH_PORT)]
+    proxies = {
+        700: (*own[0], "192.0.2.2"),
+        701: (*own[1], "192.0.2.2"),
+        702: (*own[2], "192.0.2.3"),
+    }
+    node = _other_users_node([*own, (wide6, port)], proxies)
+    live = sc.LivePlatform("linux", pids={**dict.fromkeys(sc.SIDECARS, 702), "forge": 700})
+    with pytest.raises(ValueError, match=f"may be a sidecar's.*{wide6} port {port}$"):
+        live.listening(sidecar, process=node.Process, system=node)
+    # The same socket held by the forge's own proxy is left to the caller's exception.
+    node = _other_users_node([*own, (wide6, port)], {**proxies, 703: (wide6, port, "192.0.2.2")})
+    live = sc.LivePlatform("linux", pids={**dict.fromkeys(sc.SIDECARS, 702), "forge": 700})
+    found = live.listening("forge", process=node.Process, system=node)
+    assert sc.non_loopback(found) == [(wide6, port)]
+    assert sc.non_loopback(found, {HTTP_PORT, SSH_PORT}) == []
+
+
+def _native_node(extra):
+    """Four sidecars that are the user's own processes, plus the unowned sockets `extra`."""
+    ports = {name: data["port"] for name, data in DATA["sidecars"].items()}
+    node = _other_users_node(extra, {})
+    node.Process = lambda pid: SimpleNamespace(
+        net_connections=lambda kind: [
+            SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=sc.LOOPBACK, port=pid))
+        ]
+    )
+    return node, sc.LivePlatform("linux", pids=ports)
+
+
+def test_live_scan_of_native_processes_fails_on_an_unowned_wildcard_on_a_recorded_port():
+    from ipaddress import IPv6Address
+
+    wide6 = str(IPv6Address(0))
+    node, live = _native_node([(wide6, SPEECH_PORT)])
+    for name in sc.SIDECARS:
+        with pytest.raises(ValueError, match=f"may be a sidecar's.*{wide6} port {SPEECH_PORT}$"):
+            live.listening(name, process=node.Process, system=node)
+
+
+def test_live_scan_looks_at_the_machine_once_for_all_sidecars(recwarn):
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    node, live = _native_node([(wide, 4567)])
+    listing, looks = node.net_connections, []
+    node.net_connections = lambda kind: looks.append(kind) or listing(kind)
+    for name in sc.SIDECARS:
+        port = DATA["sidecars"][name]["port"]
+        found = live.listening(name, process=node.Process, system=node)
+        assert found == [(sc.LOOPBACK, port)]
+    assert looks == ["tcp"]
+    assert [str(w.message) for w in recwarn.list] == [
+        f"listening sockets whose owner cannot be told: {wide} port 4567"
+    ]
 
 
 def test_stand_in_scan_uses_sockets_without_procfs(node, monkeypatch):
