@@ -207,6 +207,9 @@ pub fn airgap_withheld(adapter: &str) -> String {
     format!("The air gap was turned on, so the rest of this answer is not sent to {name}. It stays in its thread in Ragon, on your machine.")
 }
 
+/// Looks at how a turn ended after a reconnection, beyond the first.
+const RECHECKS: u8 = 3;
+
 /// One thread's level as `ragon web` answers it: `on` is true. `None` without an answer naming it.
 async fn level_on(agent: &AgentHandle, thread: &str) -> Option<bool> {
     let answer = agent.web(&format!("/api/airgapped?thread={thread}"), None).await.ok()?;
@@ -283,6 +286,8 @@ pub struct HubConfig {
     pub airgap_interval: Duration,
     /// How often a running answer's own thread is asked for its level (an off-node messenger only).
     pub thread_airgap_interval: Duration,
+    /// How long after a reconnection a turn that reads as interrupted is looked at again.
+    pub recheck_interval: Duration,
     /// The `[chat]` settings of the user's configuration (`ragon_web_server::chat_settings`).
     pub settings: ChatSettings,
     /// The user's configuration, read again for the settings with the air gap; None in tests.
@@ -319,6 +324,7 @@ impl HubConfig {
             messenger_groups: false,
             airgap_interval: Duration::from_secs(60),
             thread_airgap_interval: Duration::from_secs(2),
+            recheck_interval: Duration::from_secs(1),
             settings: ChatSettings::default(),
             settings_file: None,
             report_interval: Duration::from_secs(300),
@@ -349,6 +355,10 @@ struct Turn {
     watch: Watch,
     /// Why the bridge interrupted it, when it did.
     limit_reason: Option<String>,
+    /// The chat stopped it, so an end that reads as interrupted is its end.
+    stopped: bool,
+    /// When to look again at how it ended, and how often after that (`Hub::look_at_end`).
+    recheck: Option<(Instant, u8)>,
     /// The air gap came on while it ran: nothing more of it goes to its messenger, also when the
     /// air gap goes off again before it ends.
     withheld: bool,
@@ -1206,7 +1216,10 @@ impl Hub {
                     Some(event) => self.on_event(event).await,
                     None => break,
                 },
-                _ = tick.tick() => self.on_tick(),
+                _ = tick.tick() => {
+                    self.on_tick();
+                    self.look_again().await;
+                }
                 _ = pairs.tick() => self.push_pending_pairs().await,
                 _ = node_pairs.tick() => self.push_node_pairs().await,
                 _ = repo_notices.tick() => self.push_repo_notices().await,
@@ -1765,6 +1778,8 @@ impl Hub {
         self.queued.remove(&thread);
         if let Err(err) = self.agent_for(chat).request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await {
             self.notice(chat, format!("Could not stop it: {err}"));
+        } else if let Some(turn) = self.turns.get_mut(&thread) {
+            turn.stopped = true;
         }
     }
 
@@ -2157,6 +2172,8 @@ impl Hub {
                 last_draft: Instant::now(),
                 watch: Watch::new(now_ms()),
                 limit_reason: None,
+                stopped: false,
+                recheck: None,
                 withheld: false,
                 sealed: Arc::default(),
                 level_asked: Instant::now(),
@@ -3237,14 +3254,33 @@ impl Hub {
                     turn.link = agent.id();
                 }
             }
-            let listed = agent.request("thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await;
-            if let Ok(listed) = listed
-                && let Some(last) = listed.pointer("/data/0")
-                && last.get("status").and_then(Value::as_str).is_some_and(|status| status != "inProgress")
-            {
-                let last = last.clone();
-                self.finish(&thread, &last).await;
+            self.look_at_end(&thread, RECHECKS).await;
+        }
+    }
+
+    /// Delivers `thread`'s turn if it ended while the bridge was away. The app-server reads a turn
+    /// whose end is not written yet as interrupted, so one nobody here interrupted is looked at
+    /// again, `again` times, before its chat is told that it was stopped.
+    async fn look_at_end(&mut self, thread: &str, again: u8) {
+        let agent = self.agent_for_thread(thread);
+        let listed = agent.request("thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await;
+        let Some(turn) = self.turns.get_mut(thread) else { return };
+        turn.recheck = None;
+        let Some(last) = listed.ok().and_then(|listed| listed.pointer("/data/0").cloned()) else { return };
+        match last.get("status").and_then(Value::as_str) {
+            None | Some("inProgress") => {}
+            Some("interrupted") if again > 0 && !turn.stopped && turn.limit_reason.is_none() => {
+                turn.recheck = Some((Instant::now() + self.config.recheck_interval, again - 1));
             }
+            Some(_) => self.finish(thread, &last).await,
+        }
+    }
+
+    async fn look_again(&mut self) {
+        let now = Instant::now();
+        let due: Vec<(String, u8)> = self.turns.iter().filter_map(|(thread, turn)| turn.recheck.filter(|(at, _)| *at <= now).map(|(_, again)| (thread.clone(), again))).collect();
+        for (thread, again) in due {
+            self.look_at_end(&thread, again).await;
         }
     }
 
@@ -3918,6 +3954,8 @@ mod tests {
             last_draft: Instant::now(),
             watch: Watch::new(0),
             limit_reason: None,
+            stopped: false,
+            recheck: None,
             withheld: false,
             sealed: Arc::default(),
             level_asked: Instant::now(),
