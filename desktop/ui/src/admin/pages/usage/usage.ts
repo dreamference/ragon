@@ -31,12 +31,12 @@ export function parseReport(summary: unknown): UsageRow[] {
   }));
 }
 
-/** The time from which tokens are counted, when that is after the start of the period: "2026-12-15 10:00". */
+/** The oldest FrontDoor request still in the log, when that is after the start of the period: "2026-12-15 10:20:30". */
 export function countedSince(summary: unknown): string {
   let data: unknown;
   try { data = typeof summary === "string" ? JSON.parse(summary) : summary; } catch { return ""; }
   const since = (data as { since?: unknown })?.since;
-  const m = typeof since === "string" ? /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}):\d{2}Z$/.exec(since) : null;
+  const m = typeof since === "string" ? /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})Z$/.exec(since) : null;
   return m ? `${m[1]} ${m[2]}` : "";
 }
 

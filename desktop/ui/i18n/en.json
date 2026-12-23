@@ -1981,5 +1981,5 @@
   "admin.nodes.pairingText.denied": "Your admin session could not approve this request.",
   "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status.",
   "admin.nodes.pairingText.unread": "The pairing requests could not be read. Refresh requests to try again.",
-  "admin.usage.usageText.since": "Tokens are counted since {time} UTC only: older requests are no longer in the log."
+  "admin.usage.usageText.since": "Requests through the FrontDoor are counted since {time} UTC."
 }
