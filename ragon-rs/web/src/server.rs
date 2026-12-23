@@ -180,6 +180,8 @@ pub struct Server {
     pub app_server: AppServer,
     pub chat_repos: crate::chat_repos::ChatRepos,
     owner_token: String,
+    /// Held while [`Server::primary_credential`] checks and renews this node's sign-in.
+    credential_lock: tokio::sync::Mutex<()>,
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
@@ -203,6 +205,9 @@ pub struct Server {
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
     pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
+    /// The internet page's name and its live "closed" flag (`public_wiring::Running::closed_flag`), for the
+    /// Admin page's standing notice (PW-54).
+    pub public_page: std::sync::OnceLock<(String, tokio::sync::watch::Receiver<bool>)>,
     /// The way to the telemetry writer, while `[features] telemetry` is on.
     pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
@@ -224,6 +229,23 @@ pub struct Server {
     node_dir: std::sync::OnceLock<PathBuf>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
+}
+
+/// Why this node has nothing to sign a call to its own primary with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoCredential {
+    /// No sign-in of the served account, or one that is over.
+    SignedOut,
+    /// The accounts service could not be asked now: it says nothing about the sign-in.
+    Unchecked,
+}
+
+/// One token this node holds, as the accounts service sees it.
+enum Credential {
+    Good(HeaderValue),
+    Refused,
+    /// Absent, a key, or another account's: nothing to renew.
+    NotOurs,
 }
 
 impl Config {
@@ -282,6 +304,7 @@ impl Server {
             app_server,
             chat_repos: crate::chat_repos::ChatRepos::new(),
             owner_token,
+            credential_lock: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
@@ -296,6 +319,7 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
+            public_page: Default::default(),
             telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -459,18 +483,49 @@ impl Server {
     /// The `Authorization` value this node sends to its own primary for the account it serves
     /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
     /// home's recorded one, each only while the accounts service confirms it as a person's session
-    /// of that account. Never anything a request carries. None when the node holds no such token.
-    pub(crate) async fn primary_credential(&self) -> Option<HeaderValue> {
-        let held = [self.login.access_token(), crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token)];
-        for token in held.into_iter().flatten() {
-            if self.verify_served(&token).await.is_some_and(|identity| identity.key_name.is_none())
-                && let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}"))
-            {
-                value.set_sensitive(true);
-                return Some(value);
+    /// of that account. Never anything a request carries. When the service refuses what is held (an
+    /// access token lives one hour), the sign-in is renewed first, by whoever holds its refresh token:
+    /// a spent one presented again ends the whole session. One caller at a time, so a second one
+    /// finds the renewed sign-in instead of renewing it again.
+    pub(crate) async fn primary_credential(&self) -> Result<HeaderValue, NoCredential> {
+        let _one = self.credential_lock.lock().await;
+        let recorded = || crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token);
+        let (handed, home) = (self.login.access_token(), recorded());
+        let handed_refused = match self.credential_of(handed.as_deref()).await? {
+            Credential::Good(value) => return Ok(value),
+            other => matches!(other, Credential::Refused),
+        };
+        let home_refused = match self.credential_of(home.as_deref()).await? {
+            Credential::Good(value) => return Ok(value),
+            other => matches!(other, Credential::Refused),
+        };
+        if handed_refused {
+            self.login.refresh_answer(serde_json::Value::Null).await;
+            if let Credential::Good(value) = self.credential_of(self.login.access_token().as_deref()).await? {
+                return Ok(value);
             }
         }
-        None
+        if home_refused && crate::app_session::renew_recorded(self).await
+            && let Credential::Good(value) = self.credential_of(recorded().as_deref()).await?
+        {
+            return Ok(value);
+        }
+        Err(NoCredential::SignedOut)
+    }
+
+    /// What the accounts service says now of a token this node holds; `Err` when it cannot be asked.
+    async fn credential_of(&self, token: Option<&str>) -> Result<Credential, NoCredential> {
+        let Some(token) = token else { return Ok(Credential::NotOurs) };
+        let Some(identity) = self.login.check(token).await.map_err(|_| NoCredential::Unchecked)? else {
+            return Ok(Credential::Refused);
+        };
+        if identity.key_name.is_some() || self.served_account().as_ref() != Some(&identity.user_id) {
+            return Ok(Credential::NotOurs);
+        }
+        Ok(HeaderValue::from_str(&format!("Bearer {token}")).map_or(Credential::NotOurs, |mut value| {
+            value.set_sensitive(true);
+            Credential::Good(value)
+        }))
     }
 
     /// A home with no account takes the first sign-in handed over from a caller this machine
@@ -771,6 +826,21 @@ impl Server {
         Some((told, Some(cookie)))
     }
 
+    /// Takes the browser cookie out of a new token set, so that no page ever reads it, and makes the
+    /// `Set-Cookie` that opens the web page with it. None when the set has none. Err when the set names
+    /// no session: without its number the cookie could not be told from another sign-in's.
+    pub(crate) fn take_browser_cookie(&self, set: &mut serde_json::Value, headers: &HeaderMap, extensions: &axum::http::Extensions) -> Result<Option<HeaderValue>, ()> {
+        let cookie = set.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+        let Some(cookie) = cookie.as_ref().and_then(serde_json::Value::as_str).filter(|cookie| browser_cookie_shaped(cookie)) else { return Ok(None) };
+        let session = set.get("access_token").and_then(serde_json::Value::as_str).and_then(crate::app_session::session_of);
+        let session = session.filter(|session| *session > 0).ok_or(())?;
+        let secure = self.secure_cookie(headers, extensions);
+        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}", browser_cookie_name(session));
+        let mut value = HeaderValue::from_str(&value).map_err(|_| ())?;
+        value.set_sensitive(true);
+        Ok(Some(value))
+    }
+
     /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
     pub(crate) fn secure_cookie(&self, headers: &HeaderMap, extensions: &axum::http::Extensions) -> &'static str {
         let tls = extensions.get::<axum::extract::ConnectInfo<crate::tls::Peer>>().is_some_and(|peer| peer.0.tls);
@@ -896,6 +966,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/assets/{*path}", get(asset))
         .route("/bridge.js", get(bridge_js))
         .route("/ws", get(websocket))
+        .route("/ws/answers", get(answers_websocket))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
         .route("/api/projects/own", get(project_own))
@@ -1026,7 +1097,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
     // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
     // the 401.
-    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
+    if (matches!(path, "/ws" | "/ws/answers" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
@@ -1041,7 +1112,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
                     return secured(next.run(request).await);
                 }
             }
-            Some(_) if path == "/ws" && identity.is_binding() => {
+            Some(_) if matches!(path, "/ws" | "/ws/answers") && identity.is_binding() => {
                 return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
             }
             _ => {}
@@ -1422,7 +1493,7 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
     }
     let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
     let Some(authority) = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref()) else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Check the phone-primary file and RAGON_ACCOUNTS_URL.");
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Set its address on this machine with `ragon web phone on --primary 127.0.0.1:PORT`.");
     };
     let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
@@ -1434,8 +1505,10 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
         Ok(payload) => payload,
         Err(why) => return fail(StatusCode::BAD_REQUEST, why),
     };
-    let Some(credential) = server.primary_credential().await else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it.");
+    let credential = match server.primary_credential().await {
+        Ok(credential) => credential,
+        Err(NoCredential::SignedOut) => return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it."),
+        Err(NoCredential::Unchecked) => return fail(StatusCode::SERVICE_UNAVAILABLE, "The node's sign-in could not be checked now. Try again in a moment."),
     };
     match crate::phone::post_to_primary(&authority, credential, &payload).await {
         Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
@@ -1796,9 +1869,23 @@ async fn telegram_pairing_removed() -> Response {
 /// gate's on port 8000; 404 while the server serves no TLS of the node's own.
 async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
-        Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
+        Some(pem) => {
+            let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
+            let lan = !server.config.lan_names.is_empty();
+            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+                response.headers_mut().insert("x-ragon-lan-web", value);
+            }
+            response
+        }
         None => page_refusal(StatusCode::NOT_FOUND, &headers, "/ragon/v1/ca.pem", "This server has no node certificate.\n"),
     }
+}
+
+/// The node's own web address on its network, which the certificate `node_ca` serves covers, for the
+/// lines Admin shows (OP21): the page's address may be a relay's or a forward's. None without `--lan`
+/// or a host name.
+fn lan_origin(label: &str, lan: bool, port: u16) -> Option<String> {
+    (lan && label != "ragon-node").then(|| format!("https://{label}.local:{port}"))
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -1822,11 +1909,33 @@ fn socket_message_max(answers: bool, public: Option<usize>) -> usize {
     public.map_or(own, |public| own.min(public))
 }
 
+/// The websocket of a phone bridge that asks for less: whatever its credential opens on `/ws`, this
+/// socket is held to the answers-only profile (GR-9), for a question of someone in a messenger group
+/// who is not a named member. The Signal bridge needs it: it runs as its own system account and
+/// cannot make the sign-in code of `profile=answers`. A path of its own, so that an older `ragon web`
+/// answers 404 and never opens a wider socket. For phone bridges only, never from the internet.
+async fn answers_websocket(
+    state: State<Arc<Server>>,
+    from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if from_public.is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), headers, upgrade).await
+}
+
+/// Marks an upgrade that [`answers_websocket`] narrows.
+#[derive(Clone, Copy)]
+struct AnswersOnly;
+
 async fn websocket(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
+    narrowed: Option<axum::Extension<AnswersOnly>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -1849,13 +1958,16 @@ async fn websocket(
         Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let answers = server.answers_session(&headers);
+    let answers = narrowed.is_some() || server.answers_session(&headers);
     if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
         .any(|token| token.starts_with("answers-"))
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let bridge = server.is_bridge_caller(&headers) || binding || answers;
+    if narrowed.is_some() && !server.is_bridge_caller(&headers) && !binding {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let watch = server.watch_device(&headers);
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
@@ -3303,5 +3415,12 @@ mod radix_plus_tests {
         assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
         assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
         assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
+    }
+
+    #[test]
+    fn the_certificate_names_the_nodes_own_web_address_or_none() {
+        assert_eq!(super::lan_origin("box", true, 8443).as_deref(), Some("https://box.local:8443"));
+        assert_eq!(super::lan_origin("box", false, 8443), None);
+        assert_eq!(super::lan_origin("ragon-node", true, 8443), None);
     }
 }

@@ -308,7 +308,7 @@ fn render(status: &Status) -> String {
     page
 }
 
-fn outcome_text(outcome: Outcome) -> &'static str {
+pub(crate) fn outcome_text(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Idle => "off",
         Outcome::LeaseBusy => "another repair or update is running",

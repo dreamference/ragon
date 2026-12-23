@@ -2,12 +2,16 @@
 
 import subprocess
 
+import pytest
+
 from dreamference.remote.remote_public_web_timer import (
     ALERT_UNIT,
     SERVICE_UNIT,
     TIMER_UNIT,
     PublicWebTimer,
 )
+
+pytestmark = pytest.mark.usefixtures("systemd_page")
 
 
 def test_units_wire_service_alert_and_timer():

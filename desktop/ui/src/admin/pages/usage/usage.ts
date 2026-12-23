@@ -31,11 +31,22 @@ export function parseReport(summary: unknown): UsageRow[] {
   }));
 }
 
-export async function loadUsage(transport: AdminTransport, node: string, query: UsageQuery): Promise<UsageRow[]> {
+/** The oldest FrontDoor request still in the log, when that is after the start of the period: "2026-12-15 10:20:30". */
+export function countedSince(summary: unknown): string {
+  let data: unknown;
+  try { data = typeof summary === "string" ? JSON.parse(summary) : summary; } catch { return ""; }
+  const since = (data as { since?: unknown })?.since;
+  const m = typeof since === "string" ? /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})Z$/.exec(since) : null;
+  return m ? `${m[1]} ${m[2]}` : "";
+}
+
+export interface UsageReport { rows: UsageRow[]; since: string }
+export async function loadUsage(transport: AdminTransport, node: string, query: UsageQuery): Promise<UsageReport> {
   if (!validPeriod(query)) throw new Error("period");
   const answer = await transport.run({ node, action: "node.user.usage", inputs: { ...query } });
   if ("stepUp" in answer || answer.ok === false || answer.greyed) throw new Error("step-up");
-  return parseReport(answer.fields ?? answer.summary);
+  const report = answer.fields ?? answer.summary;
+  return { rows: parseReport(report), since: countedSince(report) };
 }
 
 /** A cell that a spreadsheet could read as a formula is prefixed, and quotes are doubled. */

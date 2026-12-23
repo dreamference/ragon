@@ -275,6 +275,10 @@ class ModelGateReport:
             with contextlib.suppress(ValueError, OverflowError):
                 counts[name] = counts.get(name, 0) + int(float(value))
         seats = [counts[name] for name in SEATS if name in counts]
+        # The cap of this machine's tier (`hardware/seat_caps.py`); an engine may hold more sessions.
+        cap = served.get("seats")
+        if seats and type(cap) is int and cap > 0:
+            seats.append(cap)
         base = [row for row in listed if not row.get("parent")]
         known = metrics is not None
         health = "ok" if listed and known else "unhealthy" if self.has_served else "loading"

@@ -750,6 +750,22 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
     if ($CreatedUser) { & $Control.EnableAccount $NodeJobAccount }
 }
 
+# The offer of `ragon node request` (ragon-rs/src/node_request.rs) at the end of an install that had
+# consent for SSH. The primary logs in as the job account, so the request is made as that account:
+# in a window of its own while this run knows the password, else with the command the person can run.
+function Invoke-NodePairingRequest([bool]$Enabled, [string]$Record, [string]$Ragon, [string]$Secret, $Control) {
+    if (-not $Enabled -or -not (Test-Path -LiteralPath $Record) -or -not (& $Control.CanAsk)) { return }
+    $ByHand = "To ask a primary to pair with this PC: runas /user:$NodeJobAccount `"cmd /k ragon node request --switched-on`""
+    if (-not $Secret) { & $Control.Tell $ByHand; return }
+    try { $Answer = & $Control.Ask "Ask an existing primary to pair with this PC now? Type yes to ask [default: no]" }
+    catch { $Answer = "" }
+    if ($Answer -eq "yes") {
+        try { & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request --switched-on"; return }
+        catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
+    }
+    & $Control.Tell $ByHand
+}
+
 # The machine PATH, edited as the registry value itself, unexpanded and of the kind it was (the .NET
 # environment calls expand %SystemRoot% and the like on read and would freeze them, as for the
 # user PATH below), so the job account, which has no profile, finds ragon.
@@ -1774,6 +1790,14 @@ try {
                 }
                 Ask = { param($Question) Read-Host $Question }
                 Tell = { param($Text) Say $Text }
+                # The first login makes the account's profile, where its pairing key is kept. The window
+                # waits for a key at the end, so the result can be read.
+                RunAs = {
+                    param($Name, $Password, $Program, $Words)
+                    $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
+                    Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/c `"`"$Program`" $Words & pause`"" `
+                        -WorkingDirectory (Split-Path -Parent $Program) -Credential $Login -LoadUserProfile -Wait
+                }
                 Start = { Start-Service -Name sshd }
                 Stop = { Stop-Service -Name sshd }
                 Restart = { Restart-Service -Name sshd }
@@ -1837,7 +1861,7 @@ try {
     }
 
     $Required = @("ragon", "codex-code-mode-host")
-    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "codex-windows-sandbox-setup", "codex-command-runner")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "ragon-rescue", "codex-windows-sandbox-setup", "codex-command-runner")
     $SumsName = "ragon-$Target.sha256sums"
     foreach ($Name in $Required) {
         if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
@@ -2274,10 +2298,11 @@ if ($Role -eq "node") {
         Say "Pairing: on the primary, ragon node add asks once for the password of $NodeJobAccount on this PC:"
         Say "  $script:NodeJobPassword"
         Say "  It is shown only now and stored nowhere. A new one: net user $NodeJobAccount * (elevated)."
-        $script:NodeJobPassword = ""
     } elseif (& $NodeHooks.UserExists $NodeJobAccount) {
         Say "Pairing: the account $NodeJobAccount was kept with its password; set a new one with net user $NodeJobAccount * (elevated) if you do not know it."
     }
+    Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword $NodeHooks.SshControl
+    $script:NodeJobPassword = ""
     # C:\Ragon\bin stays on the machine PATH: the job account has no profile and its first pairing
     # login runs plain `ragon`. The machine PATH comes before the user's, so new shells here find
     # the node's copy, which refuses `ragon update`.

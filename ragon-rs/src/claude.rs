@@ -702,7 +702,7 @@ mod tests {
         auth::switcher::save_entry(home, "p1", auth::token_entry("id", "session", "again")).unwrap();
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_key_is_made_once_kept_and_made_again_when_it_was_revoked() {
         let (server, dir) = (gate(true, true).await, tempfile::tempdir().unwrap());
         sign_in(dir.path());
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(keys_asked(&server).await.len(), 3);
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_node_that_does_not_serve_the_api_or_knows_no_user_makes_no_key() {
         for (served, signed_in, words) in [(false, true, "claude_api = true"), (true, false, "ragon login")] {
             let (server, dir) = (gate(true, served).await, tempfile::tempdir().unwrap());
@@ -741,7 +741,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_node_without_accounts_takes_a_key_it_knows_and_says_why_it_makes_none() {
         let (server, dir) = (gate(false, true).await, tempfile::tempdir().unwrap());
         let node = auth::commands::connect(&server.uri(), dir.path()).await.unwrap();

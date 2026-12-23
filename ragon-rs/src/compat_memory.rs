@@ -443,11 +443,13 @@ pub fn hook_command(exe: &Path) -> String {
     hook_command_for(exe, cfg!(windows))
 }
 
-/// [`hook_command`] for either shell: a POSIX shell's single quotes, or `cmd.exe`'s double quotes
-/// on Windows, which single quotes broke there (`CLAUDE.md` never reached the model; WINDOWS_ARM
-/// §23.4 W1).
+/// The memory hook's command in the platform's shell syntax.
 pub fn hook_command_for(exe: &Path, windows: bool) -> String {
-    format!("{} compat memory", crate::compaction::quote_program(&exe.display().to_string(), windows))
+    if windows {
+        crate::compaction::windows_hook_command(exe, "compat memory")
+    } else {
+        format!("{} compat memory", crate::compaction::quote_program(&exe.display().to_string()))
+    }
 }
 
 /// Puts `-c` settings right after the program name.
@@ -671,10 +673,9 @@ mod tests {
     fn the_hook_command_is_quoted_for_the_shell() {
         assert_eq!(hook_command_for(Path::new("/opt/ragon/bin/ragon"), false), "/opt/ragon/bin/ragon compat memory");
         assert_eq!(hook_command_for(Path::new("/home/a b/ragon"), false), "'/home/a b/ragon' compat memory");
-        assert_eq!(
-            hook_command_for(Path::new(r"C:\Users\Jane Doe\AppData\Local\Programs\Ragon\bin\ragon.exe"), true),
-            r#""C:\Users\Jane Doe\AppData\Local\Programs\Ragon\bin\ragon.exe" compat memory"#
-        );
+        let line = hook_command_for(Path::new(r"C:\Ragon's tools\ragon.exe"), true);
+        let script = crate::compaction::decode_windows_hook_script(&line).unwrap();
+        assert_eq!(script, r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s tools\ragon.exe' compat memory; exit $LASTEXITCODE");
     }
 
     #[test]

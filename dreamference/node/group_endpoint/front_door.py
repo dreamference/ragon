@@ -11,11 +11,12 @@ future or its own connections: it holds nothing that another request needs.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import functools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -123,6 +124,15 @@ class FrontDoor:
             self._timer.cancel()
         self._routing.close()
 
+    @contextlib.contextmanager
+    def own_seat(self) -> Iterator[None]:
+        """Count a request that goes to the primary's own engine past the policy, while it runs."""
+        request_id = self._placement.occupy()
+        try:
+            yield
+        finally:
+            self._act(self._placement.end(request_id))
+
     async def run(
         self,
         asked: DoorRequest,
@@ -170,7 +180,7 @@ class FrontDoor:
         before = self._waited_out.waited(asked)
         request_id, step = self._placement.arrive(
             asked.user,
-            asked.session,
+            asked.history,
             self._length(asked, largest),
             asked.klass,
             asked.group,

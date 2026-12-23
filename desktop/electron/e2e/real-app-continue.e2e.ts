@@ -79,7 +79,6 @@ test("a question continued in a project works in the project with its history an
   expect(fs.readFileSync(path.join(folder, "badge.txt"), "utf8")).toBe(`${answer}\n`);
 
   // The app and its server started again: both chats come back from disk, two threads, each with the answer.
-  // The copy has had a turn of its own by now: until it has, the server's list leaves a fork out.
   app = await restartDriven(app, packagedExe(), appEnv(stub.url));
   page = app.page;
   await mode("Work");

@@ -92,6 +92,7 @@ export function RestoreIntro({ destination, node, entries }: { destination: stri
       <dt>{text.restoreTarget}</dt><dd>{node}</dd>
     </dl>
     <p>{text.restoreConsequence(node)}</p>
+    <p>{text.restorePrimary}</p>
     {entries.length > 0 && <details className="admin-restore-files">
       <summary>{text.restoreFiles(entries.length)}</summary>
       <ol>{entries.map((entry, index) => <li key={entry.file}>{formatRestoreLabel(entry, index)}<br /><code>{entry.file}</code></li>)}</ol>

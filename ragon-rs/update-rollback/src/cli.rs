@@ -5,6 +5,7 @@ use crate::{Host, Result};
 use std::io::{BufRead, Write};
 
 const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json] | --watchdog=<update>] | --status | --resume";
+pub(crate) const PREPARED: &str = "Update rollback is prepared. Restart this machine to finish.";
 
 pub struct Io<'a> {
     pub input: &'a mut dyn BufRead,
@@ -53,10 +54,7 @@ pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &
     };
     let (line, code) = match result {
         Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
-        Ok(Outcome::Restart) => (
-            "Update rollback is prepared. Restart this machine to finish.".into(),
-            0,
-        ),
+        Ok(Outcome::Restart) => (PREPARED.into(), 0),
         Ok(Outcome::Adopted) => ("Done: update rollback is set up.".into(), 0),
         Ok(Outcome::Done) => ("Done: the previous version is installed.".into(), 0),
         Ok(Outcome::Returned(why)) => (
@@ -84,15 +82,8 @@ fn rollback<H: Host>(
             return Err("There is no terminal to ask on. Add --yes to go back without the question. Nothing was changed.".into());
         }
         describe(&plan, io);
-        let _ = write!(
-            io.out,
-            "Go back to version {}? [y/N] ",
-            plan.previous.version
-        );
-        let _ = io.out.flush();
-        let mut answer = String::new();
-        let _ = io.input.read_line(&mut answer);
-        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        let question = format!("Go back to version {}? [y/N] ", plan.previous.version);
+        if !agreed(io, &question) {
             return Err("Nothing was changed.".into());
         }
     }
@@ -149,6 +140,15 @@ fn describe(plan: &Plan, io: &mut Io) {
     say(io, "Your data and accounts are not rolled back.");
 }
 
-fn say(io: &mut Io, line: &str) {
+pub(crate) fn say(io: &mut Io, line: &str) {
     let _ = writeln!(io.out, "{line}");
+}
+
+/// Ask `question`; every answer but yes is no.
+pub(crate) fn agreed(io: &mut Io, question: &str) -> bool {
+    let _ = write!(io.out, "{question}");
+    let _ = io.out.flush();
+    let mut answer = String::new();
+    let _ = io.input.read_line(&mut answer);
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }

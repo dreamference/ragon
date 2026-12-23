@@ -53,6 +53,8 @@ impl Writer {
         ipc::private_dir(dir).map_err(failed)?;
         let lock = OpenOptions::new()
             .create(true)
+            // Windows refuses to lock a file opened only for append.
+            .read(true)
             .append(true)
             .open(dir.join(LOCK_FILE))
             .map_err(failed)?;

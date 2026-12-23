@@ -8,7 +8,11 @@ A machine without nodes has no list of them (`frontdoor-nodes.json`), or one wit
 There nothing of the FrontDoor is loaded and each request goes the way it always went. That way also
 stays for what a node cannot answer or the forwarder cannot carry: a request for an adapter,
 old-style `functions` whose answer the gate translates (`ModelGateService.answered_by_node`), a body
-above the gate's limit, and a body that is not a JSON object.
+above the gate's limit, and a body that is not a JSON object. Such a request takes a seat of the
+primary while it runs (`seat`), so the door does not fill the own engine above its cap.
+
+A request of the Messages API is translated by the gate, which hands the result over like a client's
+own (`asked_by_gate`) and reads the answer back (`opened`).
 
 A benchmark run that holds this machine stops only the own engine (OP31): the door goes on with the
 nodes, what would go to the own engine is refused, and the run's own requests go there and nowhere
@@ -22,7 +26,7 @@ import asyncio
 import contextlib
 import importlib
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -107,6 +111,20 @@ class ModelGateNodes:
         return self.takes(method, path, framing) or (
             path.startswith(BACKEND_PATHS) and self.active()
         )
+
+    @contextlib.contextmanager
+    def seat(self, method: str, path: str) -> Iterator[None]:
+        """Counts a request that the own engine answers without the door, while it runs there.
+
+        Args:
+            method: The request's method.
+            path: Its path, without a query; only one that generates takes a seat.
+        """
+        if method != POST or not self.active() or path not in self.module("forward_request").PATHS:
+            yield
+            return
+        with self.front.own_seat():
+            yield
 
     def held(self) -> str:
         """Why the own engine takes no request now, in the gate's words; empty when it does."""

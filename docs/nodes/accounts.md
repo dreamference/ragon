@@ -130,11 +130,17 @@ it with `ragon-admin node user key <name>`. Ragon stores only a hash, so a lost 
 not recovered. You may hold several and revoke each by name. Use a key where a tool wants an API
 key for an OpenAI-compatible server.
 
-The mint ends by printing what each tool needs. For the OpenAI SDK, or any tool that reads the
-same variables:
+A key can do everything its user can do, so treat it like a password. After you revoke it, it stops
+within a minute.
+
+The address is your cluster's name, `ragon.local` unless you chose another. A node without that
+address, such as a Mac, prints its own name and model port instead.
+
+`ragon-admin node user key` ends by printing what each tool needs. For the OpenAI SDK, or any tool
+that reads the same variables:
 
 ```bash
-export OPENAI_BASE_URL=https://<node>.local:8000/v1
+export OPENAI_BASE_URL=https://ragon.local/v1
 export OPENAI_API_KEY=sk-ragon-…
 ```
 
@@ -165,13 +171,78 @@ ragon login --reset-pin
 ```
 
 The installers and the pairing step also add
-the authority to your own trust store, so a browser shows no warning. For other tools, the mint's
-last lines print the certificate path and the variables to set:
+the authority to your own trust store, so a browser shows no warning.
+
+### Trusting it in other tools
+
+With an API key: `ragon-admin node user key` prints the lines to run on the computer that uses the key. They hold
+the SHA-256 of your primary's authority, and your tools trust the file only if it matches. If the
+check says `FAILED`, another machine answered at that name: do not use the key there.
 
 ```bash
-export SSL_CERT_FILE=<ca file>
-export REQUESTS_CA_BUNDLE=<ca file>
-export NODE_EXTRA_CA_CERTS=<ca file>
+curl -fsSk https://ragon.local/ragon/v1/ca.pem -o ragon-ca.pem.new &&
+  echo '<SHA-256 from the printed lines>  ragon-ca.pem.new' |
+  $(command -v sha256sum || echo shasum) -c - &&
+  mv ragon-ca.pem.new ragon-ca.pem &&
+  export SSL_CERT_FILE="$PWD/ragon-ca.pem" REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem" \
+    NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
+```
+
+Without a key: Admin mode's Nodes page offers the authority's certificate as a download (`ragon-ca.pem`), shows its
+SHA-256 fingerprint and gives these lines with the primary's own network name filled in, whatever
+address you opened the page with; when the primary does not report a name, a line says `PRIMARY-NAME`.
+Through the cluster's name the download is the cluster's authority and the lines use that name. The same file is
+served without a sign-in at `https://<node>.local:8443/ragon/v1/ca.pem`. Compare the fingerprint
+with the `CA SHA-256` line that `ragon-admin node primary` prints on the primary before you trust the
+file. Run the line for your tool in the folder the file is in. After a Python line, that shell trusts
+only this certificate.
+
+curl:
+
+```bash
+curl --cacert ragon-ca.pem https://<node>.local:8443/ragon/v1/ca.pem
+```
+
+Python (requests):
+
+```bash
+export REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem"
+```
+
+Other Python programs:
+
+```bash
+export SSL_CERT_FILE="$PWD/ragon-ca.pem"
+```
+
+Node:
+
+```bash
+export NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
+```
+
+git:
+
+```bash
+git config --global http.https://<node>.local:8443/.sslCAInfo "$PWD/ragon-ca.pem"
+```
+
+Linux (Debian, Ubuntu):
+
+```bash
+sudo cp ragon-ca.pem /usr/local/share/ca-certificates/ragon-ca.crt && sudo update-ca-certificates
+```
+
+macOS:
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ragon-ca.pem
+```
+
+Windows (administrator prompt):
+
+```bat
+certutil -addstore -f Root ragon-ca.pem
 ```
 
 ## The primary and the secondaries
@@ -194,6 +265,57 @@ if you need to keep them. Then run `ragon-admin node add <receiving node>` on th
 primary to install its Admin signing key. Changing primary (including `--self`) clears
 the previous Admin pairing. Selecting the same primary again keeps it. For an older
 pairing, repeat `node add` from the current primary to bind its ID to its key.
+
+### Moving the primary to another machine
+
+The primary's backup holds the accounts, the settings, the users' folders (Ask and sessions), the
+pairing with its nodes and the certificate authority. Restored on another machine, it makes that
+machine the primary. The nodes accept it without being paired again.
+
+1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose the destination, set
+   the passphrase and back up now. The result names anything that is not in the backup. A primary
+   that was updated from an older version needs its passphrase set once more.
+2. **Turn the old primary off.** Two machines must not both be the primary.
+3. **On the new machine** (Linux), install Ragon. Do not pair any node with it. Then run:
+
+    ```bash
+    sudo ragon-admin host root-helper install
+    ragon-admin node primary --self
+    ```
+
+4. Copy the newest `.bak` file and the `.folders` file made with it into
+   `~/.local/share/dreamference/backups/` on the new machine. The primary's own backups are in the
+   same folder there, or on the share you chose.
+5. Sign in on the new machine and open Backups. Set the destination `this-node` with the
+   **same passphrase**: only then does the list show the backup. Pick it, enter the passphrase and
+   restore. This revokes the old primary's certificate: the nodes no longer accept the old machine.
+6. **Restart the new machine** so that every service reads what was restored.
+7. Check the nodes: `ragon-admin node certificates --renew`. A node that was off gets the new
+   revocation list on the next daily run.
+8. Erase the old machine. Certificates that it or a node was given after the backup are not known
+   to the new primary. They cannot be revoked and stay valid until they end, a node's also after the
+   restore gave it a new one.
+
+What to know:
+
+- **If the restore stops halfway,** start it again with the same backup and passphrase. It finishes
+  what is left.
+- **The passphrase is the only way to the certificate authority.** Nothing on the primary can open
+  it, and a lost passphrase cannot be replaced. Without the authority every node needs a new certificate.
+- **After a change of passphrase** the authority is still sealed with the earlier one and is left
+  out of new backups. The result says so, with the command that lets you set the new one.
+- **A file that is already there is kept.** A restore never overwrites a session or an Ask result.
+  On the same primary, its keys and its list of nodes stay too. On a new machine, the identity files it
+  had are moved to `~/.local/share/dreamference/replaced/`.
+- **Later changes are lost:** a node paired after the backup has to be paired again, and a node
+  removed after it has to be removed again.
+- **A machine that follows another primary, or has nodes of its own,** gets only the accounts, the
+  settings and the folders.
+- **Users with their own Linux account** (`node user home`): nothing in their home is in
+  the backup, their sessions and Ask results included. The backup's result says so with their number.
+  Copy those homes yourself.
+- **Space:** each backup has its own copy of the users' folders, compressed, in a `.folders` file beside
+  the `.bak` file. Both are needed for a restore. Ragon does not delete old backups.
 
 ## Admin commands
 

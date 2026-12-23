@@ -6,9 +6,11 @@
 //!
 //! Gated: `RAGON_BIN` names the built `ragon`, `RAGON_BROWSER_EXECUTABLE` the Chromium. Run it with
 //! a real home directory: the app-server refuses to make its helpers under `/tmp`.
+//! Set `RAGON_RELEASE_GATE=1` to make either missing input a test failure.
 #![cfg(target_os = "linux")]
 
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -41,6 +43,7 @@ use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -56,6 +59,7 @@ const WAIT: Duration = Duration::from_secs(30);
 #[derive(Clone, Default)]
 struct Model {
     page: String,
+    hold_final_answer: Option<Arc<Notify>>,
     /// Per request about [`PRESS`]: the tool outputs so far.
     seen: Arc<Mutex<Vec<Vec<String>>>>,
 }
@@ -80,7 +84,12 @@ async fn respond(State(model): State<Model>, Json(body): Json<Value>) -> impl In
                     Some(reference) => called("browser_click", json!({ "ref": reference, "element": "Delete everything" })),
                     None => said("there is no such page"),
                 },
-                _ => said("that is all"),
+                _ => {
+                    if let Some(release) = &model.hold_final_answer {
+                        release.notified().await;
+                    }
+                    said("that is all")
+                }
             }
         }
     };
@@ -200,7 +209,7 @@ impl Client {
 }
 
 struct Node {
-    base: PathBuf,
+    _base: tempfile::TempDir,
     config: Config,
     server: Arc<Server>,
     seen: Arc<Mutex<Vec<Vec<String>>>>,
@@ -218,20 +227,29 @@ impl Drop for Node {
             eprintln!("app-server.log:\n{}", log.lines().rev().take(40).collect::<Vec<_>>().join("\n"));
             eprintln!("the model saw: {:#?}", self.seen.lock().unwrap());
         }
-        let _ = std::fs::remove_dir_all(&self.base);
     }
 }
 
 /// The node with `[features] remote_browser_approvals` at `on`; None without the built parts.
-async fn node(tag: &str, on: bool) -> Option<Node> {
-    let (Some(ragon), Some(chromium)) = (std::env::var_os("RAGON_BIN"), std::env::var_os("RAGON_BROWSER_EXECUTABLE")) else {
+async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Option<Node> {
+    let input = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let (Some(ragon), Some(chromium)) = (input("RAGON_BIN"), input("RAGON_BROWSER_EXECUTABLE")) else {
+        assert!(
+            !std::env::var("RAGON_RELEASE_GATE").is_ok_and(|value| value == "1"),
+            "RAGON_RELEASE_GATE=1 requires RAGON_BIN and RAGON_BROWSER_EXECUTABLE"
+        );
         eprintln!("skipped: RAGON_BIN and RAGON_BROWSER_EXECUTABLE are not both set");
         return None;
     };
-    let base = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache").join(format!("rgb-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix(&format!("rgb-{tag}-"))
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(cache)
+        .unwrap();
+    let base = fixture.path();
     let home = base.join("home");
-    std::fs::create_dir_all(&base).unwrap();
     // As an installation makes them: the browser refuses folders that others can write to.
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(home.join("browser/bin")).unwrap();
     std::fs::write(home.join("config.toml"), format!("[features]\nremote_browser_approvals = {on}\n")).unwrap();
@@ -252,7 +270,7 @@ async fn node(tag: &str, on: bool) -> Option<Node> {
             }),
         )
         .with_state(pressed.clone());
-    let model = Model { page: format!("http://127.0.0.1:{}/", listen(page).await), ..Model::default() };
+    let model = Model { page: format!("http://127.0.0.1:{}/", listen(page).await), hold_final_answer: hold_final_answer.clone(), ..Model::default() };
     let seen = model.seen.clone();
     let model = listen(Router::new().route("/v1/models", get(models)).route("/v1/responses", post(respond)).with_state(model)).await;
 
@@ -272,7 +290,7 @@ async fn node(tag: &str, on: bool) -> Option<Node> {
         env: env.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
         log: state.join("app-server.log"),
     };
-    let config = Config { launch, ..Config::for_test(&base, home.clone(), port) };
+    let config = Config { launch, ..Config::for_test(base, home.clone(), port) };
     let server = Server::new(config.clone()).unwrap();
     std::fs::write(state.join("server.json"), json!({ "port": port }).to_string()).unwrap();
     tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending::<()>()));
@@ -283,6 +301,10 @@ async fn node(tag: &str, on: bool) -> Option<Node> {
     let (to_hub, events_rx) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: None }, commands, events.clone()));
     let mut hub_config = HubConfig::new(base.join("chat"));
+    if hold_final_answer.is_some() {
+        // Let this test reach the browser's own timeout before the bridge stops the turn.
+        hub_config.settings.answer_budget = None;
+    }
     hub_config.browser_home = Some(home);
     std::fs::create_dir_all(&hub_config.dir).unwrap();
     let mut hub = Hub::new(hub_config, agent, Box::new(|| false));
@@ -300,7 +322,7 @@ async fn node(tag: &str, on: bool) -> Option<Node> {
         }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    Some(Node { base, config, server, seen, pressed, inbound, telegram, _events: events })
+    Some(Node { _base: fixture, config, server, seen, pressed, inbound, telegram, _events: events })
 }
 
 impl Node {
@@ -388,7 +410,7 @@ impl Node {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phones_turn_browses_and_only_the_phone_can_say_yes() {
-    let Some(mut node) = node("on", true).await else { return };
+    let Some(mut node) = node("on", true, None).await else { return };
     node.say("Say hello");
     assert_eq!(node.answered().await, "hello");
     // The owner's page and a client on the socket itself follow the phone's conversation.
@@ -445,11 +467,51 @@ async fn a_phones_turn_browses_and_only_the_phone_can_say_yes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_switch_off_a_phones_turn_has_no_browser() {
-    let Some(mut node) = node("off", false).await else { return };
+    let Some(mut node) = node("off", false, None).await else { return };
     node.say(PRESS);
     assert_eq!(node.answered().await, "there is no such page");
     let told = node.last();
     assert!(told.len() == 1 && told[0].contains(NO_TOOL), "{told:?}");
     assert_eq!(node.pressed(), 0);
+    node.server.app_server.stop_child().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_timeout_closes_the_phone_question_before_the_turn_finishes() {
+    let release = Arc::new(Notify::new());
+    let Some(mut node) = node("timeout", true, Some(release.clone())).await else { return };
+    node.say(PRESS);
+    let (id, options) = node.asked().await;
+    assert_eq!(options.first().map(String::as_str), Some("Allow once"));
+
+    // Keep the turn open after the tool reports refusal so turn cleanup cannot mask this bug.
+    let closed = tokio::time::timeout(Duration::from_secs(330), async {
+        while let Some(out) = node.telegram.recv().await {
+            if let Outbound::ApprovalClosed { id: closed, outcome, .. } = out {
+                assert_eq!(closed, id);
+                return outcome;
+            }
+        }
+        panic!("phone disconnected while the question was open");
+    })
+    .await
+    .expect("the phone kept the question open after the browser timed out");
+    assert_eq!(closed, "Declined: no answer in time.");
+
+    node.press(id, 0);
+    let notice = node
+        .shown("the expired request notice", |out| match out {
+            Outbound::Notice { text, .. } => Some(text.clone()),
+            Outbound::ApprovalClosed { outcome, .. } => panic!("a late answer closed the request again: {outcome}"),
+            _ => None,
+        })
+        .await;
+    assert_eq!(notice, "That request is no longer open.");
+
+    let told = node.told(0, 2).await;
+    assert!(told[1].contains("needs approval; nothing was sent"), "{told:?}");
+    assert_eq!(node.pressed(), 0);
+    release.notify_one();
+    assert_eq!(node.answered().await, "that is all");
     node.server.app_server.stop_child().await;
 }

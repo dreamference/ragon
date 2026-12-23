@@ -90,10 +90,11 @@ export function writeBin(file: string, source: string): void {
 
 /**
  * The environment that puts a scratch `home` where the app looks for a user's folders: HOME on Linux
- * and macOS; on Windows the app's data folder is under %LOCALAPPDATA% (ragon-rs/vectors/app-data-folder.json),
+ * and macOS, where Cocoa asks for CFFIXED_USER_HOME before it looks up the account; on Windows the app's data folder is under %LOCALAPPDATA% (ragon-rs/vectors/app-data-folder.json),
  * so that is pointed at `<home>/.local/share`, the same place the other platforms use.
  */
 export function homeEnv(home: string): Record<string, string> {
+  if (process.platform === "darwin") return { HOME: home, CFFIXED_USER_HOME: home };
   if (process.platform !== "win32") return { HOME: home };
   return { HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, ".local", "share"), APPDATA: path.join(home, ".config") };
 }

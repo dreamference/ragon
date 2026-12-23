@@ -1214,7 +1214,7 @@ class ModelGateService:
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
             key: node.get(key)
-            for key in ("node_id", "name", "primary_id", "primary_name", "issuer")
+            for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
@@ -1381,8 +1381,29 @@ class ModelGateService:
         """Tell the request's trace of a step (`ModelGateTrace.<step>`); nothing without a trace."""
         return getattr(trace, step)(*args) if trace else None
 
-    async def open_engine(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
-        """A connection to the engine, or None when it takes none in time."""
+    async def client_side(
+        self,
+        reader: asyncio.StreamReader,
+        framing: tuple[str, int],
+        engine: asyncio.StreamWriter | None,
+    ) -> None:
+        """Copies the body to the engine, unless None because it has it; ends when the client leaves."""
+        if engine is not None:
+            await self.copy_body(reader, framing, engine)
+        await self.watch_client(reader)
+
+    async def open_engine(
+        self, seat: contextlib.ExitStack, method: str, path: str
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+        """A connection to the engine, or None when it takes none in time.
+
+        Args:
+            seat: Gets the request's seat, which the cluster's door counts until it is closed.
+            method: The request's method.
+            path: Its path.
+        """
+        if self.nodes is not None:
+            seat.enter_context(self.nodes.seat(method, path))
         try:
             return await asyncio.wait_for(
                 asyncio.open_connection(*self.upstream), UPSTREAM_CONNECT_TIMEOUT_S
@@ -1396,6 +1417,7 @@ class ModelGateService:
         tasks: list[asyncio.Task] = []
         tap: dict[str, Any] | None = None
         trace: Any = None  # the request's spans, while telemetry is on
+        seat = contextlib.ExitStack()  # of a request that goes past the cluster's door
         try:
             peer = writer.get_extra_info("peername")
             peer_address = str(peer[0]) if peer else ""
@@ -1425,7 +1447,7 @@ class ModelGateService:
             if admitted is None or engine_head is None:
                 return
             user, _, forward = admitted
-            opened = await self.open_engine()
+            opened = await self.open_engine(seat, method, path)
             if opened is None:
                 self.note(trace, "unreachable")
                 await self.respond_bad_gateway(writer, method)
@@ -1433,17 +1455,15 @@ class ModelGateService:
             upstream_reader, upstream_writer = opened
             upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
-
-            async def client_side() -> None:
-                if forward[1] is None:
-                    await self.copy_body(reader, framing, upstream_writer)
-                await self.watch_client(reader)
-
             tap = self.answer_tap(method, path, headers)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
-                asyncio.ensure_future(client_side()),
+                asyncio.ensure_future(
+                    self.client_side(
+                        reader, framing, upstream_writer if forward[1] is None else None
+                    )
+                ),
                 asyncio.ensure_future(
                     self.pipe_response(
                         self.openai_reader(upstream_reader),
@@ -1470,6 +1490,7 @@ class ModelGateService:
         finally:
             left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
+            seat.close()
             self.end_tap(tap, left=left)
             self.note(trace, "finish")
 
@@ -1521,11 +1542,14 @@ class ModelGateService:
         if self.nodes is None or (plan is not None and plan.functions):
             return None
         peer_address, (user, subject, forward) = context
-        run_networks = self.state(self.state_dir).get("networks") or []
-        if self.from_networks(peer_address, run_networks):
-            return None  # the run's own, paused or not: it measures this machine's engine
+        if self.is_of_run(peer_address):
+            return None
         caller = (user, subject, peer_address)
         return await self.nodes.answer(reader, writer, request, caller, forward)
+
+    def is_of_run(self, peer: str) -> bool:
+        """Whether a request is a benchmark run's own, paused or not: it measures this engine."""
+        return self.from_networks(peer, self.state(self.state_dir).get("networks") or [])
 
     def maintenance_here(self, state: dict[str, Any], peer: str, method: str) -> "Decision | None":
         """The refusal of what only the own engine of a primary under maintenance could answer.

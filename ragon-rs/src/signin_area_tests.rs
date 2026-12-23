@@ -80,10 +80,15 @@ fn openssl(dir: &Path, args: &[&str]) -> bool {
 /// `node_id`) and its CA. A second call with the same `dir` is the node after its authority renewed
 /// its certificate. Returns the child, the address and the CA's path; `None` without openssl.
 fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> {
-    let made = (dir.join("ca.key").exists() || openssl(dir, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test node CA", "-keyout", "ca.key", "-out", "ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"]))
+    // The CA's extensions come from a config of its own: `-addext` puts a second basicConstraints
+    // beside the one of the system's openssl.cnf on OpenSSL 1.1.1 (GitHub's macOS 15), and every
+    // verifier refuses such a CA. SHA-256 is named because the LibreSSL of older Macs signs with
+    // SHA-1 by itself, which macOS refuses.
+    std::fs::write(dir.join("ca.cnf"), "[req]\ndistinguished_name=name\nx509_extensions=ca\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\n").ok()?;
+    let made = (dir.join("ca.key").exists() || openssl(dir, &["req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test node CA", "-keyout", "ca.key", "-out", "ca.pem", "-config", "ca.cnf"]))
         && openssl(dir, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "gate.csr"])
         && std::fs::write(dir.join("extensions"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n").is_ok()
-        && openssl(dir, &["x509", "-req", "-in", "gate.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "cert.pem"]);
+        && openssl(dir, &["x509", "-req", "-sha256", "-in", "gate.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "cert.pem"]);
     if !made {
         return None;
     }

@@ -5,7 +5,9 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Icon } from "./icons";
+import { useDesktopText } from "./i18n/desktop";
+import { Icon, type IconSize } from "./icons";
+import { useDismiss } from "./SidebarParts";
 import { tabLabel, type WorkspaceTab } from "./tabs";
 import { shortcutLabel } from "./keymap";
 
@@ -21,17 +23,42 @@ export interface TabAreaProps {
   workspaceLayout: "split" | "tabs" | "chat";
   setWorkspaceLayout: (layout: "split" | "tabs" | "chat") => void;
   render: (tab: WorkspaceTab) => ReactNode;
-  /** New tab's menu (DESKTOP §16 B28): a terminal in the tab area, a preview; null for one this window cannot open. */
-  onNewTab?: { terminal: (() => void) | null; preview: (() => void) | null };
+  onNewTab?: NewTabChoices;
+}
+
+/** New tab's menu (DESKTOP §16 B28): a terminal in the tab area, a preview; null for one this window cannot open. */
+export interface NewTabChoices { terminal: (() => void) | null; preview: (() => void) | null }
+
+/** The New tab button and its menu: in the tab area's strip, and in the header of a home screen, where no tab area is shown. */
+export function NewTabMenu({ terminal, preview, iconSize = 14 }: NewTabChoices & { iconSize?: IconSize }) {
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, () => setOpen(false));
+  const { text } = useDesktopText();
+  const choices: ["Terminal" | "Preview", () => void][] = [];
+  if (terminal) choices.push(["Terminal", terminal]);
+  if (preview) choices.push(["Preview", preview]);
+  if (!choices.length) return null;
+  return (
+    <span className="new-tab" ref={ref}>
+      <button className="icon bar-action" aria-label={text("newTab")} aria-haspopup="menu" aria-expanded={open} title={text("newTab")} onClick={() => setOpen(!open)}><Icon name="plus" size={iconSize} /></button>
+      {open ? (
+        <span className="menu new-tab-menu" role="menu" onMouseLeave={() => setOpen(false)}>
+          {choices.map(([label, run]) => (
+            <button key={label} role="menuitem" onClick={() => { setOpen(false); run(); }}>
+              <Icon name={label === "Terminal" ? "terminal" : "globe"} size={14} />
+              <span>{label === "Preview" ? text("preview") : label}</span>
+              {label === "Terminal" && shortcutLabel("terminal") ? <kbd className="menu-key">{shortcutLabel("terminal")}</kbd> : null}
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 export function TabArea(props: TabAreaProps) {
   const front = props.tabs.find((tab) => tab.key === props.active) ?? props.tabs[0] ?? null;
   const strip = useRef<HTMLSpanElement>(null);
-  const [newMenu, setNewMenu] = useState(false);
-  const newChoices: [string, () => void][] = [];
-  if (props.onNewTab?.terminal) newChoices.push(["Terminal", props.onNewTab.terminal]);
-  if (props.onNewTab?.preview) newChoices.push(["Preview", props.onNewTab.preview]);
   // The tab in front stays in sight when the strip scrolls.
   useEffect(() => {
     strip.current?.querySelector(".tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -55,22 +82,7 @@ export function TabArea(props: TabAreaProps) {
             );
           })}
         </span>
-        {newChoices.length ? (
-          <span className="new-tab">
-            <button className="icon bar-action" aria-label="New tab" aria-haspopup="menu" aria-expanded={newMenu} title="New tab" onClick={() => setNewMenu((open) => !open)}><Icon name="plus" size={14} /></button>
-            {newMenu ? (
-              <span className="menu new-tab-menu" role="menu" onMouseLeave={() => setNewMenu(false)}>
-                {newChoices.map(([label, run]) => (
-                  <button key={label} role="menuitem" onClick={() => { setNewMenu(false); run(); }}>
-                    <Icon name={label === "Terminal" ? "terminal" : "globe"} size={14} />
-                    <span>{label}</span>
-                    {label === "Terminal" && shortcutLabel("terminal") ? <kbd className="menu-key">{shortcutLabel("terminal")}</kbd> : null}
-                  </button>
-                ))}
-              </span>
-            ) : null}
-          </span>
-        ) : null}
+        {props.onNewTab ? <NewTabMenu {...props.onNewTab} /> : null}
         <span className="spacer" />
         <span className="segmented layout-switch" role="radiogroup" aria-label="Layout">
           <button role="radio" aria-checked={props.workspaceLayout === "split"} className={props.workspaceLayout === "split" ? "selected" : ""} title={`Beside the chat (${shortcutLabel("cycleLayout")} cycles)`} onClick={() => props.setWorkspaceLayout("split")}>Split</button>

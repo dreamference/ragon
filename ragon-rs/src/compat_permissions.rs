@@ -416,10 +416,7 @@ pub fn guard_answer(input: &Value, rules: &[Rule], root: &Path, home: Option<&Pa
     None
 }
 
-/// Why the guard refuses a call it could not judge: its rules could not be read, the hook input
-/// was not Codex's, or the guard did not run at all (the fallback in [`guard_command`]). Plain
-/// words only: the fallback prints it through `cmd.exe` and `sh`, where `%`, `&`, `(` or a single
-/// quote would be read.
+/// The refusal message inserted into the guard's shell fallback.
 pub const GUARD_FAILED_REASON: &str =
     "Ragon refused this tool call because the permission guard for Claude Code rules could not judge it. Run it yourself, or see ragon compat doctor";
 
@@ -479,39 +476,41 @@ pub fn guard_command(exe: &Path, extra: &[(Kind, String)]) -> String {
     guard_command_for(exe, extra, cfg!(windows))
 }
 
-/// [`guard_command`] for either shell Codex runs hooks through: `$SHELL -lc` elsewhere, `cmd.exe
-/// /C` on Windows, where the program goes in double quotes and each rule as a hex word (cmd reads
-/// `%`, `&`, `|`, `(` and quotes inside rules; WINDOWS_ARM §23.4 W1).
-///
-/// The line ends in a fallback that prints a refusal when the guard itself fails: a program that
-/// cannot start (a moved install, a quoting fault, as W1 was), a crash, or any exit but 0. Codex
-/// lets a tool call through when a `PreToolUse` hook fails, so without it a guard that does not
-/// run enforces nothing. The guard exits 0 whenever it has judged, so the fallback answers only
-/// for a guard that did not.
+/// Run the permission hook with the session's rules. Codex lets a tool call through when a
+/// `PreToolUse` hook fails, so a failed guard must return an explicit refusal with exit 0.
 pub fn guard_command_for(exe: &Path, extra: &[(Kind, String)], windows: bool) -> String {
-    let exe = exe.display().to_string();
-    let mut command = if windows {
-        format!("{} compat guard", crate::compaction::quote_program(&exe, true))
-    } else {
-        format!("{} compat guard", crate::compat_hooks::shell_word(&exe))
-    };
+    let mut args = String::from("compat guard");
     for (kind, text) in extra {
         let flag = if *kind == Kind::Deny { "--deny" } else { "--allow" };
         if windows {
-            command.push_str(&format!(" {flag}-hex {}", crate::compat_hooks::hex_word(text)));
+            args.push_str(&format!(" {flag}-hex {}", crate::compat_hooks::hex_word(text)));
         } else {
-            command.push_str(&format!(" {flag} {}", crate::compat_hooks::shell_word(text)));
+            args.push_str(&format!(" {flag} {}", crate::compat_hooks::shell_word(text)));
         }
     }
     let refusal = guard_failed_answer().to_string();
     if windows {
-        // `echo` prints the rest of the line as it is; the JSON's quotes are balanced, and it holds
-        // none of cmd's operators outside them.
-        command.push_str(&format!(" || echo {refusal}"));
+        use crate::compaction::{powershell_literal, windows_hook_script_command};
+
+        let program = powershell_literal(&exe.to_string_lossy());
+        let args = powershell_literal(&args);
+        let refusal = powershell_literal(&refusal);
+        // Keep stdin inherited and hold stdout until the child succeeds. A crash or error must
+        // leave only the refusal on stdout, even if the child already wrote part of an answer.
+        let script = format!(
+            "$ErrorActionPreference='Stop'; try {{ \
+             $start=New-Object Diagnostics.ProcessStartInfo; $start.FileName={program}; $start.Arguments={args}; \
+             $start.UseShellExecute=$false; $start.RedirectStandardOutput=$true; \
+             $child=[Diagnostics.Process]::Start($start); $output=New-Object IO.MemoryStream; \
+             $child.StandardOutput.BaseStream.CopyTo($output); $child.WaitForExit(); \
+             if ($child.ExitCode -eq 0) {{ $output.WriteTo([Console]::OpenStandardOutput()); exit 0 }} \
+             }} catch {{}}; [Console]::WriteLine({refusal}); exit 0"
+        );
+        windows_hook_script_command(&script, true)
     } else {
-        command.push_str(&format!(" || printf '%s\\n' '{refusal}'"));
+        let program = crate::compat_hooks::shell_word(&exe.display().to_string());
+        format!("{program} {args} || printf '%s\\n' '{refusal}'")
     }
-    command
 }
 
 /// The variable through which print mode hands `--allowedTools` and `--disallowedTools` to its
@@ -763,17 +762,35 @@ mod tests {
     }
 
     #[test]
+    fn the_fail_closed_patch_recognises_the_guard_command() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hooks/src/events/pre_tool_use.rs");
+        let source = std::fs::read_to_string(path).unwrap();
+        let (_, gate) = source.split_once("// Ragon: the compat guard fails closed.").unwrap();
+        let (_, check) = gate.split_once(r#".contains(""#).unwrap();
+        let (marker, _) = check.split_once('"').unwrap();
+
+        let exe = Path::new("ragon");
+        let rules = [(Kind::Deny, "Bash(example *)".to_string())];
+        for windows in [false, true] {
+            for rules in [&[][..], &rules[..]] {
+                assert!(
+                    guard_command_for(exe, rules, windows).contains(marker),
+                    "the fail-closed marker is missing (windows={windows})"
+                );
+            }
+            assert!(!crate::compat_hooks::shim_command_for(exe, "example", windows).contains(marker));
+        }
+    }
+
+    #[test]
     fn on_windows_the_guard_takes_its_rules_as_hex_words_and_reads_them_back() {
         let exe = Path::new(r"C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe");
         let rules = [(Kind::Deny, "Bash(echo %PATH% & del *)".to_string()), (Kind::Allow, "Read(./src/**)".to_string())];
         let line = guard_command_for(exe, &rules, true);
-        let prefix = r#""C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe" compat guard --deny-hex "#;
-        assert!(line.starts_with(prefix), "{line}");
-        let (guard, fallback) = line.split_once(" || ").unwrap();
-        assert_eq!(fallback, format!("echo {}", guard_failed_answer()));
-        // What the guard reads back from its command line, as Windows splits it (no quotes, no spaces
-        // in the words after the program).
-        let args: Vec<String> = guard.split(" compat guard ").nth(1).unwrap().split(' ').map(str::to_string).collect();
+        let script = crate::compaction::decode_windows_hook_script(&line).unwrap();
+        let (_, args) = script.split_once("$start.Arguments='compat guard ").unwrap();
+        let (args, _) = args.split_once("';").unwrap();
+        let args: Vec<String> = args.split(' ').map(str::to_string).collect();
         assert_eq!(guard_rules_from_args(&args), Some(rules.to_vec()));
         assert_eq!(guard_rules_from_args(&["--deny".into(), "Bash(rm *)".into()]), Some(vec![(Kind::Deny, "Bash(rm *)".into())]));
         assert_eq!(guard_rules_from_args(&["--deny-hex".into(), "zz".into()]), None);
@@ -782,32 +799,12 @@ mod tests {
     }
 
     #[test]
-    fn the_guards_fallback_refusal_is_plain_words_both_shells_print_as_they_are() {
+    fn the_guard_refusal_is_safe_to_quote_in_the_shell() {
         let reason = GUARD_FAILED_REASON;
         assert!(!reason.contains(['%', '!', '&', '|', '<', '>', '^', '(', ')', '\'', '"', '\\']), "{reason}");
         let answer = guard_failed_answer();
         assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(!answer.to_string().contains(['%', '!', '&', '|', '<', '>', '^', '\'']));
-    }
-
-    /// The guard's line run the way Codex runs a hook (`hooks/src/engine/command_runner.rs`): with
-    /// `$SHELL -lc` (here `/bin/sh -c`) elsewhere and `cmd.exe /C "<line>"` on Windows. A guard
-    /// that cannot start still refuses: its program is missing here, in a folder whose name has a
-    /// space and parentheses.
-    fn run_like_codex(line: &str) -> String {
-        #[cfg(windows)]
-        let output = {
-            use std::os::windows::process::CommandExt;
-            std::process::Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()))
-                .arg("/C")
-                .raw_arg(format!("\"{line}\""))
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap()
-        };
-        #[cfg(not(windows))]
-        let output = std::process::Command::new("/bin/sh").arg("-c").arg(line).stdin(std::process::Stdio::null()).output().unwrap();
-        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     #[test]
@@ -855,10 +852,16 @@ mod tests {
 
     #[test]
     fn a_guard_that_cannot_run_refuses_the_call() {
-        let dir = std::env::temp_dir().join(format!("ragon guard (x86) {}", std::process::id()));
-        let exe = dir.join(if cfg!(windows) { "ragon.exe" } else { "ragon" });
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("guard's directory").join("ragon.exe");
         let line = guard_command_for(&exe, &[(Kind::Deny, "Bash(rm *)".into())], cfg!(windows));
-        let stdout = run_like_codex(&line);
+        let output = if cfg!(windows) {
+            std::process::Command::new("powershell.exe").args(["-NoProfile", "-Command", &line]).output().unwrap()
+        } else {
+            std::process::Command::new("/bin/sh").args(["-c", &line]).output().unwrap()
+        };
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
         let answer: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|err| panic!("{err}: {stdout:?} from {line}"));
         assert_eq!(answer, guard_failed_answer());
     }

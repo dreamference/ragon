@@ -2153,6 +2153,13 @@ fn nodes(server: &Server) -> Response {
     if server.telemetry.store().is_some() {
         body["telemetry"] = Value::Bool(true);
     }
+    // PW-54: while the internet page is on, every Admin page says so. Read live: `/airgapped on` closes
+    // the page without a restart.
+    if let Some((name, closed)) = server.public_page.get() {
+        if !*closed.borrow() {
+            body["publicPage"] = json!(name);
+        }
+    }
     if let Some((folder, name)) = server.public_certificate.get() {
         if let Some(warning) = crate::public_cert::banner(folder, name, now) {
             body["publicCertificateWarning"] = Value::String(warning.text);

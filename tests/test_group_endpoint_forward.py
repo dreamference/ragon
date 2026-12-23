@@ -362,6 +362,20 @@ def test_a_request_that_cannot_be_made_anonymous_is_refused(path, body, session,
         ForwardRequest.build(path, [], body, session, scope)
 
 
+def test_what_the_translation_of_a_messages_request_asks_for_reaches_the_node():
+    fields = {
+        "model": "m",
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "tool_stream": True,
+        "thinking_token_budget": 1024,
+        "chat_template_kwargs": {"enable_thinking": True},
+        "continue_final_message": True,
+    }
+    made = ForwardRequest.build(CHAT, [], json.dumps(fields).encode(), None, None)
+    assert (json.loads(made.body), made.left_out) == (fields, ())
+
+
 def test_a_request_without_a_session_or_scope_sends_neither():
     body = json.dumps({"input": "hi", "prompt_cache_key": THREAD}).encode()
     made = ForwardRequest.build(RESPONSES, [(b"accept", NAME.encode())], body, None, None)

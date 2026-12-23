@@ -348,7 +348,11 @@ def _release_job(tmp_path, extra=()):
             "fit.ps1",
         ),
         "ragon": ("ragon-aarch64-unknown-linux-gnu.gz",),
-        "clients": ("ragon-aarch64-apple-darwin.gz",),
+        "clients": (
+            "ragon-aarch64-apple-darwin.gz",
+            "ragon-rescue-aarch64-apple-darwin.gz",
+            "ragon-rescue-x86_64-apple-darwin.gz",
+        ),
         "deb": ("ragon_0.9.11~beta.1_arm64.deb", "ragon_0.9.11~beta.1_amd64.deb"),
         "engine": ("ragon-engine-macos-arm64-0.9.11-beta.1.tar.gz",),
         "stray": tuple(extra),

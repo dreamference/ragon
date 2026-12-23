@@ -125,7 +125,13 @@ IDLE_TOOL_FIELDS: Final[tuple[str, ...]] = (
 # Fields without effect of a tool call, of its result and of a system message in the conversation.
 IDLE_CALL_FIELDS: Final[tuple[str, ...]] = (CACHE_CONTROL, "caller", "toolset_name")
 IDLE_RESULT_FIELDS: Final[tuple[str, ...]] = (CACHE_CONTROL, "status", "toolset_name")
-IDLE_SYSTEM_FIELDS: Final[tuple[str, ...]] = ("clear_at", "output_config")
+IDLE_SYSTEM_FIELDS: Final[tuple[str, ...]] = ("output_config",)
+# How long a system message in the conversation counts: always, or until the user speaks again.
+CLEAR_AT: Final[str] = "clear_at"
+NEXT_USER_MESSAGE: Final[str] = "next_user_message"
+# Blocks of such a message that change the tools; the node offers the request's own throughout.
+TOOL_CHANGES: Final[tuple[str, ...]] = ("tool_addition", "tool_removal")
+CLEAR_TIMES: Final[tuple[str, ...]] = ("never", NEXT_USER_MESSAGE)
 INPUT_EXAMPLES: Final[str] = "input_examples"
 CUSTOM_TOOL: Final[str] = "custom"
 BASE64: Final[str] = "base64"
@@ -133,6 +139,9 @@ JSON_SCHEMA: Final[str] = "json_schema"
 PDF_TYPE: Final[str] = "application/pdf"
 IMAGE_TYPES: Final[tuple[str, ...]] = ("image/jpeg", "image/png", "image/gif", "image/webp")
 IMAGE_URL: Final[str] = "image_url"
+BY_FILE: Final[str] = "file"
+BY_URL: Final[str] = "url"
+WEB: Final[tuple[str, ...]] = ("http://", "https://")
 # A piece of a turn on its way to the engine: text, or an image as the engine's own content part.
 Part = str | dict[str, Any]
 UNREAD_DOCUMENT: Final[str] = "[This document could not be read on this node.]"
@@ -184,6 +193,9 @@ OVERFLOW_TOTAL: Final[re.Pattern[str]] = re.compile(
 
 # An engine that gave no answer, or whose server says it is not up.
 NOT_UP: Final[tuple[int, ...]] = (0, 502, 503)
+# What the cluster's door says itself (`group_endpoint/errors.py`), in words meant for the client.
+DOOR_CODES: Final[tuple[str, ...]] = ("server_overloaded", "user_sessions_busy", "server_held")
+DOOR_TOO_LONG: Final[str] = "context_length_exceeded"
 # The API's error for an engine's status, and its words when the engine has none or is not quoted.
 OTHER_REFUSALS: Final[dict[int, tuple[str, str]]] = {
     404: (NOT_FOUND, "The model is not served."),
@@ -614,7 +626,7 @@ class ModelGateClaude:
                 calls = []
                 continue
             if role == ROLE_SYSTEM:
-                out += cls.system(blocks, notes)
+                out += cls.system(cls.without_tool_changes(blocks, notes), notes)
                 continue
             cls.check_answered(calls, [], where)
             turn = cls.assistant_turn(blocks, where, version, notes)
@@ -635,8 +647,12 @@ class ModelGateClaude:
     def merged(
         cls, messages: list[Any], notes: ClaudeNotes
     ) -> list[tuple[str, list[dict[str, Any]], str]]:
-        """Each turn's role, blocks and place, neighbouring turns of one role joined as the API does."""
+        """Each turn's role, blocks and place, neighbouring turns of one role joined as the API does.
+
+        A system message that counts until the user speaks again is left out once the user has.
+        """
         out: list[tuple[str, list[dict[str, Any]], str]] = []
+        spoken = cls.last_user(messages)
         for index, message in enumerate(messages):
             where = f"messages.{index}"
             if not isinstance(message, dict):
@@ -650,11 +666,41 @@ class ModelGateClaude:
             blocks = cls.blocks(message.get("content"), f"{where}.content")
             if not blocks and index < len(messages) - 1:
                 raise ClaudeError(INVALID, f"{where}: all messages must have non-empty content")
+            if cls.clear_at(message, where) == NEXT_USER_MESSAGE and index < spoken:
+                continue
             if out and out[-1][0] == role:
                 out[-1][1].extend(blocks)
             else:
                 out.append((str(role), list(blocks), where))
         return out
+
+    @classmethod
+    def without_tool_changes(
+        cls, blocks: list[dict[str, Any]], notes: ClaudeNotes
+    ) -> list[dict[str, Any]]:
+        """A system message's other blocks; each change of the tools is named."""
+        for block in blocks:
+            if block["type"] in TOOL_CHANGES:
+                notes.ignore(block["type"])
+        return [block for block in blocks if block["type"] not in TOOL_CHANGES]
+
+    @classmethod
+    def last_user(cls, messages: list[Any]) -> int:
+        """The place of the last user message; -1 without one."""
+        roles = [message.get("role") if isinstance(message, dict) else None for message in messages]
+        return max((index for index, role in enumerate(roles) if role == ROLE_USER), default=-1)
+
+    @classmethod
+    def clear_at(cls, message: dict[str, Any], where: str) -> str:
+        """When a message stops to count; only a system message may say so."""
+        value = message.get(CLEAR_AT)
+        if value is None:
+            return CLEAR_TIMES[0]
+        if message["role"] != ROLE_SYSTEM:
+            raise ClaudeError(INVALID, f"{where}.{CLEAR_AT}: only allowed on a system message")
+        if value not in CLEAR_TIMES:
+            raise ClaudeError(INVALID, f"{where}.{CLEAR_AT}: expected {' or '.join(CLEAR_TIMES)}")
+        return str(value)
 
     @classmethod
     def check_user(cls, blocks: list[dict[str, Any]], where: str, version: str) -> None:
@@ -845,10 +891,12 @@ class ModelGateClaude:
         if not isinstance(source, dict):
             raise ClaudeError(INVALID, f"{at}: Field required")
         kind = source.get("type")
-        if kind in ("url", "file"):
+        if kind == BY_FILE:
             raise ClaudeError(
-                INVALID, f"{at}: this node takes images as base64 data only, not by {kind}"
+                INVALID, f"{at}: this node takes images as base64 data or by url, not by file"
             )
+        if kind == BY_URL:
+            return cls.image_by_url(source.get("url"), at)
         if kind != BASE64:
             raise ClaudeError(INVALID, f"{at}.type: Input should be 'base64', 'url' or 'file'")
         media, data = source.get("media_type"), source.get("data")
@@ -862,6 +910,15 @@ class ModelGateClaude:
         if block.get("transformations"):
             notes.ignore("transformations")  # The engine scales an image itself.
         return {"type": IMAGE_URL, IMAGE_URL: {"url": f"data:{media};base64,{data}"}}
+
+    @classmethod
+    def image_by_url(cls, url: object, at: str) -> dict[str, Any]:
+        """An image given by URL, for the gate to fetch before the engine is asked (CL-21)."""
+        if not isinstance(url, str) or not url:
+            raise ClaudeError(INVALID, f"{at}.url.url: Field required")
+        if not url.lower().startswith(WEB):
+            raise ClaudeError(INVALID, f"{at}.url.url: Only http and https URLs are supported")
+        return {"type": IMAGE_URL, IMAGE_URL: {"url": url}}
 
     @classmethod
     def text(cls, block: dict[str, Any], where: str) -> str:
@@ -1038,8 +1095,8 @@ class ModelGateClaude:
         }
 
     @classmethod
-    def error_text(cls, body: bytes) -> str:
-        """The sentence in an engine's error body; empty when it has none."""
+    def error_text(cls, body: bytes, name: str = "message") -> str:
+        """The sentence, or another named text, in an engine's error body; empty when it has none."""
         try:
             record = json.loads(body)
         except (ValueError, RecursionError):
@@ -1047,7 +1104,7 @@ class ModelGateClaude:
         if not isinstance(record, dict):
             return ""
         nested = record.get("error")
-        text = (nested if isinstance(nested, dict) else record).get("message")
+        text = (nested if isinstance(nested, dict) else record).get(name)
         return text if isinstance(text, str) else ""
 
     @classmethod
@@ -1063,8 +1120,12 @@ class ModelGateClaude:
     def engine_error(cls, status: int, body: bytes) -> ClaudeError:
         """The API's error for an engine's refusal; a prompt that does not fit in its own words."""
         text = cls.error_text(body)
+        code = cls.error_text(body, "code")
         if status in NOT_UP:
-            return ClaudeError(OVERLOADED, "The model server is starting or not answering.")
+            words = text if code in DOOR_CODES else ""
+            return ClaudeError(
+                OVERLOADED, words or "The model server is starting or not answering."
+            )
         if status in OTHER_REFUSALS:
             kind, words = OTHER_REFUSALS[status]
             return ClaudeError(kind, text or words)
@@ -1074,6 +1135,8 @@ class ModelGateClaude:
             return cls.too_long(found[1], found[2])
         if found := OVERFLOW_WINDOW_FIRST.search(text) or OVERFLOW_TOTAL.search(text):
             return cls.too_long(found[2], found[1])
+        if code == DOOR_TOO_LONG:  # The door only estimates the prompt, so it names no length.
+            text = f"prompt is too long: {text}"
         return ClaudeError(INVALID, text or "The model server refused the request.")
 
     @classmethod

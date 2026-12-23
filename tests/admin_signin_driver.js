@@ -1,5 +1,5 @@
 // Drives Admin > Accounts > "Enterprise sign-in" of the shipped web app in a real browser.
-// Usage: node admin_signin_driver.js approve-link | endpoints | mode
+// Usage: node admin_signin_driver.js approve-link | endpoints | mode | company
 // Env: BASE, USER, PASSWORD, NODE_NAME; LINKED (approve-link); DEAD_ISSUER and ISSUER (endpoints).
 // Prints one JSON object: what the page said after each step.
 const { chromium } = require("playwright");
@@ -10,11 +10,18 @@ const env = process.env;
   const page = await (await browser.newContext({ locale: "en-US" })).newPage();
   page.setDefaultTimeout(20000);
   await page.goto(env.BASE + "/");
-  await page.fill("#username", env.USER);
-  await page.fill("#password", env.PASSWORD);
-  const landed = page.waitForNavigation();
-  await page.press("#password", "Enter");
-  await landed;
+  if (process.argv[2] === "company") {
+    // With the company account: to the provider and back, and the front page opens.
+    const opened = page.waitForResponse((r) => r.request().isNavigationRequest() && r.url() === env.BASE + "/" && r.status() === 200);
+    await page.locator("#do-company").click();
+    await opened;
+  } else {
+    await page.fill("#username", env.USER);
+    await page.fill("#password", env.PASSWORD);
+    const landed = page.waitForNavigation();
+    await page.press("#password", "Enter");
+    await landed;
+  }
 
   const area = page.getByRole("region", { name: "Enterprise sign-in", exact: true });
   const part = (name) => area.getByRole("region", { name, exact: true });
@@ -97,6 +104,15 @@ const env = process.env;
       if (await acknowledge.count()) await acknowledge.check();
       await form.getByRole("button", { name: "Switch mode" }).click();
     };
+    if (process.argv[2] === "company") {
+      await change("off");
+      await confirm("not the password of this admin");
+      out.refused = await said("alert", /\S/);
+      out.status = await status();
+      console.log(JSON.stringify(out));
+      await browser.close();
+      return;
+    }
     const seen = async () => ({ status: await status(), company: await signinOffersCompany() });
     out.start = await seen();
     await change("off");

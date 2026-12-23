@@ -109,6 +109,27 @@ checkout or worktree fills `.mypy_cache/` and takes about 14 s more.
 A branch opened earlier that adds Python files fails here after its rebase until those
 files are formatted and fixed as above.
 
+## Coverage per component
+
+Every component of `tests/coverage/components.toml` has two numbers, lines and branches covered
+(regions for Rust) and killed mutants, printed by `scripts/coverage.py table`. Two checks use them:
+
+- **A change**: `.github/workflows/coverage-change.yml` runs `scripts/coverage_change.py --gate` on
+  the Python code a pull request touches, base against head, inside five minutes. A lowered number
+  is a warning until the day `blocks_from` in `tests/coverage/floors.toml`, and stays one until
+  `approved` there is true. After that it is a red check: lowered coverage in any component, a
+  lowered mutation score in a safety component (class S), added code below the floor for new code,
+  and changed code of class S or P that no test names. Rust and TypeScript changes are only named.
+- **Everything**: `.venv/bin/python scripts/coverage_full.py --out DIR` on a build host, after
+  `ragon-admin codex build` and with `cargo-llvm-cov` on PATH. It prints the table and every
+  component below its floor; each of those is one tracker issue.
+
+The floors come from a measurement, not from a wish: `scripts/coverage_gate.py floors TABLE.json`
+takes the 25th percentile of a class for its components and the median for new code, both rounded
+down to a multiple of 5. Only the owner approves or lowers them; raise them with each release.
+A change that must lower a number needs an entry in `tests/coverage/exceptions.toml` with a reason,
+a tracker issue, the release lead's approval and its last day.
+
 ## Daily QA on the idle machines
 
 Three machines run a QA pass every morning (owner's decision): the two idle ones and, lightly, the old Mac. None is part of the unit suite: they install real releases, talk to the real node and run on real hardware, which the rules above keep the suite from ever doing. All are started by user timers on the node, never by GitHub's `schedule` trigger, which does not fire in this repository; the timers' commands run in `ragon-batch.slice` at nice 10. The units, the machine names and any address stay on the node, outside the repository.
@@ -119,6 +140,37 @@ Three machines run a QA pass every morning (owner's decision): the two idle ones
 - **Fresh-machine check (planned; not a release gate yet)**: `scripts/fresh_machine_check.py --host <worker ssh alias> --candidate X --previous Y [--evidence DIR]` is a plan whose step commands F2-F8 are not verified against the CLI (`--password-env`, `server start --stand-in` and `exec --address` do not exist yet), so no release may cite it until each step has passed once on a worker box. Its intent: one command in a throwaway container, never on the primary: install the candidate as a node, start it with a stand-in model, make the first account through the first-run form path, start the agent by the local address and by the node's secure name, one-shot question, sign out and in, then install the previous release, break it as 0.9.9 was broken and upgrade. Exit 0 only when every step passes; `--dry-run` lists the steps and is never a pass. `tests/test_fresh_machine_check.py` covers its plan and exit codes; `tests/test_signin_area_addresses.py` and `ragon-rs/src/signin_area_tests.rs` cover the address and trust rows below it.
 - **Release dry run (02:07 UTC)**: `.github/workflows/release-dry-run.yml`, dispatched by a node's `ragon-release-dry-run.timer` (`workflow_dispatch`). The workflow has no `schedule:` trigger of its own (removed: with both it ran twice a day); the timer is the only scheduler. Pushes to `release-dry-run/**` and hand dispatches still run it.
 - **Unrun tests (by hand)**: `.github/workflows/unrun-tests.yml` runs real tests no release workflow ran (tracker issue 90) as non-blocking checks: every job and step has `continue-on-error`, nothing is required. A red step is a finding for the tracker issue named in the step; move a test into `release-build.yml` once it has been green for a while. The two Windows rows are the `sidecars-unrun` job of `rel11-windows-sidecars.yml`.
+- **Engine contracts (by hand, once per engine pin)**: the pinned engine's `tiny_*` server tests run on a GB10, and `.github/workflows/engine-chat.yml` checks the committed record on GitHub's runners: [engine-hand-run.md](engine-hand-run.md).
+
+## Tests that need a real machine
+
+Some of the launcher's tests are `#[ignore]` because they need a real machine: the remote join's eight service proofs (Windows, an administrator, no NetBird installed), LAN discovery (a node's advert and multicast) and the memory guard's host readings (macOS with Metal). `scripts/qa/box_proofs.py` holds their names and runs them one at a time in the Codex export with `cargo test --release -p ragon-launcher --lib -- --ignored --exact <name>`. A name counts only when its own line says `ok` and one test passed: cargo exits 0 for a name that is gone, compiled out or no longer ignored, so the exit code alone proves nothing. A skipped, missing or red name fails the run.
+
+- `box_proofs.py windows`: the `box-proofs` job of `windows-qa.yml`, always on GitHub's runner. It installs, breaks and removes a real NetBird service, so it stops before touching anything on a machine that already has one; then it advertises a node itself and runs LAN discovery against it.
+- `box_proofs.py lan`: LAN discovery alone, on any system (needs the `zeroconf` package).
+- `macos_qa.sh --box-proofs <codex-rs folder>`: the host readings, run by `mac_nightly_launcher.sh` on the project Mac after the launcher's tests. The daily run on the old Mac still compiles nothing.
+
+A new ignored test of the join's proofs is added to the list there; `tests/test_box_proofs.py` fails until it is.
+
+## Tests that need a real machine
+
+Some of the launcher's tests are `#[ignore]` because they need a real machine: the remote join's eight service proofs (Windows, an administrator, no NetBird installed), LAN discovery (a node's advert and multicast) and the memory guard's host readings (macOS with Metal). `scripts/qa/box_proofs.py` holds their names and runs them one at a time in the Codex export with `cargo test --release -p ragon-launcher --lib -- --ignored --exact <name>`. A name counts only when its own line says `ok` and one test passed: cargo exits 0 for a name that is gone, compiled out or no longer ignored, so the exit code alone proves nothing. A skipped, missing or red name fails the run.
+
+- `box_proofs.py windows`: the `box-proofs` job of `windows-qa.yml`, always on GitHub's runner. It installs, breaks and removes a real NetBird service, so it stops before touching anything on a machine that already has one; then it advertises a node itself and runs LAN discovery against it.
+- `box_proofs.py lan`: LAN discovery alone, on any system (needs the `zeroconf` package).
+- `macos_qa.sh --box-proofs <codex-rs folder>`: the host readings, run by `mac_nightly_launcher.sh` on the project Mac after the launcher's tests. The daily run on the old Mac still compiles nothing.
+
+A new ignored test of the join's proofs is added to the list there; `tests/test_box_proofs.py` fails until it is.
+
+## A failing test for an open bug
+
+A failing test for a bug is written first, by a different job than the fix, and lands on the release line at once, marked expected-to-fail with the bug number. It fails for the reported reason, not any error. Add one line `<issue number> <repo path>::<test name>` to `tests/known_bugs.txt` (the name is the function, `Class::function` in a Python class, or the TypeScript title); the fix removes the mark and the line together. The mark forms:
+
+- Python: `@pytest.mark.xfail(strict=True, reason="bug #N: <reported error>")` on the test function or in its `parametrize`.
+- Rust: `#[ignore = "bug #N"]`. `scripts/known_bugs_rust.py` runs these in the release build and expects each to fail. Do not put one in a test file that a CI step runs with `--ignored`.
+- TypeScript: `test.fails(...)` (vitest) or `it.failing(...)` (jest), with `bug #N` in the title or in a comment on the line above.
+
+`tests/test_known_bugs.py` checks marks and list against each other. Where a failing test is hard to produce, the issue gets the label `no-failing-test` and a one-line reason.
 
 ## The `Ragon-Tokens` and `Made-with: ragon` trailers
 

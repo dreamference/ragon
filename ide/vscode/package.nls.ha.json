@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: buɗe a shafin edita",
   "ragon.description": "Rubuta lamba a editanka tare da Ragon, abokin tsara manhaja da ke aiki a na’urarka.",
-  "ragon.executableSetting": "Cikakkiyar hanyar fayil ɗin `ragon` (ba a faɗaɗa `~`). A bar shi fanko don a nemo shi a PATH ko a manyan fayilolin mai shigarwa. Matakin na’ura: wurin aiki ba zai iya saita shi ba."
+  "ragon.executableSetting": "Cikakkiyar hanyar fayil ɗin `ragon` (ba a faɗaɗa `~`). A bar shi fanko don a nemo shi a PATH ko a manyan fayilolin mai shigarwa. Matakin na’ura: wurin aiki ba zai iya saita shi ba.",
+  "ragon.openNativeDiff": "Ragon: Buɗe diff na edita",
+  "ragon.undoTurnChanges": "Ragon: Mayar da canje-canjen juyi",
+  "ragon.acceptDiff": "Karɓa",
+  "ragon.declineDiff": "Ƙi"
 }

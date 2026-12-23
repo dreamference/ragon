@@ -265,6 +265,14 @@ export class AdminForwarder {
     ) {
       return this.forwardBundleDownload(message as Record<string, unknown>, target);
     }
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      !Array.isArray(message) &&
+      (message as Record<string, unknown>).type === "admin/public/authority"
+    ) {
+      return this.forwardAuthority(message as Record<string, unknown>, target);
+    }
     let vetted;
     try {
       const node = typeof message === "object" && message !== null && "node" in message ? message.node : null;
@@ -428,6 +436,22 @@ export class AdminForwarder {
 
   private sameSession(target: AdminTarget | null, other = this.session): boolean {
     return target?.nodeId === other?.nodeId && target?.url === other?.url && target?.token === other?.token;
+  }
+
+  /** The primary's certificate authority, public at `/ragon/v1/ca.pem`: no token goes with it. */
+  private async forwardAuthority(raw: Record<string, unknown>, target: AdminTarget | null): Promise<AdminAnswer> {
+    if (Object.keys(raw).length !== 1) throw new AdminRefusal(ADMIN_TEXT["admin.refused"]);
+    if (!target) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    if (!/^https:\/\//i.test(target.url)) throw new Error(ADMIN_TEXT["admin.plainHttp"]);
+    const ca = await this.caOf(target.nodeId);
+    if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
+    const url = new URL("/ragon/v1/ca.pem", target.url);
+    const reply = await this.transport({ method: "GET", url: url.toString(), ca, headers: {}, body: null });
+    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    if (reply.status !== 200 && reply.status !== 404) return { status: reply.status, body: {} };
+    // The address the server says its certificate covers, never the one this app dials.
+    const web = reply.headers?.["x-ragon-lan-web"] ?? null;
+    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, web } };
   }
 
   private async forwardBundleDownload(

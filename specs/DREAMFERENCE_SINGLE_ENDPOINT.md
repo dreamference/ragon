@@ -43,7 +43,7 @@ A **session key** says which requests share a cached prefix. The primary derives
 2. `prompt_cache_key` in a Responses body (the field the vendor's API defines for cache routing);
 3. `previous_response_id` in a Responses body: the key of the response it names (the primary remembers response id to key for 24 h);
 4. an `X-Ragon-Session` header (new; for clients that want to say so);
-5. otherwise a hash of the first 2,048 tokens' worth of the leading messages (system prompt and first user message, byte-hashed after the gate's own rewrite), which is what a plain chat-completions client repeats on every turn.
+5. otherwise a hash of the conversation's start (all that stands before the model's first answer: system prompt and first user messages, whole), which is what a plain chat-completions client repeats on every turn.
 
 The key is scoped by user id, so two users never share an entry. **Which of these Codex actually sends is verified in row S0.2 on the real client before the order above is fixed**; this spec states the order as the design, not as measured.
 

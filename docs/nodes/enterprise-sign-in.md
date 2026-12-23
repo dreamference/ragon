@@ -35,6 +35,8 @@ In both, the test sign-in and the first re-check show whether the provider issue
 
 Before you can choose Required, the page shows the **activation preview**: local-only people with live sessions or keys, accounts with an empty or below-policy password, unchecked links, local administrators, and the fleet members that cannot enforce Required. Required is offered only when a tested provider revision exists, at least one person has signed in through the provider, one local administrator's password meets the password policy, and every member can enforce the policy.
 
+**The web page.** When company sign-in is Optional or Required, Ragon's front page in the browser offers **Sign in with company account** beside the name and password. It opens only for the person whose web page the node serves. Anyone else is told so, and a new company identity gets an account but no web page. An administrator can open Admin this way; changes there still ask for the local password.
+
 **Switching to Required keeps everything.** No session, refresh token, key, pairing or pending approval is ended. Local administrators keep signing in with their password in every mode.
 
 **Going back** to Optional or Off needs the second step and an acknowledgement that local sign-in becomes available again. Open company sign-ins are cancelled and the change is audited. A company-only person has no password fallback while the provider is down.

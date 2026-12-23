@@ -1002,6 +1002,42 @@ Show, pin (<node id>) or take (--self) the authentication primary.
 |---|---|
 | `--secondary` | A secondary's node id (repeat); advertised nodes are used when none is named. |
 
+#### `ragon-admin node become-primary`
+
+Turn a node whose primary is gone into a fresh primary with no accounts or nodes.
+
+| Option | Description |
+|---|---|
+| `--name` | The cluster's name (default: the name this node's cluster had) |
+| `--yes` | Do not ask; needed without a terminal. |
+
+#### `ragon-admin node join`
+
+Make this machine a node of another cluster; its own accounts are archived.
+
+| Option | Description |
+|---|---|
+| `address` | The primary's name or address (default: choose from a list) |
+| `--yes` | Archive this machine's accounts without asking. |
+
+#### `ragon-admin node archive`
+
+List or export the accounts and folders this machine archived.
+
+#### `ragon-admin node archive list`
+
+Show every archive on this machine.
+
+#### `ragon-admin node archive export`
+
+Write an archive's users and folders into one file.
+
+| Option | Description |
+|---|---|
+| `archive_id` | The archive (default: the only one) |
+| `--out` | The file (default: ragon-archive-<id>.tar.gz here) |
+| `--without-homes` | Leave out the home folders of further accounts, which only root can read. |
+
 #### `ragon-admin node emergency-code`
 
 Make a one-time code for this secondary's emergency page (run with sudo at the node).

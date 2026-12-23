@@ -39,7 +39,7 @@ It checks the chip, macOS version, memory, FileVault and Remote Login, then asks
 - a background service, `ai.dreamference.ragon-node`, that starts at every boot. With FileVault on, it waits until someone unlocks the disk;
 - a node id, so the Mac announces itself on your network (`--no-advertise` turns that off).
 
-[Node pairing](connect.md#pairing-by-request) is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions.
+[Node pairing](connect.md#pairing-by-request) is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions. With Remote Login on, it then offers to ask an existing primary to pair with this Mac; `ragon node request` does the same later ([A Mac or Windows node](connect.md#pairing-request-mac-windows)).
 
 If you enabled Remote Login through the installer, run `bash install.sh --role node --undo-remote-login` from the Mac's local terminal to restore it to off. You can also use **System Settings > General > Sharing > Remote Login**, including when macOS denies the installer permission to change the setting.
 
@@ -65,7 +65,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 - **Images.** A request with an image gets an HTTP 400 error. Send text and code, or use a DGX Spark node.
 - **Network audit.** `ragon audit egress` covers Windows and Linux only, so a Mac node has no machine-checked proof that it opens no outside connection.
 - **Sign-in.** See [On your local network](#on-your-local-network).
-- **Other node services.** Pairing, model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
+- **Other node services.** Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
 ## Older Macs {#slower-mode}
 

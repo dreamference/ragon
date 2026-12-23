@@ -1,0 +1,70 @@
+"""Pages that were once too short stay in the site navigation and long enough to help a newcomer."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+REPO: Final[Path] = Path(__file__).resolve().parents[1]
+PAGES: Final[tuple[str, ...]] = (
+    "apps/desktop/automations.md",
+    "apps/desktop/browser.md",
+    "apps/desktop/desk.md",
+    "apps/desktop/review.md",
+    "compare/overview.md",
+    "ide-jetbrains.md",
+    "ide.md",
+    "models/changing-models.md",
+    "terminal/troubleshooting.md",
+)
+# A page about a feature that is off by default names its switch, and the app reads that switch.
+SWITCHES: Final[tuple[tuple[str, str, str], ...]] = (
+    ("apps/desktop/automations.md", "scheduled_view", "desktop/ui/src/automations.ts"),
+    ("apps/desktop/desk.md", "desk_work", "desktop/ui/src/desk-approvals.ts"),
+)
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_page_is_listed_and_not_thin(page: str) -> None:
+    """A page is linked from the navigation and has 250 words or more."""
+    nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+
+    assert f": {page}\n" in nav
+    assert len((REPO / "docs" / page).read_text(encoding="utf-8").split()) >= 250
+
+
+@pytest.mark.parametrize(("page", "switch", "source"), SWITCHES)
+def test_page_about_a_switched_feature_says_so(page: str, switch: str, source: str) -> None:
+    """The page says the feature is off by default and shows the switch the app reads."""
+    text = (REPO / "docs" / page).read_text(encoding="utf-8")
+
+    assert "switched off by default" in text
+    assert f"[features]\n{switch} = true\n" in text.replace("    ", "")
+    assert f"{switch} === true" in (REPO / source).read_text(encoding="utf-8")
+
+
+def test_jetbrains_page_names_what_the_plugin_reads_and_shows() -> None:
+    """The page gives the switch the bridge reads, and only names of buttons the plugin has."""
+    text = (REPO / "docs" / "ide-jetbrains.md").read_text(encoding="utf-8")
+    bridge = (REPO / "ragon-rs" / "web" / "src" / "ide_bridge.rs").read_text(encoding="utf-8")
+    core = REPO / "ide/jetbrains/core/src/main/resources/ai/dreamference/ragon/ide/i18n/en.json"
+    labels = json.loads(core.read_text(encoding="utf-8"))
+
+    assert "switched off by default" in text
+    assert "[features]\njetbrains_plugin = true\n" in text
+    assert 'get("features")?.get("jetbrains_plugin")?.as_bool()' in bridge
+    for key in (
+        "accept",
+        "decline",
+        "editorContext",
+        "notInstalled",
+        "openDiff",
+        "restart",
+        "reviewChanges",
+        "send",
+        "undoTurn",
+    ):
+        assert f"**{labels[key]}" in text, key

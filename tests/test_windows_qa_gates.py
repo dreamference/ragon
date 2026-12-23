@@ -1,7 +1,10 @@
 """The daily Windows QA fails when its checks fail or are skipped (fake-tests audit row 52)."""
 
+import importlib.util
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,3 +57,64 @@ def test_the_python_job_gates_on_the_suite_and_the_report_depends_on_it():
     report = next(j for j in jobs.values() if "PASSED" in str(j.get("env", {})))
     assert "python" in report["needs"]
     assert "needs.python.result == 'success'" in report["env"]["PASSED"]
+
+
+def _box_proofs():
+    spec = importlib.util.spec_from_file_location(
+        "box_proofs", ROOT / "scripts" / "qa" / "box_proofs.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# A stand-in for cargo that prints what libtest prints; the exit codes are libtest's own: a name
+# that matches nothing, or that is only listed as ignored, exits 0.
+FAKE_CARGO = """
+import sys
+name = sys.argv[-1]
+assert sys.argv[1:] == ["test", "--release", "-p", "ragon-launcher", "--lib", "--", "--ignored", "--exact", name]
+mode = {mode!r}
+counts = {{"ok": (1, 0, 0), "red": (0, 1, 0), "skipped": (0, 0, 1), "missing": (0, 0, 0)}}.get(mode)
+if mode == "broken":
+    sys.exit("error: could not compile")
+word = {{"ok": "ok", "red": "FAILED", "skipped": "ignored, needs a box"}}.get(mode)
+if word:
+    print("test " + name + " ... " + word)
+total = "FAILED" if mode == "red" else "ok"
+print("test result: %s. %d passed; %d failed; %d ignored; 0 measured; 900 filtered out" % (total, *counts))
+sys.exit(101 if mode == "red" else 0)
+"""
+
+
+@pytest.mark.parametrize(
+    "mode, says",
+    [("skipped", "skipped"), ("missing", "missing"), ("red", "red"), ("broken", "no test result")],
+)
+def test_a_box_proof_that_did_not_run_and_pass_is_an_error(tmp_path, capsys, mode, says):
+    fake = tmp_path / "cargo.py"
+    fake.write_text(FAKE_CARGO.format(mode=mode))
+    proofs = _box_proofs()
+    with pytest.raises(proofs.ProofFailed, match=says):
+        proofs.run_named(proofs.LAN_DISCOVERY, tmp_path, (sys.executable, str(fake)))
+    assert f"error: box proof {proofs.LAN_DISCOVERY}: {says}" in capsys.readouterr().out
+
+
+def test_a_box_proof_that_ran_and_passed_is_accepted(tmp_path):
+    fake = tmp_path / "cargo.py"
+    fake.write_text(FAKE_CARGO.format(mode="ok"))
+    proofs = _box_proofs()
+    proofs.run_named(proofs.LAN_DISCOVERY, tmp_path, (sys.executable, str(fake)))
+
+
+def test_the_box_proofs_run_on_a_throwaway_runner_and_gate_the_report():
+    jobs = _jobs()
+    job = jobs["box-proofs"]
+    # They install and remove a real service: never the self-hosted runner, whatever the input says.
+    assert job["runs-on"] == "windows-2025"
+    assert [s for s in job["steps"] if s.get("run") == "python scripts/qa/box_proofs.py windows"]
+    # No step may be passed over: a skipped step leaves its job green.
+    assert not [s for s in job["steps"] if "if" in s]
+    report = next(j for j in jobs.values() if "PASSED" in str(j.get("env", {})))
+    assert "box-proofs" in report["needs"]
+    assert "needs.box-proofs.result == 'success'" in report["env"]["PASSED"]

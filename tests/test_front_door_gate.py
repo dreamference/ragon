@@ -12,10 +12,12 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.admin.runner import AdminRunner
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
@@ -25,6 +27,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -201,7 +204,7 @@ class Machine(Rig):
     def send(self, body, *headers, path=RESPONSES):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         lines = [f"POST {path} HTTP/1.1", "Host: gate", "Content-Type: application/json", *headers]
-        if not any(line.startswith("Transfer-Encoding") for line in headers):
+        if not any(line.startswith(("Transfer-Encoding", "Content-Length")) for line in headers):
             lines.append(f"Content-Length: {len(data)}")
         link = socket.create_connection(("127.0.0.1", self.port), timeout=20)
         link.sendall("\r\n".join([*lines, "", ""]).encode() + data)
@@ -279,6 +282,38 @@ def test_the_gate_of_a_primary_uses_its_nodes(machines):
     assert front.turn("s1") in "ab"
 
 
+@pytest.mark.parametrize("place", ["header", "body"])
+def test_a_fork_goes_to_its_parents_node(machines, place):
+    """As the real client sends it: its own thread id, and its parent's in the turn metadata."""
+    front, a, b = machines
+    home = front.turn("s1")
+    first, second = (a, b) if home == "a" else (b, a)
+
+    def fork(name, parent="s1"):
+        text = json.dumps({"thread_id": name, "forked_from_thread_id": parent})
+        body, headers = {"model": "m", "input": "hi"}, [f"thread-id: {name}"]
+        if place == "body":
+            body["client_metadata"] = {"x-codex-turn-metadata": text}
+        else:
+            headers.append(f"x-codex-turn-metadata: {text}")
+        # Not streamed, so the stand-in engine answers it also while it holds its streams.
+        return re.search(rb'"model": "([^"]+)"', front.post(body, *headers))[1].decode()
+
+    body = {"model": "m", "input": "hi", "stream": True}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1"):
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("new") == second.engine.model, "the other node is the less loaded one"
+        assert fork("f1") == home
+        assert fork("f2", parent="nobody") == second.engine.model
+        with front.send(body, "thread-id: s1"):
+            front.until(lambda: first.engine.running == 2)
+            assert fork("f3") == second.engine.model, "its parent's node is full"
+    first.engine.free.set()
+    sent = "".join(first.engine.heads) + b"".join(first.engine.bodies).decode()
+    assert "forked_from" not in sent
+
+
 def test_the_gate_counts_the_sessions_of_a_user(machines):
     front, a, b = machines
     (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
@@ -302,6 +337,25 @@ def test_the_gate_counts_the_sessions_of_a_user(machines):
             assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
 
 
+def test_a_conversation_without_a_session_id_stays_on_its_node(machines):
+    """A plain client repeats the talk in each turn; its start says where the history is (A34)."""
+    front, *_ = machines
+
+    def turn(first, turns):
+        asks = [{"role": "user", "content": f"{first} {number}"} for number in range(turns)]
+        said = {"role": "assistant", "content": "I am here"}
+        talk = [item for ask in asks for item in (ask, said)][:-1]
+        return front.turn(instructions="S" * 1000, input=talk)
+
+    homes = {first: turn(first, 1) for first in ("one", "two")}
+    assert sorted(homes.values()) == ["a", "b"], "two conversations are no one session"
+    for turns in (2, 3, 4):  # one node only, or the least loaded one, would change with each turn
+        assert turn("one", turns) == turn("one", turns + 1) == homes["one"]
+    assert turn("two", 2) == homes["two"]
+    bodies = b"".join(body for machine in machines for body in machine.engine.bodies)
+    assert b"prompt_cache_key" not in bodies, "a start must not bind a session of the engine"
+
+
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     front, a, b = machines
     home = front.turn("s1")
@@ -313,6 +367,30 @@ def test_a_node_that_is_held_or_gone_costs_no_request(machines):
     second.stop()
     assert front.turn("s1") in ("m", first.engine.model)
     second.start()
+
+
+def test_a_node_killed_in_the_middle_of_a_request_is_replaced_and_the_other_is_named(machines):
+    front, a, b = machines
+    home = front.turn("s1")
+    (first, _), (second, second_id) = ((a, NODE), (b, OTHER))[:: 1 if home == "a" else -1]
+    body = {"model": "m", "input": "hi", "stream": True}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1") as asked:
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("s2") == second.engine.model, "the other node is there to take over"
+        before = len(second.engine.bodies)
+        first.process.kill()
+        answer = b"".join(iter(lambda: asked.recv(65536), b""))
+        front.until(lambda: first.engine.left == 1)
+    assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer, answer
+    assert set(re.findall(rb'"model": "([^"]+)"', answer)) == {second.engine.model.encode()}
+    assert len(second.engine.bodies) == before + 1
+    assert front.engine.bodies == [], "the primary's own model answered nothing"
+
+    front.until(lambda: any(row["retries"] for row in routed(front)))
+    (row,) = [row for row in routed(front) if row["retries"]]
+    assert (row["node"], row["outcome"], row["status"]) == (second_id, "finished", 200)
+    assert row["retries"] == 1
 
 
 def test_the_answers_of_a_node_have_what_the_gate_adds_to_its_own(machines):
@@ -834,15 +912,242 @@ def test_what_a_key_uses_on_the_nodes_is_counted(messages):
     assert counted() == [{"requests": 4, "input_tokens": 44, "output_tokens": 8}]
 
 
-def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_client(messages):
-    front, _, _ = messages
+def adapter(front):
+    """The adapter `m+x` of the primary's ragon-serve, whose ids are the same on both sides."""
+    row = {"path": "/x", "files": {}, "display_name": "x", "description": "", "version": "1"}
+    listing = {"base": "m", "engine": "ragon", "max_loaded": 1, "adapters": {"x": row}}
+    (front.folder / "adapters.json").write_text(json.dumps(listing))
+    answer = front.engine.answer
+
+    def loads(call, body):
+        if call.path != "/load_lora_adapter":
+            return answer(call, body)
+        return call.reply(200, b'{"success": true}')
+
+    front.engine.answer = loads
+
+
+def generated(engine):
+    """The model each request named that an engine was to answer."""
+    paths = [head.split()[1] for head in engine.heads]
+    rows = zip(paths, engine.bodies, strict=True)
+    return [json.loads(body)["model"] for path, body in rows if path == CHAT]
+
+
+def fill(front, *full):
+    """Two running requests on each of the nodes, which is all they can take."""
+    links = []
+    for node in full:
+        node.engine.free.clear()
+    for _ in range(2 * len(full)):
+        body, sent = ask(front, stream=True)
+        links.append(front.send(body, *sent, path=MESSAGES))
+    front.until(lambda: all(node.engine.running == 2 for node in full))
+    return links
+
+
+def test_a_messages_request_beside_a_busy_primary_is_answered_by_a_node(messages):
+    """In the API's form, streamed and whole, with all that its translation asks of the engine."""
+    front, a, b = messages
+    front.engine.load = front.engine.cap
+    body, sent = ask(front)
+    for stream in (False, True):
+        answer = front.post({**body, "stream": stream}, *sent, path=MESSAGES)
+        head, _, text = answer.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 200 "), answer
+        if stream:
+            events = re.findall(rb"^event: (\w+)", text, re.MULTILINE)
+            assert (events[0], events[-1]) == (b"message_start", b"message_stop")
+            assert b"text_delta" in text and b"chat.completion" not in text
+        else:
+            message = json.loads(text)
+            assert (message["type"], message["role"]) == ("message", "assistant")
+            assert re.fullmatch("I am [ab]", message["content"][0]["text"])
+            assert message["usage"]["input_tokens"] == 11
+    assert generated(front.engine) == []
+    asked = [json.loads(each) for each in a.engine.bodies + b.engine.bodies]
+    assert len(asked) == 2
+    streamed = next(each for each in asked if each["stream"])
+    assert streamed["tool_stream"] is True
+
+
+@pytest.mark.parametrize("path", [MESSAGES, CHAT])
+def test_an_adapters_request_runs_on_the_primary_and_takes_a_seat_there(messages, path):
+    front, a, b = messages
+    adapter(front)
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 9, "nodes": {}}')
+    front.engine.cap = 1
+    front.stop()
+    front.start()
+    body, sent = ask(front, stream=True)
+    if path == CHAT:
+        sent = (f"Authorization: Bearer {front.key}",)
+    links = fill(front, a, b)
+    front.engine.free.clear()
+    with front.send({**body, "model": "m+x"}, *sent, path=path) as tuned:
+        front.until(lambda: generated(front.engine) == ["m+x"])
+        with front.send(body, *sent, path=path) as waits:
+            time.sleep(0.7)
+            assert generated(front.engine) == ["m+x"], "the adapter has the primary's one seat"
+            front.engine.free.set()
+            assert b"I am m" in b"".join(iter(lambda: tuned.recv(65536), b""))
+            assert b"I am m" in b"".join(iter(lambda: waits.recv(65536), b""))
+    assert generated(front.engine) == ["m+x", "m"], "its seat was free again"
+    for link in links:
+        link.close()
+
+
+@pytest.mark.parametrize("path", [MESSAGES, CHAT])
+def test_an_adapters_request_goes_to_no_node_though_they_are_free(messages, path):
+    """The nodes have no adapters: one would answer with the base model and not say so."""
+    front, a, b = messages
+    adapter(front)
+    body, sent = ask(front)
+    if path == CHAT:
+        sent = (f"Authorization: Bearer {front.key}",)
+    assert b"I am m" in front.post({**body, "model": "m+x"}, *sent, path=path)
+    assert generated(front.engine) == ["m+x"] and a.engine.bodies + b.engine.bodies == []
+
+
+def held_words(answer):
+    status = int(answer.split()[1])
+    error = json.loads(answer.partition(b"\r\n\r\n")[2])["error"]
+    return status, error["type"], error["message"]
+
+
+def test_a_hold_on_the_primary_leaves_the_nodes_to_a_claude_client(messages):
+    front, *_ = messages
+    adapter(front)
+    body, sent = ask(front)
+    assert answered_by(front) in "ab"
+    looked = len(front.engine.heads)
+    for start, status, kind, words in (
+        (hold, 403, "permission_error", "The model is running a benchmark"),
+        (lambda machine: maintain(machine, claude_api=True), 529, "overloaded_error", "New disk."),
+    ):
+        start(front)
+        assert answered_by(front) in "ab"
+        assert answered_by(front, stream=True) in "ab"
+        for fields in ({}, {"stream": True}):
+            refused = front.post({**body, **fields, "model": "m+x"}, *sent, path=MESSAGES)
+            said = held_words(refused)
+            assert said[:2] == (status, kind) and said[2].startswith(words), said
+        if (front.folder / "run.json").exists():
+            release(front)
+    paths = {head.split()[1] for head in front.engine.heads[looked:]}
+    assert paths <= {"/tokenize"}, "no adapter is loaded into a held engine"
+    (front.folder / "maintenance.json").unlink()
+    hold(front, "127.0.0.0/8")
+    assert answered_by(front) == "m", "the run's own request measures the engine it holds"
+
+
+def test_a_messages_request_needs_no_running_engine_on_the_primary(messages):
+    front, *_ = messages
+    assert answered_by(front) in "ab"
+    front.engine.stop()
+    front.until(lambda: b"HTTP/1.1 502" in front.post({"input": 1}, path="/v1/embeddings")[:12])
+    time.sleep(5.5)  # what the gate knows of its engine's models is that old at most
+    assert answered_by(front) in "ab"
+
+
+def test_a_restarted_gate_with_a_held_engine_leaves_messages_to_the_nodes(messages):
+    """It never saw the names of its own engine's models; the nodes answer to any."""
+    front, *others = messages
+    front.stop()
+    front.engine.stop()
+    front.start()
     maintain(front, claude_api=True)
-    asked = {"model": "m", "max_tokens": 9, "messages": [{"role": "user", "content": "hi"}]}
-    for path in ("/v1/messages", "/v1/messages/count_tokens"):
-        answer = front.post(
-            asked, "anthropic-version: 2023-06-01", f"x-api-key: {front.key}", path=path
-        )
-        assert answer.startswith(b"HTTP/1.1 529 "), answer
-        error = json.loads(answer.partition(b"\r\n\r\n")[2])["error"]
-        assert (error["type"], error["message"]) == ("overloaded_error", "New disk.")
+    picture = {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
+    seen = [{"role": "user", "content": [{"type": "image", "source": picture}]}]
+    assert answered_by(front) in "ab"
+    assert answered_by(front, stream=True) in "ab"
+    assert answered_by(front, model="claude-sonnet-4-5") in "ab"
+    assert answered_by(front, messages=seen) in "ab"
+    body, sent = ask(front)
+    for path, model in ((MESSAGES, "m+x"), (f"{MESSAGES}/count_tokens", "m")):
+        said = held_words(front.post({**body, "model": model}, *sent, path=path))
+        assert said == (529, "overloaded_error", "New disk."), path
+    refused = front.post({**body, "model": "m\r\nx: y"}, *sent, path=MESSAGES)
+    assert held_words(refused)[:2] == (404, "not_found_error") and b"\r\nx: y" not in refused
+    assert sum(len(node.engine.bodies) for node in others) == 4
+
+
+def test_a_request_let_in_for_the_nodes_stays_off_a_held_engine_when_they_go(messages):
+    front, *_ = messages
+    assert answered_by(front) in "ab"
+    hold(front)
+    body, sent = ask(front)
+    data = json.dumps(body).encode()
+    links = []
+    for _ in range(2):  # let in while there are nodes; the rest of the body comes later
+        links.append(front.send(data[:9], *sent, f"Content-Length: {len(data)}", path=MESSAGES))
+    time.sleep(1)
+    listed(front)
+    front.until(lambda: b" 403 " in front.post(body, *sent, path=MESSAGES)[:14])
+    for link in links:
+        link.sendall(data[9:])
+        with link:
+            said = held_words(b"".join(iter(lambda link=link: link.recv(65536), b"")))
+        assert said[:2] == (403, "permission_error"), said
+    assert generated(front.engine) == [], "the run measures this engine"
+
+
+def test_the_doors_errors_reach_a_claude_client_in_its_own_words(messages):
+    front, *_ = messages
+    body, sent = ask(front)
+    body["messages"] = [{"role": "user", "content": "word " * 5000}]
+    said = held_words(front.post(body, *sent, path=MESSAGES))
+    assert said[:2] == (400, "invalid_request_error")
+    assert said[2].startswith("prompt is too long: ") and "1000 tokens" in said[2], said
+
+
+def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_clients_token_count(messages):
+    front, *_ = messages
+    maintain(front, claude_api=True)
+    body, sent = ask(front)
+    said = held_words(front.post(body, *sent, path=f"{MESSAGES}/count_tokens"))
+    assert said == (529, "overloaded_error", "New disk.")
     assert front.engine.bodies == []
+
+
+def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_path, monkeypatch):
+    """R53: one row a user, with the tokens of the requests that nodes answered, for admins only."""
+    front, *_ = messages
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    store.create_user("t-bob", "correct horse battery")
+    keys = {"t-alice": front.key, "t-bob": store.mint_key("t-bob", "work")}
+    ids = {name: store.user_by_name(name)["user_id"] for name in keys}
+    store.db.close()
+    mark = "MARKER7f3c"
+    body = {"model": "m", "messages": [{"role": "user", "content": mark}]}
+    for name, times in (("t-alice", 1), ("t-bob", 2)):
+        for _ in range(times):
+            sent = front.post(body, f"Authorization: Bearer {keys[name]}", path=CHAT)
+            assert sent.startswith(b"HTTP/1.1 200 "), sent
+    front.until(lambda: len(routed(front)) == 3)
+    assert {row["user"] for row in routed(front)} == set(ids.values())
+    assert front.engine.bodies == [], "the nodes answered"
+
+    # Admin reads the folders of the one who runs it.
+    monkeypatch.setenv("HOME", str(tmp_path / "admin"))
+    folders = {".local/share/dreamference/accounts": tmp_path, GATE_DIR_REL: front.folder}
+    for name, folder in folders.items():
+        place = Path.home() / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(folder)
+    days = sorted(row["time"][:10] for row in routed(front))
+
+    def shown(name, by):
+        inputs = {"from": days[0], "to": days[-1], "by": by}
+        admin = {"id": ids[name], "username": name}
+        return AdminRunner.run({"action": "node.user.usage", "inputs": inputs, "admin": admin})
+
+    answer = shown("t-alice", "user")
+    assert [(row["key"], row["tokens"]) for row in answer["fields"]["rows"]] == [
+        ("t-alice", 13),
+        ("t-bob", 26),
+    ]
+    assert mark not in json.dumps(answer)
+    assert sum(row["tokens"] for row in shown("t-alice", "day")["fields"]["rows"]) == 39
+    refused = shown("t-bob", "user")
+    assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)

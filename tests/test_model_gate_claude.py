@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, REPLY, WINDOW, RecordedEngine, completion, with_accounts
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_claude import ModelGateClaude as Claude
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -350,6 +351,40 @@ def test_the_conversation_reaches_the_engine_in_its_own_shape(gate):
     assert compat == "ignored=thinking"
 
 
+def test_a_system_message_for_one_turn_is_gone_once_the_user_speaks_again(gate):
+    note = {"role": "system", "content": "Be brief.", "clear_at": "next_user_message"}
+    kept, one = {"role": "system", "content": "Be brief."}, {"role": "user", "content": "one"}
+    said = {"role": "assistant", "content": "Yes."}
+    beta = OLD | {"anthropic-beta": "mid-conversation-system-clear-at-2026-08-21"}
+    for before, engine in (
+        ([one, note], [one, kept]),
+        ([one, note, said, one], [one, said, one]),
+        ([one, note, one], [{"role": "user", "content": "one\n\none"}]),
+        ([one, note | {"clear_at": "never"}, said, one], [one, kept, said, one]),
+        ([one, note | {"clear_at": None}, said, one], [one, kept, said, one]),
+        ([one, said, one, note], [one, said, one, kept]),
+    ):
+        asked, compat = gate.sent(beta, messages=before)
+        assert (asked["messages"], compat) == (engine, "")
+    # A turn that only answers a tool call is a user message too.
+    answer = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a"}]}
+    asked, _ = gate.sent(messages=[one, note, CALL, answer])
+    assert [message["role"] for message in asked["messages"]] == ["user", "assistant", "tool"]
+
+
+def test_a_tool_change_in_a_system_message_is_left_out_and_named(gate):
+    tool = {"type": "tool_reference", "name": "get_weather"}
+    change = [{"type": "tool_addition", "tool": tool}, {"type": "tool_removal", "tool": tool}]
+    text = [{"type": "text", "text": "Be brief."}]
+    for blocks, left in (
+        (change, []),
+        (change + text, [{"role": "system", "content": "Be brief."}]),
+    ):
+        asked, compat = gate.sent(messages=[USER, {"role": "system", "content": blocks}])
+        assert asked["messages"][1:] == left
+        assert compat == "ignored=tool_addition,tool_removal"
+
+
 def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
     gate.engine.server.owner = "sglang"
     turns = [*ASK["messages"], {"role": "assistant", "content": "The answer is"}]
@@ -508,6 +543,10 @@ BAD = [
     ({"messages": [{"role": "user", "content": [{"type": "document"}]}]}, "document.source"),
     ({"system": 4}, "system"),
     ({"system": [{"type": "image"}]}, "system"),
+    ({"system": [{"type": "tool_addition"}]}, "system"),
+    ({"messages": [USER, {"role": "system", "content": [{"type": "image"}]}]}, "system"),
+    ({"messages": [USER, {"role": "system", "content": "a", "clear_at": "now"}]}, "1.clear_at"),
+    ({"messages": [USER | {"clear_at": "never"}]}, "messages.0.clear_at"),
     ({"stop_sequences": "x"}, "stop_sequences"),
     ({"stop_sequences": [" "]}, "stop_sequences"),
     ({"temperature": 1.5}, "temperature"),
@@ -714,6 +753,32 @@ def test_the_engines_errors_in_the_api_shape(gate, status, expected):
     got, headers, body = gate.ask()
     assert (got, body["error"]["type"]) == expected
     assert ("retry-after" in headers) is (expected[0] == 529)
+    assert ("words" in body["error"]["message"]) is (status == 400), "a fault's words are not shown"
+
+
+DOOR_ERRORS = [
+    GroupEndpointError.overloaded(120),
+    GroupEndpointError.user_sessions(4, 120),
+    GroupEndpointError.all_held("New disk."),
+]
+
+
+@pytest.mark.parametrize("error", DOOR_ERRORS, ids=lambda error: error.body["error"]["code"])
+def test_the_clusters_door_is_heard_in_its_own_words(gate, error):
+    gate.engine.queue(error.body, error.status)
+    status, headers, body = gate.ask()
+    assert (status, headers["x-should-retry"]) == (529, "true")
+    said = error.body["error"]["message"]
+    assert body["error"] == {"type": "overloaded_error", "message": said}
+
+
+def test_a_prompt_that_fits_no_node(gate):
+    error = GroupEndpointError.context_length_exceeded(4096)
+    gate.engine.queue(error.body, error.status)
+    status, _, body = gate.ask()
+    assert (status, body["error"]["type"]) == (400, "invalid_request_error")
+    assert body["error"]["message"].startswith("prompt is too long: ")
+    assert "4096 tokens" in body["error"]["message"]
 
 
 def test_an_engine_that_is_down_is_overloaded(gate):

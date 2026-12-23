@@ -207,13 +207,38 @@ test("R2 (Q1): the first message in a project with no folder runs as a chat with
   }
 });
 
+test("home has a New tab button at the header's right end, whose menu opens a tab", async () => {
+  const { page, close } = await open();
+  try {
+    const button = page.locator("main .bar").getByRole("button", { name: "New tab" });
+    for (const view of ["Ask", "Work"] as const) {
+      await mode(page, view);
+      const box = await button.boundingBox();
+      expect([box?.width, box?.height]).toEqual([28, 28]);
+      const bar = await page.locator("main .bar").boundingBox();
+      expect(bar!.x + bar!.width - box!.x - box!.width).toBeLessThanOrEqual(17);
+      await button.click();
+      await page.getByRole("menuitem", { name: "Preview" }).click({ trial: true });
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".new-tab-menu")).toHaveCount(0);
+    }
+    await button.click();
+    await page.getByRole("menuitem", { name: "Preview" }).click();
+    await expect(page.getByRole("tablist", { name: "Side panel" }).getByRole("tab", { name: /preview/i })).toBeVisible();
+    await expect(button).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "New tab" })).toHaveCount(1);
+  } finally {
+    await close();
+  }
+});
+
 test("R5, R6, R7: the permission picker's names, the model chip's effort, the + menu", async () => {
   const { page, shoot, close } = await open();
   try {
     await mode(page, "Work");
     await page.getByRole("button", { name: /^Change permissions/ }).click();
     const options = page.getByRole("menu", { name: "Change permissions" }).getByRole("menuitemradio");
-    await expect(options).toHaveText([/^Ask for approval/, /^Approve for me/, /^Full access/, /^Read only/]);
+    await expect(options).toHaveText([/^Ask for approval/, /^Full access/, /^Read only/]);
     await expect(page.getByRole("menuitem", { name: "Learn more" })).toBeVisible();
     await shoot("work-permissions.png");
     await page.keyboard.press("Escape");

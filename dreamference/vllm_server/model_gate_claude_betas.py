@@ -15,6 +15,7 @@ SERVED: Final[frozenset[str]] = frozenset(
         "effort-2025-11-24",
         "fine-grained-tool-streaming-2025-05-14",
         INTERLEAVED,
+        "mid-conversation-system-clear-at-2026-08-21",
         "output-300k-2026-03-24",  # up to the model's own window
         "prompt-caching-2024-07-31",
         "structured-outputs-2025-11-13",
@@ -60,7 +61,6 @@ IGNORED: Final[frozenset[str]] = frozenset(
         "mcp-tunnels-2026-06-22",
         "message-threads-2026-08-12",
         "mid-conversation-output-config-2026-07-01",
-        "mid-conversation-system-clear-at-2026-08-21",
         "mid-conversation-tool-changes-2026-07-01",
         "model-context-window-exceeded-2025-08-26",
         "output-128k-2025-02-19",

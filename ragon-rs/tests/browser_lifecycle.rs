@@ -69,7 +69,10 @@ mod unix {
                 Ok(())
             }
             _ if args.iter().any(|arg| arg == "--list") => {
-                println!("browser_lifecycle: test");
+                // A test listed under `--ignored` too counts as ignored, and nextest never runs it.
+                if !args.iter().any(|arg| arg == "--ignored") {
+                    println!("browser_lifecycle: test");
+                }
                 Ok(())
             }
             _ if args.iter().all(|arg| {
@@ -84,6 +87,7 @@ mod unix {
                     println!("browser lifecycle scenarios passed");
                     return Ok(());
                 }
+                listing_excludes_ignored_tests()?;
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .thread_stack_size(16 * 1024 * 1024)
@@ -102,6 +106,22 @@ mod unix {
             }
             _ => Ok(()),
         }
+    }
+
+    fn listing_excludes_ignored_tests() -> Result<()> {
+        let output = Command::new(std::env::current_exe()?)
+            .args(["--list", "--ignored"])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "ignored test listing failed: {output:?}"
+        );
+        ensure!(
+            output.stdout.is_empty(),
+            "ignored test listing should be empty, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        Ok(())
     }
 
     fn serve() -> Result<()> {

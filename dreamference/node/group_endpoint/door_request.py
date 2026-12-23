@@ -6,13 +6,22 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Self
 
+from dreamference.node.group_endpoint.conversation_start import ConversationStart
+from dreamference.node.group_endpoint.forked_session import ForkedSession
 from dreamference.node.group_endpoint.forward_request import ForwardRequest
 from dreamference.node.group_endpoint.placement_request import INTERACTIVE
 from dreamference.node.group_endpoint.request_length import request_length
-from dreamference.node.group_endpoint.session_key import named_session_key, session_group
+from dreamference.node.group_endpoint.session_key import (
+    conversation_start,
+    named_session_key,
+    parent_session_key,
+    session_group,
+)
 
 # How `anonymous` begins.
 ANONYMOUS: Final[str] = "address "
+# What stands between the base and the adapter in a model id (`model_gate_adapters.py`).
+ADAPTER: Final[str] = "+"
 
 
 @dataclass(frozen=True)
@@ -28,6 +37,8 @@ class DoorRequest:
         length: The tokens it may well have.
         klass: Its class, which decides how long it may wait. Nothing marks a request as
             background yet: that comes with ragon-tracker #1111.
+        start: Without a session: the start of its conversation, if it has one.
+        parent: The key of the session its session was forked from; None when it is no fork.
     """
 
     forward: ForwardRequest
@@ -37,6 +48,15 @@ class DoorRequest:
     shortest: int
     length: int
     klass: str = INTERACTIVE
+    start: ConversationStart | None = None
+    parent: str | None = None
+
+    @property
+    def history(self) -> str | ForkedSession | ConversationStart | None:
+        """What says where the history of its session may be, for the placement."""
+        if self.session and self.parent:
+            return ForkedSession(self.session, self.parent)
+        return self.session or self.start
 
     @classmethod
     def build(
@@ -65,10 +85,15 @@ class DoorRequest:
         record = json.loads(body)
         if not isinstance(record, dict):
             raise ValueError("the body is not a JSON object")
+        if ADAPTER in str(record.get("model")):
+            raise ValueError("a node has no adapters")
         session = named_session_key(named, record, user)
         forward = ForwardRequest.build(path, headers, body, session, scope)
         shortest, length = request_length(record)
-        return cls(forward, user, session, session_group(named, user), shortest, length)
+        start = None if session else conversation_start(record, user)
+        group = session_group(named, user)
+        parent = parent_session_key(named, record, user)
+        return cls(forward, user, session, group, shortest, length, start=start, parent=parent)
 
 
 def anonymous(address: str) -> str:

@@ -215,7 +215,11 @@ def wait_for_bridge(server):
             reply = server.outbox.get(timeout=2)
         except Empty:
             continue
-        if reply.get("body") == "No scheduled automations.":
+        body = str(reply.get("body"))
+        if body == "No scheduled automations.":
+            return number + 1
+        # Automations are compiled for Linux only; elsewhere their absence is the link's own answer.
+        if sys.platform != "linux" and "automations are not built into this ragon web" in body:
             return number + 1
     pytest.fail("the Matrix bridge did not initialize its app-server link")
 

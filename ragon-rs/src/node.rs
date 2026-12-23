@@ -187,6 +187,8 @@ pub struct Advert {
     pub cluster: String,
     /// Whether the machine says it is no primary (`role=node`, `role=unpaired`): see [`primaries`].
     pub behind: bool,
+    /// Whether the machine is a primary with accounts (`auth=primary`), which can take a node in.
+    pub auth_primary: bool,
 }
 
 /// Something that can browse the local network for nodes. The real one is [`MdnsBrowser`]; the
@@ -432,7 +434,7 @@ fn names_cluster(advert: &Advert, name: &str) -> bool {
 
 /// What a list calls a machine: its cluster's name with its own, since two clusters may have
 /// chosen one name, or its own alone when it advertises no cluster.
-fn title(advert: &Advert) -> String {
+pub(crate) fn title(advert: &Advert) -> String {
     let own = label(&advert.node);
     if advert.cluster.is_empty() || advert.cluster.eq_ignore_ascii_case(own) {
         own.to_string()
@@ -1148,9 +1150,9 @@ impl Request {
 }
 
 /// Whether `args` (after `node`) are one of the pairing commands: `authorize`, `unauthorize <tag>`,
-/// `pair <user@host> [port]`, `id` and the forced command's `serve-job ...`.
+/// `pair <user@host> [port]`, `id`, `request` (ask a primary to pair, node_request.rs) and the forced command's `serve-job ...`.
 pub fn is_pairing_words(args: &[&str]) -> bool {
-    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["id"] | ["serve-job", ..])
+    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["id"] | ["request", ..] | ["serve-job", ..])
 }
 
 /// Runs `ragon node …` and returns the exit code.
@@ -1163,6 +1165,11 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 Ok(port) => crate::node_pairing::run_pair(target, port),
                 Err(_) => 2,
             },
+            // Switched off it is no command here, as on Linux.
+            [cmd, flags @ ..] if cmd == "request" => crate::node_request::run(flags).unwrap_or_else(|| {
+                println!("{USAGE}");
+                2
+            }),
             _ => crate::node_pairing::run_node_side(&rest),
         };
     }
@@ -1912,6 +1919,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         advisor: record("advisor").is_some_and(|value| value != "0"),
         cluster: record("cluster").and_then(clean_cluster).unwrap_or_default(),
         behind: record("role").is_some_and(|role| role != ROLE_PRIMARY),
+        auth_primary: record("auth") == Some(ROLE_PRIMARY),
     })
 }
 
@@ -2081,6 +2089,7 @@ mod tests {
             advisor: false,
             cluster: String::new(),
             behind: false,
+            auth_primary: false,
         }
     }
 
@@ -2613,7 +2622,7 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["use", "spark-2"])), Request::Use("spark-2".into()));
         assert_eq!(Request::from_args(&args(&["forget"])), Request::Forget);
         assert_eq!(Request::from_args(&args(&["use"])), Request::Usage);
-        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["serve-job", "--key", "0123456789abcdef"]] {
+        for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["request"], &["request", "--installer"], &["serve-job", "--key", "0123456789abcdef"]] {
             assert!(is_pairing_words(words), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), true, false), Request::Pairing(args(words)), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), false, false), Request::Usage, "{words:?}");
@@ -2909,7 +2918,7 @@ mod tests {
 
     /// The real browse, against a node advertised on this network. Not run by default: it needs
     /// an advert (`avahi-publish -s <name> _ragon-node._tcp 8000 proto=1 node=<id> …`, or a real
-    /// node) and multicast. `RAGON_TEST_NODE_ID=<id> cargo test … live_browse -- --ignored --nocapture`.
+    /// node) and multicast. `scripts/qa/box_proofs.py lan` advertises one and runs it by name.
     #[test]
     #[ignore]
     fn live_browse_finds_an_advertised_node() {

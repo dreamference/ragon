@@ -39,3 +39,23 @@ def test_the_issue_closes_only_when_the_python_job_passed() -> None:
     report = next(body for body in _workflow()["jobs"].values() if "PASSED" in body.get("env", {}))
     assert "needs.python.result == 'success'" in report["env"]["PASSED"]
     assert "python" in report["needs"]
+
+
+def test_every_job_that_tests_something_is_needed_by_the_issue() -> None:
+    """A job outside `needs` can be red while the run closes the issue."""
+    jobs = _workflow()["jobs"]
+    report = next(body for body in jobs.values() if "PASSED" in body.get("env", {}))
+    tested = {name for name, body in jobs.items() if body is not report}
+    assert "box-proofs" in tested
+    assert set(report["needs"]) == tested
+    for name in tested:
+        assert f"needs.{name}.result == 'success'" in report["env"]["PASSED"], name
+
+
+def test_the_box_proofs_build_the_launcher_in_the_export() -> None:
+    steps = {step.get("name"): step for step in _workflow()["jobs"]["box-proofs"]["steps"]}
+    export = steps["Export"]["run"]
+    assert "prepare_source" in export and "RAGON_EXPORT" in export
+    build = steps["Build the launcher's tests"]["run"]
+    assert "Set-Location $env:RAGON_EXPORT" in build
+    assert "exit $LASTEXITCODE" in build

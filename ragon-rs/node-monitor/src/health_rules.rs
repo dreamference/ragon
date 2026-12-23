@@ -109,11 +109,16 @@ impl Finding {
         self.key() < other.key()
     }
 
-    /// Whether the quiet hours do not hold it back: the node cannot answer, or its repair failed.
+    /// Whether the quiet hours do not hold it back: the primary gets no report from the node, its
+    /// model server is dead, or a repair failed.
     pub fn urgent(&self) -> bool {
-        self.health == Health::Down
-            && (self.topic == Topic::Model
-                || (self.topic == Topic::Repair && self.reason.starts_with("repair failed")))
+        let down = self.health == Health::Down;
+        match self.topic {
+            Topic::Reach => true,
+            Topic::Model => down,
+            Topic::Repair => down && self.reason.starts_with("repair failed"),
+            _ => false,
+        }
     }
 }
 

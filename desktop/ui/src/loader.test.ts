@@ -1,7 +1,10 @@
 // Threads read to be viewed, resumed once when a request needs them loaded (loader.ts).
 import { describe, expect, it, vi } from "vitest";
 
-import { ThreadLoader } from "./loader";
+import { ThreadLoader, readThread } from "./loader";
+import type { Thread } from "./protocol/v2/Thread";
+import { History } from "./shell";
+import { initialState, reduce, type Action } from "./store";
 import { RpcClient, type Transport } from "./rpc";
 
 describe("the thread loader", () => {
@@ -106,5 +109,37 @@ describe("interrupting a turn", () => {
     client.receive({ id: 3, error: { code: -1, message: "no active turn" } });
     await expect(stopping).rejects.toThrow("no active turn");
     expect(refused).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a thread read to be shown", () => {
+  it.each([false, true])("leaves the window where Back took it when its answer comes late (live: %s)", async (live) => {
+    let state = initialState;
+    const places = new History();
+    const dispatch = (action: Action) => {
+      state = reduce(state, action);
+      places.visit({ view: "work", thread: state.selected });
+    };
+    const answers = new Map<string, () => void>();
+    const request = (_method: string, { threadId }: { threadId: string }) =>
+      new Promise((resolve) => answers.set(threadId, () => resolve({ thread: { id: threadId, turns: [], preview: threadId } as unknown as Thread })));
+    const client = { request } as unknown as Pick<RpcClient, "request">;
+    const loader = new ThreadLoader(async () => undefined);
+    const click = (threadId: string) => {
+      dispatch({ type: "select", threadId });
+      return readThread(client, loader, dispatch, threadId, live, null);
+    };
+    const first = click("a");
+    answers.get("a")?.();
+    await first;
+    const second = click("b");
+    // Back to "a" before "b" has answered.
+    dispatch({ type: "select", threadId: places.back()?.thread ?? null });
+    answers.get("b")?.();
+    await second;
+    expect(state.selected).toBe("a");
+    expect(state.threads.b.thread.preview).toBe("b");
+    expect(places.forward()?.thread).toBe("b");
+    expect(loader.isLoaded("b")).toBe(live);
   });
 });

@@ -887,6 +887,8 @@ async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", p
 export const automations = {
   request: <T = unknown>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => automationsCall<T>(method, path, body),
   list: () => automationsCall<AutomationListResponse>("GET", "/api/automations"),
+  /** Why nothing on this computer would run an automation; null where something does, or where it cannot be told. */
+  notRunHere: () => automations.list().then((listed) => listed.not_run_here ?? null, () => null),
   /** `at.machine` answers here; an automation `at.owner` holds is changed over that machine's own route. */
   create: (body: Record<string, unknown>, at: AutomationPlace) =>
     automationsCall<{ automation: AutomationView }>("POST", mutationPathForOwner(at.machine, at.owner), body),
