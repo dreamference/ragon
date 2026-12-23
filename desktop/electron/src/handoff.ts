@@ -309,14 +309,12 @@ async function paths(root: string, ...args: string[]): Promise<string[]> {
   return (await git(root, args)).split("\0").filter(Boolean);
 }
 
-async function checkIgnored(root: string, existing: string, transfer: Transfer): Promise<string[]> {
+async function checkIgnored(root: string, existing: string, transfer: Transfer): Promise<void> {
   const touched = await paths(root, "diff", "--name-only", "-z", existing, transfer.head);
-  let untracked: string[] = [];
   if (transfer.stash) {
     touched.push(...await paths(root, "diff", "--name-only", "-z", transfer.head, transfer.stash));
     if (await commit(root, transfer.stash + "^3")) {
-      untracked = await paths(root, "ls-tree", "-r", "--name-only", "-z", transfer.stash + "^3");
-      touched.push(...untracked);
+      touched.push(...await paths(root, "ls-tree", "-r", "--name-only", "-z", transfer.stash + "^3"));
     }
   }
   const files = await paths(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z");
@@ -328,7 +326,24 @@ async function checkIgnored(root: string, existing: string, transfer: Transfer):
     const normalized = file.toLowerCase();
     return ignored.has(normalized) || directories.has(normalized) || parents(normalized).some((dir) => ignored.has(dir));
   })) throw new Error("The handoff would overwrite an ignored file in this checkout.");
-  return untracked;
+}
+
+/**
+ * Take the applied changes out of the checkout again. Git switches from the transferred files to the
+ * commit below them as it switches branches: a file saved here meanwhile is kept, and when it is one of
+ * the transferred files Git refuses before it touches any.
+ */
+async function unapply(root: string, temp: string, head: string, stash: string, applied: boolean): Promise<void> {
+  if (applied && (await paths(root, "diff", "--cached", "--name-only", "-z", stash + "^2")).length) {
+    throw new Error("The index changed after the handoff was applied.");
+  }
+  // An index of its own that holds the transferred files, the untracked ones among them.
+  const withIndex = (...args: string[]) => git(root, args, undefined, 60_000, { GIT_INDEX_FILE: path.join(temp, "index") });
+  await withIndex("read-tree", stash, ...(await commit(root, stash + "^3") ? [stash + "^3"] : []));
+  const transferred = (await withIndex("write-tree")).trim();
+  await withIndex("update-index", "-q", "--refresh").catch(() => undefined);
+  await withIndex("read-tree", "-m", "-u", transferred, head);
+  await git(root, ["reset", "--mixed"]);
 }
 
 /** Apply a transfer to a clean matching checkout, then continue its history on this app-server. */
@@ -351,8 +366,8 @@ export async function receive(home: string, request: Request, cwd: string, file:
   let switched = false;
   let updated = false;
   let applying = false;
+  let applied = false;
   let installed: string | null = null;
-  let untracked: string[] = [];
   try {
     if (transfer.bundle) {
       const bundleFile = path.join(temp, "project.bundle");
@@ -362,7 +377,7 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (!await commit(root, transfer.head)) throw new Error("Fetch the source project's commits before importing this handoff.");
     if (nextBefore) await git(root, ["merge-base", "--is-ancestor", nextBefore, transfer.head]);
     if (transfer.stash && await commit(root, transfer.stash + "^1") !== transfer.head) throw new Error("The saved changes do not match the handoff commit.");
-    untracked = await checkIgnored(root, previous, transfer);
+    await checkIgnored(root, previous, transfer);
     if (await status(root) || await commit(root, "HEAD") !== previous || await branch(root) !== previousBranch) {
       throw new Error("The destination checkout changed while preparing the handoff.");
     }
@@ -383,6 +398,7 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (transfer.stash) {
       applying = true;
       await git(root, ["stash", "apply", "--index", transfer.stash]);
+      applied = true;
     }
     const history = await install(home, transfer.rollout, cwd);
     installed = history.file;
@@ -395,18 +411,18 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (installed) await fs.rm(installed, { force: true });
     if (switched) {
       try {
-        if (applying) {
-          await git(root, ["reset", "--hard", "--no-recurse-submodules", transfer.head]);
-          if (untracked.length) await git(root, ["--literal-pathspecs", "clean", "-f", "--", ...untracked]);
+        // The app-server can take a while to answer, and the checkout is in use meanwhile: nothing below
+        // overwrites a file, a staged change or a commit made since. `reset --hard` would.
+        if (await commit(root, "HEAD") !== (nextBefore && !updated ? nextBefore : transfer.head) || await branch(root) !== transfer.branch) {
+          throw new Error("The branch moved after the handoff was applied.");
         }
-        if (updated && nextRef && nextBefore) {
-          await git(root, ["reset", "--hard", "--no-recurse-submodules", nextBefore]);
-        }
+        if (applying && await status(root)) await unapply(root, temp, transfer.head, transfer.stash!, applied);
+        if (updated && nextBefore) await git(root, ["reset", "--keep", nextBefore]);
         await git(root, ["switch", "--quiet", "--no-overwrite-ignore",
           ...(previousBranch ? ["--", previousBranch] : ["--detach", previous])]);
         if (updated && nextRef && !nextBefore) await git(root, ["update-ref", "-d", nextRef, transfer.head]);
       } catch {
-        throw new Error("The handoff failed and Git could not restore the destination checkout. The handoff file is intact.");
+        throw new Error("The handoff failed, and Git could not restore the destination checkout without losing work saved there meanwhile. That work is kept, next to the handoff's changes. The handoff file is intact.");
       }
     }
     throw error;
