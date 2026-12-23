@@ -420,7 +420,10 @@ RAGON_CA_END
 ca_crl() {
     # Its end is far away on purpose: an outdated list would refuse every connection, and a new
     # one is pushed at each revocation, not fetched.
-    ca_openssl ca -config "$work/conf" -gencrl -crldays 36500 -out "$work/crl.pem"
+    # It starts a day ago, like all the authority issues: a node's clock may be behind.
+    ca_openssl ca -config "$work/conf" -gencrl -out "$work/crl.pem" \
+        -crl_lastupdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+        -crl_nextupdate "$(date -u -d '36500 days' +%Y%m%d%H%M%SZ)"
     cp "$work/crl.pem" crl.new
     mv -f crl.new crl.pem
 }
@@ -436,8 +439,17 @@ ca_init() {
     # so what it signed stays valid.
     if [ ! -s ca.pem ] || ! openssl x509 -checkend 86400000 -noout -in ca.pem > /dev/null 2>&1; then
         id=$(openssl pkey -in ca.key -pubout -outform DER | sha256sum | cut -c1-16)
-        ca_openssl req -x509 -new -key ca.key -sha256 -days 3650 -config "$work/conf" \
-            -extensions authority -subj "/O=ragon-cluster/CN=Ragon cluster $id" -out "$work/ca.pem"
+        # `req -x509` cannot set the start, so the authority signs its own request, with a
+        # throwaway database: its own certificate is not one of those it can revoke.
+        ca_openssl req -new -key ca.key -sha256 -config "$work/conf" \
+            -subj "/O=ragon-cluster/CN=Ragon cluster $id" -out "$work/ca.csr"
+        : > "$work/index.txt"
+        sed -e "s|^database = .*|database = $work/index.txt|" \
+            -e "s|^new_certs_dir = .*|new_certs_dir = $work|" "$work/conf" > "$work/self.conf"
+        ca_openssl ca -selfsign -batch -notext -config "$work/self.conf" -keyfile ca.key \
+            -in "$work/ca.csr" -extensions authority -out "$work/ca.pem" \
+            -startdate "$(date -u -d '1 day ago' +%Y%m%d%H%M%SZ)" \
+            -enddate "$(date -u -d '3650 days' +%Y%m%d%H%M%SZ)"
         cp "$work/ca.pem" ca.new
         mv -f ca.new ca.pem
     fi
