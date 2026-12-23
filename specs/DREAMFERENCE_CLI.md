@@ -83,6 +83,7 @@ These options come before the subcommand (`ragon-admin --agent cline run "…"`)
 | **`server start`** | Launch vLLM, plus the diffusion sidecar | many; see §4.6 |
 | **`server stop` / `remove`** | Stop / remove the vLLM and diffusion containers | `[--port 8000] [--diffusion-port 8001]` |
 | **`server logs`** / **`logs [server]`** | Tail the vLLM container | `[--port 8000]` |
+| **`diag`** | Write a support bundle on this machine, with secrets removed; nothing is sent | `[--out PATH] [--content-record ID]…` |
 | **`logs mcp`** | Codex MCP lifecycle lines from `~/.ragon/logs_2.sqlite` (or `$CODEX_HOME`) | — |
 | **`profile`** | Measure the running model server; forwards every argument to the `ragon-profile` binary (`benchmark_server` is retired: it prints a pointer and exits 2, for one release) | `[ragon-profile arguments]` |
 | **`codex build`** | Build `ragon` from the `codex/` submodule and `codex-patches/`, plus `ragon-search`, `ragon-fetch`, `ragon-code` and `ragon-docs`; then the egress audit | `[--force] [--no-audit]` |
@@ -253,6 +254,7 @@ ragon-admin server logs [--port 8000]
 
 - **`logs`, `logs server` and `server logs`:** tail `dreamference-vllm-<port>` (`show_request_logs`).
 - **`logs mcp`:** reads the Codex TUI's tracing database `~/.ragon/logs_2.sqlite` (`$CODEX_HOME` if set; not upstream Codex's `~/.codex`) read-only, and prints MCP server lifecycle lines. The TUI logs there, not to a file. Record them with `RUST_LOG=codex_mcp=trace ragon`.
+- **`diag`:** writes the bundle of the Admin's Host page to `~/.local/state/dreamference/diag/` or to a new file `--out`. `--content-record ID`, once for each, adds a record of `ragon content-debug` (OBSERVABILITY §2.4). `--hours`, `--component`, `--scrub` and `--print` of LOGGING §9 are not built.
 
 ---
 
