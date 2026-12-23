@@ -541,6 +541,8 @@ const nodePages: Action[] = [
     effect: (node, inputs) => placementText["admin.placement.drainConfirm"](String(inputs.name ?? node)), command: () => "" },
   { id: "node.undrain", area: "nodes", label: placementText["admin.placement.undrain"], risk: "risky", inputs: { name: { label: en.node, kind: "pick:node.list" } },
     effect: (node, inputs) => placementText["admin.placement.undrainConfirm"](String(inputs.name ?? node)), command: () => "" },
+  { id: "node.upgrade", area: "nodes", label: tableText.pair, risk: "change", inputs: { name: { label: en.node, kind: "pick:node.list" } },
+    effect: (node, inputs) => tableText.pairNode(String(inputs.name ?? node)), command: () => "" },
 ];
 
 const summary: Action = {
@@ -773,7 +775,7 @@ const powerIds = POWER_ACTIONS;
 // Identify the affected object for the confirmation button. The step-up proof belongs to the selected node.
 const subjectFields: Record<string, string> = {
   "node.remove": "name", "node.promote": "name", "node.power-cycle": "name", "node.start": "name", "node.stop": "name",
-  "node.drain": "name", "node.undrain": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
+  "node.drain": "name", "node.undrain": "name", "node.upgrade": "name", "node.balancer.add": "name", "node.balancer.remove": "name",
   "node.cancel": "job", "node.migrate": "secondary", "node.primary": "primaryId", "remote.revoke": "peer",
   "adapter.remove": "name", "signal.remove": "name", "signal.stop": "name", "signal.trust": "identity",
   "chat.telegram.remove": "id", "update.roll": "nodes", "update.rollback": "nodes", "update.restart": "which",
@@ -1228,7 +1230,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
+    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
       && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {

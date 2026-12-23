@@ -310,6 +310,7 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.balancer.sessions` | `GET balancer/sessions` | — | Report |
 | `node.drain` | `POST membership:drain` | name pick:node.list | Operation |
 | `node.undrain` | `POST membership:undrain` | name pick:node.list | Operation |
+| `node.upgrade` | `POST membership:upgrade` | name pick:node.list | Operation |
 | `node.service-key.rotate` | `POST service-key:rotate` | — | Outcome |
 | `node.promote` | `POST membership:promote` | name pick:node.list | Operation |
 | `node.user.list` | `GET accounts` | sessions bool | Accounts |
