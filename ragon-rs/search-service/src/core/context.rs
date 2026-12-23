@@ -498,7 +498,11 @@ mod transport_tests {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = socket.local_addr().unwrap();
-        let err = fetch(&format!("http://{addr}"), "/").await.unwrap_err();
+        // Windows repeats a refused connection for two seconds, as long as the product's connect
+        // timeout: without one here, the refusal itself is what comes back on every platform.
+        let mut ctx = ctx();
+        ctx.client = Client::new();
+        let err = ctx.send(ctx.get(&format!("http://{addr}/"))).await.unwrap_err();
         assert!(matches!(err, EngineError::Http(502)), "{err:?}");
     }
 }
