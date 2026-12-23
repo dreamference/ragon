@@ -205,6 +205,9 @@ pub struct Server {
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
     pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
+    /// The internet page's name and its live "closed" flag (`public_wiring::Running::closed_flag`), for the
+    /// Admin page's standing notice (PW-54).
+    pub public_page: std::sync::OnceLock<(String, tokio::sync::watch::Receiver<bool>)>,
     /// The way to the telemetry writer, while `[features] telemetry` is on.
     pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
@@ -316,6 +319,7 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
+            public_page: Default::default(),
             telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),

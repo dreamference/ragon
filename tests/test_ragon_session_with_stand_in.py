@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -77,6 +78,10 @@ def test_with_the_digest_off_the_model_gets_the_output_itself(ragon, model, tmp_
     assert not (tmp_path / "home" / ".ragon" / "digest").exists()
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="on macOS the sandbox's network is fixed at start: /airgapped cannot change a session",
+)
 def test_airgapped_on_cuts_the_network_of_the_next_command(ragon, model, tmp_path):
     pexpect = pytest.importorskip("pexpect")
     pyte = pytest.importorskip("pyte")

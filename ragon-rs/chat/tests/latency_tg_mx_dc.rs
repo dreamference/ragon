@@ -62,7 +62,11 @@ fn rig(tag: &str, adapter: &str) -> Rig {
     let seen = starts.clone();
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
-            if let AgentCommand::Request { method, reply, .. } = command {
+            // `ragon web` says the thread is not air-gapped: asked before an answer leaves the machine.
+            if let AgentCommand::Web { path, reply, .. } = command {
+                let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
+                let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+            } else if let AgentCommand::Request { method, reply, .. } = command {
                 seen.lock().unwrap().push((method.clone(), Instant::now()));
                 let _ = reply.send(Ok(match method.as_str() {
                     "thread/start" => json!({ "thread": { "id": "th1" } }),

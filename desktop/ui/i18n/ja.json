@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "プライマリー",
   "admin.shell.en.member": "メンバー",
   "admin.shell.en.preview": "サンプルノードでプレビューしています。操作はサンプルデータのみを変更します。",
+  "admin.shell.en.publicPage": "このノードのページは {name} でインターネットに公開されています。アドレスとパスワードを知っている人、または推測した人は誰でも、サインインページ、チャットと作業のスレッド、管理ページ、フルアクセスに到達できます。閉じるには、プライマリで {command} を実行してください。",
   "admin.shell.en.unavailable": "このノードではこのエリアに操作がありません。",
   "admin.shell.en.away": "このノードはオフラインです。",
   "admin.shell.en.copied": "コピーしました",

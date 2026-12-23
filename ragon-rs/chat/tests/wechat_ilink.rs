@@ -452,7 +452,11 @@ async fn started_wechat_adapter_routes_a_turn_through_the_hub() {
     let (turn_tx, mut turn_started) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
-            if let AgentCommand::Request { method, params, reply, .. } = command {
+            // `ragon web` says the thread is not air-gapped: asked before an answer leaves the machine.
+            if let AgentCommand::Web { path, reply, .. } = command {
+                let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
+                let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+            } else if let AgentCommand::Request { method, params, reply, .. } = command {
                 let response = match method.as_str() {
                     "thread/start" => json!({ "thread": { "id": "thread-1" } }),
                     "turn/start" => {

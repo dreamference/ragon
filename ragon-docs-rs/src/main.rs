@@ -307,7 +307,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 collection.name,
                 collection.root.display()
             )?;
-            if let Some(missing) = config::missing_runtime() {
+            let test_embedder = std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("1");
+            if let Some(missing) = (!test_embedder).then(config::missing_runtime).flatten() {
                 writeln!(out, "Indexing waits: {missing}.")?;
             } else {
                 writeln!(
@@ -616,6 +617,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let host: &dyn ragon_docs::host::Host = if direct { &rlimit } else { &systemd };
             let mut env = index::Env::real(host)?;
             env.sandbox = !direct;
+            if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("1") {
+                env.worker_args.push("--test-embedder".into());
+            }
             let mut failed = false;
             for (name, outcome) in index::run(&env, &docs, collection.as_deref(), rebuild)? {
                 writeln!(out, "{name}: {}", outcome.status())?;

@@ -266,6 +266,9 @@ impl Running {
         }
     }
 
+    /// True once the page is closed, by a stop or by the air-gap level; outlives `self`.
+    pub fn closed_flag(&self) -> tokio::sync::watch::Receiver<bool> { self.stop.subscribe() }
+
     /// Resolves when a stop was asked for or the air-gap level closed the page.
     pub async fn closed(&self) {
         let mut rx = self.stop.subscribe();

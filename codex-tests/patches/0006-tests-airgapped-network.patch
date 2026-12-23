@@ -1,19 +1,461 @@
 diff --git a/codex-rs/linux-sandbox/tests/suite/landlock.rs b/codex-rs/linux-sandbox/tests/suite/landlock.rs
 --- a/codex-rs/linux-sandbox/tests/suite/landlock.rs
 +++ b/codex-rs/linux-sandbox/tests/suite/landlock.rs
-@@ -814,2 +814,5 @@ async fn test_timeout() {
+@@ -812,9 +812,14 @@
+ /// does NOT succeed (i.e. returns a non‑zero exit code) **unless** the binary
+ /// is missing in which case we silently treat it as an accepted skip so the
  /// suite remains green on leaner CI images.
 +///
 +/// Ragon's read-only sandbox has the network unless `/airgapped` is on (patch 0031), so
 +/// these tests run the command at `on`: what they assert is the air-gapped sandbox.
  async fn assert_network_blocked(cmd: &[&str]) {
-@@ -817,2 +820,4 @@ async fn assert_network_blocked(cmd: &[&str]) {
+     let cwd = AbsolutePathBuf::current_dir().expect("cwd should exist");
      let sandbox_cwd = cwd.clone();
 +    let mut env = create_env_from_core_vars();
 +    env.insert("DREAMFERENCE_RAGON_AIRGAPPED".to_string(), "on".to_string());
      let params = ExecParams {
-@@ -824,3 +829,3 @@ async fn assert_network_blocked(cmd: &[&str]) {
+         command: cmd.iter().copied().map(str::to_owned).collect(),
+         cwd,
+@@ -822,7 +827,7 @@
+         // do not stall the suite.
+         expiration: NETWORK_TIMEOUT_MS.into(),
          capture_policy: ExecCapturePolicy::ShellTool,
 -        env: create_env_from_core_vars(),
 +        env,
          network: None,
+         network_environment_id: None,
+         sandbox_permissions: SandboxPermissions::UseDefault,
+diff --git a/codex-rs/sandboxing/src/manager_tests.rs b/codex-rs/sandboxing/src/manager_tests.rs
+--- a/codex-rs/sandboxing/src/manager_tests.rs
++++ b/codex-rs/sandboxing/src/manager_tests.rs
+@@ -25,6 +25,151 @@
+ use std::collections::HashMap;
+ use tempfile::TempDir;
+ 
++#[cfg(target_os = "linux")]
++#[test]
++fn managed_route_follows_workspace_air_gap() -> anyhow::Result<()> {
++    if ragon_ran_isolated() {
++        return Ok(());
++    }
++    let workspace = TempDir::new()?;
++    let cwd = AbsolutePathBuf::try_from(canonicalize(workspace.path())?)?;
++    let cwd_uri = PathUri::from_abs_path(&cwd);
++    let permissions = PermissionProfile::from_runtime_permissions(
++        &FileSystemSandboxPolicy::read_only(),
++        NetworkSandboxPolicy::Enabled,
++    );
++
++    for (level, expected_network) in [
++        ("off", NetworkSandboxPolicy::Enabled),
++        ("on", NetworkSandboxPolicy::Restricted),
++    ] {
++        std::fs::write(
++            workspace.path().join("dreamference.toml"),
++            format!("ragon_airgapped = \"{level}\"\n"),
++        )?;
++        let request = SandboxManager::new().transform(SandboxTransformRequest {
++            command: SandboxCommand {
++                program: "true".into(),
++                args: Vec::new(),
++                cwd: cwd_uri.clone(),
++                env: HashMap::from([(
++                    "HTTP_PROXY".to_string(),
++                    "http://127.0.0.1:9".to_string(),
++                )]),
++                managed_network: Some(Default::default()),
++                // Granted network must not reopen what the air gap closes.
++                additional_permissions: Some(AdditionalPermissionProfile {
++                    network: Some(NetworkPermissions {
++                        enabled: Some(true),
++                    }),
++                    file_system: None,
++                }),
++            },
++            permissions: &permissions,
++            sandbox: SandboxType::LinuxSeccomp,
++            enforce_managed_network: true,
++            environment_id: None,
++            network: None,
++            sandbox_policy_cwd: &cwd_uri,
++            sandbox_exe: Some(std::path::Path::new("/tmp/codex-linux-sandbox")),
++            use_legacy_landlock: false,
++            windows_sandbox_level: WindowsSandboxLevel::Disabled,
++        })?;
++        assert_eq!(
++            request.env.contains_key("HTTP_PROXY"),
++            level == "off",
++            "air-gap level {level}",
++        );
++        assert_eq!(
++            request.command.iter().any(|arg| arg == "--managed-network"),
++            level == "off",
++            "air-gap level {level}",
++        );
++        assert_eq!(
++            request.permission_profile.network_sandbox_policy(),
++            expected_network,
++            "air-gap level {level}",
++        );
++    }
++    Ok(())
++}
++
++// The policy directory decides, not the folder this process happens to be in.
++#[test]
++fn read_only_network_follows_policy_directory_air_gap() -> anyhow::Result<()> {
++    if ragon_ran_isolated() {
++        return Ok(());
++    }
++    let workspace = TempDir::new()?;
++    let cwd = AbsolutePathBuf::try_from(canonicalize(workspace.path())?)?;
++    let cwd_uri = PathUri::from_abs_path(&cwd);
++    for (level, expected) in [
++        ("off", NetworkSandboxPolicy::Enabled),
++        ("on", NetworkSandboxPolicy::Restricted),
++    ] {
++        std::fs::write(
++            workspace.path().join("dreamference.toml"),
++            format!("ragon_airgapped = \"{level}\"\n"),
++        )?;
++        let request = SandboxManager::new().transform(SandboxTransformRequest {
++            command: SandboxCommand {
++                program: "true".into(),
++                args: Vec::new(),
++                cwd: cwd_uri.clone(),
++                env: HashMap::new(),
++                managed_network: None,
++                additional_permissions: None,
++            },
++            permissions: &PermissionProfile::read_only(),
++            sandbox: SandboxType::None,
++            enforce_managed_network: false,
++            environment_id: None,
++            network: None,
++            sandbox_policy_cwd: &cwd_uri,
++            sandbox_exe: None,
++            use_legacy_landlock: false,
++            windows_sandbox_level: WindowsSandboxLevel::Disabled,
++        })?;
++        assert_eq!(
++            request.permission_profile.network_sandbox_policy(),
++            expected,
++            "air-gap level {level}",
++        );
++    }
++    Ok(())
++}
++
++/// Ragon: runs the named test again in a process with its own `HOME` and `CODEX_HOME` and none of
++/// the air-gap variables, so the machine's settings decide nothing. True in the outer process.
++fn ragon_ran_isolated() -> bool {
++    if std::env::var_os("RAGON_TEST_ISOLATED").is_some() {
++        return false;
++    }
++    let home = tempfile::tempdir().expect("isolated home");
++    let thread = std::thread::current();
++    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
++        .args([thread.name().expect("test name"), "--exact", "--nocapture"])
++        .env("RAGON_TEST_ISOLATED", "1")
++        .env("HOME", home.path())
++        .env("CODEX_HOME", home.path())
++        .env_remove("XDG_CONFIG_HOME")
++        .env_remove("XDG_RUNTIME_DIR")
++        .env_remove("DREAMFERENCE_CONFIG_PATH")
++        .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
++        .env_remove("DREAMFERENCE_RAGON_READ_ONLY_NETWORK")
++        .env_remove("CODEX_THREAD_ID")
++        .env_remove("CODEX_SESSION_ID")
++        .output()
++        .expect("run the isolated test");
++    let stdout = String::from_utf8_lossy(&output.stdout);
++    assert!(
++        output.status.success() && stdout.contains("1 passed"),
++        "isolated test failed: {stdout}{}",
++        String::from_utf8_lossy(&output.stderr),
++    );
++    true
++}
++
+ #[test]
+ fn danger_full_access_defaults_to_no_sandbox_without_network_requirements() {
+     let manager = SandboxManager::new();
+diff --git a/codex-rs/core/src/session/tests.rs b/codex-rs/core/src/session/tests.rs
+--- a/codex-rs/core/src/session/tests.rs
++++ b/codex-rs/core/src/session/tests.rs
+@@ -1408,6 +1408,120 @@
+ }
+ 
+ #[tokio::test]
++/// Ragon: `/airgapped` applies from the next command, mid-turn included, so the proxy and the
++/// turn's handle on it stay and each launch decides. Without them a command after `off` would run
++/// on the profile's own network, past the user's domain list.
++async fn managed_proxy_stays_ready_across_air_gap_switches() -> anyhow::Result<()> {
++    if ragon_ran_isolated() {
++        return Ok(());
++    }
++    let workspace = tempfile::tempdir()?;
++    let config_file = workspace.path().join("dreamference.toml");
++    std::fs::write(&config_file, "ragon_airgapped = \"on\"\n")?;
++    let session = session_with_managed_proxy_in(workspace.path()).await?;
++    let turn = session.new_default_turn().await;
++    session
++        .refresh_managed_network_proxy_for_current_permission_profile()
++        .await;
++    let cwd = PathUri::from_abs_path(&turn.config.cwd);
++    for level in ["on", "off", "on"] {
++        std::fs::write(&config_file, format!("ragon_airgapped = \"{level}\"\n"))?;
++        let proxy = session.services.network_proxy.load_full().expect("proxy");
++        assert!(proxy.network_policy_decider().is_some(), "at {level}");
++        // The first turn started at `on`; a new one starts at this level.
++        for turn in [&turn, &session.new_default_turn().await] {
++            let request = codex_sandboxing::SandboxManager::new().transform(
++                codex_sandboxing::SandboxTransformRequest {
++                    command: codex_sandboxing::SandboxCommand {
++                        program: "true".into(),
++                        args: Vec::new(),
++                        cwd: cwd.clone(),
++                        env: std::collections::HashMap::new(),
++                        managed_network: None,
++                        additional_permissions: None,
++                    },
++                    permissions: &PermissionProfile::workspace_write(),
++                    sandbox: codex_sandboxing::SandboxType::None,
++                    enforce_managed_network: true,
++                    environment_id: None,
++                    network: turn.network.as_ref(),
++                    sandbox_policy_cwd: &cwd,
++                    sandbox_exe: None,
++                    use_legacy_landlock: false,
++                    windows_sandbox_level: codex_protocol::config_types::WindowsSandboxLevel::Disabled,
++                },
++            )?;
++            assert_eq!(request.network.is_some(), level == "off", "at {level}");
++        }
++    }
++    Ok(())
++}
++
++/// Ragon: runs the named test again in a process with its own `HOME` and `CODEX_HOME` and none of
++/// the air-gap variables, so the machine's settings decide nothing. True in the outer process.
++fn ragon_ran_isolated() -> bool {
++    if std::env::var_os("RAGON_TEST_ISOLATED").is_some() {
++        return false;
++    }
++    let home = tempfile::tempdir().expect("isolated home");
++    let thread = std::thread::current();
++    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
++        .args([thread.name().expect("test name"), "--exact", "--nocapture"])
++        .env("RAGON_TEST_ISOLATED", "1")
++        .env("HOME", home.path())
++        .env("CODEX_HOME", home.path())
++        .env_remove("XDG_CONFIG_HOME")
++        .env_remove("XDG_RUNTIME_DIR")
++        .env_remove("DREAMFERENCE_CONFIG_PATH")
++        .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
++        .env_remove("DREAMFERENCE_RAGON_READ_ONLY_NETWORK")
++        .env_remove("CODEX_THREAD_ID")
++        .env_remove("CODEX_SESSION_ID")
++        .output()
++        .expect("run the isolated test");
++    let stdout = String::from_utf8_lossy(&output.stdout);
++    assert!(
++        output.status.success() && stdout.contains("1 passed"),
++        "isolated test failed: {stdout}{}",
++        String::from_utf8_lossy(&output.stderr),
++    );
++    true
++}
++
++async fn session_with_managed_proxy_in(workspace: &std::path::Path) -> anyhow::Result<Arc<Session>> {
++    let cwd = codex_utils_absolute_path::AbsolutePathBuf::try_from(workspace.canonicalize()?)?;
++    let permission_profile = PermissionProfile::workspace_write();
++    let spec = crate::config::NetworkProxySpec::from_config_and_constraints(
++        NetworkProxyConfig::default(),
++        Some(NetworkConstraints {
++            enabled: Some(true),
++            ..Default::default()
++        }),
++        &permission_profile,
++    )?;
++    make_session_with_config(move |config| {
++        config.cwd = cwd;
++        config
++            .permissions
++            .set_permission_profile(permission_profile)
++            .expect("test setup should allow permission profile");
++        config.permissions.network = Some(spec);
++        // Managed requirements give the proxy the policy decider that asks the user.
++        let stack = &config.config_layer_stack;
++        let layers = stack.all_layers_low_to_high().cloned().collect();
++        let mut requirements_toml = stack.requirements_toml().clone();
++        requirements_toml.network = Some(codex_config::NetworkRequirementsToml {
++            enabled: Some(true),
++            ..Default::default()
++        });
++        config.config_layer_stack =
++            ConfigLayerStack::new(layers, stack.requirements().clone(), requirements_toml)
++                .expect("config layer stack with network requirements");
++    })
++    .await
++}
++
++#[tokio::test]
+ async fn refresh_clears_disabled_managed_network_proxy() -> anyhow::Result<()> {
+     let permission_profile = PermissionProfile::workspace_write();
+     let enabled_spec = crate::config::NetworkProxySpec::from_config_and_constraints(
+diff --git a/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs b/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs
+--- a/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs
++++ b/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs
+@@ -804,6 +804,62 @@
+     assert_eq!(direct_egress_output.status.success(), false);
+ }
+ 
++// Ragon: the helper itself drops the bridge it was asked for while the command is air-gapped.
++#[tokio::test]
++async fn managed_proxy_bridge_follows_air_gap() {
++    if let Some(skip_reason) = managed_proxy_skip_reason().await {
++        eprintln!("skipping managed proxy test: {skip_reason}");
++        return;
++    }
++    let home = tempfile::tempdir().expect("isolated home");
++    for (level, expected_hits) in [("off", 1), ("on", 0)] {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind proxy listener");
++        let proxy_port = listener.local_addr().expect("listener address").port();
++        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
++        let seen = std::sync::Arc::clone(&hits);
++        std::thread::spawn(move || {
++            for stream in listener.incoming() {
++                let mut stream = stream.expect("accept proxy connection");
++                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++                let mut buf = [0_u8; 4096];
++                let _ = stream.read(&mut buf);
++                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
++            }
++        });
++        let mut env = create_env_from_core_vars();
++        strip_proxy_env(&mut env);
++        env.insert("HOME".to_string(), home.path().display().to_string());
++        env.remove("XDG_CONFIG_HOME");
++        env.remove("XDG_RUNTIME_DIR");
++        env.remove("DREAMFERENCE_CONFIG_PATH");
++        env.remove("CODEX_THREAD_ID");
++        env.remove("CODEX_SESSION_ID");
++        env.insert("DREAMFERENCE_RAGON_AIRGAPPED".to_string(), level.to_string());
++        env.insert(
++            "HTTP_PROXY".to_string(),
++            format!("http://127.0.0.1:{proxy_port}"),
++        );
++        let output = run_linux_sandbox_direct(
++            &[
++                "bash",
++                "-c",
++                "set -e; proxy=\"${HTTP_PROXY#*://}\"; host=\"${proxy%%:*}\"; port=\"${proxy##*:}\"; port=\"${port%/}\"; exec 3<>/dev/tcp/${host}/${port} || exit 1; printf 'GET http://example.com/ HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n' >&3; IFS= read -r line <&3; printf '%s\\n' \"$line\"",
++            ],
++            &PermissionProfile::read_only(),
++            /*allow_network_for_proxy*/ true,
++            env,
++            NETWORK_TIMEOUT_MS,
++        )
++        .await;
++        assert_eq!(
++            (output.status.success(), hits.load(std::sync::atomic::Ordering::SeqCst)),
++            (level == "off", expected_hits),
++            "air-gap level {level}: stderr={}",
++            String::from_utf8_lossy(&output.stderr),
++        );
++    }
++}
++
+ #[tokio::test]
+ async fn managed_proxy_mode_denies_af_unix_socket_but_allows_socketpair() {
+     if let Some(skip_reason) = managed_proxy_skip_reason().await {
+diff --git a/codex-rs/cli/tests/sandbox_network_proxy.rs b/codex-rs/cli/tests/sandbox_network_proxy.rs
+--- a/codex-rs/cli/tests/sandbox_network_proxy.rs
++++ b/codex-rs/cli/tests/sandbox_network_proxy.rs
+@@ -174,3 +174,85 @@
+ 
+     Ok(())
+ }
++
++// Ragon: with the proxy and an allowed domain configured, `/airgapped on` leaves no route out and
++// no proxy variable; off, the allowed domain is still reached.
++#[test]
++fn sandbox_network_proxy_follows_workspace_air_gap() -> Result<()> {
++    for (level, expected_hits) in [("off", 1), ("on", 0)] {
++        let home = TempDir::new()?;
++        let workspace = TempDir::new()?;
++        let listener = TcpListener::bind("127.0.0.2:0")?;
++        let port = listener.local_addr()?.port();
++        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
++        let seen = std::sync::Arc::clone(&hits);
++        std::thread::spawn(move || {
++            for stream in listener.incoming().flatten() {
++                let mut stream = stream;
++                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++                let mut buffer = [0_u8; 4096];
++                let _ = std::io::Read::read(&mut stream, &mut buffer);
++                let _ = std::io::Write::write_all(
++                    &mut stream,
++                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
++                );
++            }
++        });
++        std::fs::write(
++            home.path().join("config.toml"),
++            r#"
++default_permissions = "network-test"
++
++[features]
++network_proxy = true
++
++[permissions.network-test]
++extends = ":workspace"
++
++[permissions.network-test.network]
++enabled = true
++mode = "full"
++allow_local_binding = false
++
++[permissions.network-test.network.domains]
++"127.0.0.2" = "allow"
++"#,
++        )?;
++        std::fs::write(
++            workspace.path().join("dreamference.toml"),
++            format!("ragon_airgapped = \"{level}\"\n"),
++        )?;
++        let script = format!(
++            "echo proxy=${{HTTP_PROXY:-none}}; curl --fail --silent --show-error --connect-timeout 2 --max-time 4 http://127.0.0.2:{port}/"
++        );
++        let output = std::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
++            .current_dir(workspace.path())
++            .env("HOME", home.path())
++            .env("CODEX_HOME", home.path())
++            .env_remove("XDG_CONFIG_HOME")
++            .env_remove("XDG_RUNTIME_DIR")
++            .env_remove("DREAMFERENCE_CONFIG_PATH")
++            .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
++            .env_remove("CODEX_THREAD_ID")
++            .env_remove("CODEX_SESSION_ID")
++            .args(["sandbox", "--permission-profile", "network-test", "--", "sh", "-c"])
++            .arg(&script)
++            .output()?;
++        let stdout = String::from_utf8_lossy(&output.stdout);
++        let stderr = String::from_utf8_lossy(&output.stderr);
++        if stderr.contains(BWRAP_UNAVAILABLE_ERR) {
++            eprintln!("skipping network proxy sandbox test: bubblewrap is unavailable");
++            return Ok(());
++        }
++        assert_eq!(
++            (
++                output.status.success(),
++                stdout.contains("proxy=none"),
++                hits.load(std::sync::atomic::Ordering::SeqCst),
++            ),
++            (level == "off", level == "on", expected_hits),
++            "air-gap level {level}: stdout={stdout}; stderr={stderr}",
++        );
++    }
++    Ok(())
++}

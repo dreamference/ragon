@@ -538,6 +538,42 @@ mod tests {
         }
     }
 
+    /// The other half of the rule: a homeserver that answered and then stopped is reported at once,
+    /// although its start grace is still running.
+    #[tokio::test]
+    async fn a_homeserver_lost_inside_its_start_grace_is_reported_at_once() {
+        let address = Ipv4Addr::LOCALHOST;
+        let homeserver = TcpListener::bind((address, 0)).await.unwrap();
+        let port = homeserver.local_addr().unwrap().port();
+        let args = Args {
+            service: Service::Homeserver("server".into()),
+            health: port,
+            data: PathBuf::new(),
+            state: PathBuf::new(),
+        };
+        let peer = Peer {
+            ip: address,
+            name: "matrix.invalid".into(),
+            client_port: port,
+        };
+        let (_tx, heartbeat) = watch::channel(None);
+        let (status, mut reports) = watch::channel(Status::up("waiting"));
+        let check = async {
+            reports
+                .wait_for(|report| report.detail == "private homeserver on NetBird")
+                .await
+                .unwrap();
+            drop(homeserver);
+            reports.changed().await.unwrap();
+            let report = *reports.borrow();
+            assert!(!report.healthy, "still {}", report.detail);
+        };
+        tokio::select! {
+            () = monitor(&args, &peer, heartbeat, &status) => panic!("monitor stopped"),
+            done = tokio::time::timeout(Duration::from_secs(60), check) => done.expect("no report within the start grace"),
+        }
+    }
+
     #[test]
     fn only_a_connected_enrolled_address_and_dns_identity_are_usable() {
         let mut good = observed(Ipv4Addr::new(100, 64, 0, 1));

@@ -1306,6 +1306,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
         let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
         let _ = server.public_certificate.set((folder, running.name.clone()));
+        let _ = server.public_page.set((running.name.clone(), running.closed_flag()));
         eprintln!(
             "Public page for {} on loopback {} (TLS) and {} (port 80){}",
             running.name,

@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Birincil",
   "admin.shell.en.member": "Üye",
   "admin.shell.en.preview": "Örnek düğümlerle önizleme. Eylemler yalnızca örnek veriyi değiştirir.",
+  "admin.shell.en.publicPage": "Bu düğümün sayfası {name} adresinde internete açık. Adresi ve bir parolayı bilen veya tahmin eden herkes oturum açma sayfasına, sohbet ve çalışma dizilerine, yönetici sayfalarına ve Tam Erişime ulaşabilir. Kapatmak için ana düğümde {command} komutunu çalıştırın.",
   "admin.shell.en.unavailable": "Bu düğüm bu alanda eylem sunmuyor.",
   "admin.shell.en.away": "Bu düğüm çevrimdışı.",
   "admin.shell.en.copied": "Kopyalandı",

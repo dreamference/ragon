@@ -467,6 +467,8 @@ async function encodeInputs(inputs: Inputs, declaredInputs?: Record<string, stri
   })));
 }
 
+const HOST_NAME_RE = /^(?=.{1,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+
 function nodesFrom(answer: ObjectValue): NodeInfo[] {
   if (!Array.isArray(answer.nodes)) throw new Error(en.failed);
   return answer.nodes.map(raw => {
@@ -479,6 +481,7 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
       name: node.name,
       ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
         ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
+      ...(typeof answer.publicPage === "string" && HOST_NAME_RE.test(answer.publicPage) ? { publicPage: answer.publicPage } : {}),
       state,
       ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
     };

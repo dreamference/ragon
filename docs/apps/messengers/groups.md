@@ -53,7 +53,8 @@ group. Tasks run only in that checkout, with the same sandbox as other work. It 
 not a path, so a group never works in one of your own folders.
 
 Telegram, Discord and WeCom groups cannot have a folder: those companies' servers read the messages,
-and Ragon sends no code there. Use the app for repository work.
+and Ragon sends no code there. Use the app for repository work. Signal groups cannot have one yet
+either: `ragon signal group` manages them, and they get answers only.
 
 - The group sees the answer and what the task changed. It is not offered files.
 - When a task needs approval, the owner or a named member answers in the group. An approved command
