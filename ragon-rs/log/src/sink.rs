@@ -148,8 +148,11 @@ impl FileSink {
     /// Shifts the files under the advisory lock; a process that lost the race finds a small file and
     /// does nothing. `.1.log` stays plain until the next rotation compresses it to `.2.log.gz`.
     fn rotate(&mut self) -> io::Result<()> {
-        let lock =
-            OpenOptions::new().create(true).append(true).open(self.dir.join(format!("{}.lock", self.component)))?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(format!("{}.lock", self.component)))?;
         lock.lock()?;
         let result = (|| {
             let current = self.path();
