@@ -1173,6 +1173,45 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         );
     }
 
+    // A node of the cluster takes calls from no other machine and runs no automation: the
+    // primary's own list goes on without it, and a call meant for it says why.
+    let closed_home = scratch.0.join("closed/home");
+    write_node_role(&closed_home, "flaky-owner", json!({ "primary": "node-primary" }));
+    let certificates = ragon_remote_node::cluster_certificate::directory(&closed_home);
+    std::fs::create_dir_all(&certificates).unwrap();
+    for name in ["node.pem", "trust.pem"] {
+        std::fs::write(certificates.join(name), "x").unwrap();
+    }
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    let closed = Server::new(Config::for_test(&scratch.0.join("closed"), closed_home.join(".ragon"), closed_port)).unwrap();
+    closed.primary.follow(&closed_home);
+    // The router is given no peer, so the primary counts as another machine, as it is.
+    tokio::spawn(async move { axum::serve(closed_listener, server::router(closed)).await });
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "flaky-owner".into(),
+            node_id: None,
+            url: format!("http://127.0.0.1:{closed_port}"),
+            device_cookie: "ragon_device=loopback-hop".into(),
+            ca_pem: None,
+            account_id: Some("7".into()),
+            require_node_pairing: Some(false),
+        },
+    )
+    .unwrap();
+    let (st, _, res) = call_router(&primary, authed_req("GET", "/api/automations", &ctl_cookie, None)).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let create = authed_req(
+        "POST",
+        "/api/automations/owners/flaky-owner/entries",
+        &ctl_cookie,
+        Some(standalone_create("on-a-node", &repo, Some("flaky-owner"))),
+    );
+    let (st, _, res) = call_router(&primary, create).await;
+    assert_eq!((st, res.pointer("/error/code").and_then(Value::as_str)), (StatusCode::FORBIDDEN, Some("primary_only")), "{res}");
+
     // Corrupt `node-advertise.json` fails closed with 503.
     std::fs::write(
         primary_home.join(".config/dreamference/node-advertise.json"),

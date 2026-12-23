@@ -6,9 +6,11 @@ port and the search service serve this machine alone. A node that was paired bef
 certificate and stays as it is until it gets one (R57). So do a single box and a primary.
 
 The gate reads the same two facts at every request (`ModelGateService.primary_only`), so its port
-closes without a restart. The search service has no such check: it moves to loopback.
+closes without a restart. The search service has no such check: it moves to loopback. So does a forge
+that is a read-only mirror (`ForgeBind.advertised_addresses`).
 """
 
+import contextlib
 import sys
 from typing import Final
 
@@ -33,6 +35,10 @@ SEARCH_LEFT_OPEN: Final[str] = (
 SEARCH_LEFT_CLOSED: Final[str] = (
     "⚠️  The web search of this machine may still accept only this machine: {error}. "
     "Run `ragon-admin searxng start` here.\n"
+)
+FORGE_LEFT: Final[str] = (
+    "⚠️  The forge of this machine may still listen where it did: {error}. "
+    "Run `ragon-admin forge on` here.\n"
 )
 
 
@@ -76,8 +82,21 @@ class NodePrimaryOnly:
         if fault is not None:
             left = SEARCH_LEFT_OPEN if on else SEARCH_LEFT_CLOSED
             sys.stderr.write(left.format(error=fault))
+        cls._move_forge()
         if on != closed and (on or fault is None):
             NodeSettings.write_value(CLOSED, True if on else None)
+
+    @staticmethod
+    def _move_forge() -> None:
+        """Starts a running forge again where it may listen now, instead of at its next tick."""
+        from dreamference.forge.forge_service import ForgeService
+
+        try:
+            # What this step prints is no part of the answer the primary reads on stdout.
+            with contextlib.redirect_stdout(sys.stderr):
+                ForgeService.rebind()
+        except Exception as error:  # noqa: BLE001 - as in `apply`
+            sys.stderr.write(FORGE_LEFT.format(error=error))
 
     @staticmethod
     def _tell(*, on: bool, search: bool) -> None:
