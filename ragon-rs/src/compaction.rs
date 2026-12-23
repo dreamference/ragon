@@ -407,11 +407,15 @@ pub fn hook_command(exe: &Path) -> String {
 /// A hook's command line: `<exe> <subcommand>[ <argument>]`, the path quoted where it has to be.
 /// `argument` must be a plain word (letters, digits, `-`, `_`).
 pub fn hook_command_for(exe: &Path, hook: &SessionHook, argument: &str) -> String {
+    hook_command_on(exe, hook, argument, cfg!(windows))
+}
+
+pub(crate) fn hook_command_on(exe: &Path, hook: &SessionHook, argument: &str, windows: bool) -> String {
     let args = match argument {
         "" => hook.subcommand.to_string(),
         argument => format!("{} {argument}", hook.subcommand),
     };
-    if cfg!(windows) {
+    if windows {
         windows_hook_command(exe, &args)
     } else {
         format!("{} {args}", quote_program(&exe.to_string_lossy()))
