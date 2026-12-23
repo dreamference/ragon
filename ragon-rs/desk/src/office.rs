@@ -11,13 +11,15 @@ const SYSTEM_WINDOWS_PROGRAM: &str = r"C:\Program Files\LibreOffice\program\soff
 const MAC_PROGRAM: &str = "LibreOffice.app/Contents/MacOS/soffice";
 const WINDOWS_PROGRAM: &str = "LibreOffice/program/soffice.exe";
 
-/// The user's opt-in to additional discovery layouts in the Desk runtime.
+/// Whether the Desk runtime uses the additional discovery layouts: on, unless the user sets
+/// `[features] desk_office` to anything but `true` or the config cannot be read.
 pub(crate) fn extended_discovery(codex_home: &Path) -> bool {
-    std::fs::read_to_string(codex_home.join("config.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|config| config.get("features")?.get("desk_office")?.as_bool())
-        == Some(true)
+    let text = match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    let Ok(config) = text.parse::<toml::Table>() else { return false };
+    config.get("features").and_then(|features| features.get("desk_office")).is_none_or(|value| value.as_bool() == Some(true))
 }
 
 /// What the user asked of `ragon desk setup --office`.
@@ -258,11 +260,14 @@ mod tests {
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             }
             for (config, enabled) in [
-                (None, false),
+                (None, true),
+                (Some("[features]\nother = false\n"), true),
                 (Some("[features]\ndesk_office = false\n"), false),
                 (Some("[features]\ndesk_office = \"true\"\n"), false),
                 (Some("[features]\ndesk_office = true\n["), false),
                 (Some("[features]\ndesk_office = true\n"), true),
+                (Some("\u{feff}[features]\ndesk_office = false\n"), false),
+                (Some("\u{feff}[features]\ndesk_office = true\n"), true),
             ] {
                 if let Some(text) = config {
                     fs::write(&config_path, text).unwrap();

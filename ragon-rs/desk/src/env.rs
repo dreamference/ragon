@@ -223,13 +223,13 @@ mod process_tests {
     }
 
     #[test]
-    fn from_process_enables_the_office_layouts_only_for_a_true_office_feature() {
+    fn from_process_enables_the_office_layouts_unless_the_office_feature_is_off() {
         if host_target().is_none() {
             return;
         }
         let home = tempfile::tempdir().unwrap();
         for (config, enabled) in [
-            (None, false),
+            (None, true),
             (Some("[features]\ndesk_office = false\n"), false),
             (Some("[features]\ndesk_office = true\n"), true),
         ] {

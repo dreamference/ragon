@@ -333,9 +333,13 @@ def test_soffice_missing_exit_and_message(desk):
         '[features]\ndesk_office = "true"\n',
         "[features]\ndesk_office = true\n[",
         "[features]\ndesk_office = true\n",
+        "\ufeff[features]\ndesk_office = false\n",
+        "\ufeff[features]\ndesk_office = true\n",
     ],
 )
-def test_soffice_discovers_opt_in_layouts(desk, monkeypatch, platform, layout, config):
+def test_soffice_discovers_the_layouts_unless_switched_off(
+    desk, monkeypatch, platform, layout, config
+):
     monkeypatch.setattr(sys, "path", sys.path.copy())
     namespace = runpy.run_path(str(desk.root / "bin" / "desk_tool.py"))
     office_command = namespace["office_command"]
@@ -358,7 +362,7 @@ def test_soffice_discovers_opt_in_layouts(desk, monkeypatch, platform, layout, c
     assert office_command() is None
     program.rmdir()
     _executable(program, "")
-    expected = program if config == "[features]\ndesk_office = true\n" else None
+    expected = program if config is None or config.endswith("desk_office = true\n") else None
     assert office_command() == expected
 
 

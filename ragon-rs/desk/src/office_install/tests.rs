@@ -538,9 +538,10 @@ fn macos_keeps_the_old_executable_after_a_failed_exchange() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn macos_replaces_an_existing_app_only_with_the_feature_and_a_confirmed_local_dmg() {
+fn macos_replaces_an_existing_app_only_with_the_feature_on_and_a_confirmed_local_dmg() {
     for (config, consent, expected, copies) in [
-        (None, true, 0, false),
+        (None, false, 1, false),
+        (None, true, 0, true),
         (Some("[features]\ndesk_office = false\n"), true, 0, false),
         (Some("[features]\ndesk_office = \"true\"\n"), true, 0, false),
         (Some("[features]\ndesk_office = true\n["), true, 0, false),

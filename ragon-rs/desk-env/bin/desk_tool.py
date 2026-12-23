@@ -175,17 +175,20 @@ def docs_command() -> Path | None:
 
 
 def extended_office_discovery() -> bool:
-    """Read the opt-in from the configuration beside the Desk runtime."""
+    """On, unless the configuration beside the Desk runtime turns it off or cannot be read."""
     try:
-        with (ROOT.parent / "config.toml").open("rb") as stream:
-            features = tomllib.load(stream).get("features")
+        # `utf-8-sig`: a leading byte order mark is skipped, as the Rust reader of the file does.
+        text = (ROOT.parent / "config.toml").read_text(encoding="utf-8-sig")
+        features = tomllib.loads(text).get("features", {})
+    except FileNotFoundError:
+        return True
     except (OSError, ValueError):
         return False
-    return isinstance(features, dict) and features.get("desk_office") is True
+    return not isinstance(features, dict) or features.get("desk_office", True) is True
 
 
 def local_office_root(base: str) -> bool:
-    """Check that an opt-in Windows search root is a local absolute path."""
+    """Check that an additional Windows search root is a local absolute path."""
     return Path(base).is_absolute() and not base.startswith(("//", r"\\"))
 
 
