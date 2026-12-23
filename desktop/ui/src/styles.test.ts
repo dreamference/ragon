@@ -166,7 +166,7 @@ describe("the look", () => {
 
   it("sets a Settings card's label dark over it, its text in a 510px column and its lines in from the edges (tracker #965)", () => {
     expect(rules).toMatch(/\.setting-card-title \{ margin: 0 0 12px;[^}]*font-size: 14px; font-weight: 500; line-height: 21px; color: var\(--text\); \}/);
-    expect(rules).toMatch(/\.setting-card:has\(> \.setting-card-title\) \{ margin-top: 36px; \}/);
+    expect(rules).toMatch(/\.setting-card:has\(> \.setting-card-title, > \.card-head\) \{ margin-top: 36px; \}/);
     expect(rules).toMatch(/\.setting-text \{[^}]*max-width: 510px;/);
     expect(rules).toMatch(/\.setting-row \+ \.setting-row,[^{]*\{ background: linear-gradient\(var\(--line\), var\(--line\)\) center top \/ calc\(100% - 32px\) 1px no-repeat; \}/);
     expect(rules).toMatch(/\.settings-page h3:first-child \+ p \{ margin: -12px 0 24px; font-size: 14px; line-height: 24px; color: var\(--muted\); \}/);

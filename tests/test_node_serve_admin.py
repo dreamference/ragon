@@ -867,6 +867,20 @@ def _started(units, nonces):
     return answer["job"]
 
 
+@pytest.mark.parametrize("action", ["node.reboot", "node.shutdown"])
+def test_a_forced_reboot_or_shutdown_passes_a_member_job(member, units, action):
+    """RQ-30.2 (tracker #1233): refused with the job's name, carried on once the admin forces it."""
+    nonces = _Nonces()
+    _started(units, nonces)
+    refused = _answer(nonces(action, {"name": NODE, "force": False}))
+    assert refused["refused"] == "busy" and "server.stop" in refused["summary"]
+    assert member == []
+    assert _answer(nonces(action, {"name": NODE, "force": True}))["ok"] is True
+    assert member == [action]
+    # Only these two: `force` on another action is no way past the lock.
+    assert _answer(nonces("chat.start", {"force": True}))["refused"] == "busy"
+
+
 def test_a_member_job_holds_the_node_until_it_ends(member, units):
     from dreamference.admin.jobs import AdminJobs
 

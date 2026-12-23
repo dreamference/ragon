@@ -908,6 +908,25 @@ def test_the_run_is_capped_in_memory_without_swap_and_is_the_first_the_kernel_ki
     assert "choom" not in CodexTestRunner.scoped(["cargo"], "24G")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_a_run_stopped_by_a_signal_says_so_instead_of_blaming_the_tests(
+    tmp_path, monkeypatch, capfd
+):
+    # What systemd does to the scope at the memory cap: SIGTERM, in the middle of the test build.
+    (tmp_path / "codex-rs").mkdir()
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path))
+    later = tmp_path / "later"
+    commands = [["sh", "-c", "kill -TERM $$"], ["touch", str(later)]]
+    monkeypatch.setattr(CodexTestRunner, "commands", classmethod(lambda cls, *a: commands))
+    monkeypatch.setattr(CodexTestRunner, "scoped", classmethod(lambda cls, command, cap: command))
+    status = CodexTestRunner._run_commands({}, dict(os.environ), memory_max="14G")
+    said = "".join(capfd.readouterr())
+    assert status == 143
+    assert "stopped by SIGTERM" in said and "cap 14G" in said
+    assert "Some upstream tests failed" not in said
+    assert not later.exists()
+
+
 def test_the_run_defaults_to_eight_tests_at_a_time_under_24g():
     assert runner_module.DEFAULT_TEST_THREADS == 8
     assert runner_module.DEFAULT_MEMORY_MAX == "24G"

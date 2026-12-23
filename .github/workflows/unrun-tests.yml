@@ -55,7 +55,8 @@ jobs:
       - name: a-cli-01 Codex suite on the patched tree (ragon-admin codex test)
         id: a-cli-01
         continue-on-error: true
-        run: ragon-admin codex test
+        # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
+        run: ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
         id: b-node-04
@@ -186,6 +187,8 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
+      # The panel in the package is built from desktop/ui; packaging fails without it.
+      - run: npm ci --ignore-scripts --prefix ../../desktop/ui
       - name: b-ide-01 typecheck
         id: b-ide-01-typecheck
         continue-on-error: true
@@ -193,7 +196,8 @@ jobs:
       - name: b-ide-01 vitest (panel, context, account, node, bundle)
         id: b-ide-01
         continue-on-error: true
-        run: npm test
+        # On CI the bundle test reads a packed .vsix: this packs one and runs the whole suite on it.
+        run: npm run package
       - name: Name the red steps in the run summary
         if: always()
         working-directory: ${{ github.workspace }}

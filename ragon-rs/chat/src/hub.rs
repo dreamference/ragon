@@ -818,6 +818,8 @@ enum Local {
     SendFile { thread: String, name: String },
     /// A Night Shift task to queue in the repository the user picks (MOONSHOT §3.5).
     NightAdd { task: String },
+    /// `/auto pause|resume|run <id>` from a group (GR-8): there a member confirms it first.
+    AutoOp { op: AutoOp },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
@@ -1304,6 +1306,9 @@ impl Hub {
             return;
         }
         let folder = group.folder.as_ref().map(|folder| folder.path.as_str());
+        if self.group_command(chat, &text, folder).await {
+            return;
+        }
         let thread = match self.ensure_group_thread(chat, &group.name, folder).await {
             Ok(thread) => thread,
             // `ragon web` starts work only in a checkout it made and still has.
@@ -1328,6 +1333,92 @@ impl Hub {
             return;
         }
         self.start_group_turn(chat, &thread, role, sender, input).await;
+    }
+
+    /// `/night add` and `/auto pause|resume|run` of a member (GR-8), only for the group's own folder and
+    /// only once a member confirmed. False when `text` is neither command.
+    async fn group_command(&mut self, chat: &str, text: &str, folder: Option<&str>) -> bool {
+        let (word, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(word, rest)| (word, rest.trim()));
+        // The word may carry the bot's name in a group (`/night@Bot`).
+        let command = word.split('@').next().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(command.as_str(), "/night" | "/auto") {
+            return false;
+        }
+        let Some(folder) = folder else {
+            self.notice(chat, "This group has no folder, so nothing can be queued or run from here. The owner sets one on the primary with `ragon chat <messenger> group folder set <group> <organization>/<repository>`.");
+            return true;
+        };
+        if command == "/night" {
+            match rest.split_once(char::is_whitespace) {
+                Some(("add", task)) if !task.trim().is_empty() => self.group_night_add(chat, folder, task.trim()).await,
+                _ => self.notice(chat, "/night add <task> queues a task for Night Shift tonight, in this group's folder."),
+            }
+            return true;
+        }
+        match parse_auto_op(rest) {
+            Ok(AutoOp::List | AutoOp::Show(_)) => self.notice(chat, "Here you can pause, resume or run an automation of this group's folder. See the list in Ragon."),
+            Ok(op) => self.group_auto(chat, folder, op).await,
+            Err(help) => self.notice(chat, help),
+        }
+        true
+    }
+
+    async fn group_night_add(&mut self, chat: &str, folder: &str, task: &str) {
+        let open = match self.agent_for(chat).web("/api/night/repos", None).await {
+            Ok(value) => value.get("repos").and_then(Value::as_array).is_some_and(|repos| repos.iter().any(|repo| repo["path"].as_str() == Some(folder))),
+            Err(err) => {
+                self.notice(chat, format!("Night Shift's repositories could not be read: {err}"));
+                return;
+            }
+        };
+        if !open {
+            self.notice(chat, "Night Shift does not work in this group's folder. The owner adds the folder to `night_repos` under `[chat]` in the node's configuration.");
+            return;
+        }
+        let text = format!("Queue this for Night Shift tonight, in this group's folder?\n\n{}\n\nOnly the owner or a named member can answer this.", cut(task, 400));
+        self.group_confirm(chat, folder, Local::NightAdd { task: task.to_string() }, text, "Queue it", Reply::Answer(folder.to_string()));
+    }
+
+    async fn group_auto(&mut self, chat: &str, folder: &str, op: AutoOp) {
+        let (verb, id) = match &op {
+            AutoOp::Pause(id) => ("Pause", id),
+            AutoOp::Resume(id) => ("Resume", id),
+            AutoOp::Run(id) => ("Run", id),
+            AutoOp::List | AutoOp::Show(_) => return,
+        };
+        match self.agent_for(chat).web("/api/automations", None).await {
+            Ok(listed) if automation_in_folder(&listed, id, folder) => {
+                let text = format!("{verb} the automation {id}?\n\nOnly the owner or a named member can answer this.");
+                self.group_confirm(chat, folder, Local::AutoOp { op }, text, "Yes", Reply::Approve);
+            }
+            Ok(_) => self.notice(chat, format!("No automation \"{id}\" belongs to this group's folder.")),
+            Err(err) => self.notice(chat, format!("Scheduled automations could not be read: {err}")),
+        }
+    }
+
+    /// The bridge's own question to a group, answered as its task's approvals are (GR-7).
+    fn group_confirm(&mut self, chat: &str, folder: &str, local: Local, text: String, yes: &str, reply: Reply) {
+        self.next_approval += 1;
+        let id = ragon_web_server::auth::random_hex(8);
+        let thread = self.current(chat).unwrap_or_default();
+        self.insert_approval(
+            id.clone(),
+            Pending {
+                chat: chat.to_string(),
+                thread,
+                request: Value::Null,
+                method: "local/group".to_string(),
+                params: Value::Null,
+                replies: vec![reply, Reply::Decline],
+                free_text: false,
+                deadline: Instant::now() + self.config.approval_timeout,
+                seq: self.next_approval,
+                local: Some(local),
+                link: None,
+                group: Some(GroupAsk { folder: folder.to_string(), owner_only: false }),
+            },
+        );
+        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec![yes.to_string(), "Cancel".to_string()] });
     }
 
     /// Writes a refusal in the group's log (GR-15); false when `sender` or the group is over the
@@ -1501,6 +1592,11 @@ impl Hub {
                     ),
                 );
             }
+            "/desk" => {
+                // After the command word, which may carry the bot's name in a group (`/desk@Bot`).
+                let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
+                self.desk(chat, &rest).await;
+            }
             "/push" => self.repo_confirm(chat, RefusedAction::Push).await,
             "/merge" => self.repo_confirm(chat, RefusedAction::Merge).await,
             "/night" => {
@@ -1513,6 +1609,9 @@ impl Hub {
                 let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
                 self.auto_command(chat, &rest).await;
             }
+            "/help" | "/start" if self.config.settings.desk_work => self.notice(
+                chat, format!("{HELP}\n/desk <task> — work in the desk folder on your machine."),
+            ),
             "/help" | "/start" => self.notice(chat, HELP),
             "/pair" => self.notice(chat, "This chat is already paired."),
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
@@ -1702,6 +1801,60 @@ impl Hub {
             }
         };
         self.deliver(chat, &thread, text_input(text)).await;
+    }
+
+    /// `/desk <task>` (DESK_WORK DK-7, row DW6): a new thread that works in the folder the user chose
+    /// on the primary. The phone names no folder and no fallback exists: `ragon web` refuses the
+    /// start when nothing usable is chosen, and the refusal is what the phone reads. Only the
+    /// owner's chat, and not at `/airgapped on`, since the result is offered back through the
+    /// messenger. What the task makes comes back through `offer_files` like any file: named in the
+    /// answer, sent only after the user taps "Send it".
+    async fn desk(&mut self, chat: &str, task: &str) {
+        if !self.config.settings.desk_work {
+            self.notice(chat, ragon_web_server::desk_phone::DISABLED);
+            return;
+        }
+        if task.is_empty() {
+            self.notice(chat, "Say the task after the command: /desk make a one-page summary of notes.docx");
+            return;
+        }
+        if self.chat_refused(chat) || !self.owner_bound(chat) {
+            self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
+            return;
+        }
+        if self.airgapped {
+            self.notice(chat, "The air gap is on, so desk work from the phone is off: its files could not be sent back.");
+            return;
+        }
+        self.fresh_after_silence(chat);
+        if !self.current_open_here(chat).await {
+            return;
+        }
+        let started = self.agent_for(chat).request("thread/start", json!({ "prompt": "desk-work" })).await;
+        let thread = match started.as_ref().map(|result| result.pointer("/thread/id").and_then(Value::as_str)) {
+            Ok(Some(id)) => id.to_string(),
+            Ok(None) => {
+                self.notice(chat, "Desk work did not start: Ragon named no thread.");
+                return;
+            }
+            Err(err) if err.contains(crate::agent::FORBIDDEN_ERROR) => {
+                self.other_account(chat);
+                return;
+            }
+            Err(err) => {
+                self.notice(chat, format!("Desk work did not start: {err}"));
+                return;
+            }
+        };
+        self.subscribed.insert(thread.clone());
+        let name = thread_name(task);
+        let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
+        if topic_of(chat).is_some() {
+            self.send(Outbound::ThreadNamed { chat: chat.to_string(), name: name.clone() });
+        }
+        self.threads.started(chat, ThreadRef { id: thread.clone(), name, folder: None }, self.config.max_threads);
+        self.save_threads(Some(chat));
+        self.deliver(chat, &thread, text_input(task)).await;
     }
 
     /// A message with attachments: each goes into the thread's folder through `ragon web`, then the
@@ -2080,25 +2233,7 @@ impl Hub {
                 Ok(value) => auto_show_text(&value, &id),
                 Err(err) => format!("Scheduled automations could not be read: {err}"),
             },
-            AutoOp::Pause(id) => {
-                match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "PAUSED" }))).await {
-                    Ok(_) => format!("Paused {id}."),
-                    Err(err) => format!("Could not pause {id}: {err}"),
-                }
-            }
-            AutoOp::Resume(id) => {
-                match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "ACTIVE" }))).await {
-                    Ok(_) => format!("Resumed {id}."),
-                    Err(err) => format!("Could not resume {id}: {err}"),
-                }
-            }
-            AutoOp::Run(id) => match agent.web(&format!("/api/automations/{id}/run"), Some(json!({}))).await {
-                Ok(value) => match value.get("run_id").and_then(Value::as_str).filter(|r| !r.is_empty()) {
-                    Some(run) => format!("Started {id} ({run})."),
-                    None => format!("Started {id}."),
-                },
-                Err(err) => format!("Could not run {id}: {err}"),
-            },
+            op => auto_write(&agent, &op).await,
         };
         self.notice(chat, answer);
     }
@@ -2163,6 +2298,40 @@ impl Hub {
 
 }
 
+/// `/auto pause|resume|run <id>` through `ragon web`, and what to tell the chat.
+async fn auto_write(agent: &AgentHandle, op: &AutoOp) -> String {
+    match op {
+        AutoOp::Pause(id) => match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "PAUSED" }))).await {
+            Ok(_) => format!("Paused {id}."),
+            Err(err) => format!("Could not pause {id}: {err}"),
+        },
+        AutoOp::Resume(id) => match agent.web_request("PATCH", &format!("/api/automations/{id}"), Some(json!({ "status": "ACTIVE" }))).await {
+            Ok(_) => format!("Resumed {id}."),
+            Err(err) => format!("Could not resume {id}: {err}"),
+        },
+        AutoOp::Run(id) => match agent.web(&format!("/api/automations/{id}/run"), Some(json!({}))).await {
+            Ok(value) => match value.get("run_id").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                Some(run) => format!("Started {id} ({run})."),
+                None => format!("Started {id}."),
+            },
+            Err(err) => format!("Could not run {id}: {err}"),
+        },
+        AutoOp::List | AutoOp::Show(_) => String::new(),
+    }
+}
+
+/// Whether `/api/automations` lists `id` as this node's own automation that works in `folder` and
+/// nowhere else.
+fn automation_in_folder(listed: &Value, id: &str, folder: &str) -> bool {
+    listed.get("automations").and_then(Value::as_array).is_some_and(|items| {
+        items.iter().any(|item| {
+            item["id"].as_str() == Some(id)
+                && item["foreign"].as_bool() != Some(true)
+                && item.pointer("/file/cwds").and_then(Value::as_array).is_some_and(|cwds| !cwds.is_empty() && cwds.iter().all(|cwd| cwd.as_str() == Some(folder)))
+        })
+    })
+}
+
 /// A thread's last question and answer, for a Night Shift task's context.
 async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(String, String)> {
     {
@@ -2181,6 +2350,21 @@ async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(St
 }
 
 impl Hub {
+    /// Does what a group confirmed, unless the automation works elsewhere by now.
+    fn group_auto_confirmed(&self, chat: &str, folder: &str, op: AutoOp) {
+        let (AutoOp::Pause(id) | AutoOp::Resume(id) | AutoOp::Run(id)) = &op else { return };
+        let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
+        let (agent, chat, id, folder) = (self.agent_for(chat).clone(), chat.to_string(), id.clone(), folder.to_string());
+        tokio::spawn(async move {
+            let text = match agent.web("/api/automations", None).await {
+                Ok(listed) if automation_in_folder(&listed, &id, &folder) => auto_write(&agent, &op).await,
+                Ok(_) => format!("The automation {id} no longer belongs to this group's folder, so nothing was done."),
+                Err(err) => format!("Scheduled automations could not be read, so nothing was done: {err}"),
+            };
+            let _ = adapter.send(Outbound::Notice { chat, text });
+        });
+    }
+
     /// Queues a confirmed task through `ragon web` and says what Night Shift said.
     fn night_queue(&self, chat: &str, repo: &str, task: &str) {
         let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
@@ -3172,7 +3356,7 @@ impl Hub {
         let Some((approval, pending)) = open.pop() else { return false };
         let Some(choice) = text_choice(text, pending.replies.len()) else { return false };
         let (approval, reply) = (approval.clone(), pending.replies[choice].clone());
-        if several && matches!(reply, Reply::Approve) && self.may_answer(chat, sender, &approval).is_ok() {
+        if several && !matches!(reply, Reply::Decline) && self.may_answer(chat, sender, &approval).is_ok() {
             self.notice(chat, "Several requests are open here: press the button of the one you mean.");
             return true;
         }
@@ -3223,6 +3407,16 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
+                (Local::AutoOp { .. }, Reply::Approve) if off_node(adapter_of(&pending.chat)) && self.airgapped => {
+                    "Not sent: the air gap is on."
+                }
+                (Local::AutoOp { op }, Reply::Approve) => {
+                    if let Some(ask) = &pending.group {
+                        self.group_auto_confirmed(&pending.chat, &ask.folder, op.clone());
+                    }
+                    "Doing it."
+                }
+                (Local::AutoOp { .. }, _) => "Not done.",
                 (Local::LaunchPair { id }, _) if off_node(adapter_of(&pending.chat)) && self.airgapped => {
                     self.launch_pair_decide(id, false);
                     "Not sent: the air gap is on."
@@ -3454,6 +3648,8 @@ impl Hub {
             if let Some(pending) = self.approvals.remove(&approval) {
                 if let Some(local) = &pending.local {
                     let outcome = match local {
+                        Local::NightAdd { .. } | Local::AutoOp { .. } if pending.deadline > now => "Not done: this group's folder changed.",
+                        Local::AutoOp { .. } => "No answer in time; not done.",
                         Local::SendFile { .. } => "No answer in time; the file stays in the thread's folder.",
                         Local::NightAdd { .. } => "No answer in time; not queued.",
                         Local::LaunchPair { id } => {

@@ -978,13 +978,14 @@ function vetAnswersOnly(object: JsonObject, prompts: PromptSource, policy: Polic
     let out: JsonObject = {};
     switch (method) {
       case "initialize": {
-        // Only who the client says it is: its `capabilities` are not its to set.
+        // Only who the client says it is; its `capabilities` are not its to set. The experimental
+        // API is on because the app-server refuses a thread with `dynamicTools` without it.
         const info: JsonObject = {};
         const given = isObject(params.clientInfo) ? params.clientInfo : {};
         for (const field of ["name", "title", "version"]) {
           if (typeof given[field] === "string" || given[field] === null) info[field] = given[field];
         }
-        out = { clientInfo: info };
+        out = { clientInfo: info, capabilities: { experimentalApi: true } };
         break;
       }
       case "thread/start": {

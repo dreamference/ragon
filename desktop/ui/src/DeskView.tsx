@@ -98,13 +98,14 @@ export function TaskFolderDialog(props: {
   );
 }
 
-/** The two Undo buttons (§6.2), as markup only: what they may do, what is running, what was said. */
+/** The Undo buttons (§6.2), as markup only: what they may do, what is running, what was said. */
 export function DeskUndoButtons(props: {
   state: DeskUndoState;
   busy: boolean;
   message: { ok: boolean; text: string } | null;
   onChange: () => void;
   onTask: () => void;
+  onBack: () => void;
 }) {
   return (
     <div className="desk-undo" role="group" aria-label="Undo">
@@ -116,10 +117,17 @@ export function DeskUndoButtons(props: {
         title="Put the folder back as it was when the task started">
         Undo the whole task
       </button>
+      {props.state.canBack ? (
+        <button type="button" className="desk-undo-back" disabled={props.busy} onClick={props.onBack} title="Bring back the change that was just undone">
+          Bring it back
+        </button>
+      ) : null}
       {props.message ? <p className={props.message.ok ? "desk-undo-said" : "desk-undo-said warn"} role={props.message.ok ? "status" : "alert"}>{props.message.text}</p> : null}
     </div>
   );
 }
+
+const NO_UNDO: DeskUndoState = { canChange: false, canTask: false, canBack: false };
 
 /**
  * Undo in the plain view (§6.2, §7.3): "Undo this change" and "Undo the whole task" run `ragon desk undo`
@@ -128,12 +136,12 @@ export function DeskUndoButtons(props: {
  */
 export function DeskUndo(props: { root: string; revision?: string; api: DeskUndoApi; refresh: () => void; onUndone: () => void }) {
   const { root, api } = props;
-  const [state, setState] = useState<DeskUndoState>({ canChange: false, canTask: false });
+  const [state, setState] = useState<DeskUndoState>(NO_UNDO);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(() => {
-    return api.list(root).then((records) => setState(undoState(records)), () => setState({ canChange: false, canTask: false }));
+    return api.list(root).then((records) => setState(undoState(records)), () => setState(NO_UNDO));
   }, [api, root]);
 
   useEffect(() => {
@@ -142,7 +150,7 @@ export function DeskUndo(props: { root: string; revision?: string; api: DeskUndo
 
   if (!state.canChange && !message) return null;
 
-  const run = async (kind: "change" | "task") => {
+  const run = async (kind: "change" | "task" | "back") => {
     setBusy(true);
     setMessage(null);
     const outcome = await runDeskUndo(kind, root, api, async () => {
@@ -154,7 +162,7 @@ export function DeskUndo(props: { root: string; revision?: string; api: DeskUndo
     setBusy(false);
   };
 
-  return <DeskUndoButtons state={state} busy={busy} message={message} onChange={() => void run("change")} onTask={() => void run("task")} />;
+  return <DeskUndoButtons state={state} busy={busy} message={message} onChange={() => void run("change")} onTask={() => void run("task")} onBack={() => void run("back")} />;
 }
 
 /** Codex's own approval in plain words (§6.3): a sentence, "Show details", and the native answers. */

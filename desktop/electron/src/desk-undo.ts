@@ -19,6 +19,8 @@ export interface DeskSnapshotRecord {
   kind: "before_change" | "before_undo";
   task_start?: boolean;
   label?: string | null;
+  /** Set on the state an "Undo this change" saved: the snapshot it went back to. */
+  stepped_to?: number;
 }
 
 /** What the page gets back after an undo. */
@@ -136,13 +138,21 @@ export async function listSnapshots(ragon: string, dir: unknown, home: string, e
   return parsed.filter((entry): entry is DeskSnapshotRecord => typeof entry === "object" && entry !== null && typeof (entry as DeskSnapshotRecord).id === "number");
 }
 
-/** Restore the latest snapshot or this task's starting snapshot, by its exact id. */
-export async function undo(ragon: string, dir: string, task: string, target: "change" | "task", home: string, env: NodeJS.ProcessEnv = process.env): Promise<DeskUndoResult> {
+/**
+ * One undo: "change" goes one change further back on every call, "task" to the task's start, "back" brings
+ * back what the last "change" undid (only while nothing newer was recorded).
+ */
+export async function undo(ragon: string, dir: string, task: string, target: "change" | "task" | "back", home: string, env: NodeJS.ProcessEnv = process.env): Promise<DeskUndoResult> {
   const folder = await resolveFolder(dir, home, env);
   const records = snapshotsForTask(await listSnapshots(ragon, folder, home, env), task);
-  const snapshot = target === "task" ? records.find((record) => record.kind === "before_change" && record.task_start === true) : records.at(-1);
+  const last = records.at(-1);
+  if (target === "back" && last?.stepped_to === undefined) throw new Error("There is nothing to bring back");
+  const snapshot = target === "task" ? records.find((record) => record.kind === "before_change" && record.task_start === true) : last;
   if (!snapshot) throw new Error("There is nothing to undo yet");
-  const text = await run(ragon, folder, undoArguments(folder, snapshot.id), env);
+  const args = target !== "change"
+    ? undoArguments(folder, snapshot.id)
+    : ["desk", "undo", "-C", folder, "--latest-for-task", task, "--json"];
+  const text = await run(ragon, folder, args, env);
   try {
     const outcome = JSON.parse(text) as { restored?: { id?: unknown }; saved_present?: { id?: unknown } };
     const restored = outcome.restored?.id;

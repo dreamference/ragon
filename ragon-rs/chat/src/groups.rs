@@ -76,9 +76,11 @@ impl Folder {
 }
 
 /// The one line an unknown group gets, once (GR-1). It names the command with the group's id: some
-/// messengers show an id nowhere.
+/// messengers show an id nowhere. An id a shell would read (a Matrix room's `!`) is quoted.
 pub fn unknown_group(chat: &str) -> String {
     let (messenger, group) = chat.split_once(':').unwrap_or(("<messenger>", chat));
+    let plain = group.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    let group = if plain { group.to_string() } else { format!("'{}'", group.replace('\'', "'\\''")) };
     format!("I am not allowed in this group yet. The owner allows it on the primary with `ragon chat {messenger} group allow {group}`; until then I stay silent.")
 }
 

@@ -26,8 +26,8 @@ announced.
 
 | Command | What it does |
 |---|---|
-| `ragon node list` | Every node on the network, the model each serves, and the address to paste into other tools |
-| `ragon node use <name or address>` | Use that node from now on. An address works on networks that block discovery |
+| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed |
+| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery |
 | `ragon node forget` | Forget the node; the next start looks again |
 | `RAGON_NODE=<name> ragon …` | Another node, for one command |
 

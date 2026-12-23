@@ -1012,24 +1012,20 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
 <title>Forge sign-in</title>
 <p>Sign in to Ragon in this browser before returning to Forge.</p>
 <script>
-if (!location.hash) {
-    const form = document.createElement('form');
-    form.action = location.pathname + '#forge-return';
-    for (const [name, value] of new URLSearchParams(location.search)) {
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = name;
-        input.value = value;
-        Node.prototype.appendChild.call(form, input);
-    }
-    document.body.append(form);
-    HTMLFormElement.prototype.submit.call(form);
+const state = new URLSearchParams(location.search).get('state');
+if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
+    sessionStorage.setItem('ragon-forge-return', state);
+    location.replace(location.pathname + location.search);
 }
 </script>";
             let mut response = html(StatusCode::UNAUTHORIZED, RESUME);
+            // The script asks for the same address once more, now from this origin, so the browser adds
+            // the cookie. The address must not differ by a fragment alone: that would move within this
+            // page and send nothing. The tab remembers the `state` it retried, so a browser that is not
+            // signed in stays here instead of looping.
             // The hash permits only the fixed script in RESUME. Callback parameters stay in the URL.
             response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-                "default-src 'none'; script-src 'sha256-WZiJlNQaCEm6QiI6O9R66ZQs9b/N/c8gQ6cQIL2mAiM='; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'sha256-oAmQD761XsyKSVgtxVz0gVeZ976Ls4SN7colDlbdFFs='; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
             ));
             return secured(response);
         }
@@ -1525,7 +1521,8 @@ async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
 
-/// `/forge/`: account browsers use their own Forgejo session. Local control uses the owner session.
+/// `/forge/`: the node's forge, signed in as its owner. An account browser that signed in on the
+/// forge's own page keeps that Forgejo session instead.
 async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let git = crate::forge::is_git(request.uri().path());
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
@@ -1803,6 +1800,11 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     if !ask::valid_thread_id(thread) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "not a thread id" }));
     }
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let desk = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref());
+    if desk.is_err() {
+        return json_response(StatusCode::OK, json!({"level":"on", "thread":thread}));
+    }
     let folder = ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from));
     let on = thread_airgapped_on(Some(thread), folder.as_deref()) || user_airgap_level().level == ragon_airgapped::Level::On;
     json_response(StatusCode::OK, json!({ "level": if on { "on" } else { "off" }, "thread": thread }))
@@ -1866,11 +1868,24 @@ async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
 /// bridge to offer back (ask_files.rs).
 async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        // A desk thread's files leave the machine only with the air gap off for it as well.
+        if crate::desk_phone::sealed(Some(thread), &folder) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        return json_response(StatusCode::OK, json!({ "files": crate::desk_phone::changed_since(&folder, since) }));
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
+}
+
+/// The folder of a desk thread from a phone, while it is still the folder the user chose (desk_phone.rs).
+fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    crate::desk_phone::folder_of(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())
 }
 
 /// One file of an Ask thread's folder (`?thread=<id>&name=<relative name>`), never at a user-level
@@ -1880,10 +1895,22 @@ async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
     }
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let name = query.get("name").map(String::as_str).unwrap_or_default();
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        if crate::desk_phone::sealed(Some(thread), &folder) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        // DW2's send check, run on the blocking pool: it opens and reads the file once.
+        let name = name.to_string();
+        return match tokio::task::spawn_blocking(move || crate::desk_phone::file_of(&folder, &name)).await {
+            Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+            Ok(Err(error)) => json_response(StatusCode::NOT_FOUND, json!({ "error": error })),
+            Err(_) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "the file could not be read" })),
+        };
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let name = query.get("name").map(String::as_str).unwrap_or_default();
     let Some(path) = crate::ask_files::file_in(&folder, name) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "no such file in the thread's folder" }));
     };

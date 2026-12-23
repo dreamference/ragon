@@ -225,6 +225,7 @@ function attachSurface(
       locale,
       run: options.run,
       env,
+      stopServer: () => server.stop(),
       refresh: () => post({ channel: ACCOUNT_UPDATED_FRAME.channel, payload: { method: "account/updated", params: {} } }),
     },
     filter,

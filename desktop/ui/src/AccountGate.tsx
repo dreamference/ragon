@@ -14,6 +14,7 @@ import {
 import { RagonMark } from "./icons";
 
 export type Submit = (mode: FormMode, username: string, password: string) => Promise<SignInAnswer>;
+export type Trust = (certificate: string) => Promise<{ ok: boolean; message: string | null }>;
 type ReplacePassword = (username: string, password: string, newPassword: string) => Promise<SignInAnswer>;
 
 /** The company-account choice: the main process starts the server's device-code login and opens the page. */
@@ -113,6 +114,66 @@ export function wrapFocus<T>(items: readonly T[], active: unknown, back: boolean
 }
 
 const firstMode = (view: AccountView): FormMode => (view.kind === "createFirst" ? "create" : "signIn");
+
+/** The yes to the replaced primary: null when it is trusted, else why not. */
+export async function pressTrust(trust: Trust, certificate: string): Promise<string | null> {
+  try {
+    const answer = await trust(certificate);
+    return answer.ok ? null : answer.message ?? "";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** The one question about a replaced primary. "Not now" has the focus: Enter alone trusts nothing. */
+export function ReplacedDialog(props: {
+  state: AccountState;
+  view: Extract<AccountView, { kind: "replaced" }>;
+  trust: Trust;
+  onTrusted: () => void;
+  onDismiss: () => void;
+  /** For the test renderer: the error to draw first. */
+  initialError?: string;
+}) {
+  const { view } = props;
+  const text = props.state.text;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(props.initialError ?? null);
+  const no = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (!busy) no.current?.focus(); }, [busy]);
+  const yes = async () => {
+    setBusy(true);
+    setError(null);
+    const failed = await pressTrust(props.trust, view.certificate);
+    setBusy(false);
+    if (failed === null) props.onTrusted();
+    else setError(failed || say(text, "AccountsUnreachable"));
+  };
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Tab") {
+      const next = wrapFocus([...event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled])")], document.activeElement, event.shiftKey);
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+    } else if (event.key === "Escape" && !busy) {
+      event.preventDefault();
+      props.onDismiss();
+    }
+  };
+  return (
+    <div className="dialog-backdrop" onKeyDown={keys}>
+      <section className="dialog account-gate" role="alertdialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body" aria-busy={busy || undefined}>
+        <header><RagonMark size={24} /><h2 id="account-title">{say(text, "ReplacedTitle", view.name)}</h2></header>
+        <p id="account-body" className="dialog-note">{say(text, "ReplacedAsk", view.name)}</p>
+        {error ? <p id="account-error" className="account-error" role="alert">{error}</p> : null}
+        <div className="buttons dialog-buttons">
+          <button disabled={busy} onClick={() => void yes()}>{say(text, "TrustAction")}</button>
+          <button ref={no} className="primary" disabled={busy} onClick={props.onDismiss}>{say(text, "NotNowAction")}</button>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 export function AccountGate(props: {
   state: AccountState;

@@ -88,6 +88,9 @@ def assembled(events):
             delta, block = event["delta"], message["content"][event["index"]]
             if delta["type"] == "text_delta":
                 block["text"] += delta["text"]
+            elif delta["type"] in ("thinking_delta", "signature_delta"):
+                name = delta["type"].removesuffix("_delta")
+                block[name] += delta[name]
             else:
                 pieces[event["index"]] = pieces.get(event["index"], "") + delta["partial_json"]
         elif event["type"] == "message_delta":

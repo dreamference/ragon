@@ -1996,6 +1996,7 @@ async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Que
                 let read = match tokio::time::timeout_at(limit, runner.run(request)).await {
                     Ok(RunAnswer::Done { result }) => ask::Read::Answer(result),
                     Ok(RunAnswer::Failed { reason }) => ask::Read::Refused(reason),
+                    Ok(RunAnswer::Busy) => ask::Read::Refused(text::say(text::MEMBER_BUSY, &[])),
                     _ => ask::Read::Unanswered,
                 };
                 ask::status_facts(&node, action, &read, &audit::stamp(server.admin.clock.now()))
@@ -2733,6 +2734,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                     None => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
                 }
             }
+            RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2807,6 +2809,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             RunAnswer::Failed { reason } if known_unavailable_failure_code(&reason).is_some() => {
                 answer(StatusCode::OK, json!({ "items": [] }))
             }
+            RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2848,6 +2851,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                 None => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
             }
         }
+        RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
         RunAnswer::Unavailable => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
         _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
     }
@@ -3654,7 +3658,7 @@ async fn run(
     // One changing action per node at a time; reads never wait for it and never take it (RQ-24.1, RQ-24.2).
     let changing = risk != "read";
     // A move of the primary changes every node, so it holds every node's lock, all or none.
-    let locked: Vec<String> = if !changing {
+    let mut locked: Vec<String> = if !changing {
         Vec::new()
     } else if lock::group_wide(&action, &inputs) {
         std::iter::once(target_node.clone()).chain(parts.fleet.nodes().into_iter().map(|known| known.id).filter(|id| *id != target_node)).collect()
@@ -3683,7 +3687,10 @@ async fn run(
     if changing {
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
-        if let Err((busy, held)) = taken {
+        if taken.is_err() && lock::forced_power(&action, &inputs) {
+            // Forced past the holder, whose lock stays as it is: this request holds none.
+            locked.clear();
+        } else if let Err((busy, held)) = taken {
             // Nothing was sent: the memory claim goes so an identical retry can run, while the durable
             // claim stays bound (to this intent and phase) so a changed request under the key is refused.
             if remember {
@@ -4029,17 +4036,18 @@ async fn run(
             }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
-        RunAnswer::Unavailable => {
+        RunAnswer::Busy | RunAnswer::Unavailable => {
+            let busy = matches!(outcome, RunAnswer::Busy);
             release();
             if remember {
                 admin.state().forget(&receipt_actor, &nonce);
             }
             settle(ClaimPhase::Retryable, None, None);
             if let Some((id, _)) = &ask {
-                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: String::new() });
+                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: if busy { text::say(text::MEMBER_BUSY, &[]) } else { String::new() } });
             }
             write("failed", None);
-            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+            failure(StatusCode::SERVICE_UNAVAILABLE, if busy { text::MEMBER_BUSY } else { text::NOT_READY }, json!({}))
         }
     }
 }
