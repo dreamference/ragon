@@ -25,6 +25,7 @@ from dreamference.admin.backups import AdminBackups
 from dreamference.audit.admin_audit import AdminAudit, AdminAuditError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES
+from dreamference.vllm_server.model_gate_settings import GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 
@@ -791,10 +792,19 @@ class AdminLocalReads:
         del inputs
         if not AdminAccounts().owns_primary():
             return cls._refused("Placement rules live on the primary node only.", code="ownership")
-        stored_doc = _read_json_dict(_state_dir() / PLACEMENT_RUNTIME_FILE)
+        settings = GateSettings()
+        settings.adopt_legacy()
+        stored_doc = _read_json_dict(settings.gate_dir / PLACEMENT_RUNTIME_FILE)
         capacities = cls._placement_capacities(stored_doc)
         raw_rules = stored_doc.get("rules")
-        rules: Mapping[str, Any] = raw_rules if isinstance(raw_rules, Mapping) else {}
+        try:
+            # What the gate applies: `placement.json`'s rules, then Admin's over them.
+            rules: Mapping[str, Any] = {
+                **(raw_rules if isinstance(raw_rules, Mapping) else {}),
+                **settings.rules(),
+            }
+        except ValueError as err:
+            return cls._refused(str(err), code="inputs")
         node_ids = list(cls.known_node_ids())
         for pid in (*capacities, *rules):
             if isinstance(pid, str) and pid and pid not in node_ids:
