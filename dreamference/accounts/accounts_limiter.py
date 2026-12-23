@@ -34,6 +34,8 @@ CODE_BLOCK_S: Final[int] = 900
 ATTEMPTS_PER_REQUEST: Final[int] = 5
 ENTERPRISE_PER_SOURCE: Final[int] = 30
 ENTERPRISE_WINDOW_S: Final[int] = 60
+DEVICE_STARTS_PER_SOURCE: Final[int] = 30
+DEVICE_START_WINDOW_S: Final[int] = 60
 # The most sources or account names remembered in one table; the least recently used go first.
 TABLE_LIMIT: Final[int] = 10_000
 
@@ -75,6 +77,7 @@ class AccountsLimiter:
         self.codes: OrderedDict[str, Tally] = OrderedDict()
         self.signups: OrderedDict[str, Tally] = OrderedDict()
         self.enterprise: OrderedDict[str, Tally] = OrderedDict()
+        self.device_starts: OrderedDict[str, Tally] = OrderedDict()
         self.all_signups = Tally()
 
     # ----- the tables ---------------------------------------------------------------------
@@ -206,6 +209,20 @@ class AccountsLimiter:
         return wait
 
     # ----- device codes and pairing codes -------------------------------------------------
+
+    def device_start_wait(self, source: str) -> int:
+        """Admits and counts one new device sign-in: 30 a minute per source, as a company start.
+
+        Anyone who reaches the gate may ask for a code, and each is held for its lifetime.
+        """
+        with self.lock:
+            row = self._tally(self.device_starts, source)
+            wait = self._window_wait(row, DEVICE_STARTS_PER_SOURCE, DEVICE_START_WINDOW_S)
+            if not wait:
+                row.times.append(self.clock())
+        if wait:
+            self.audit(DEVICE, "-", "-", RATE_LIMITED)
+        return wait
 
     def code_wait(self, source: str, kind: str) -> int:
         """Whether this source may try a user code (`DEVICE`) or pairing code (`PAIRING`)."""

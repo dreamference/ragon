@@ -1156,6 +1156,55 @@ def test_only_the_auth_routes_go_to_the_accounts_service():
         assert not ModelGateService.is_account_route(path), path
 
 
+DEVICE_CODE = "/api/accounts/deviceauth/usercode"
+DEVICE_POLL = "/api/accounts/deviceauth/token"
+
+
+def test_only_the_device_sign_ins_own_requests_are_account_routes():
+    for method, path in (
+        ("POST", DEVICE_CODE),
+        ("POST", DEVICE_POLL),
+        ("POST", DEVICE_POLL + "?x=1"),
+        ("GET", "/codex/device"),
+    ):
+        assert ModelGateService.is_device_route(method, path), (method, path)
+    for method, path in (
+        ("GET", DEVICE_CODE),
+        ("DELETE", DEVICE_POLL),
+        ("POST", "/codex/device"),
+        ("POST", "/api/accounts/deviceauth"),
+        ("POST", "/api/accounts/deviceauth/approve"),
+        ("POST", DEVICE_CODE + "/x"),
+        ("POST", "/api/accounts/other"),
+        ("POST", "/oauth/device/code"),
+        ("POST", "/oauth/device/approve"),
+    ):
+        assert not ModelGateService.is_device_route(method, path), (method, path)
+        assert not ModelGateService.is_account_route(path), path
+
+
+def test_a_device_sign_in_goes_through_the_gate_and_its_neighbours_do_not(accounts_live):
+    port = accounts_live["port"]
+    with post(port, DEVICE_CODE, b'{"client_id": "ragon"}') as response:
+        started = json.loads(response.read())
+    assert set(started) == {"device_auth_id", "user_code", "interval"}
+    poll = {name: started[name] for name in ("device_auth_id", "user_code")}
+    with pytest.raises(urllib.error.HTTPError) as pending:
+        post(port, DEVICE_POLL, json.dumps(poll).encode())
+    assert pending.value.code == 403, "pending, in the accounts service's own words"
+    # The page Codex names sends the browser to the primary's own web page.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("GET", "/codex/device")
+    page = connection.getresponse()
+    assert (page.status, page.getheader("Location")) == (302, "https://box.local:3100/device")
+    connection.close()
+    assert StandIn.seen == [], "the engine saw none of them"
+    # A neighbour is no sign-in route: it goes where every other path goes.
+    with contextlib.suppress(urllib.error.HTTPError):
+        post(port, "/api/accounts/deviceauth/approve", b"{}")
+    assert [path for _method, path, *_ in StandIn.seen] == ["/api/accounts/deviceauth/approve"]
+
+
 # -- the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6) ------------
 
 
