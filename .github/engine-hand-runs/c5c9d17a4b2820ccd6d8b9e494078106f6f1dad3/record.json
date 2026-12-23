@@ -12,6 +12,121 @@
     "tiny_structured",
     "tiny_tokenizer"
   ],
+  "cases": {
+    "tiny_chat": [
+      "test_greedy_chat",
+      "test_responses_stream",
+      "test_chat_stream_matches_completion",
+      "test_tool_call_over_http[tool-call]"
+    ],
+    "tiny_chat_fields": [
+      "test_tokenize_counts_the_prompt_the_model_reads[plain]",
+      "test_tokenize_counts_the_prompt_the_model_reads[no-thinking]",
+      "test_tokenize_counts_the_prompt_the_model_reads[effort]",
+      "test_tokenize_counts_the_prompt_the_model_reads[tools]",
+      "test_tokenize_counts_the_prompt_the_model_reads[tools-none]",
+      "test_tokenize_counts_the_prompt_the_model_reads[tools-named]",
+      "test_tokenize_counts_the_prompt_the_model_reads[history]",
+      "test_tokenize_counts_the_prompt_the_model_reads[continued]",
+      "test_tokenize_sees_the_tools",
+      "test_tokenize_answers_without_running",
+      "test_matched_stop[K-O-K]",
+      "test_matched_stop[stop1-O-K]",
+      "test_matched_stop[stop2--O]",
+      "test_matched_stop[stop3-OK-None]",
+      "test_matched_stop[None-OK-None]",
+      "test_matched_stop_is_named_only_when_asked[None]",
+      "test_matched_stop_is_named_only_when_asked[False]",
+      "test_matched_stop_is_named_only_when_asked[True]",
+      "test_last_turn_is_continued",
+      "test_thinking_budget[None-OK-]",
+      "test_thinking_budget[0--OK]",
+      "test_thinking_budget[1-O-OK]",
+      "test_thinking_budget[2-OK-OK]",
+      "test_thinking_budget[3-OK-]",
+      "test_a_budget_ends_with_its_request",
+      "test_thinking_budget_then_a_grammar",
+      "test_thinking_budget_without_thinking",
+      "test_tool_arguments_are_streamed",
+      "test_a_cut_call_is_left_unfinished[2-{]",
+      "test_a_cut_call_is_left_unfinished[3-{\"key\":\"]",
+      "test_a_cut_call_is_left_unfinished[5-{\"key\":\"first \\\\\"second\\\\\"]",
+      "test_only_a_finished_call_is_a_call[name]",
+      "test_only_a_finished_call_is_a_call[function-quoted]",
+      "test_only_a_finished_call_is_a_call[call-quoted]",
+      "test_only_a_finished_call_is_a_call[no-arguments]",
+      "test_cached_tokens"
+    ],
+    "tiny_context_limit": [
+      "test_exact_limit",
+      "test_chat",
+      "test_responses"
+    ],
+    "tiny_drafter": [
+      "test_drafter_does_not_change_greedy_output[tree]",
+      "test_drafter_does_not_change_greedy_output[chain]",
+      "test_drafter_does_not_change_greedy_output[lookup]",
+      "test_thinking_budget_holds_on_every_decode_path[plain]",
+      "test_thinking_budget_holds_on_every_decode_path[tree]",
+      "test_thinking_budget_holds_on_every_decode_path[chain]",
+      "test_thinking_budget_holds_on_every_decode_path[lookup]",
+      "test_thinking_budgets_in_one_batch[plain]",
+      "test_thinking_budgets_in_one_batch[tree]",
+      "test_thinking_budgets_in_one_batch[chain]",
+      "test_thinking_budgets_in_one_batch[lookup]",
+      "test_thinking_budgets_ride_along",
+      "test_a_budgeted_draw_is_the_same_in_a_batch[drafting]",
+      "test_a_budgeted_draw_is_the_same_in_a_batch[plain]",
+      "test_a_bad_score_ends_a_budgeted_request_in_a_batch[drafting]",
+      "test_a_bad_score_ends_a_budgeted_request_in_a_batch[plain]",
+      "test_cold_prompts_beside_a_decoding_request[tree]",
+      "test_cold_prompts_beside_a_decoding_request[chain]"
+    ],
+    "tiny_kv_pool": [
+      "test_small_pool_queues_and_answers_correctly"
+    ],
+    "tiny_memory_gate": [
+      "test_start_refused",
+      "test_requests_refused_then_served"
+    ],
+    "tiny_request_span": [
+      "test_same_answers_metrics_and_log_with_the_span_on_and_off",
+      "test_nothing_of_a_request_is_in_a_record",
+      "test_a_trace_is_continued_only_for_the_holder_of_the_key",
+      "test_low_host_memory_is_a_refusal",
+      "test_a_client_that_leaves_cancels",
+      "test_a_stop_ends_every_open_request_once",
+      "test_an_error_in_the_stream"
+    ],
+    "tiny_sessions": [
+      "test_alternating_conversations"
+    ],
+    "tiny_structured": [
+      "test_check_accepts[[1,2]]",
+      "test_check_accepts[[3,1.0]]",
+      "test_check_accepts[[3,1e0]]",
+      "test_check_refuses[[1,2]-[true,2]]",
+      "test_check_refuses[[1,2]-[1,true]]",
+      "test_check_refuses[[1,2]-[3,1.0000000000000001]]",
+      "test_check_refuses[[1,2]-[3,NaN]]",
+      "test_check_refuses[\"ready\":true-\"ready\":1]",
+      "test_check_refuses[\"ready\":true-\"ready\":1,\"ready\":true]",
+      "test_check_refuses[}}-}} OK]",
+      "test_chat_schema[default]",
+      "test_responses_schema[default]",
+      "test_unsupported_schema_is_refused[default]",
+      "test_chat_schema[on]",
+      "test_responses_schema[on]",
+      "test_unsupported_schema_is_refused[on]"
+    ],
+    "tiny_tokenizer": [
+      "test_token_ids[served]",
+      "test_token_ids[own]",
+      "test_rendered_prompts",
+      "test_chat_ids",
+      "test_served_prompts"
+    ]
+  },
   "results_sha256": "82124784961359be77ddef28c6cf0165f8a8d1d8d1954fc3e71052def5c2405b",
   "server_sha256": "747bdc07d59767832b08479deb9be059b10c67b4f0787839d4e4a49fc6987c5c",
   "ctest_exit": 0,

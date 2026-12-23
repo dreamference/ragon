@@ -31,7 +31,6 @@ CONTRACTS = (
     "tiny_structured",
     "tiny_tokenizer",
 )
-PIN = "a" * 40
 OTHER = "b" * 40
 PASS = "....                                  [100%]\n4 passed in 0.01s\n"
 
@@ -116,6 +115,31 @@ def report(outputs: dict[str, str | None], status: dict[str, str] | None = None)
     return ET.tostring(suite)
 
 
+def git(folder: Path, *command: str) -> str:
+    identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
+    return subprocess.check_output(
+        ["git", "-C", str(folder), *identity, *command], text=True
+    ).strip()
+
+
+def engine_with(folder: Path, contract: str) -> str:
+    """An engine checkout whose contracts all hold `contract`, at the commit returned."""
+    (folder / "tests/server").mkdir(parents=True)
+    for name in CONTRACTS:
+        (folder / f"tests/server/{name}.py").write_text(contract)
+    git(folder, "init", "-q")
+    git(folder, "add", ".")
+    git(folder, "commit", "-qm", "fixture")
+    return git(folder, "rev-parse", "HEAD")
+
+
+FOUR_CASES = (
+    "import pytest\n\n@pytest.mark.parametrize('n', range(3))\ndef test_reply(n):\n    pass\n\n"
+    "def test_stream():\n    pass\n"
+)
+CASES = ["test_reply[0]", "test_reply[1]", "test_reply[2]", "test_stream"]
+
+
 class HandRun:
     """A product commit that pins an engine, with one recorded hand run."""
 
@@ -123,23 +147,28 @@ class HandRun:
         self.root = root
         (root / "scripts").mkdir()
         shutil.copy(SCRIPT, root / "scripts")
-        for command in (
-            ["init", "-q"],
-            ["update-index", "--add", "--cacheinfo", f"160000,{PIN},ragon-engine"],
-            ["commit", "-qm", "fixture"],
-        ):
-            identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
-            subprocess.run(["git", *identity, *command], cwd=root, check=True)
-        self.folder = root / ".github/engine-hand-runs" / PIN
+        self.pin = engine_with(root / "ragon-engine", FOUR_CASES)
+        git(root, "init", "-q")
+        git(root, "update-index", "--add", "--cacheinfo", f"160000,{self.pin},ragon-engine")
+        git(root, "commit", "-qm", "fixture")
+        self.folder = root / ".github/engine-hand-runs" / self.pin
         self.folder.mkdir(parents=True)
         self.write(report(dict.fromkeys(CONTRACTS, PASS)))
 
     def write(self, results: bytes, **changes: object) -> None:
-        """Record these results, with a true checksum unless a change says otherwise."""
+        """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         self.sha256 = hashlib.sha256(results).hexdigest()
-        record = {"engine_commit": PIN, "tests": list(CONTRACTS), "results_sha256": self.sha256}
+        record = {
+            "engine_commit": self.pin,
+            "tests": list(CONTRACTS),
+            "cases": dict.fromkeys(CONTRACTS, CASES),
+            "results_sha256": self.sha256,
+            "ctest_exit": 0,
+        } | changes
         (self.folder / "results.xml").write_bytes(results)
-        (self.folder / "record.json").write_text(json.dumps(record | changes))
+        (self.folder / "record.json").write_text(
+            json.dumps({name: value for name, value in record.items() if value is not None})
+        )
 
     def gate(self, event: str = "push", commit: str = "", sha256: str = "") -> str | None:
         """Run the workflow's own step; None when it passes, else its output."""
@@ -173,7 +202,7 @@ def recorded(tmp_path: Path) -> HandRun:
 def test_complete_record_passes_on_every_event(recorded: HandRun) -> None:
     assert recorded.gate("push") is None
     assert recorded.gate("pull_request") is None
-    assert recorded.gate("workflow_dispatch", PIN, recorded.sha256) is None
+    assert recorded.gate("workflow_dispatch", recorded.pin, recorded.sha256) is None
 
 
 @pytest.mark.parametrize(
@@ -181,16 +210,17 @@ def test_complete_record_passes_on_every_event(recorded: HandRun) -> None:
     [
         (OTHER, None, "stale"),
         ("", None, "stale"),
-        (PIN[:12], None, "stale"),
-        (PIN, "0" * 64, "the manual start names"),
-        (PIN, "", "the manual start names"),
-        (PIN, "$(touch injected)", "the manual start names"),
+        ("short", None, "stale"),
+        ("pin", "0" * 64, "the manual start names"),
+        ("pin", "", "the manual start names"),
+        ("pin", "$(touch injected)", "the manual start names"),
     ],
 )
 def test_manual_start_must_name_this_pins_run(
     recorded: HandRun, commit: str, sha256: str | None, error: str
 ) -> None:
     given = recorded.sha256 if sha256 is None else sha256
+    commit = {"pin": recorded.pin, "short": recorded.pin[:12]}.get(commit, commit)
     output = recorded.gate("workflow_dispatch", commit, given)
     assert output and "::error::" in output and error in output
     assert not (recorded.root / "injected").exists()
@@ -215,6 +245,40 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
     "partial list": (
         lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), tests=CONTRACTS[1:]),
         "missing in the record's test list: tiny_chat",
+    ),
+    "no exit": (
+        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), ctest_exit=None),
+        "cannot be read: KeyError('ctest_exit')",
+    ),
+    "exit 8": (
+        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), ctest_exit=8),
+        "CTest's exit was 8, not 0",
+    ),
+    "exit false": (
+        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), ctest_exit=False),
+        "CTest's exit was False, not 0",
+    ),
+    "no cases": (
+        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), cases=None),
+        "cannot be read: KeyError('cases')",
+    ),
+    "fewer cases, named so": (
+        lambda run: run.write(
+            report(dict.fromkeys(CONTRACTS, "3 passed in 0.01s")),
+            cases=dict.fromkeys(CONTRACTS, CASES[:3]),
+        ),
+        "tiny_chat: the record lacks the engine's cases test_stream",
+    ),
+    "another case": (
+        lambda run: run.write(
+            report(dict.fromkeys(CONTRACTS, PASS)),
+            cases={name: [*CASES[:3], "test_other"] for name in CONTRACTS},
+        ),
+        "tiny_chat: the engine has no cases test_other",
+    ),
+    "edited engine": (
+        lambda run: (run.root / "ragon-engine/tests/server/tiny_chat.py").write_text("edited"),
+        "is not a clean checkout",
     ),
     "unknown contract": (
         lambda run: run.write(report(dict.fromkeys((*CONTRACTS, "tiny_new"), PASS))),
@@ -249,8 +313,8 @@ def test_ctest_status_other_than_run_is_refused(recorded: HandRun, status: str) 
 @pytest.mark.parametrize(
     ("output", "error"),
     [
-        ("=== 2 passed, 1 warning in 61.00s (0:01:01) ===", None),
-        ("2 passed, 3 subtests passed in 0.01s", None),
+        ("=== 4 passed, 1 warning in 61.00s (0:01:01) ===", None),
+        ("4 passed, 3 subtests passed in 0.01s", None),
         ("1 passed, 1 skipped, 2 warnings in 0.01s", "pytest reports 1 skipped"),
         ("1 failed, 1 passed in 0.01s", "pytest reports 1 failed"),
         ("1 passed, 1 error in 0.01s", "pytest reports 1 error"),
@@ -258,8 +322,10 @@ def test_ctest_status_other_than_run_is_refused(recorded: HandRun, status: str) 
         ("1 passed, 1 xpassed in 0.01s", "pytest reports 1 xpassed"),
         ("1 passed, 3 deselected in 0.01s", "pytest reports 3 deselected"),
         ("1 passed, 1 rerun in 0.01s", "pytest reports 1 rerun"),
-        ("0 passed in 0.01s", "pytest passed no case"),
-        ("1 warning in 0.01s", "pytest passed no case"),
+        ("0 passed in 0.01s", "0 of its 4 cases passed"),
+        ("2 passed in 0.01s", "2 of its 4 cases passed"),
+        ("5 passed in 0.01s", "5 of its 4 cases passed"),
+        ("1 warning in 0.01s", "0 of its 4 cases passed"),
         ("no tests ran in 0.01s", "missing pytest summary"),
         (None, "missing pytest summary"),
         ("starting pytest\n2 requests in total", "missing pytest summary"),
@@ -285,52 +351,111 @@ def test_committed_records_prove_their_own_engine_only() -> None:
     records = ROOT / ".github/engine-hand-runs"
     for folder in records.iterdir():
         digest = json.loads((folder / "record.json").read_text())["results_sha256"]
-        assert hand_run.check(records, folder.name, folder.name, digest) == []
-        assert hand_run.check(records, PIN, folder.name, digest)[0].startswith("stale")
+        assert hand_run.check(records, folder.name, folder.name, digest, None) == []
+        assert hand_run.check(records, OTHER, folder.name, digest, None)[0].startswith("stale")
 
 
-@pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
-@pytest.mark.parametrize("fault", [None, "skip", "fail", "absent", "dirty", "other build"])
-def test_hand_run_records_what_ctest_did(tmp_path: Path, fault: str | None) -> None:
-    engine, build, records = (tmp_path / name for name in ("engine", "build", "records"))
-    (build / "server").mkdir(parents=True)
-    engine.mkdir()
-    (engine / "source").write_text("built")
-    git = ["git", "-C", str(engine), "-c", "user.name=f", "-c", "user.email=f@example.invalid"]
-    for command in (["init", "-q"], ["add", "source"], ["commit", "-qm", "fixture"]):
-        subprocess.run([*git, *command], check=True)
-    commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-    # More than CTest's default limit of 1,024 bytes stands before pytest's closing summary.
-    contract = "    print('x' * 2048, Path.home(), socket.gethostname())\n"
-    contract += {"skip": "    pytest.skip('case')\n", "fail": "    assert False\n"}.get(
-        fault or "", ""
-    )
-    (build / "server/test_contract.py").write_text(
-        "import socket\nfrom pathlib import Path\nimport pytest\n\n"
-        "def test_reply():\n    pass\n\ndef test_contract():\n" + contract
-    )
-    names = CONTRACTS[1:] if fault == "absent" else CONTRACTS
-    (build / "server/CTestTestfile.cmake").write_text(
-        "\n".join(
-            f'add_test({name} "{Path(sys.executable).as_posix()}" -m pytest -q -s test_contract.py)'
-            for name in names
+class Build:
+    """A finished engine_server_build.sh whose contracts need no GPU; CTest and pytest are the real ones."""
+
+    def __init__(self, root: Path, contract: str) -> None:
+        self.engine, self.build, self.records = (
+            root / name for name in ("engine", "build", "records")
         )
-    )
-    (build / "server/ragon-serve").write_text("server")
-    (build / "registered.json").write_text(json.dumps({"tests": [{"name": n} for n in names]}))
-    (build / "commit").write_text(OTHER if fault == "other build" else commit)
-    if fault == "dirty":
-        (engine / "source").write_text("edited")
+        self.commit = engine_with(self.engine, contract)
+        (self.build / "server").mkdir(parents=True)
+        (self.build / "server/ragon-serve").write_text("server")
+        (self.build / "commit").write_text(self.commit)
+        self.register()
 
-    problems = hand_run.run(engine, build, records)
+    def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
+        python = Path(sys.executable).as_posix()
+        (self.build / "server/CTestTestfile.cmake").write_text(
+            "\n".join(
+                f'add_test({name} "{python}" -B -m pytest -q -s {options} -p no:cacheprovider '
+                f'"{self.engine}/tests/server/{name}.py")'
+                for name in names
+            )
+        )
+        (self.build / "registered.json").write_text(
+            json.dumps({"tests": [{"name": name} for name in names]})
+        )
 
-    if fault in {"dirty", "other build"}:
-        assert problems and not records.exists()
-        return
-    assert hand_run.check(records, commit, commit, None) == problems
-    expected = {"skip": "tiny_chat: pytest reports 1 skipped", "fail": "tiny_chat: failed",
-                "absent": "missing in the results: tiny_chat"}  # fmt: skip
-    assert expected[fault] in problems if fault else problems == []
-    results = (records / commit / "results.xml").read_text()
+    def run(self) -> list[str]:
+        return hand_run.run(self.engine, self.build, self.records)
+
+
+# More than CTest's default limit of 1,024 bytes stands before pytest's closing summary.
+CONTRACT = (
+    "import os\nimport socket\nfrom pathlib import Path\nimport pytest\n\ndef test_reply():\n    pass\n\n"
+    "def test_contract():\n    print('x' * 2048, Path.home(), socket.gethostname())\n"
+)
+needs_ctest = pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
+
+
+@needs_ctest
+def test_a_complete_hand_run_becomes_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = Build(tmp_path, CONTRACT)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k reply")  # must not narrow the run
+    assert built.run() == []
+    folder = built.records / built.commit
+    record = json.loads((folder / "record.json").read_text())
+    assert record["cases"] == {name: ["test_reply", "test_contract"] for name in CONTRACTS}
+    results = (folder / "results.xml").read_text()
     assert "x" * 2048 in results
     assert str(Path.home()) not in results and socket.gethostname() not in results
+    # A proven record is never replaced by another run.
+    assert "exists already" in built.run()[0]
+    assert (folder / "results.xml").read_text() == results
+
+
+@needs_ctest
+@pytest.mark.parametrize(
+    ("line", "error"),
+    [
+        ("    pytest.skip('case')\n", "tiny_chat: pytest reports 1 skipped"),
+        ("    assert False\n", "tiny_chat: failed"),
+    ],
+)
+def test_a_failed_hand_run_writes_no_record_and_can_be_repeated(
+    tmp_path: Path, line: str, error: str
+) -> None:
+    built = Build(tmp_path, CONTRACT + "    if not os.environ.get('FIXED'):\n    " + line)
+    for _ in range(2):
+        assert error in built.run()
+        assert not built.records.exists()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FIXED", "1")
+        assert built.run() == []
+    assert (built.records / built.commit / "record.json").is_file()
+
+
+@needs_ctest
+def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
+    """Narrower discovery reports neither a skip nor a deselection."""
+    built = Build(tmp_path, CONTRACT)
+    built.register(options="-o python_functions=test_reply")
+    problems = built.run()
+    assert all(f"{name}: 1 of its 2 cases passed" in problems for name in CONTRACTS)
+    assert not built.records.exists()
+
+
+@needs_ctest
+def test_a_contract_the_build_lacks_is_missing(tmp_path: Path) -> None:
+    built = Build(tmp_path, CONTRACT)
+    built.register(CONTRACTS[1:])
+    assert "missing in the results: tiny_chat" in built.run()
+    assert not built.records.exists()
+
+
+@pytest.mark.parametrize("fault", ["edited engine", "another build"])
+def test_a_hand_run_needs_the_build_of_a_clean_commit(tmp_path: Path, fault: str) -> None:
+    built = Build(tmp_path, CONTRACT)
+    if fault == "another build":
+        (built.build / "commit").write_text(OTHER)
+    else:
+        (built.engine / "tests/server/tiny_chat.py").write_text("edited")
+    assert "the build is of" in built.run()[0]
+    assert not built.records.exists()

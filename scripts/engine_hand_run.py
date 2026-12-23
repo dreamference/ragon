@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -68,20 +70,57 @@ def differences(names: Iterable[str], where: str) -> list[str]:
     return problems
 
 
-def summary_problem(output: str) -> str | None:
-    """Why pytest's closing summary does not say that every case passed, or None."""
+def plain_environment() -> dict[str, str]:
+    """This environment without what could make pytest find or run fewer cases."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
+
+
+def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
+    """Every contract's cases by name, as the engine's own files have them at `commit`; exits when they cannot be read.
+
+    pytest's default discovery finds them, whatever a configuration file says.
+    """
+    git = ["git", "-C", str(engine)]
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if head != commit or subprocess.check_output(
+        [*git, "status", "--porcelain", "--", "tests/server"], text=True
+    ):
+        sys.exit(f"::error::{engine} is not a clean checkout of engine {commit}")
+    folder = engine / "tests/server"
+    files = [folder / f"{name}.py" for name in sorted(REQUIRED)]
+    if missing := [file.stem for file in files if not file.is_file()]:
+        sys.exit(f"::error::engine {commit} has no tests/server file for: {', '.join(missing)}")
+    command = [
+        sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+        "-c", os.devnull, "--rootdir", str(folder), *map(str, files),
+    ]  # fmt: skip
+    listed = subprocess.run(
+        command, env=plain_environment(), capture_output=True, text=True, check=False
+    )
+    if listed.returncode:
+        sys.exit(f"::error::pytest cannot list the engine's cases:\n{listed.stdout}{listed.stderr}")
+    cases: dict[str, list[str]] = {name: [] for name in sorted(REQUIRED)}
+    for line in listed.stdout.splitlines():
+        file, separator, case = line.partition(".py::")
+        if separator:
+            cases[file].append(case)
+    return cases
+
+
+def summary_problem(output: str, expected: int) -> str | None:
+    """Why pytest's closing summary does not say that all `expected` cases passed, or None."""
     summaries = SUMMARY.findall(output)
     if not summaries:
         return "missing pytest summary"
     for counts in summaries:
         if bad := [part for part in counts.split(", ") if not CLEAN.fullmatch(part)]:
             return f"pytest reports {', '.join(bad)}"
-        if not re.search(r"\b[1-9]\d* passed\b", counts):
-            return "pytest passed no case"
-    return None
+    passed = re.search(r"\b(\d+) passed\b", summaries[-1])
+    count = int(passed[1]) if passed else 0
+    return None if count == expected > 0 else f"{count} of its {expected} cases passed"
 
 
-def judge(case: ET.Element) -> str | None:
+def judge(case: ET.Element, expected: int) -> str | None:
     """Why this CTest result is not a pass, or None. Every case of a contract must have passed."""
     status = case.get("status")
     if status == CTEST_FAILED or case.find("failure") is not None:
@@ -89,39 +128,59 @@ def judge(case: ET.Element) -> str | None:
     if status != CTEST_PASSED or case.find("skipped") is not None:
         return "CTest did not run it"
     output = case.findtext("system-out", "")
-    return "truncated CTest output" if CUT.search(output) else summary_problem(output)
+    return "truncated CTest output" if CUT.search(output) else summary_problem(output, expected)
 
 
-def verdict(results: bytes) -> list[str]:
-    """What keeps a CTest report from proving every required contract."""
+def verdict(results: bytes, cases: dict[str, list[str]]) -> list[str]:
+    """What keeps a CTest report from proving every case of every required contract."""
     try:
-        cases = ET.fromstring(results).findall("testcase")
+        reported = ET.fromstring(results).findall("testcase")
     except ET.ParseError as error:
         return [f"results.xml cannot be read: {error}"]
-    problems = differences([case.get("name", "") for case in cases], "the results")
-    for case in cases:
-        if reason := judge(case):
-            problems.append(f"{case.get('name', '')}: {reason}")
+    problems = differences([case.get("name", "") for case in reported], "the results")
+    for case in reported:
+        name = case.get("name", "")
+        if reason := judge(case, len(cases.get(name, []))):
+            problems.append(f"{name}: {reason}")
     return problems
 
 
-def check(records: Path, pin: str, named: str | None, digest: str | None) -> list[str]:
-    """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start."""
+def case_differences(source: dict[str, list[str]], recorded: dict[str, list[str]]) -> list[str]:
+    """The engine's cases that a record does not name, and the other way round."""
+    problems = []
+    for name in sorted(source.keys() | recorded.keys()):
+        has, says = set(source.get(name, [])), set(recorded.get(name, []))
+        if lost := sorted(has - says):
+            problems.append(f"{name}: the record lacks the engine's cases {', '.join(lost)}")
+        if extra := sorted(says - has):
+            problems.append(f"{name}: the engine has no cases {', '.join(extra)}")
+    return problems
+
+
+def check(
+    records: Path, pin: str, named: str | None, digest: str | None, engine: Path | None
+) -> list[str]:
+    """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start.
+
+    The recorded cases are compared with those of `engine`, a checkout of `pin`. Without one, the record is only
+    compared with itself.
+    """
     if named is not None and named != pin:
         return [f"stale: the hand run named is of engine {named!r}, this commit pins {pin}"]
     folder = records / pin
     try:
         record = json.loads((folder / "record.json").read_text(encoding="utf-8"))
         results = (folder / "results.xml").read_bytes()
-        commit, tests, recorded = (
-            record[key] for key in ("engine_commit", "tests", "results_sha256")
+        commit, tests, recorded, code = (
+            record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
         listed = {str(name) for name in tests}
+        cases = {str(name): sorted(map(str, found)) for name, found in record["cases"].items()}
     except FileNotFoundError as error:
         return [
             f"no hand run on a GB10 is recorded for engine {pin}: {Path(error.filename).name} is missing"
         ]
-    except (KeyError, TypeError, ValueError) as error:
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
         return [f"record.json of engine {pin} cannot be read: {error!r}"]
     problems = []
     if commit != pin:
@@ -131,11 +190,19 @@ def check(records: Path, pin: str, named: str | None, digest: str | None) -> lis
         problems.append(f"results.xml has SHA-256 {actual}, the record says {recorded}")
     if digest is not None and digest != actual:
         problems.append(f"results.xml has SHA-256 {actual}, the manual start names {digest!r}")
-    return problems + differences(listed, "the record's test list") + verdict(results)
+    if type(code) is not int or code != 0:
+        problems.append(f"CTest's exit was {code!r}, not 0")
+    if engine is not None and not problems:
+        problems += case_differences(source_cases(engine, pin), cases)
+    return problems + differences(listed, "the record's test list") + verdict(results, cases)
 
 
 def run(engine: Path, build: Path, records: Path) -> list[str]:
-    """Run every contract of a finished engine_server_build.sh on this machine's GPU and write the record."""
+    """Run every contract of a finished engine_server_build.sh on this machine's GPU.
+
+    Only a run that proves them all becomes a record. Another stays in the build directory, and the next run
+    replaces it.
+    """
     commit = subprocess.check_output(
         ["git", "-C", str(engine), "rev-parse", "HEAD"], text=True
     ).strip()
@@ -145,7 +212,14 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     built = (build / "commit").read_text(encoding="utf-8").strip()
     if changed or built != commit:
         return [f"the build is of {built}, the checkout is {commit} with changes {changed!r}"]
-    folder = records / commit
+    if (records / commit).exists():
+        return [
+            f"{records / commit} exists already; remove it first to record engine {commit} again"
+        ]
+    cases = source_cases(engine, commit)
+    attempts = build / "attempt"
+    shutil.rmtree(attempts, ignore_errors=True)
+    folder = attempts / commit
     folder.mkdir(parents=True)
     report = (build / "tiny-results.xml").resolve()
     # Without a registered contract CTest writes no report; the record then shows an empty one.
@@ -157,7 +231,9 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         "-R", "^tiny_", "--output-junit", str(report),
     ]  # fmt: skip
     started = datetime.now(UTC)
-    code = subprocess.run(command, cwd=build / "server", check=False).returncode
+    code = subprocess.run(
+        command, cwd=build / "server", env=plain_environment(), check=False
+    ).returncode
     finished = datetime.now(UTC)
     # The record is public: it names neither the machine nor its user.
     text = report.read_text(encoding="utf-8", errors="replace")
@@ -173,6 +249,7 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     record = {
         "engine_commit": commit,
         "tests": sorted(contracts(build / "registered.json")),
+        "cases": cases,
         "results_sha256": hashlib.sha256(results).hexdigest(),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
         "ctest_exit": code,
@@ -180,7 +257,14 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         "finished": finished.isoformat(timespec="seconds"),
     }
     (folder / "record.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    return check(records, commit, None, None)
+    problems = check(attempts, commit, None, None, engine)
+    if problems:
+        problems.append(
+            f"no record was written; what ran is in {folder}, and the next run replaces it"
+        )
+    else:
+        shutil.copytree(folder, records / commit)
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -202,10 +286,11 @@ def main(argv: list[str] | None = None) -> int:
     checking = commands.add_parser("check", help="check the recorded hand run of an engine commit")
     checking.add_argument("records", type=Path)
     checking.add_argument("pin")
+    checking.add_argument("engine", type=Path, help="a checkout of the engine at that commit")
     checking.add_argument("--named", help="the engine commit a manual start names")
     checking.add_argument("--sha256", help="the results checksum a manual start names")
     checking.set_defaults(
-        action=lambda args: check(args.records, args.pin, args.named, args.sha256)
+        action=lambda args: check(args.records, args.pin, args.named, args.sha256, args.engine)
     )
     args = parser.parse_args(argv)
     problems = args.action(args)

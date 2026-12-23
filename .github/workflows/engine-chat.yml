@@ -70,6 +70,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # The engine's own files say which cases a run must have passed.
+      - run: git submodule update --init --depth 1 ragon-engine
+      - run: python3 -m pip install --quiet --break-system-packages pytest==9.1.1
       - name: Check the hand run against this commit's pin
         env:
           HAND_RUN_COMMIT: ${{ inputs.engine_commit }}
@@ -80,4 +83,4 @@ jobs:
             named=("--named=$HAND_RUN_COMMIT" "--sha256=$HAND_RUN_SHA256")
           fi
           pin=$(git rev-parse HEAD:ragon-engine)
-          python3 scripts/engine_hand_run.py check .github/engine-hand-runs "$pin" "${named[@]}"
+          python3 scripts/engine_hand_run.py check .github/engine-hand-runs "$pin" ragon-engine "${named[@]}"
