@@ -236,7 +236,7 @@ class NodeStates:
             code = cause.verify_code if isinstance(cause, ssl.SSLCertVerificationError) else 0
             node.state.refused(VERIFY_REASONS.get(code, CERTIFICATE_REFUSED))
         else:
-            node.state.missed(why)
+            node.state.missed(why, silent=why == UNREACHABLE)
 
     def _own_certificate(self) -> str:
         """What is wrong with the primary's own certificates, or an empty string."""

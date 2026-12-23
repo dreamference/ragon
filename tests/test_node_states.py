@@ -369,8 +369,23 @@ def test_a_node_that_cannot_serve_is_down_and_says_why(play, answer, reason):
         cluster.node.answer = answer
         await cluster.until(DOWN, 6.1)
         assert cluster.states.node("a").state.reason == reason and not cluster.serves()
+        assert cluster.states.node("a").lost.is_set() == (reason == UNREACHABLE)
         cluster.node.answer = _report()
         await cluster.until(READY)
+
+    play(scene)
+
+
+def test_a_node_whose_engine_is_slow_to_answer_keeps_its_running_answers_for_30_s(play):
+    async def scene(cluster):
+        lost = cluster.states.node("a").lost
+        cluster.node.answer = _report("unhealthy")
+        await cluster.until(DOWN)
+        assert not lost.is_set() and not cluster.serves()
+        await asyncio.sleep(20)
+        assert not lost.is_set()
+        await asyncio.sleep(10)  # OP11: now it counts as stalled
+        assert lost.is_set()
 
     play(scene)
 

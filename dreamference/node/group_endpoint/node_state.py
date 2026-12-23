@@ -19,6 +19,9 @@ CERTIFICATE: Final[str] = "certificate"
 # OP41 and R46.
 MISSES_TO_DOWN: Final[int] = 2
 CHECKS_TO_READY: Final[int] = 3
+# A node that answers while its engine does not may only be slow, and its answers may still run. They
+# count as stalled after the 30 s of OP11: ten checks.
+MISSES_TO_STALLED: Final[int] = 10
 
 UNCHECKED: Final[str] = "unchecked"
 ADMIN: Final[str] = "admin"
@@ -36,6 +39,7 @@ class NodeState:
         self._health = DOWN
         self._why = UNCHECKED
         self._misses = 0
+        self._silent = 0
         self._good = 0
         self._needed = 1
         self._tested = tested
@@ -60,11 +64,12 @@ class NodeState:
 
     @property
     def dead(self) -> bool:
-        """Two checks in a row failed: an answer that still runs there will not end.
+        """An answer that still runs there will not end: the node is silent, or its engine hangs.
 
         One failed request alone does not say that, because the answers of others may be fine.
         """
-        return self._health == DOWN and self._misses >= MISSES_TO_DOWN and not self._hold
+        ended = self._silent >= MISSES_TO_DOWN or self._misses >= MISSES_TO_STALLED
+        return self._health == DOWN and ended and not self._hold
 
     def _read(self) -> tuple[str, str]:
         if self._health == CERTIFICATE:
@@ -85,19 +90,21 @@ class NodeState:
             hold: The job that keeps the node from taking requests, or an empty string.
         """
         self._hold = hold
-        self._misses = 0
+        self._misses = self._silent = 0
         self._good += 1
         if self._good >= self._needed:
             self._health, self._why = READY, ""
 
-    def missed(self, why: str, hold: str = "") -> None:
+    def missed(self, why: str, hold: str = "", *, silent: bool = False) -> None:
         """A check failed.
 
         Args:
             why: What was wrong.
             hold: The job that holds the node, when it answered and its engine does not serve.
+            silent: The node did not answer at all.
         """
         self._misses += 1
+        self._silent = self._silent + 1 if silent else 0
         self._good = 0
         if hold or self._misses >= MISSES_TO_DOWN:
             self._hold = hold
@@ -106,7 +113,7 @@ class NodeState:
 
     def refused(self, why: str) -> None:
         """A certificate was refused, which no second try changes."""
-        self._misses = 0
+        self._misses = self._silent = 0
         self._hold = ""
         self._fail(CERTIFICATE, why)
 
@@ -116,7 +123,7 @@ class NodeState:
         It says nothing new about a node that is out already: it was sent before that.
         """
         if self._health == READY:
-            self._misses = MISSES_TO_DOWN - 1
+            self._misses = self._silent = MISSES_TO_DOWN - 1
             self._fail(DOWN, why)
 
     def request_refused(self, why: str) -> None:
