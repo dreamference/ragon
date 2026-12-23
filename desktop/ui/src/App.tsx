@@ -45,6 +45,7 @@ import type { Thread } from "./protocol/v2/Thread";
 import type { Turn } from "./protocol/v2/Turn";
 import type { ThreadGoal } from "./protocol/v2/ThreadGoal";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
+import type { ThreadResumeResponse } from "./protocol/v2/ThreadResumeResponse";
 import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
@@ -246,11 +247,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [servedModel, setServedModel] = useState<string | null>(null);
   const servedModelRef = useRef(servedModel);
   servedModelRef.current = servedModel;
+  /** Threads in Plan mode (§2.3); "" stands for the next new thread. */
+  const [planning, setPlanning] = useState<Set<string>>(new Set());
+  /** Threads the server holds, or held, in Plan mode: their turns say which mode they want (composer.ts `collaborationMode`). */
+  const planned = useRef(new Set<string>());
   // Threads are read to be viewed and resumed only when a request needs them loaded (loader.ts).
   const loader = useMemo(() => {
     const threads = new ThreadLoader((threadId) => client.request("thread/resume", { threadId, model: servedModelRef.current }));
     client.beforeRequest = (method, params) => threads.before(method, params);
-    client.afterResponse = (method, result) => threads.after(method, result);
+    client.afterResponse = (method, result) => {
+      threads.after(method, result);
+      // A thread that resumes in Plan mode (set before a reload, or in another client) shows it.
+      const resumed = method === "thread/resume" ? (result as Partial<ThreadResumeResponse> | null) : null;
+      const id = resumed?.collaborationMode?.mode === "plan" ? resumed.thread?.id : undefined;
+      if (!id || planned.current.has(id)) return;
+      planned.current.add(id);
+      setPlanning((set) => new Set([...set, id]));
+    };
     return threads;
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
@@ -453,8 +466,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [findAt, setFindAt] = useState(0);
   const [findCount, setFindCount] = useState(0);
   const [onTop, setOnTop] = useState(false);
-  /** Threads in Plan mode (§2.3); "" stands for the next new thread. */
-  const [planning, setPlanning] = useState<Set<string>>(new Set());
   const [planAvailable, setPlanAvailable] = useState(false);
   const [extensions, setExtensions] = useAppPage<ExtensionsTab | null>(null, sayRef);
   const [scheduledOpen, setScheduledOpen] = useAppPage(false, sayRef);
@@ -1581,7 +1592,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const planFor = (threadId: string) => {
     const inPlan = planning.has(threadId) || (planning.has("") && !selected);
     if (inPlan && !planning.has(threadId)) setPlanning((set) => new Set([...[...set].filter((id) => id !== ""), threadId]));
-    return collaborationMode(inPlan ? "plan" : "default", chosenModel ?? servedModel ?? pickerModels[0]?.id ?? null, effort);
+    if (inPlan) planned.current.add(threadId);
+    return collaborationMode(inPlan ? "plan" : planned.current.has(threadId) ? "default" : null, chosenModel ?? servedModel ?? pickerModels[0]?.id ?? null, effort);
   };
   const planKey = selected?.thread.id ?? "";
   const togglePlan = () => setPlanning((set) => {

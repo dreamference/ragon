@@ -293,7 +293,7 @@ describe("editing, forking and the picker", () => {
 
 describe("Plan mode", () => {
   it("rides on turn/start as the plan collaboration mode with the served model and effort", async () => {
-    expect(collaborationMode("default", "qwen", "high")).toBeNull();
+    expect(collaborationMode(null, "qwen", "high")).toBeNull();
     expect(collaborationMode("plan", null, null)).toBeNull();
     const mode = collaborationMode("plan", "qwen", "high");
     expect(mode).toEqual({ mode: "plan", settings: { model: "qwen", reasoning_effort: "high", developer_instructions: null } });
@@ -301,6 +301,10 @@ describe("Plan mode", () => {
     await sendMessage(server.client, { threadId: "t", activeTurnId: null, input: [text("plan the migration")], followUp: "steer", collaborationMode: mode });
     expect(server.sent[0].params).toMatchObject({ collaborationMode: { mode: "plan" } });
     expect(parseSlash("/plan move the cache")).toMatchObject({ command: { name: "plan" }, args: "move the cache" });
+  });
+
+  it("is ended by an explicit default mode, since the server keeps the last one it was sent", () => {
+    expect(collaborationMode("default", "qwen", "high")).toEqual({ mode: "default", settings: { model: "qwen", reasoning_effort: "high", developer_instructions: null } });
   });
 });
 
