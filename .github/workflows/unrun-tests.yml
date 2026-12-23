@@ -119,6 +119,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils
           RAGON_RELEASE_GATE=1 RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" python -m pytest tests/test_desk_check_real_tools.py tests/test_desk_gate_cli.py -q -rs
+      # The same check as a user runs it: the built ragon with the desk bundle that this checkout builds.
+      - name: b-desk-03 desk check from a built bundle (tracker 45)
+        id: b-desk-03-bundle
+        continue-on-error: true
+        run: |
+          python scripts/build_desk_bundle.py --target x86_64-unknown-linux-gnu --out "$RUNNER_TEMP/desk-bundle"
+          RAGON_RELEASE_GATE=1 RAGON_DESK_BUNDLE_DIR="$RUNNER_TEMP/desk-bundle" python -m pytest tests/test_desk_check_built_bundle.py -q -rs
       # b-forge-03, tracker #48: the Forge scripts as far as Linux runs them; the macOS build itself is
       # forge-mac.yml (by hand, three hours, macOS runner) and the Windows service script runs on the box.
       - name: b-forge-03 forge native and Windows scripts (tracker 48)
