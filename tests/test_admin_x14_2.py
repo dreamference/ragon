@@ -706,7 +706,7 @@ def test_telegram_setup_writes_the_files_the_mini_app_check_is_tested_with(
 ) -> None:
     """`ragon-rs/web/src/server.rs` feeds this fixture to `POST /api/telegram/check`."""
     del chat_home
-    fixture = Path(__file__).parent / "fixtures" / "telegram_setup_files.json"
+    fixture = Path(__file__).parents[1] / "ragon-rs/tests/fixtures/telegram_setup_files.json"
     expected = json.loads(fixture.read_text(encoding="utf-8"))[mode]
     if mode == "supervised":
         monkeypatch.setenv("RAGON_NODE_DIR", str(tmp_path / "node"))
