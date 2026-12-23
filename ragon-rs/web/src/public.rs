@@ -603,7 +603,29 @@ pub fn origin_ok(config: &PublicConfig, headers: &HeaderMap) -> bool {
     single(headers, header::ORIGIN).is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{}", config.name)))
 }
 
-const FORWARDING: [&str; 5] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+/// Headers in which a client could name its own address, path or method. Every `x-forwarded-*` and
+/// `x-original-*` header is dropped too (`is_forwarding`).
+const FORWARDING: [&str; 15] = [
+    "forwarded",
+    "via",
+    "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-originating-ip",
+    "x-remote-addr",
+    "x-remote-ip",
+    "x-envoy-external-address",
+    "x-http-method-override",
+    "x-method-override",
+    "x-rewrite-url",
+];
+
+fn is_forwarding(name: &str) -> bool {
+    FORWARDING.contains(&name) || name.starts_with("x-forwarded-") || name.starts_with("x-original-")
+}
 
 async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> Response {
     let mut response = if !host_ok(&config, request.headers()) {
@@ -612,7 +634,8 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
         refuse()
     } else {
         // The client's own forwarding headers are never believed: the address is the PROXY header's.
-        for name in FORWARDING {
+        let named: Vec<HeaderName> = request.headers().keys().filter(|name| is_forwarding(name.as_str())).cloned().collect();
+        for name in named {
             request.headers_mut().remove(name);
         }
         next.run(request).await
