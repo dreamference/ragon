@@ -166,7 +166,7 @@ pub fn primaries(adverts: &[Advert]) -> Vec<Advert> {
 pub struct Down {
     /// The primary as the user knows it.
     pub primary: String,
-    /// Its node id, when a node named it and this client knew of no primary; else empty.
+    /// Its node id, where one is known: a session waits for this machine and for no other.
     pub id: String,
     /// Why it cannot be used, as the end of "the primary, which ...": [`AWAY`], [`STOPPED`] or [`NOT_READY`].
     pub why: &'static str,
@@ -239,18 +239,21 @@ fn no_answer(who: &str, id: &str) -> Down {
     Down { id: id.to_string(), ..Down::away(primary, text) }
 }
 
-/// What a session does that waits for a primary which only a node named: it goes on with that one,
-/// and with no other cluster's that is found meanwhile. A machine chosen since then is used.
+/// What a session does that waits for a primary nobody chose, one that a node named or the only one
+/// in sight: it goes on with that one, and with no other cluster's that is found meanwhile. A
+/// machine chosen since then is used.
 fn still_for(resolution: Resolution, inputs: &Inputs, waited: Option<&Down>) -> Resolution {
     let chosen = inputs.remembered.is_some() || inputs.pinned.is_some();
     let Some(waited) = waited.filter(|waited| !waited.id.is_empty() && !chosen) else { return resolution };
     let found = match &resolution {
         Resolution::Found { advert, .. } => std::slice::from_ref(advert),
         Resolution::Least { adverts } | Resolution::Choose { adverts, .. } => adverts,
+        // Only a node is in sight, maybe another cluster's.
+        Resolution::Down(_) => return Resolution::Down(waited.clone()),
         _ => return resolution,
     };
     match found.iter().find(|advert| advert.node.node == waited.id) {
-        Some(advert) => checked(advert.clone(), true, None),
+        Some(advert) => checked(advert.clone(), advert.state != "stopped", None),
         None => Resolution::Down(waited.clone()),
     }
 }
@@ -1003,7 +1006,7 @@ async fn session_host_with<B: Browser>(look: impl Fn() -> Inputs, browser: &B, o
     loop {
         let mut told = Told::default();
         let found = reach(&look(), browser, own_server, interactive, Some(waited.as_ref()), &mut told).await;
-        let down = match found {
+        let mut down = match found {
             Err(error) if error.is::<Down>() => error.downcast::<Down>()?,
             Err(error) if error.is::<crate::destination::Unresolved>() => Down::away(told.primary, error.to_string()),
             found => {
@@ -1011,6 +1014,9 @@ async fn session_host_with<B: Browser>(look: impl Fn() -> Inputs, browser: &B, o
                 return found;
             }
         };
+        if down.id.is_empty() {
+            down.id = told.id;
+        }
         let line = down.waiting();
         if waited.as_ref().map(Down::waiting).as_ref() != Some(&line) {
             (wait.say)(&line);
@@ -1020,14 +1026,17 @@ async fn session_host_with<B: Browser>(look: impl Fn() -> Inputs, browser: &B, o
         waited = Some(down);
         tokio::time::sleep(wait.every).await;
         if (wait.over)() {
-            bail!("the client of this session left while it waited for the primary");
+            bail!(CLIENT_LEFT);
         }
     }
 }
 
+/// How a session ends that waits for a client that is gone.
+pub(crate) const CLIENT_LEFT: &str = "the client of this session left while it waited for the primary";
+
 /// Whether standard input was a pipe or socket whose other end is closed.
 #[cfg(unix)]
-fn client_left() -> bool {
+pub(crate) fn client_left() -> bool {
     let mut input = libc::pollfd { fd: libc::STDIN_FILENO, events: 0, revents: 0 };
     // SAFETY: one valid pollfd, and no wait.
     unsafe { libc::poll(&mut input, 1, 0) == 1 && input.revents & libc::POLLHUP != 0 }
@@ -1035,7 +1044,7 @@ fn client_left() -> bool {
 
 /// The apps end their server themselves.
 #[cfg(not(unix))]
-fn client_left() -> bool {
+pub(crate) fn client_left() -> bool {
     false
 }
 
@@ -1077,6 +1086,8 @@ struct Told {
     hints: Vec<String>,
     /// The machine that was tried.
     primary: String,
+    /// Its node id, if it has told one.
+    id: String,
 }
 
 /// One pass over the tiers, to a server's base URL. `session` is given for a session, which waits: a
@@ -1177,6 +1188,7 @@ async fn reach<B: Browser>(
         }
     };
     told.primary = label(&node).to_string();
+    told.id.clone_from(&node.node);
     told.notes.extend(note);
     // The remembered node's last address is tried next, and may well answer; the hint says why
     // the browse missed it, without stopping anything.
@@ -1204,7 +1216,11 @@ async fn reach<B: Browser>(
     } else {
         secured(node.model_url(), &node).await?
     };
-    let answered = answers(&host).await;
+    // A refusal is an answer: the session's wait for the model ends with the server's own words.
+    let answered = match model_listing(&host).await {
+        Ok(_) => true,
+        Err(error) => session.is_some() && error.is::<crate::ListingRefused>(),
+    };
     match state_verdict(&node, &state, answered) {
         Ok(Some(line)) => told.notes.push(line),
         Ok(None) => {}
@@ -2104,10 +2120,15 @@ pub fn peers_json(peers: &[Node], remembered: Option<&Node>) -> serde_json::Valu
 }
 
 async fn served(host: &str) -> Option<crate::ServedModel> {
-    let home = locator::codex_home()?;
-    let route = crate::destination::require_direct(host, &home).ok()?;
-    let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build().ok()?;
-    crate::served_model(&client, host).await
+    model_listing(host).await.ok()
+}
+
+/// [`served`], with the reason when there is none.
+async fn model_listing(host: &str) -> anyhow::Result<crate::ServedModel> {
+    let home = locator::codex_home().context("missing client home")?;
+    let route = crate::destination::require_direct(host, &home)?;
+    let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build()?;
+    Ok(crate::served_listing(&client, host, crate::configured_context_window()).await?.0)
 }
 
 /// ADV-N4: what `ragon node use` prints before the session when the node advertises `advisor=1`.
@@ -3599,7 +3620,7 @@ mod tests {
     #[test]
     async fn a_primary_whose_model_server_is_stopped_is_waited_for_with_what_starts_it() {
         let (at, _) = machine(serde_json::Value::Null).await;
-        let up = Advert { node: Node { address: at.address.clone(), model_port: at.model_port, ..spark1().node }, ..spark1() };
+        let up = Advert { node: Node { address: at.address.clone(), model_port: at.model_port, ..spark1().node }, addresses: vec![at.address.clone()], ..spark1() };
         let mut off = up.clone();
         off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let inputs = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
@@ -3610,6 +3631,39 @@ mod tests {
         // A command that is no session says it and ends, as before.
         let ended = resolve_host_with(&inputs, &Fixed::new(vec![stopped(off)]), NOTHING, false).await.unwrap_err();
         assert!(ended.to_string().contains("its model server is not running") && ended.is::<Down>(), "{ended}");
+    }
+
+    #[test]
+    async fn the_only_primary_in_sight_is_waited_for_and_another_cluster_does_not_take_its_place() {
+        // Nothing is remembered, and nobody chose: a stopped primary is used, never remembered.
+        let mut every = two_clusters();
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (other, asked) = machine(serde_json::Value::Null).await;
+        every[0].node = Node { address: at.address.clone(), model_port: at.model_port, ..every[0].node.clone() };
+        every[2].node = Node { address: other.address.clone(), model_port: other.model_port, ..every[2].node.clone() };
+        let (office, lab) = (every[0].clone(), every[2].clone());
+        let labs_node = Advert { follows: Some(lab.node.node.clone()), ..every[1].clone() };
+        let mut off = office.clone();
+        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let browses = vec![vec![stopped(off.clone())], vec![lab.clone()], vec![labs_node], vec![stopped(off), lab.clone()], vec![lab, office]];
+        let (host, said) = session(&Inputs::default(), browses, NOTHING, || {}).await;
+        assert_eq!(host.unwrap(), at.model_url());
+        assert_eq!(said[0], waits_for("spark-1", STOPPED));
+        assert!(asked.lock().unwrap().is_empty(), "another cluster was asked: {asked:?}");
+    }
+
+    #[test]
+    async fn a_primary_that_refuses_is_not_waited_for_as_one_that_is_away() {
+        // The wait for the model, which comes next, ends with what the server says.
+        let host = crate::tests::stand_in(&[("/v1/models", "403 Forbidden", "{}")]);
+        let port = host.rsplit_once(':').unwrap().1.parse().unwrap();
+        for state in ["ready", "stopped"] {
+            let primary = Advert { node: Node { address: "127.0.0.1".into(), model_port: port, ..spark1().node }, state: state.into(), ..spark1() };
+            let inputs = Inputs { remembered: Some(primary.node.clone()), ..Inputs::default() };
+            let (found, said) = session(&inputs, vec![vec![primary]], NOTHING, || {}).await;
+            assert_eq!(found.unwrap(), host, "{state}");
+            assert!(said.iter().all(|line| !line.contains("Waiting")), "{said:?}");
+        }
     }
 
     #[test]
@@ -4163,8 +4217,10 @@ mod tests {
         let adopted = peer(OWN);
         for connected in [false, true] {
             let inputs = Inputs { remembered: Some(adopted.clone()), netbird_connected: connected, ..Inputs::default() };
+            // With this machine's own VPN client up it is the primary that is away, and is waited for.
             match resolve(&inputs, &Fixed::new(Vec::new())) {
-                Resolution::Refused(message) => assert!(message.contains("overlay name only"), "{message}"),
+                Resolution::Refused(message) if !connected => assert!(message.contains("overlay name only"), "{message}"),
+                Resolution::Down(down) if connected => assert!(down.text.contains("overlay name only"), "{down}"),
                 other => panic!("{other:?}"),
             }
         }

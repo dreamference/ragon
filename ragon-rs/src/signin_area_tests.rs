@@ -126,7 +126,7 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> 
 #[test]
 async fn the_wait_ends_at_once_on_the_plain_local_address() {
     let host = plain_server();
-    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
 }
 
@@ -142,12 +142,12 @@ async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_wit
     // The node's own certificate is not trusted until the launcher has pinned it: the wait must
     // end by its limit, never hang, and say so.
     let started = std::time::Instant::now();
-    let refused = wait_for_model_within(&host, Duration::from_secs(2), Duration::from_millis(200)).await;
+    let refused = wait_for_model_within(&host, Duration::from_secs(2), Duration::from_millis(200), &|| false).await;
     assert!(refused.is_err());
     assert!(started.elapsed() < Duration::from_secs(10), "the wait outlived its limit");
     // The pinned CA, trusted by the process's direct clients, makes the same address answer.
     crate::proxy::trust_node_ca(&std::fs::read(&ca).unwrap());
-    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
     let _ = server.kill();
     let _ = server.wait();
@@ -169,13 +169,13 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     let codex_home = dir.join("codex-home");
     std::fs::create_dir_all(&codex_home).unwrap();
     assert!(std::env::var_os(super::auth::CA_ENV).is_none());
-    assert!(wait_for_model_within(&host, Duration::from_secs(1), Duration::from_millis(200)).await.is_err());
+    assert!(wait_for_model_within(&host, Duration::from_secs(1), Duration::from_millis(200), &|| false).await.is_err());
     let pinned = pin::path(&codex_home, "t-node");
     assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(pinned.clone()));
     assert_eq!(std::fs::read(&pinned).unwrap(), std::fs::read(&ca).unwrap());
     assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(pinned.clone()));
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
-    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
     let _ = server.kill();
     let _ = server.wait();
@@ -204,7 +204,7 @@ async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() 
     std::fs::copy(&ca, &own).unwrap();
     assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(own.clone()));
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(own.into_os_string()));
-    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
     let _ = server.kill();
     let _ = server.wait();
@@ -241,7 +241,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
         assert_eq!(super::reach_primary(false, false, &codex_home).await.unwrap(), host);
         assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     }
-    wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     let leaf = std::fs::read(first.join("cert.pem")).unwrap();
     stop(server);
 
@@ -250,7 +250,7 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     assert_ne!(std::fs::read(first.join("cert.pem")).unwrap(), leaf);
     set(&host);
     super::reach_primary(false, false, &codex_home).await.unwrap();
-    wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     stop(server);
 

@@ -705,7 +705,7 @@ mod tests {
             );
             client.write_all(response.as_bytes()).await.unwrap();
         });
-        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO)
+        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO, &|| false)
             .await
             .unwrap();
         assert_eq!(model.id, "checked-readiness");
