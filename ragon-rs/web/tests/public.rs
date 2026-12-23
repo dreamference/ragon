@@ -372,3 +372,66 @@ async fn only_the_public_certificate_policy_supplies_hsts() {
         run.stop().await;
     }
 }
+
+// -- the limits of §8 at their real values, through the route and TLS ---------------------------
+
+type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+/// A visitor's open connection from `client`; None when the page refuses it.
+async fn visit(f: &Fixture, port: u16, client: [u8; 4], text: &str) -> Option<Tls> {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    tcp.write_all(&proxy_v2(client, 1)).await.ok()?;
+    let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
+    let mut tls = connector(f, &[&rustls::version::TLS13]).connect(name, tcp).await.ok()?;
+    tls.write_all(text.as_bytes()).await.ok()?;
+    Some(tls)
+}
+
+/// Whether a request on the open connection is answered.
+async fn answered(tls: &mut Tls) -> bool {
+    let mut buf = [0u8; 2048];
+    matches!(tokio::time::timeout(Duration::from_secs(10), tls.read(&mut buf)).await, Ok(Ok(n)) if n > 0)
+}
+
+const KEEP: &str = "GET /who HTTP/1.1\r\nHost: chat.example.org\r\n\r\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_sent_request_is_closed_after_fifteen_seconds() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let mut tls = visit(&f, run.port, [203, 0, 113, 9], "GET /who HTTP/1.1\r\nHost: chat.example.org\r\nX-Slow: a").await.unwrap();
+    let mut buf = [0u8; 64];
+    let ended = tokio::time::timeout(Duration::from_secs(40), tls.read(&mut buf)).await;
+    assert!(matches!(ended, Ok(Ok(0) | Err(_))), "a half-sent request held its connection for 40 seconds");
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_does_not_wait_for_a_visitor_who_holds_a_half_sent_request() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let _held = visit(&f, run.port, [203, 0, 113, 9], "GET /who HTTP/1.1\r\nHost: chat.example.org\r\n").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(12), run.stop()).await.expect("one visitor held the stop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_twenty_first_connection_of_an_address_is_closed_and_other_addresses_are_served() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let mut open = Vec::new();
+    for n in 0..20 {
+        let mut tls = visit(&f, run.port, [203, 0, 113, 9], KEEP).await.unwrap();
+        assert!(answered(&mut tls).await, "connection {n}");
+        open.push(tls);
+    }
+    let served = match visit(&f, run.port, [203, 0, 113, 9], KEEP).await {
+        Some(mut tls) => answered(&mut tls).await,
+        None => false,
+    };
+    assert!(!served, "the 21st connection was served");
+    let mut other = visit(&f, run.port, [198, 51, 100, 7], KEEP).await.unwrap();
+    assert!(answered(&mut other).await);
+    drop(open);
+    run.stop().await;
+}
