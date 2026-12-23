@@ -1228,25 +1228,22 @@ class DreamferenceCLIController:
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
 
-        command = getattr(args, "public_command", None)
-        if command == "setup":
-            return RemotePublicSetup.setup(
+        actions = {
+            "setup": lambda: RemotePublicSetup.setup(
                 args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
-            )
-        if command == "remove":
-            return RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone)
-        admin = PublicWebAdmin()
-        bars = {"deny": admin.deny, "allow": admin.allow}
-        if command in bars:
-            return bars[command](args.user)
-        actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
-        if command not in actions:
-            print(
-                "usage: ragon-admin web public "
-                "{setup,remove,status,renew,schedule-renewal,deny,allow}"
-            )
+            ),
+            "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "status": lambda: PublicWebAdmin().status(),
+            "renew": lambda: PublicWebAdmin().renew(),
+            "schedule-renewal": lambda: PublicWebAdmin().schedule(),
+            "deny": lambda: PublicWebAdmin().deny(args.user),
+            "allow": lambda: PublicWebAdmin().allow(args.user),
+        }
+        action = actions.get(getattr(args, "public_command", None) or "")
+        if action is None:
+            print(f"usage: ragon-admin web public {{{','.join(actions)}}}")
             return 2
-        return actions[command]()
+        return action()
 
     @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:

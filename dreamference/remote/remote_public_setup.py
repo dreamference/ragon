@@ -137,10 +137,14 @@ class RemotePublicSetup:
         RemotePublicRecord.forget()
         RemotePublicRoute.route_secret_path().unlink(missing_ok=True)
         remote = RemoteSettings.read()
-        shared = not box_gone and remote is not None and remote["dns_name"] == route.box
         # The box went back to its files from before the route: give it today's, so a hooks name or a
         # relay that came after the route stays.
-        if shared and not RemoteHooks.update_box(remote, remote.get("hooks_name") or None):
+        if (
+            not box_gone
+            and remote is not None
+            and remote["dns_name"] == route.box
+            and not RemoteHooks.update_box(remote, remote.get("hooks_name") or None)
+        ):
             print(
                 f"❌ The public route is off {route.box}, but remote access was not restored "
                 f"there: run `ragon-admin remote setup {route.box}`."
