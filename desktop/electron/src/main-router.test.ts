@@ -15,6 +15,7 @@ import type { FromView } from "./api";
 import { CompanyLogin } from "./company-login";
 import { writeEnvironment } from "./environments";
 import { createMessageHandler } from "./main";
+import { McpSignin } from "./mcp-signin";
 import { Nodes } from "./nodes";
 import { PetStatus } from "./pet";
 import { Prefs } from "./prefs";
@@ -23,6 +24,8 @@ import { DEFAULT_SHORTCUT } from "./quick";
 import { enableRecall, HISTORY_DIR, recallIndex, writeRecall } from "./recall";
 import { makeZip, manifestText } from "./test-zip";
 import { AppServer } from "./server";
+import { SshConnections } from "./ssh-connections";
+import { SshProject } from "./ssh-project";
 import { Tasks } from "./tasks";
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession } from "./window-state";
@@ -35,6 +38,7 @@ const desktop = vi.hoisted(() => ({
   beforeRequest: vi.fn(),
   openDialog: vi.fn(),
   saveDialog: vi.fn(),
+  messageBox: vi.fn(),
   popup: vi.fn(),
   openExternal: vi.fn(async () => {}),
   openPath: vi.fn(async () => ""),
@@ -55,7 +59,7 @@ const desktop = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: () => desktop.home, quit: desktop.quit, relaunch: desktop.relaunch },
-  dialog: { showOpenDialog: desktop.openDialog, showSaveDialog: desktop.saveDialog },
+  dialog: { showOpenDialog: desktop.openDialog, showSaveDialog: desktop.saveDialog, showMessageBox: desktop.messageBox },
   shell: { openExternal: desktop.openExternal, openPath: desktop.openPath, showItemInFolder: desktop.reveal },
   Menu: { buildFromTemplate: () => ({ popup: desktop.popup }) },
   Notification: class {
@@ -133,7 +137,7 @@ function fixture() {
     HOME: home, USERPROFILE: home, CODEX_HOME: agent, PATH: home, RAGON_BIN: "", RAGON_ADMIN: "", RAGON_GH: "",
     RAGON_INSTALL_DIR: home, LOCALAPPDATA: home, XDG_DATA_HOME: home, XDG_DATA_DIRS: home,
     APPDATA: home, SHELL: path.join(home, "fixture-shell"), ComSpec: path.join(home, "fixture-shell"),
-    SQLITE_HOME: "", RAGON_TEST_GIT_REPOS_DELAY_MS: "",
+    SQLITE_HOME: "", RAGON_TEST_GIT_REPOS_DELAY_MS: "", DREAMFERENCE_CONFIG_PATH: path.join(home, "dreamference.toml"),
   })) vi.stubEnv(key, value);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   desktop.execFile.mockReset().mockImplementation(() => { throw new Error("unexpected executable in IPC fixture"); });
@@ -144,6 +148,7 @@ function fixture() {
   }));
   desktop.openDialog.mockResolvedValue({ canceled: true, filePaths: [] });
   desktop.saveDialog.mockResolvedValue({ canceled: true });
+  desktop.messageBox.mockResolvedValue({ response: 1 });
   const window = {
     webContents: { id: 1 },
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
@@ -181,6 +186,11 @@ function fixture() {
   const petStatus = new PetStatus();
   const syncHost = { start: vi.fn() };
   const taskEvent = vi.fn();
+  const request = vi.fn(async (_method: string, _params: unknown): Promise<unknown> => ({ result: { authorizationUrl: site } }));
+  const mcpSignin = new McpSignin(() => agent, () => findRagon(null), { request }, async () => {}, desktop.openExternal);
+  const remoteAwake = { available: true, setPreference: vi.fn() };
+  const sshProjects = new Map<number, SshProject>();
+  const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
     accountIpc, adminForwarder, adminSession: session, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
     hub, server, prefs, terminals, previews, openWindow, newWindow, showThread, sendTerminals,
@@ -189,11 +199,12 @@ function fixture() {
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
     syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn: vi.fn(async () => {}),
+    startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake,
   });
   return {
     home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
-    taskEvent, adminTransport,
+    taskEvent, adminTransport, request, remoteAwake, sshProjects, closeSshProject,
   };
 }
 
@@ -241,6 +252,25 @@ function stubCli(home: string, setting: "RAGON_BIN" | "RAGON_ADMIN", replies: Re
 
 function stubRagon(home: string, ...replies: Reply[]): string {
   return stubCli(home, "RAGON_BIN", replies);
+}
+
+function switchOn(agent: string, feature: string) {
+  fs.writeFileSync(path.join(agent, "config.toml"), `[features]\n${feature} = true\n`);
+}
+
+function switchOnFileEdit(home: string) {
+  fs.writeFileSync(path.join(home, "dreamference.toml"), "[features]\ndesktop_file_edit = true\n");
+}
+
+function sshHost({ agent, home }: Fixture) {
+  switchOn(agent, "remote_sessions");
+  fs.mkdirSync(path.join(home, ".ssh"));
+  fs.writeFileSync(path.join(home, ".ssh", "config"), "Host fixture-host\n  HostName ssh.example.invalid\n");
+  desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+    expect([file, args[0], args.at(-1)]).toEqual(["ssh", "-G", "fixture-host"]);
+    callback(null, { stdout: "hostname ssh.example.invalid\nuser fixture\nport 22\n" });
+  });
+  return { alias: "fixture-host", endpoint: { hostname: "ssh.example.invalid", user: "fixture", port: "22" } };
 }
 
 function startChild(f: Fixture) {
@@ -398,6 +428,19 @@ const cases = {
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyCancel": () => [{}, value({ ok: true })],
+  "ssh-project/enabled": ({ agent }) => {
+    switchOn(agent, "remote_sessions");
+    return [{}, value(true)];
+  },
+  "ssh-project/open": ({ agent, home }) => {
+    switchOn(agent, "remote_sessions");
+    fs.writeFileSync(path.join(home, "ssh"), "", { mode: 0o700 });
+    stubRagon(home, [["airgapped", "--json"], '{"level":"off","source":"fixture"}']);
+    // The question's Cancel answer: no connection is made (ssh-project.real.test.ts opens one).
+    return [{ host: "fixture-host", cwd: "/srv/fixture" }, refusal("SSH connection canceled.")];
+  },
+  "ssh-project/send": () => [{ message: { id: 1, method: "thread/list" } }, refusal("The SSH project is disconnected.")],
+  "ssh-project/close": ({ closeSshProject }) => [{}, value(null, () => expect(closeSshProject).toHaveBeenCalledExactlyOnceWith(1))],
   "work/start": (f) => {
     const { executable } = startChild(f);
     return [{}, value(expect.objectContaining({ started: true, ask_root: path.dirname(f.ask) }), () => {
@@ -484,6 +527,16 @@ const cases = {
     const executable = stubRagon(home, [nodeListArgs, nodeReply], [["node", "use", "fixture-node"], "selected"]);
     await nodes.list(executable);
     return [{ choice: "fixture-node" }, value("selected")];
+  },
+  "ssh/list": (f) => {
+    const { alias, endpoint } = sshHost(f);
+    return [{}, value([{ alias, enabled: false, endpoint }])];
+  },
+  "ssh/update": (f) => {
+    const { alias } = sshHost(f);
+    return [{ alias, choice: "enabled" }, value(undefined, () => {
+      expect(f.prefs.read().sshConnections).toEqual({ [alias]: "enabled" });
+    })];
   },
   "status/text": ({ home }) => {
     stubRagon(home, [["web", "devices"], "fixture device"]);
@@ -634,6 +687,29 @@ const cases = {
     stubGit(f, [[["remote", "get-url", "origin"], origin + "\n"]]);
     return [{ dir: f.home }, value(origin)];
   },
+  "mcp/signin-available": ({ agent }) => {
+    switchOn(agent, "desktop_mcp_signin");
+    return [{}, value(true)];
+  },
+  "mcp/signin-start": ({ agent, home, request }) => {
+    switchOn(agent, "desktop_mcp_signin");
+    return [{ name: relative, thread, cwd: home }, value(site, () => {
+      expect(request).toHaveBeenCalledExactlyOnceWith("mcpServer/oauth/login", { name: relative, timeoutSecs: 180 });
+    })];
+  },
+  "mcp/signin-open": async (f) => {
+    switchOn(f.agent, "desktop_mcp_signin");
+    const context = { name: relative, thread, cwd: f.home };
+    await f.handle({ type: "mcp/signin-start", ...context }, f.own);
+    return [context, value(undefined, () => expect(desktop.openExternal).toHaveBeenCalledExactlyOnceWith(site))];
+  },
+  "mcp/signout": ({ agent, home, request }) => {
+    switchOn(agent, "desktop_mcp_signin");
+    stubRagon(home, [["mcp", "logout", "--", relative], "removed"]);
+    return [{ name: relative }, value(undefined, () => {
+      expect(request).toHaveBeenCalledExactlyOnceWith("config/mcpServer/reload", {});
+    })];
+  },
   "open/url": () => [{ url: site, thread }, value(site, () => expect(desktop.openExternal).toHaveBeenCalledWith(site))],
   "worktree/create": (f) => {
     const { result } = stubWorktreeCreate(f, "topic");
@@ -693,6 +769,21 @@ const cases = {
         [["switch", "--quiet", "--detach"], checkout], [["switch", "--quiet", "topic"], f.home],
       ]);
     })];
+  },
+  "handoff/enabled": ({ agent }) => {
+    switchOn(agent, "remote_sessions");
+    return [{}, value(true)];
+  },
+  "handoff/send": ({ agent, home }) => {
+    switchOn(agent, "remote_sessions");
+    return [{ thread, cwd: home }, value(null, () => {
+      expect(desktop.messageBox).toHaveBeenCalledOnce();
+      expect(desktop.saveDialog).not.toHaveBeenCalled();
+    })];
+  },
+  "handoff/receive": ({ agent }) => {
+    switchOn(agent, "remote_sessions");
+    return [{}, value(null, () => expect(desktop.openDialog).toHaveBeenCalledOnce())];
   },
   "office/preview": ({ home }) => {
     const officeFile = path.join(home, "fixture.odt");
@@ -833,6 +924,17 @@ const cases = {
     expect(desktop.clearStorage).toHaveBeenCalledOnce();
     expect(desktop.clearCache).toHaveBeenCalledOnce();
   })],
+  "connections/awake-available": () => [{}, value(true)],
+  "file/editable": ({ home, file }) => {
+    switchOnFileEdit(home);
+    return [{ path: file }, value(true)];
+  },
+  "file/save-edit": ({ home, file }) => {
+    switchOnFileEdit(home);
+    return [{ path: file, expected: data, text: "edited" }, value({ saved: true }, () => {
+      expect(fs.readFileSync(file, "utf8")).toBe("edited");
+    })];
+  },
   "file/size": ({ file }) => [{ path: file }, value(6)],
   "prefs/read": ({ prefs }) => {
     prefs.write({ theme: "dark" });
@@ -929,6 +1031,28 @@ it("keeps the pull-request and recall switches off by default", async () => {
   expect(recallIndex(agent)).toEqual({});
   expect(offline).not.toHaveBeenCalled();
   expect(desktop.execFile).not.toHaveBeenCalled();
+});
+
+it("keeps remote sessions, server sign-in and file editing off by default", async () => {
+  const { agent, file, handle, home, own, request } = fixture();
+  await expect(handle({ type: "ssh-project/enabled" }, own)).resolves.toBe(false);
+  await expect(handle({ type: "ssh-project/open", host: "fixture-host", cwd: "/srv/fixture" }, own)).rejects.toThrow("SSH projects are disabled.");
+  await expect(handle({ type: "ssh/list" }, own)).resolves.toBeNull();
+  await expect(handle({ type: "ssh/update", alias: "fixture-host", choice: "enabled" }, own)).rejects.toThrow("Remote sessions are switched off.");
+  await expect(handle({ type: "handoff/send", thread, cwd: home }, own)).rejects.toThrow("Remote sessions are disabled.");
+  await expect(handle({ type: "mcp/signin-start", name: relative, thread, cwd: home }, own)).rejects.toThrow("MCP server sign-in is switched off.");
+  await expect(handle({ type: "file/save-edit", path: file, expected: "sample", text: "edited" }, own)).rejects.toThrow("Desktop file editing is off.");
+  expect(fs.readFileSync(file, "utf8")).toBe("sample");
+  expect(fs.existsSync(path.join(agent, "config.toml"))).toBe(false);
+  for (const call of [request, desktop.execFile, desktop.spawn, desktop.messageBox]) expect(call).not.toHaveBeenCalled();
+});
+
+it("tells the computer's wake lock when its preference is written", async () => {
+  const { handle, own, remoteAwake } = fixture();
+  await handle({ type: "prefs/write", values: { theme: "dark" } }, own);
+  expect(remoteAwake.setPreference).not.toHaveBeenCalled();
+  await handle({ type: "prefs/write", values: { keepRemoteAwake: true } }, own);
+  expect(remoteAwake.setPreference).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 it("delivers the cached initialize reply to the requesting window", async () => {
