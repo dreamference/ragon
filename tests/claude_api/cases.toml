@@ -1157,8 +1157,6 @@ case = "(?P<head>x-api-key)"
 target = "works"
 expect = ["checked"]
 see = "client header"
-today = "answered"
-why = "911"
 
 [[rule]]
 scope = "(messages|models?|count_tokens|HTTP|anthropic-python|anthropic-typescript|claude-.*)"
