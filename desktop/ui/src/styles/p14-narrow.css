@@ -63,7 +63,6 @@
   .output-view-bar button { min-height: 40px; }
   .item.user { max-width: 92%; }
   .row-actions { display: flex; }
-  .age { display: none; }
   input, textarea, select, .composer textarea, .search input, .new-thread input { font-size: 16px; }
   .approval .buttons button { flex: 1 1 auto; min-height: 40px; }
   .startup { margin: 24px auto; }
