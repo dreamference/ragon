@@ -15,8 +15,10 @@ from collections.abc import Mapping
 from typing import Final
 
 from dreamference.node.group_endpoint.conversation_start import ConversationStart
+from dreamference.node.group_endpoint.forward_request import TURN_METADATA
 
 USER_ROLE: Final[str] = "user"
+FORKED_FROM: Final[str] = "forked_from_thread_id"
 ASKING_ROLES: Final[tuple[str, ...]] = ("system", "developer", USER_ROLE)
 
 
@@ -147,6 +149,39 @@ def conversation_start(body: Mapping[str, object], user: str) -> ConversationSta
     """
     start, answered = _start(body)
     return None if start is None else ConversationStart(_digest(user, f"start:{start}"), answered)
+
+
+def parent_session_key(
+    headers: Mapping[str, str], body: Mapping[str, object], user: str
+) -> str | None:
+    """Derive the key of the session that a request's session was forked from (A35).
+
+    Every request of a fork names its parent's thread in Codex's turn metadata, which is sent as a
+    header and in the body's `client_metadata`; a sub-agent's request does not.
+
+    Args:
+        headers: Request headers, names in lower case.
+        body: The parsed JSON body.
+        user: The user id the key is scoped by, so nobody follows another user's session.
+
+    Returns:
+        What `named_session_key` gives for the parent's requests, or None for a session that is no
+        fork or whose metadata cannot be read.
+    """
+    metadata = body.get("client_metadata")
+    texts = (
+        headers.get(TURN_METADATA),
+        metadata.get(TURN_METADATA) if isinstance(metadata, Mapping) else None,
+    )
+    for text in texts:
+        try:
+            turn = json.loads(text) if isinstance(text, str) else None
+        except (ValueError, RecursionError):
+            continue
+        parent = turn.get(FORKED_FROM) if isinstance(turn, dict) else None
+        if isinstance(parent, str) and parent.strip():
+            return _digest(user, "thread-id:" + parent.strip())
+    return None
 
 
 def session_group(headers: Mapping[str, str], user: str) -> str | None:

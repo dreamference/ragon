@@ -19,6 +19,7 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Final
 
 from dreamference.node.group_endpoint.conversation_start import ConversationStart
+from dreamference.node.group_endpoint.forked_session import ForkedSession
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
 from dreamference.node.group_endpoint.placement_request import (
     BACKGROUND,
@@ -33,6 +34,7 @@ from dreamference.node.group_endpoint.wait_queue import WaitQueue
 DEFAULT_USER_SESSIONS: Final[int] = 4
 
 HOME: Final[str] = "home"
+PARENT: Final[str] = "parent"
 LEAST_LOADED: Final[str] = "least-loaded"
 PRIMARY: Final[str] = "primary"
 
@@ -85,7 +87,7 @@ class Placement:
     def arrive(
         self,
         user: str,
-        session: str | ConversationStart | None,
+        session: str | ForkedSession | ConversationStart | None,
         length: int,
         klass: str = INTERACTIVE,
         group: str | None = None,
@@ -99,7 +101,7 @@ class Placement:
             session: The history key, for the session table and the home. A request without one
                 gives the start of its conversation, or None or empty. For a later turn the node
                 that had this start last is the home. A first turn has no history anywhere, so
-                equal ones spread over the nodes.
+                equal ones spread over the nodes. A fork gives its parent's key with its own.
             length: Its length in tokens, compared with the nodes' limits.
             klass: ``INTERACTIVE`` or ``BACKGROUND``.
             group: The session group, used only by the user cap: requests of one group count as
@@ -119,11 +121,13 @@ class Placement:
         now = self._read_clock()
         self._arrivals += 1
         start = session if isinstance(session, ConversationStart) else None
-        key = session if isinstance(session, str) and session else None
+        fork = session if isinstance(session, ForkedSession) else None
+        key = fork.key if fork else session if isinstance(session, str) and session else None
         request = PlacementRequest(
             self._arrivals, user, key, klass, length, group=group or None, start=start
         )
         request.waited_out = waited_out
+        request.parent = fork.parent if fork else None
         return request.request_id, self._enqueue(request, now)
 
     def _enqueue(self, request: PlacementRequest, now: float) -> PlacementStep:
@@ -368,6 +372,11 @@ class Placement:
                 request.home_until = now + self._limits.home_wait_s
             if now < request.home_until:
                 return None
+        elif request.parent is not None:
+            # A fork begins with its parent's history. It never waits for that node (A35).
+            node = self._table.get(request.user, request.parent)
+            if node and self._fits(node, request) and self._has_seat(node, request, now):
+                return node, PARENT
         free = [n for n in self._pool if self._fits(n, request) and self._has_seat(n, request, now)]
         backends = [n for n in free if n != self._primary]
         if backends:
@@ -379,8 +388,7 @@ class Placement:
     def _home(self, request: PlacementRequest) -> str | None:
         """The node to try first: the one with the session's history, if the request fits it.
 
-        Without a session id that is the node that had the start of the conversation last (A34). A
-        home found in another way (a fork's parent, OP16) would be added here.
+        Without a session id that is the node that had the start of the conversation last (A34).
         """
         if request.session is not None:
             home = self._table.get(request.user, request.session)

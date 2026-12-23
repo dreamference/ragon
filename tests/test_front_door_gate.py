@@ -279,6 +279,38 @@ def test_the_gate_of_a_primary_uses_its_nodes(machines):
     assert front.turn("s1") in "ab"
 
 
+@pytest.mark.parametrize("place", ["header", "body"])
+def test_a_fork_goes_to_its_parents_node(machines, place):
+    """As the real client sends it: its own thread id, and its parent's in the turn metadata."""
+    front, a, b = machines
+    home = front.turn("s1")
+    first, second = (a, b) if home == "a" else (b, a)
+
+    def fork(name, parent="s1"):
+        text = json.dumps({"thread_id": name, "forked_from_thread_id": parent})
+        body, headers = {"model": "m", "input": "hi"}, [f"thread-id: {name}"]
+        if place == "body":
+            body["client_metadata"] = {"x-codex-turn-metadata": text}
+        else:
+            headers.append(f"x-codex-turn-metadata: {text}")
+        # Not streamed, so the stand-in engine answers it also while it holds its streams.
+        return re.search(rb'"model": "([^"]+)"', front.post(body, *headers))[1].decode()
+
+    body = {"model": "m", "input": "hi", "stream": True}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1"):
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("new") == second.engine.model, "the other node is the less loaded one"
+        assert fork("f1") == home
+        assert fork("f2", parent="nobody") == second.engine.model
+        with front.send(body, "thread-id: s1"):
+            front.until(lambda: first.engine.running == 2)
+            assert fork("f3") == second.engine.model, "its parent's node is full"
+    first.engine.free.set()
+    sent = "".join(first.engine.heads) + b"".join(first.engine.bodies).decode()
+    assert "forked_from" not in sent
+
+
 def test_the_gate_counts_the_sessions_of_a_user(machines):
     front, a, b = machines
     (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
