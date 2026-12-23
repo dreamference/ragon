@@ -37,9 +37,27 @@ use crate::groups::Role;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
+/// The callback a WeCom reply answers and the member whose access it requires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WecomRequest {
+    pub id: String,
+    pub member: String,
+}
+
+/// A WeCom group callback stays on the group ingress path, including stops and approval answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WecomGroupInput {
+    Text(String),
+    Stop,
+    Answer { approval: String, choice: usize },
+}
+
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
+    WecomText { chat: String, request: WecomRequest, text: String },
+    WecomAnswer { chat: String, request: WecomRequest, approval: String, choice: usize },
+    WecomGroup { chat: String, request: WecomRequest, input: WecomGroupInput },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -61,6 +79,8 @@ pub enum Inbound {
 /// What the hub asks an adapter to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
+    /// Orders the callback ID with the output produced while processing it.
+    WecomCallback { chat: String, request: WecomRequest },
     /// A turn is running; the answer so far (empty before the first word).
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
@@ -97,6 +117,7 @@ impl Outbound {
             | Outbound::ApprovalClosed { chat, .. }
             | Outbound::ThreadNamed { chat, .. }
             | Outbound::File { chat, .. }
+            | Outbound::WecomCallback { chat, .. }
             | Outbound::TurnEnded { chat } => chat,
         }
     }
@@ -113,13 +134,13 @@ pub fn adapter_of(chat: &str) -> &str {
 /// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord, WeChat): it
 /// is paused at `/airgapped on`, and typed text there is refused while a repository is current.
 pub fn off_node(adapter: &str) -> bool {
-    matches!(adapter, "telegram" | "discord" | "wechat" | "kakao")
+    matches!(adapter, "telegram" | "discord" | "wechat" | "wecom" | "kakao")
 }
 
 /// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
 /// may go to this messenger. WeChat's iLink only replies to a message (spec §6.2), and KakaoTalk answers only a request it is given: no push.
 pub fn pushable(adapter: &str) -> bool {
-    !matches!(adapter, "wechat" | "kakao")
+    !matches!(adapter, "wechat" | "wecom" | "kakao")
 }
 
 /// An off-node messenger's name, as its user knows it.
@@ -128,6 +149,7 @@ fn messenger_name(adapter: &str) -> &'static str {
         "discord" => "Discord",
         "wechat" => "WeChat",
         "kakao" => "KakaoTalk",
+        "wecom" => "WeCom",
         _ => "Telegram",
     }
 }
@@ -259,6 +281,8 @@ struct Turn {
     started_ms: u64,
     /// The role of the person who sent the message that started it; `None` in a one-to-one chat.
     role: Option<Role>,
+    /// The group member whose message started it, for the group's history (GR-14).
+    sender: Option<String>,
 }
 
 impl Turn {
@@ -640,6 +664,11 @@ pub struct Hub {
     /// steer the running turn nor merge with each other, and each takes its sender's role when it
     /// starts, not when it arrived (GR-10).
     group_queue: HashMap<String, std::collections::VecDeque<(String, String, Value)>>,
+    /// Strangers' group messages of the last hour, so a flood cannot grow the records (GR-11).
+    limiter: crate::grouplog::Limiter,
+    retention: crate::grouplog::Retention,
+    /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
+    clock: Box<dyn Fn() -> u64 + Send>,
     /// The names the user's own attachments were saved under, per thread: never offered back.
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
@@ -733,6 +762,9 @@ impl Hub {
             turns: HashMap::new(),
             queued: HashMap::new(),
             group_queue: HashMap::new(),
+            limiter: crate::grouplog::Limiter::default(),
+            retention: crate::grouplog::Retention::default(),
+            clock: Box::new(crate::store::now_secs),
             approvals: HashMap::new(),
             ambiguous_autos: HashSet::new(),
             next_approval: 0,
@@ -837,6 +869,12 @@ impl Hub {
         self.send(Outbound::Notice { chat: chat.to_string(), text: text.into() });
     }
 
+    /// Replaces the clock the group records read (seconds since the epoch).
+    pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
+        self.clock = clock;
+        self
+    }
+
     /// Runs until both channels close.
     pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
         self.run_with_kakao(inbound, events, None).await;
@@ -903,38 +941,39 @@ impl Hub {
         // A group is only spoken to through `Inbound::Group`: any other message naming an allowed
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
-            Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
-            Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
+            Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
         };
         if let Some(chat) = named
-            && Groups::load(&self.config.dir).is_allowed(chat)
+            && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
         {
             return;
         }
         match message {
-            Inbound::Text { chat, text } => {
-                if off_node(adapter_of(&chat)) && self.airgapped {
-                    self.notice(&chat, &airgap_pause(adapter_of(&chat)));
+            Inbound::WecomText { chat, request, text } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                self.on_text(chat, text).await;
+            }
+            Inbound::WecomAnswer { chat, request, approval, choice } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                self.answer(&chat, &approval, choice);
+            }
+            Inbound::WecomGroup { chat, request, input } => {
+                let sender = request.member.clone();
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                if !crate::wecom::group_member(&self.config.dir, &chat, &sender) {
+                    if Groups::load(&self.config.dir).is_allowed(&chat) {
+                        self.refuse(&chat, &sender, "not-a-member");
+                    }
                     return;
                 }
-                let trimmed = text.trim();
-                if off_node(adapter_of(&chat))
-                    && !trimmed.is_empty()
-                    && !trimmed.starts_with('/')
-                    && let Some(repo) = self.active_repo_for_chat(&chat).await
-                {
-                    self.send(Outbound::RepoTypedRefusal { chat, repo });
-                    return;
-                }
-                if self.answer_by_text(&chat, &text) {
-                    return;
-                }
-                if trimmed.starts_with('/') {
-                    self.command(&chat, trimmed).await;
-                } else if !trimmed.is_empty() {
-                    self.message(&chat, trimmed).await;
+                match input {
+                    WecomGroupInput::Text(text) => self.group_message(&chat, &sender, true, &text).await,
+                    WecomGroupInput::Stop if !self.airgapped => self.stop(&chat).await,
+                    WecomGroupInput::Stop | WecomGroupInput::Answer { .. } => {}
                 }
             }
+            Inbound::Text { chat, text } => self.on_text(chat, text).await,
             Inbound::Media { chat, text, attachments, dropped } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {
                     self.notice(&chat, &airgap_pause(adapter_of(&chat)));
@@ -958,14 +997,43 @@ impl Hub {
             Inbound::Stop { chat } => self.stop(&chat).await,
             Inbound::Answer { chat, approval, choice } => self.answer(&chat, &approval, choice),
             Inbound::GroupStop { chat, sender } if self.config.messenger_groups => {
-                if Groups::load(&self.config.dir).is_allowed(&chat) && self.group_role(&chat, &sender) == Role::Member {
+                if !Groups::load(&self.config.dir).is_allowed(&chat) {
+                    return;
+                }
+                if self.group_role(&chat, &sender) == Role::Member {
                     self.stop(&chat).await;
+                } else {
+                    self.refuse(&chat, &sender, "stop");
                 }
             }
             Inbound::Group { chat, sender, tagged, text } if self.config.messenger_groups => {
                 self.group_message(&chat, &sender, tagged, &text).await;
             }
             Inbound::Group { .. } | Inbound::GroupStop { .. } => {}
+        }
+    }
+
+    async fn on_text(&mut self, chat: String, text: String) {
+        if off_node(adapter_of(&chat)) && self.airgapped {
+            self.notice(&chat, &airgap_pause(adapter_of(&chat)));
+            return;
+        }
+        let trimmed = text.trim();
+        if off_node(adapter_of(&chat))
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('/')
+            && let Some(repo) = self.active_repo_for_chat(&chat).await
+        {
+            self.send(Outbound::RepoTypedRefusal { chat, repo });
+            return;
+        }
+        if self.answer_by_text(&chat, &text) {
+            return;
+        }
+        if trimmed.starts_with('/') {
+            self.command(&chat, trimmed).await;
+        } else if !trimmed.is_empty() {
+            self.message(&chat, trimmed).await;
         }
     }
 
@@ -984,12 +1052,18 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
+        // Size (GR-12): 8,000 characters reach the model.
+        let text = crate::grouplog::cut_for_model(text);
+        let role = self.group_role(chat, sender);
         // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
         // until the answers-only profile (GR1) can run one without tools.
-        let role = self.group_role(chat, sender);
         if role != Role::Member {
+            if self.refuse(chat, sender, "not-a-member") {
+                crate::grouplog::record(&self.config.dir, (self.clock)(), chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
+            }
             return;
         }
+        crate::grouplog::record(&self.config.dir, (self.clock)(), chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
         // The air gap holds in a group as in a chat (CHAT §3).
         if off_node(adapter_of(chat)) && self.airgapped {
             self.notice(chat, airgap_pause(adapter_of(chat)));
@@ -1005,7 +1079,7 @@ impl Hub {
                 return;
             }
         };
-        let input = text_input(text);
+        let input = text_input(&text);
         if self.turns.contains_key(&thread) {
             let waiting = self.group_queue.entry(thread).or_default();
             if waiting.len() >= GROUP_QUEUE_PER_THREAD || waiting.iter().filter(|(_, from, _)| from == sender).count() >= GROUP_QUEUE_PER_SENDER {
@@ -1016,7 +1090,20 @@ impl Hub {
             self.notice(chat, "Noted: this goes in as soon as the current answer is done.");
             return;
         }
-        self.start_group_turn(chat, &thread, role, input).await;
+        self.start_group_turn(chat, &thread, role, sender, input).await;
+    }
+
+    /// Writes a refusal in the group's log (GR-15); false when `sender` or the group is over the
+    /// hourly count, which is itself written once an hour.
+    fn refuse(&mut self, chat: &str, sender: &str, kind: &str) -> bool {
+        let now = (self.clock)();
+        let (admitted, kind) = match self.limiter.admit(chat, sender, now) {
+            crate::grouplog::Admit::Yes => (true, kind),
+            crate::grouplog::Admit::No { first: true } => (false, "rate-limit"),
+            crate::grouplog::Admit::No { first: false } => return false,
+        };
+        crate::grouplog::refusal(&self.config.dir, now, chat, sender, kind);
+        admitted
     }
 
     /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
@@ -1031,10 +1118,11 @@ impl Hub {
         Groups::load(&self.config.dir).role(chat, sender, self.is_owner(chat, sender))
     }
 
-    async fn start_group_turn(&mut self, chat: &str, thread: &str, role: Role, input: Value) {
+    async fn start_group_turn(&mut self, chat: &str, thread: &str, role: Role, sender: &str, input: Value) {
         self.start_turn(chat, thread, input).await;
         if let Some(turn) = self.turns.get_mut(thread) {
             turn.role = Some(role);
+            turn.sender = Some(sender.to_string());
         }
     }
 
@@ -1458,6 +1546,7 @@ impl Hub {
                 limit_reason: None,
                 started_ms: now_ms(),
                 role: None,
+                sender: None,
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
@@ -1564,6 +1653,10 @@ impl Hub {
         self.threads.chats.entry(chat.clone()).or_default().last_ms = Some(now_ms());
         self.save_threads(Some(&chat));
         let answer = turn.answer();
+        // A group's answer goes in the history beside the message that asked (GR-14).
+        if let (Some(role), Some(sender), false) = (turn.role, turn.sender.as_deref(), answer.is_empty()) {
+            crate::grouplog::record(&self.config.dir, (self.clock)(), &chat, sender, role.as_str(), crate::grouplog::Way::Out, &answer);
+        }
         let status = turn_value.get("status").and_then(Value::as_str).unwrap_or("completed");
         // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what was found;
         // a final turn out of time too ends with what it wrote.
@@ -1577,6 +1670,7 @@ impl Hub {
                 self.start_turn(&chat, thread, text_input(&limits::final_text(&reason))).await;
                 if let Some(next) = self.turns.get_mut(thread) {
                     next.watch = Watch::final_turn(now_ms());
+                    (next.role, next.sender) = (turn.role, turn.sender.clone());
                 } else {
                     // The final turn could not start: nothing will end, so what waited starts now.
                     self.after_turn(&chat, thread).await;
@@ -1621,9 +1715,9 @@ impl Hub {
     /// when the user says so (MOONSHOT §3.7). Never at `/airgapped on`; never the user's own
     /// uploads; one too large for the messenger is named and kept.
     async fn offer_files(&mut self, chat: &str, thread: &str, since_ms: u64, answer: &str) {
-        // Files out of WeChat are KW5: none is offered until then.
+        // Files out of WeChat and WeCom are KW5: none is offered until then.
         let adapter = adapter_of(chat);
-        if self.airgapped || adapter == "wechat" || (adapter == "kakao" && !self.config.kakao_image_delivery) {
+        if self.airgapped || matches!(adapter, "wechat" | "wecom") || (adapter == "kakao" && !self.config.kakao_image_delivery) {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
@@ -2352,7 +2446,7 @@ impl Hub {
                     }
                 }
             }
-            self.start_group_turn(&group, thread, role, input).await;
+            self.start_group_turn(&group, thread, role, &sender, input).await;
             if self.turns.contains_key(thread) {
                 return;
             }
@@ -2426,6 +2520,8 @@ impl Hub {
                 _ => json!({ "decision": "decline" }),
             };
             self.agent.respond(id, payload);
+            let sender = self.turns.get(&thread).and_then(|t| t.sender.clone()).unwrap_or_default();
+            crate::grouplog::refusal(&self.config.dir, (self.clock)(), &chat, &sender, "approval-in-group");
             return;
         }
         // An unguessable id: a callback naming one the hub never issued is ignored (MOONSHOT §3.2).
@@ -2794,6 +2890,9 @@ impl Hub {
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
+        let at = (self.clock)();
+        self.retention.tick(&self.config.dir, at);
+        self.limiter.sweep(at);
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();
@@ -2854,6 +2953,7 @@ mod tests {
             limit_reason: None,
             started_ms: 0,
             role: None,
+            sender: None,
         }
     }
 
@@ -2896,8 +2996,8 @@ mod tests {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
-        assert!(off_node("telegram") && off_node("discord") && off_node("wechat") && off_node("kakao"));
-        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("kakao"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("wechat") && off_node("wecom") && off_node("kakao"));
+        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("wecom") && !pushable("kakao"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));

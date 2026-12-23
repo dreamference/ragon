@@ -4,10 +4,11 @@
 
 import type { ReactNode } from "react";
 
-/** A titled group of rows: the card Codex draws round them, drawn here. */
-export function SettingCard({ title, className, children }: { title?: string; className?: string; children: ReactNode }) {
+/** A titled group of rows: the card Codex draws round them, drawn here. `legend` names the group without adding a heading. */
+export function SettingCard({ title, legend, className, children }: { title?: string; legend?: string; className?: string; children: ReactNode }) {
   return (
     <fieldset className={className ? `setting-card ${className}` : "setting-card"} aria-label={title}>
+      {legend ? <legend className="setting-card-title">{legend}</legend> : null}
       {title ? <h4 className="setting-card-title">{title}</h4> : null}
       <div className="setting-rows">{children}</div>
     </fieldset>

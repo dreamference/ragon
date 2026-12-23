@@ -41,6 +41,7 @@ static ENVIRONMENT: Mutex<()> = Mutex::new(());
 struct Logged {
     method: String,
     path: String,
+    target: String,
 }
 
 struct Fixture {
@@ -108,6 +109,7 @@ fn serve_one(mut stream: TcpStream, pages: &PageFn, log: &Mutex<Vec<Logged>>) ->
         log.lock().unwrap().push(Logged {
             method: method.clone(),
             path: path.clone(),
+            target: target.to_owned(),
         });
     }
     let (content_type, headers, payload) = pages(&method, &path).unwrap_or_else(|| {
@@ -132,6 +134,9 @@ fn html(body: String) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
     Some(("text/html; charset=utf-8".to_owned(), Vec::new(), body.into_bytes()))
 }
 
+const CHAT_SCRIPT: &str = "<script>const box=document.getElementById('box');box.focus();\
+    box.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();fetch('/chat-sent')}})</script>";
+
 fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync + 'static {
     move |_method, path| match path {
         "/form" => html(format!(
@@ -149,6 +154,103 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
              <input type=\"text\" autocomplete=\"one-time-code\" aria-label=\"Login code\" value=\"123456\">\
              <input type=\"month\" autocomplete=\"cc-exp\" aria-label=\"Card expiry\" value=\"2029-08\">".into(),
         ),
+        // Chat boxes outside any form. The send is a plain GET, which request interception lets
+        // through like a message on an open WebSocket: only the question before the key stops it.
+        "/chat-area" => html(format!(
+            "<!doctype html><title>Chat</title><h1>Chat</h1><textarea id=\"box\">hi team</textarea>{CHAT_SCRIPT}"
+        )),
+        "/chat-editable" => html(format!(
+            "<!doctype html><title>Chat</title><h1>Chat</h1><div id=\"box\" contenteditable>hi team</div>{CHAT_SCRIPT}"
+        )),
+        "/chat-number" | "/chat-number-rewrite" | "/chat-email" | "/chat-email-rewrite"
+        | "/chat-date" => {
+            let (field_type, extra, value, replacement) = if path.starts_with("/chat-number") {
+                ("number", "", "7", "99")
+            } else if path.starts_with("/chat-email") {
+                ("email", "multiple", "one@example.test,two@example.test", "changed@example.test")
+            } else {
+                ("date", "", "2026-01-02", "")
+            };
+            let rewrite = path.ends_with("-rewrite");
+            html(format!(
+                "<!doctype html><title>Native form</title><form action=/chat-native-sent>
+                 <input id=field name=value aria-label=Value type={field_type} {extra} value='{value}' autofocus>
+                 </form><script>
+                 const field = document.getElementById('field');
+                 field.addEventListener('input', () => {{
+                     fetch('/chat-edited');
+                     if ({rewrite} && field.value) field.value = '{replacement}';
+                 }});
+                 </script>"
+            ))
+        }
+        "/chat-native-sent" => html("<!doctype html><title>Submitted</title>".into()),
+        // The same box in a frame of the page's own origin, in one of another site, which Chromium
+        // runs in another process, and in one of another port of this host, which it does not.
+        "/chat-host" => html(
+            "<!doctype html><title>Host</title><body style=\"margin:0\">\
+             <iframe id=\"f\" style=\"display:block;width:300px;height:200px\"></iframe>\
+             <button onclick=\"f.src='/chat-frame'\">Own chat</button>\
+             <button onclick=\"f.src='http://control.test:'+location.port+'/chat-frame'\">Other chat</button>\
+             <button onclick=\"f.src='http://127.0.0.1:'+location.hash.slice(1)+'/chat-frame'\">Sibling chat</button>".into(),
+        ),
+        "/chat-frame" => html(format!(
+            "<!doctype html><body style=\"margin:0\">\
+             <textarea id=\"box\" style=\"width:200px;height:100px\">hi team</textarea>{CHAT_SCRIPT}"
+        )),
+        // Two boxes that both send; the second lies at a known place.
+        "/chat-two" => html(format!(
+            "<!doctype html><title>Chat</title><body style=\"margin:0\">\
+             <textarea style=\"display:block;width:200px;height:100px\" \
+             onkeydown=\"if(event.key==='Enter')fetch('/chat-sent')\">other draft</textarea>\
+             <textarea id=\"box\" aria-label=\"Message\">hi team</textarea>{CHAT_SCRIPT}"
+        )),
+        "/chat-rich" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
+        | "/chat-rewrites-rich" | "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites"
+        | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
+        | "/chat-unsupported" => {
+            let editor = match path {
+                "/chat-exact-area" | "/chat-rewrites-area" => "<textarea id=box aria-label=Message></textarea>",
+                "/chat-rewrites-input" => "<input id=box aria-label=Message>",
+                "/chat-empty-paragraph" => "<div id=box role=textbox aria-label=Message contenteditable><p><br></p></div>",
+                "/chat-empty-div" => "<div id=box role=textbox aria-label=Message contenteditable><div><br></div></div>",
+                "/chat-two-paragraphs" => "<style>p{margin:0}</style><div id=box role=textbox aria-label=Message contenteditable><p>one</p><p>two</p></div>",
+                "/chat-paragraph" => "<div id=box role=textbox aria-label=Message contenteditable><p>hi team</p></div>",
+                "/chat-span" | "/chat-span-rewrites" => "<div id=box role=textbox aria-label=Message contenteditable><p><span>hi team</span></p></div>",
+                "/chat-unsupported" => "<div id=box role=textbox aria-label=Message contenteditable><p><span contenteditable=false>hi team</span></p></div>",
+                _ => "<div id=box role=textbox aria-label=Message contenteditable></div>",
+            };
+            let rewrite = path.starts_with("/chat-rewrites");
+            let markup = matches!(path,
+                "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites" | "/chat-unsupported"
+                | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
+            );
+            let span = matches!(path, "/chat-span" | "/chat-span-rewrites");
+            let rewrite_span = path == "/chat-span-rewrites";
+            html(format!(
+                "<!doctype html><title>Chat</title>{editor}<script>
+                 const box = document.getElementById('box'); box.focus();
+                 if ({rewrite}) box.addEventListener('input', () => {{
+                     if (box.isContentEditable) box.innerText = 'first line second line';
+                     else box.value = 'first line second line';
+                 }});
+                 if ({markup}) box.addEventListener('input', () => {{
+                     fetch('/chat-edited');
+                     if (!box.textContent) return;
+                     const p = document.createElement('p');
+                     const leaf = {span} ? p.appendChild(document.createElement('span')) : p;
+                     leaf.textContent = {rewrite_span} ? 'rewritten draft' : box.textContent;
+                     box.replaceChildren(p);
+                 }});
+                 box.addEventListener('keydown', e => {{
+                     if (e.key !== 'Enter') return;
+                     e.preventDefault();
+                     fetch('/chat-payload/' + encodeURIComponent(box.isContentEditable ? box.innerText : box.value));
+                 }});
+                 </script>"
+            ))
+        },
+        "/chat-sent" | "/chat-edited" => html("ok".into()),
         "/buy" => html("<!doctype html><title>Bought</title><h1>Bought</h1>".into()),
         "/delete" => html("deleted".into()),
         "/report.bin" => Some((
@@ -228,6 +330,8 @@ struct Client {
     answer: String,
     /// The prompts the server showed, in order.
     prompts: Vec<String>,
+    /// Runs once while the next question is open, before it is answered.
+    before_answer: Option<Box<dyn FnOnce()>>,
 }
 
 impl Client {
@@ -254,6 +358,9 @@ impl Client {
             if message["method"] == "elicitation/create" {
                 let params = message["params"].to_string();
                 self.prompts.push(params);
+                if let Some(run) = self.before_answer.take() {
+                    run();
+                }
                 let reply = json!({
                     "jsonrpc": "2.0", "id": message["id"],
                     "result": {"action": "accept", "content": {"decision": self.answer}},
@@ -280,11 +387,11 @@ impl Client {
             .unwrap_or_default()
     }
 
-    /// The `(ref, accessible name)` of the first button or link whose name contains `label`.
+    /// The `(ref, accessible name)` of the first matching actionable control.
     fn find_control(&mut self, label: &str) -> (String, String) {
         let snapshot = Self::text(&self.call("browser_snapshot", json!({})));
         for line in snapshot.lines().map(str::trim_start) {
-            if !(line.starts_with("button \"") || line.starts_with("link \"")) {
+            if !["button \"", "link \"", "textbox \"", "spinbutton \"", "Date \""].iter().any(|role| line.starts_with(role)) {
                 continue;
             }
             let (Some(open), Some(close)) = (line.find('"'), line.rfind('"')) else {
@@ -456,6 +563,7 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         next_id: 0,
         answer: "deny".into(),
         prompts: Vec::new(),
+        before_answer: None,
     };
 
     let main_origin = format!("http://127.0.0.1:{}", main.port);
@@ -548,6 +656,26 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     assert!(client.prompts.len() > asked, "the second click was not asked again");
     assert_eq!(main.count("POST", "/buy"), 2);
 
+    // 4c. Enter in a chat box asks before the key is sent: denied sends nothing, approved sends once.
+    for (sent_before, page) in ["/chat-area", "/chat-editable"].into_iter().enumerate() {
+        client.answer = "deny".into();
+        let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
+        let asked = client.prompts.len();
+        let result = client.call("browser_press", json!({"key": "Enter"}));
+        eprintln!("denied Enter on {page}: {result}");
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "no question for Enter on {page}");
+        assert!(client.prompts[asked].contains("hi team"), "{}", client.prompts[asked]);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(main.count("GET", "/chat-sent"), sent_before, "denied message was sent on {page}");
+        client.answer = "once".into();
+        let result = client.call("browser_press", json!({"key": "Enter"}));
+        eprintln!("approved Enter on {page}: {result}");
+        settle();
+        assert_eq!(client.prompts.len(), asked + 2, "no question for the approved Enter on {page}");
+        assert_eq!(main.count("GET", "/chat-sent"), sent_before + 1, "approved message on {page}");
+    }
+
     // 5. Downloads: denied saves nothing; approved once streams to ~/Downloads/Ragon, 0600.
     client.answer = "deny".into();
     let _ = client.call("browser_open", json!({"url": form}));
@@ -589,6 +717,230 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     let opened = client.call("browser_open", json!({"url": format!("http://control.test:{}/collect", outside.port)}));
     assert_eq!(opened["isError"], false, "{opened}");
     assert_eq!(outside.count("GET", "/collect"), 1, "{:?}", outside.requests());
+
+    // 8. Enter goes only to a recipient that is known and is still the approved one.
+    let sent = || main.count("GET", "/chat-sent");
+    let click_at = |x: u32, y: u32| {
+        let dispatcher = Arc::clone(&dispatcher);
+        move || {
+            let mut session = dispatcher.session().lock().unwrap();
+            let tab = session.active_session_id().unwrap().to_owned();
+            for kind in ["mousePressed", "mouseReleased"] {
+                let event = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
+                session.send_command("Input.dispatchMouseEvent", event, Some(&tab)).unwrap();
+            }
+        }
+    };
+    // Load the chat in a frame and click into its box. The frame is opened by a click because a
+    // frame's request is let through only while a tool is waiting for the page.
+    let sibling = Fixture::start(main_pages(outside.port));
+    let chat_host = format!("{main_origin}/chat-host#{}", sibling.port);
+    let focus_in_frame = |client: &mut Client, button: &str, server: &Fixture| {
+        let loaded = server.count("GET", "/chat-frame");
+        let _ = client.call("browser_open", json!({"url": chat_host}));
+        let result = client.click(button);
+        settle();
+        assert!(server.count("GET", "/chat-frame") > loaded, "{button}: no frame: {result}");
+        click_at(20, 20)();
+    };
+    let enter = json!({"key": "Enter"});
+    client.answer = "once".into();
+
+    // 8a. The focus moves to another box while the question is open: nothing is sent.
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-two")}));
+    let (asked, before) = (client.prompts.len(), sent());
+    client.before_answer = Some(Box::new(click_at(20, 20)));
+    let result = client.call("browser_press", enter.clone());
+    eprintln!("Enter after the focus moved: {result}");
+    settle();
+    assert_eq!(client.prompts.len(), asked + 1);
+    assert!(Client::text(&result).contains("the page changed"), "{result}");
+    assert_eq!(sent(), before, "Enter reached a box that was not approved");
+    // The same press with nothing moving, asked about the box that has the focus now, is sent.
+    let result = client.call("browser_press", enter.clone());
+    settle();
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(client.prompts[asked + 1].contains("other draft"), "{}", client.prompts[asked + 1]);
+    assert_eq!(sent(), before + 1);
+
+    // 8b. Nothing has the focus: refused without a question.
+    let _ = client.call("browser_open", json!({"url": form}));
+    let asked = client.prompts.len();
+    let result = client.call("browser_press", enter.clone());
+    assert!(Client::text(&result).contains("cannot tell what Enter would reach"), "{result}");
+    assert_eq!(client.prompts.len(), asked);
+
+    // 8c. Enter requires a top-level recipient even if the frame has the page's origin.
+    // The test sends a key directly afterwards to verify that the frame had focus.
+    for (button, server) in [("Own chat", &main), ("Other chat", &main), ("Sibling chat", &sibling)] {
+        focus_in_frame(&mut client, button, server);
+        let sent = || server.count("GET", "/chat-sent");
+        let (asked, before) = (client.prompts.len(), sent());
+        let result = client.call("browser_press", enter.clone());
+        eprintln!("Enter in the frame of {button}: {result}");
+        settle();
+        assert!(Client::text(&result).contains("cannot tell what Enter would reach"), "{button}: {result}");
+        assert_eq!(client.prompts.len(), asked, "{button}");
+        assert_eq!(sent(), before, "{button}: Enter reached the frame");
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            let tab = session.active_session_id().unwrap().to_owned();
+            for kind in ["keyDown", "keyUp"] {
+                let event = json!({"type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"});
+                session.send_command("Input.dispatchKeyEvent", event, Some(&tab)).unwrap();
+            }
+        }
+        settle();
+        assert_eq!(sent(), before + 1, "{button}: the frame never had the focus, so this proves nothing");
+    }
+
+    // 8d. Check the exact payload received for unchanged editors, and no send after a rewrite.
+    let payloads = || main.requests().iter().filter(|r| r.path.starts_with("/chat-payload/")).count();
+    for (page, text, sends) in [
+        ("/chat-exact-area", "first line\nsecond line", true),
+        ("/chat-rich", "first line\nsecond line", true),
+        ("/chat-rewrites-area", "first line\nsecond line", false),
+        ("/chat-rewrites-input", "first  line second line", false),
+        ("/chat-rewrites-rich", "first line\nsecond line", false),
+    ] {
+        let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
+        let (reference, _) = client.find_control("Message");
+        let (asked, before) = (client.prompts.len(), payloads());
+        let result = client.call(
+            "browser_type",
+            json!({"ref": reference, "text": text, "submit": true}),
+        );
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page}");
+        assert_eq!(result["isError"], !sends, "{page}: {result}");
+        assert_eq!(payloads(), before + usize::from(sends), "{page}");
+        if sends {
+            assert_eq!(
+                main.count("GET", "/chat-payload/first%20line%0Asecond%20line"),
+                before + 1, "{page}: different payload reached the server"
+            );
+        }
+    }
+
+    // 8e. Markup editors keep working even if the page wraps the draft again after typing.
+    for (page, draft, encoded) in [
+        ("/chat-paragraph", "hi team", "hi%20team"),
+        ("/chat-span", "hi team", "hi%20team"),
+        ("/chat-empty-paragraph", "", "%0A"),
+        ("/chat-empty-div", "", "%0A"),
+        ("/chat-two-paragraphs", "one", "one%0A%0Atwo"),
+    ] {
+        let payload = format!("/chat-payload/{encoded}");
+        let url = format!("{main_origin}{page}");
+        let _ = client.call("browser_open", json!({"url": url}));
+        let (asked, before) = (client.prompts.len(), payloads());
+        let approved_draft = main.count("GET", &payload);
+        let result = client.call("browser_press", enter.clone());
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page}: {result}");
+        assert!(draft.is_empty() || client.prompts[asked].contains(draft), "{page}");
+        assert_eq!(result["isError"], false, "{page}: {result}");
+        assert_eq!(payloads(), before + 1, "{page}");
+        assert_eq!(main.count("GET", &payload), approved_draft + 1, "{page}");
+
+        let _ = client.call("browser_open", json!({"url": url}));
+        let (asked, before) = (client.prompts.len(), payloads());
+        let session = Arc::clone(&dispatcher);
+        client.before_answer = Some(Box::new(move || {
+            let mut session = session.session().lock().unwrap();
+            let tab = session.active_session_id().unwrap().to_owned();
+            session.send_command("Input.insertText", json!({"text": "changed "}), Some(&tab)).unwrap();
+        }));
+        let result = client.call("browser_press", enter.clone());
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page}");
+        assert!(Client::text(&result).contains("the page changed"), "{page}: {result}");
+        assert_eq!(payloads(), before, "{page}: sent a changed draft");
+
+        let _ = client.call("browser_open", json!({"url": url}));
+        let (reference, _) = client.find_control("Message");
+        let (asked, before) = (client.prompts.len(), payloads());
+        let approved_draft = main.count("GET", "/chat-payload/new%20draft");
+        let result = client.call("browser_type", json!({"ref": reference, "text": "new draft", "submit": true}));
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page}");
+        assert!(client.prompts[asked].contains("new draft"), "{page}");
+        assert_eq!(result["isError"], false, "{page}: {result}");
+        assert_eq!(payloads(), before + 1, "{page}");
+        assert_eq!(main.count("GET", "/chat-payload/new%20draft"), approved_draft + 1, "{page}");
+    }
+
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-span-rewrites")}));
+    let (reference, _) = client.find_control("Message");
+    let (asked, before) = (client.prompts.len(), payloads());
+    let result = client.call("browser_type", json!({"ref": reference, "text": "new draft", "submit": true}));
+    settle();
+    assert_eq!(client.prompts.len(), asked + 1, "{result}");
+    assert!(Client::text(&result).contains("text was typed but not submitted"), "{result}");
+    assert_eq!(payloads(), before, "sent a draft rewritten inside a span");
+
+    // Unsupported editor content is explained before a question or any input.
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-unsupported")}));
+    let (reference, _) = client.find_control("Message");
+    let (asked, before, edited) = (client.prompts.len(), payloads(), main.count("GET", "/chat-edited"));
+    for (tool, args) in [
+        ("browser_press", enter.clone()),
+        ("browser_type", json!({"ref": reference, "text": "new draft", "submit": true})),
+    ] {
+        let result = client.call(tool, args);
+        settle();
+        assert!(Client::text(&result).contains("cannot verify this editor's text from its markup"), "{result}");
+        assert_eq!(client.prompts.len(), asked, "{tool}");
+        assert_eq!(payloads(), before, "{tool}");
+        assert_eq!(main.count("GET", "/chat-edited"), edited, "{tool} typed into an unsupported editor");
+    }
+
+    // A number or multiple-email field submits the exact value shown for approval.
+    let submissions = || main.count("GET", "/chat-native-sent");
+    for (page, initial, entered) in [
+        ("/chat-number", "7", "42"),
+        ("/chat-email", "one@example.test,two@example.test", "new@example.test,last@example.test"),
+    ] {
+        let url = format!("{main_origin}{page}");
+        let _ = client.call("browser_open", json!({"url": url}));
+        let (asked, before) = (client.prompts.len(), submissions());
+        let result = client.call("browser_press", enter.clone());
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page} press: {result}");
+        assert!(client.prompts[asked].contains("/chat-native-sent"), "{page}");
+        assert!(client.prompts[asked].contains(&format!("value={initial}")), "{page}");
+        assert_eq!(result["isError"], false, "{page} press: {result}");
+        assert_eq!(submissions(), before + 1, "{page} press");
+
+        for rewrite in [false, true] {
+            let url = if rewrite { format!("{url}-rewrite") } else { url.clone() };
+            let _ = client.call("browser_open", json!({"url": url}));
+            let (reference, _) = client.find_control("Value");
+            let (asked, before) = (client.prompts.len(), submissions());
+            let result = client.call("browser_type", json!({"ref": reference, "text": entered, "submit": true}));
+            settle();
+            assert_eq!(client.prompts.len(), asked + 1, "{page} type, rewrite={rewrite}: {result}");
+            assert!(client.prompts[asked].contains(&format!("value={entered}")), "{page}");
+            assert_eq!(result["isError"], rewrite, "{page} type, rewrite={rewrite}: {result}");
+            assert_eq!(submissions(), before + usize::from(!rewrite), "{page} type, rewrite={rewrite}");
+            if rewrite {
+                assert!(Client::text(&result).contains("text was typed but not submitted"), "{page}: {result}");
+            } else {
+                let expected = format!("/chat-native-sent?value={}", entered.replace('@', "%40").replace(',', "%2C"));
+                assert!(main.requests().iter().any(|request| request.target == expected), "{page}: wrong value submitted");
+            }
+        }
+    }
+
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-date")}));
+    let (reference, _) = client.find_control("Value");
+    let (asked, before, edited) = (client.prompts.len(), submissions(), main.count("GET", "/chat-edited"));
+    let result = client.call("browser_type", json!({"ref": reference, "text": "2026-02-03", "submit": true}));
+    settle();
+    assert!(Client::text(&result).contains("cannot verify this input type's exact value"), "{result}");
+    assert_eq!(client.prompts.len(), asked);
+    assert_eq!(submissions(), before);
+    assert_eq!(main.count("GET", "/chat-edited"), edited);
 
     let _ = client.call("browser_close", json!({}));
     drop(client);
@@ -785,6 +1137,7 @@ fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
         next_id: 0,
         answer: "deny".into(),
         prompts: Vec::new(),
+        before_answer: None,
     };
     let refused = |result: &Value| {
         assert_eq!(result["isError"], true, "{result}");

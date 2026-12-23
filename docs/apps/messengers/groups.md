@@ -1,0 +1,53 @@
+# Groups on each messenger
+
+Allow a group on the primary before Ragon can answer in it. Everyone in the group can read the bot's
+answers. Add members by their messenger user ID so a display-name change cannot change their access.
+
+| Messenger | How the group reaches Ragon |
+| --- | --- |
+| [Signal](signal.md#signal-groups) | Someone mentions your linked account. Read what linking lets the bridge see before allowing a group. |
+| [Telegram](telegram.md) | Someone mentions the bot or replies to one of its messages. Keep the bot's privacy mode on. |
+| [Discord](discord.md) | Someone mentions the bot in a server channel you allow. |
+| [Matrix](matrix.md) | Use rooms on the node's homeserver. |
+| WeCom | A named member starts a text message with the bot's exact configured @mention. Tencent can read the messages. |
+| [WeChat](wechat.md) and [KakaoTalk](kakaotalk.md) | Direct messages only. The bridge drops group messages. |
+
+## Allow a WeCom group
+
+Set `messenger_groups = true` under `[features]` in the node's configuration. Run
+`ragon chat wecom setup`, enter the name members use to mention the bot, and start or restart the
+bridge with `ragon chat start`. Leaving the bot name empty keeps the bridge in direct-message mode.
+
+On the primary, run:
+
+```text
+ragon chat wecom group allow <chatid> [name]
+ragon chat wecom group members add <chatid> <userid>
+ragon chat wecom group list
+```
+
+Type `yes` after reading the group visibility notice. Name each member who may start or stop tasks,
+including yourself if you want to use the bot in the group. A direct pairing alone gives no group
+access. Ragon automatically declines approval requests from group tasks. Use a direct conversation
+for tasks that need approval.
+
+Group messages use their own conversation. Each change to the allow-list or named members is
+recorded in the group administration log, which contains IDs and actions. To remove one
+member, use `ragon chat wecom group members remove <chatid> <userid>`. To remove the group, use
+`ragon chat wecom group remove <chatid>`.
+
+## Read what happened in a group
+
+Ragon records each message that tags the bot, and its answer, with the sender's ID and role. It
+never records other messages. Messages over 30 days old are not shown, and the running bridge
+deletes them.
+
+```text
+ragon chat <messenger> group history <group> [count]
+ragon chat <messenger> group log <group> [count]
+```
+
+`history` shows the messages and answers. `log` shows your changes to the group and what Ragon
+refused: a message or a stop from someone you have not named, and an approval request from a group
+task. Both show the newest 50 lines, or up to 1,000 with a count. A flood of messages from people you
+have not named is counted once an hour instead of recorded line by line.

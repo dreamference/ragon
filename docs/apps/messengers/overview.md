@@ -21,4 +21,23 @@ Send a short question first to confirm setup. Each bridge has its own support fo
 
 Phone messenger chats use the bridge's account binding. On a shared node, pair through your own Ragon sign-in where supported. See [Accounts](../../nodes/accounts.md).
 
+## WeCom and the shared KakaoTalk relay
+
+These integrations require `messenger_groups` in the node's user configuration at
+`~/.config/dreamference/config.toml`. It defaults to off.
+
+```toml
+[features]
+messenger_groups = true
+```
+
+- For WeCom, run `ragon chat wecom setup` and then `ragon chat start`. Tencent can read the bot's
+  messages. To add a group and name its members, follow [Groups on each messenger](groups.md).
+- To use the shared KakaoTalk relay, run `ragon chat kakao relay on` before
+  `ragon chat kakao setup`. The shared relay reads messages and replies while forwarding them.
+  A configured private hooks listener takes precedence.
+
+After changing the switch, restart the bridge. Use `ragon chat wecom off` or
+`ragon chat kakao relay off` to remove the corresponding setup.
+
 At `/airgapped on`, Signal, Telegram, Discord, KakaoTalk and WeChat pause. A private Matrix homeserver on the node can keep working. You can also use the [Web UI](../web.md) from your phone.

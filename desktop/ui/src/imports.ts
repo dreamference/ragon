@@ -39,6 +39,11 @@ export function scopeOf(item: Pick<ExternalAgentConfigMigrationItem, "cwd">): st
   return item.cwd ? `for ${item.cwd.split(/[\\/]/).filter(Boolean).pop() ?? item.cwd}` : "for every project";
 }
 
+/** A description without its long paths: each absolute path by its last two parts (`.claude/skills`); the row's tooltip has it whole. */
+export function shortPaths(text: string): string {
+  return text.replace(/(?<![\w:/\\.~-])(?:~|[A-Za-z]:)?(?:[\\/][^\s\\/,;:()"'`]+){3,}/g, (path) => path.split(/[\\/]/).slice(-2).join("/"));
+}
+
 /** An import's results in one line per kind: "Skills: 3 imported, 1 failed (…)". */
 export function resultLines(results: ExternalAgentConfigImportTypeResult[]): string[] {
   return results.map((result) => {

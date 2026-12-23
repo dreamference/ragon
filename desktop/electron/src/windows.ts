@@ -112,6 +112,7 @@ export const COMPOSER_METHODS: ReadonlySet<string> = new Set([
   "turn/start",
   "turn/steer",
   "turn/interrupt",
+  "thread/backgroundTerminals/clean",
   "thread/shellCommand",
   "review/start",
   "thread/compact/start",

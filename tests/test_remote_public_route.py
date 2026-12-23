@@ -451,7 +451,8 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
         "sshd": "exit 0",
         "id": "exit 0",
         "userdel": 'touch "$BOX/deleted"',
-        "haproxy": 'test ! -f "$BOX/invalid"',
+        "haproxy": 'if [ "$1" = -v ]; then echo "HA-Proxy version 1.8.27"; exit 0; fi\n'
+        'test ! -f "$BOX/invalid"',
         "systemctl": 'test "$1:$2" != restart:haproxy || test ! -f "$BOX/restart-fails"',
         "ufw": r"""
 case "$1" in
@@ -505,7 +506,9 @@ done""",
         return run(RemotePublicRoute.setup_script(str(stage)))
 
     (root / "invalid").touch()
-    assert setup().returncode != 0
+    refused = setup()
+    assert refused.returncode != 0 and PUBLIC_READY_MARK not in refused.stdout
+    assert "needs HAProxy 2.2 or newer; the box has: HA-Proxy version 1.8.27" in refused.stderr
     assert config.read_text(encoding="utf-8") == "original"
     (root / "invalid").unlink()
     result = setup()
@@ -573,12 +576,24 @@ def test_the_secret_is_random_64_hex_and_never_repeats():
 
 
 def test_only_public_backend_servers_send_the_tunnel_tag():
-    lines = RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET).splitlines()
-    tagged = [line.strip().split() for line in lines if SECRET in line]
-    assert len(tagged) == 2
-    for words in tagged:
-        assert words[:2] == ["server", "tunnel"]
-        assert words[3:] == ["send-proxy-v2", "set-proxy-v2-tlv-fmt(0xE0)", SECRET]
+    config = RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET)
+    lines = [line.strip() for line in config.splitlines()]
+    assert [line for line in lines if SECRET in line] == [f"unique-id-format {SECRET}"] * 2
+    sending = [line.split()[2:] for line in lines if "unique-id" in line and SECRET not in line]
+    options = ["send-proxy-v2", "proxy-v2-options", "unique-id"]
+    assert sending == [["127.0.0.1:8444", *options], ["127.0.0.1:8480", *options]]
+
+
+def test_the_reader_still_takes_the_header_of_a_box_set_up_before(box):
+    prefix = box.route(443, client_hello(PUBLIC)).prefix
+    kind = len(prefix) - len(SECRET) - 3
+    assert prefix[kind] == 0x05
+    before = prefix[:kind] + b"\xe0" + prefix[kind + 1 :]
+    assert RemotePublicRoute.read_proxy_v2(before, "127.0.0.1", SECRET)[0].source == "203.0.113.9"
+    other = prefix[:kind] + b"\xe1" + prefix[kind + 1 :]
+    for data, secret in ((before, "f" * 64), (before, None), (other, SECRET)):
+        with pytest.raises(PublicRouteError):
+            RemotePublicRoute.read_proxy_v2(data, "127.0.0.1", secret)
 
 
 def test_secret_directory_symlink_is_refused(_secret_file, tmp_path):

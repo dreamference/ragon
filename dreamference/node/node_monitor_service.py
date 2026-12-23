@@ -57,7 +57,7 @@ class NodeMonitorService:
             + f"Type=notify\nNotifyAccess=main\nExecStart={cls.executable()} run\n"
             + f"Environment={environment}\n"
             "WatchdogSec=60\nMemoryHigh=48M\nMemoryMax=64M\nCPUQuota=5%\nNice=10\n"
-            "IOSchedulingClass=idle\nTasksMax=32\nStandardOutput=journal\n"
+            "IOSchedulingClass=idle\nTasksMax=48\nStandardOutput=journal\n"
             "StandardError=journal\n"
             "Restart=on-failure\nRestartSec=10\nRestartSteps=5\nRestartMaxDelaySec=10min\n\n"
             "[Install]\nWantedBy=default.target\n"

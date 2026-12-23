@@ -109,7 +109,7 @@ function OfficeArtifact(props: { path: string; root: string | null }) {
       <div className="file-tools artifact-tools">
         <span className="file-path" title={props.path}>{shown}</span>
         <span className="file-meta">converted by LibreOffice, with no network</span>
-        <button className="icon" title="Convert it again" aria-label="Reload the file" onClick={convert}><Icon name="undo" size={13} /></button>
+        <button className="icon" title="Convert it again" aria-label="Reload the file" onClick={convert}><Icon name="undo" size={14} /></button>
       </div>
       {state.status === "loading" ? <p className="empty small">Converting…</p> : null}
       {state.status === "none" ? <p className="artifact-note" role="status">{state.message}</p> : null}
@@ -130,7 +130,7 @@ function FileRendered(props: ArtifactViewProps & { kind: ArtifactKind }) {
       <span className="file-path" title={props.path}>{props.root && props.path.startsWith(`${props.root.replace(/\/+$/, "")}/`) ? props.path.slice(props.root.replace(/\/+$/, "").length + 1) : props.path}</span>
       <span className="file-meta">{sizeLabel(bytes.data.length)}</span>
       <button className="link-button" title="Name this file in the composer" onClick={() => props.onMention(props.path)}>Mention</button>
-      <button className="icon" title="Read the file again" aria-label="Reload the file" onClick={reload}><Icon name="undo" size={13} /></button>
+      <button className="icon" title="Read the file again" aria-label="Reload the file" onClick={reload}><Icon name="undo" size={14} /></button>
     </div>
   );
   switch (props.kind) {
