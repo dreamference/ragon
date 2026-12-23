@@ -859,6 +859,10 @@
 /dreamference/audit/                            @dreamference/security
 /ragon-rs/log/                                    @dreamference/agent
 /ragon-rs/log/tests/telemetry_vectors.rs          @dreamference/agent
+/ragon-rs/src/codex_log_rows.rs                    @dreamference/agent
+/ragon-rs/src/content_debug.rs                     @dreamference/agent
+/ragon-rs/src/content_debug_tests.rs               @dreamference/agent
+/ragon-rs/tests/codex_log_store.rs                 @dreamference/agent
 /tests/test_telemetry_vectors.py                @dreamference/quality
 /ragon-rs/vectors/logging/                      @dreamference/security @dreamference/agent
 /ragon-rs/vectors/logging/telemetry-v1.json       @dreamference/docs @dreamference/security @dreamference/agent
