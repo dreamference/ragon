@@ -209,21 +209,22 @@ async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-/// `login` and `logout` are read by the launcher: a `--remote` after them is not a session's. What
-/// they hand to Codex has no `--remote` from before the command, Codex refuses the one after it,
-/// and the token goes to neither.
+/// `login` and `logout` have no remote session, so no `--remote` on their line is given the primary's
+/// address: Codex refuses a bare one before the command for its missing value, and the one after a
+/// command the launcher read as an argument it does not have. The token goes to neither.
 #[test]
 async fn a_remote_after_login_or_logout_gets_no_token() {
     let (gate, _) = server(true).await;
     let (other, at_other) = server(false).await;
     let address = format!("ws://{other}/");
-    for line in [
-        &["--remote", "-m", "m", "login", "--device-auth", "--remote", &address][..],
-        &["--remote", &address, "login", "--device-auth", "--remote", &address],
-        &["--remote", "-m", "m", "logout", "--remote", &address],
+    let (no_value, not_its_own) = ("a value is required for '--remote", "unexpected argument '--remote'");
+    for (line, reason) in [
+        (&["--remote", "-m", "m", "login", "--device-auth", "--remote", &address][..], no_value),
+        (&["--remote", &address, "login", "--device-auth", "--remote", &address], not_its_own),
+        (&["--remote", "-m", "m", "logout", "--remote", &address], no_value),
     ] {
         let refusal = start(gate, line).await.unwrap_err();
-        assert!(refusal.starts_with("Codex refuses the line") && refusal.contains("'--remote'"), "{line:?}: {refusal}");
+        assert!(refusal.starts_with("Codex refuses the line") && refusal.contains(reason), "{line:?}: {refusal}");
         assert!(std::env::var_os(ragon_launcher::remote_default::TOKEN_ENV).is_none(), "{line:?}");
         assert!(at_other.lock().unwrap().is_empty(), "{line:?}");
     }
