@@ -1996,6 +1996,7 @@ async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Que
                 let read = match tokio::time::timeout_at(limit, runner.run(request)).await {
                     Ok(RunAnswer::Done { result }) => ask::Read::Answer(result),
                     Ok(RunAnswer::Failed { reason }) => ask::Read::Refused(reason),
+                    Ok(RunAnswer::Busy) => ask::Read::Refused(text::say(text::MEMBER_BUSY, &[])),
                     _ => ask::Read::Unanswered,
                 };
                 ask::status_facts(&node, action, &read, &audit::stamp(server.admin.clock.now()))
@@ -2733,6 +2734,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                     None => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
                 }
             }
+            RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2807,6 +2809,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             RunAnswer::Failed { reason } if known_unavailable_failure_code(&reason).is_some() => {
                 answer(StatusCode::OK, json!({ "items": [] }))
             }
+            RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2848,6 +2851,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                 None => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
             }
         }
+        RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
         RunAnswer::Unavailable => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
         _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
     }
@@ -4029,17 +4033,18 @@ async fn run(
             }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
-        RunAnswer::Unavailable => {
+        RunAnswer::Busy | RunAnswer::Unavailable => {
+            let busy = matches!(outcome, RunAnswer::Busy);
             release();
             if remember {
                 admin.state().forget(&receipt_actor, &nonce);
             }
             settle(ClaimPhase::Retryable, None, None);
             if let Some((id, _)) = &ask {
-                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: String::new() });
+                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: if busy { text::say(text::MEMBER_BUSY, &[]) } else { String::new() } });
             }
             write("failed", None);
-            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+            failure(StatusCode::SERVICE_UNAVAILABLE, if busy { text::MEMBER_BUSY } else { text::NOT_READY }, json!({}))
         }
     }
 }
