@@ -98,7 +98,18 @@ ask_pilot.capture(None, Path(source), 1, Path(output))
 def run_capture(tmp_path, source, mode, output):
     repo = Path(__file__).resolve().parents[1]
     return subprocess.run(
-        [sys.executable, "-BPS", "-X", f"utf8={mode}", "-c", CAPTURE_CHILD, repo, source, output, mode],
+        [
+            sys.executable,
+            "-BPS",
+            "-X",
+            f"utf8={mode}",
+            "-c",
+            CAPTURE_CHILD,
+            repo,
+            source,
+            output,
+            mode,
+        ],
         cwd=tmp_path,
         env={"HOME": str(tmp_path), "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
         capture_output=True,
