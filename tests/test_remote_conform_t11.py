@@ -9,8 +9,12 @@ without a model turn. For every row:
 - no vendor: the same `ragon` run, with every outbound connection forced through a recording proxy
   standing for the fake vendor host (`HTTPS_PROXY`; only loopback is exempt), makes none.
 
-A row Ragon does not re-point yet is `xfail` and names the lane that owns the work, so the table
-shows the gap and turns green by itself when it closes. Needs `RAGON_CONFORM_CODEX` and
+Codex starts most plugin-catalogue requests in the background: their order, their number and
+whether they still name the program instead of the client as `originator` differ between two runs of
+the same binary. Those rows (`background`) compare the distinct requests once the primary is quiet.
+
+A row Ragon does not re-point yet carries `gap` and is a strict `xfail`: the release check does not
+accept an expected failure, and a gap that closed fails until its mark is removed. Needs `RAGON_CONFORM_CODEX` and
 `RAGON_CONFORM_RAGON` (tests/remote_conform.py); skipped without them.
 """
 
@@ -89,6 +93,15 @@ class FakePrimary:
             )
         ]
 
+    def wait_quiet(self, quiet_s=1.0, limit_s=15.0):
+        """Returns when no request has come for `quiet_s`; fails when they never stop."""
+        deadline = time.monotonic() + limit_s
+        count = -1
+        while count != len(self.seen):
+            assert time.monotonic() < deadline, "the client never stopped sending requests"
+            count = len(self.seen)
+            time.sleep(quiet_s)
+
     def close(self):
         self.server.shutdown()
 
@@ -163,7 +176,7 @@ def env_for(home, primary, proxy, launcher):
     return env
 
 
-def drive_cli(path, args, env):
+def drive_cli(path, args, env, primary):
     subprocess.run(
         [path, *args],
         env=env,
@@ -175,9 +188,12 @@ def drive_cli(path, args, env):
 
 
 def drive_rpc(method, params):
-    """A driver that starts `app-server` on stdio, initializes, sends one request and waits for its answer."""
+    """A driver that starts `app-server` on stdio, initializes, sends one request and waits for its answer.
 
-    def drive(path, args, env):
+    The server is stopped only when its background requests have reached the primary too.
+    """
+
+    def drive(path, args, env, primary):
         proc = subprocess.Popen(
             [path, "app-server"],
             env=env,
@@ -204,6 +220,7 @@ def drive_rpc(method, params):
                 line = proc.stdout.readline()
                 if not line or json.loads(line).get("id") == 2:
                     break
+            primary.wait_quiet()
         finally:
             proc.kill()
             proc.wait()
@@ -219,11 +236,10 @@ class Row:
     path_ends: str
     method: str = "GET"
     args: tuple = ()
+    background: bool = False
     gap: str | None = None
 
 
-# A row that Ragon does not re-point yet carries `gap`: the lane that owns it (the brief's sibling lanes).
-PLUGINS = "plugin catalogue re-pointed at the primary's mirror: lane rel11-r-pluginmirror (Q4)"
 ROWS = [
     Row("V10", "codex apply TASK_ID", drive_cli, "/wham/tasks/abc123", args=("apply", "abc123")),
     Row(
@@ -234,28 +250,28 @@ ROWS = [
         "plugin catalogue: installed",
         drive_rpc("plugin/list", {}),
         "/ps/plugins/installed",
-        gap=PLUGINS,
+        background=True,
     ),
     Row(
         "V18b",
         "plugin catalogue: featured",
         drive_rpc("plugin/list", {}),
         "/plugins/featured",
-        gap=PLUGINS,
+        background=True,
     ),
     Row(
         "V18c",
         "plugin catalogue: list",
         drive_rpc("plugin/list", {}),
         "/ps/plugins/list",
-        gap=PLUGINS,
+        background=True,
     ),
     Row(
         "V18d",
         "plugin catalogue: suggested",
         drive_rpc("plugin/list", {}),
         "/ps/plugins/suggested/codex",
-        gap=PLUGINS,
+        background=True,
     ),
 ]
 
@@ -267,6 +283,17 @@ def normalized(requests):
     ]
 
 
+def distinct(requests):
+    """Each different request once, whichever of its two names (program or client) the sender gave."""
+    found = []
+    for method, path, headers, body in requests:
+        if headers.get("originator") in ("codex_cli_rs", "conform"):
+            headers = {**headers, "originator": "<codex_cli_rs or conform>"}
+        if (method, path, headers, body) not in found:
+            found.append((method, path, headers, body))
+    return sorted(found, key=lambda r: r[:2])
+
+
 def run_row(row, kind, tmp_path):
     """The requests `kind` (`codex` or `ragon`) sends for `row` to the fake primary, and what the fake vendor saw."""
     path = binary(kind)
@@ -276,14 +303,14 @@ def run_row(row, kind, tmp_path):
     try:
         if kind == "ragon":
             # The launcher writes the node's addresses into config.toml on a command that needs the model.
-            drive_cli(path, ["debug", "models"], env_for(home, primary, proxy, True))
+            drive_cli(path, ["debug", "models"], env_for(home, primary, proxy, True), primary)
         else:
             (home / "codex" / "config.toml").write_text(
                 f'chatgpt_base_url = "{primary.url}/backend-api/"\n'
             )
         sign_in(home)
         primary.seen.clear()
-        row.drive(path, list(row.args), env_for(home, primary, proxy, kind == "ragon"))
+        row.drive(path, list(row.args), env_for(home, primary, proxy, kind == "ragon"), primary)
         time.sleep(0.3)
         return normalized(primary.requests()), list(proxy.lines)
     finally:
@@ -296,7 +323,7 @@ def mark(row, parity=False):
     return pytest.param(
         row,
         id=row.ident,
-        marks=[pytest.mark.xfail(reason=row.gap, strict=False)] if row.gap and parity else [],
+        marks=[pytest.mark.xfail(reason=row.gap, strict=True)] if row.gap and parity else [],
     )
 
 
@@ -310,6 +337,8 @@ def test_t11_the_primary_gets_the_request_codex_would_send_the_vendor(tmp_path, 
     ]
     have = [r for r in got if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)]
     assert want, (row.what, "codex sent no such request", [r[:2] for r in expected])
+    if row.background:
+        have, want = distinct(have), distinct(want)
     assert have == want, (row.what, [r[:2] for r in got])
 
 
