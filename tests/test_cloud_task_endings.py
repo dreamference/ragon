@@ -391,6 +391,23 @@ def test_a_result_nobody_could_store_is_kept_and_stored_by_a_later_pass(primary,
     assert not (primary.spaces / task_id).exists() and TaskClaims(primary.state).all() == []
 
 
+def test_a_result_that_waits_longer_than_reports_are_kept_is_still_stored(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+        patch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+        assert AdminRunner.execute_job(primary.units.pop()) == 1
+        late = time.time() + cjc.REPORT_KEEP_S + 60
+        primary.consumer.clock = primary.tasks.clock = lambda: late
+        primary.consumer.tick()
+        assert (primary.spaces / task_id / "work").is_dir()
+    primary.consumer.tick()  # stored
+    primary.consumer.tick()  # and not dropped as old before the gate has taken it
+    assert primary.record(task_id)["diff"] == DIFF
+    assert not (primary.spaces / task_id).exists()
+
+
 def test_a_worker_killed_while_it_waits_for_room_loses_no_result(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1

@@ -568,13 +568,10 @@ class CloudJobConsumer:
                 self.claims.keep_checkout(task_id, told=False)
             return False
         stamp = float(held["created_at"])
-        safe = (
-            stamp < oldest
-            or (
-                _keep_and_send(
-                    self.state_dir, task_id, claim.secret, held["report"], self.sender, stamp
-                )[0]
-            )
+        if stamp < oldest:
+            stamp = self.clock()  # the reports folder would drop it as an old one
+        safe, _ = _keep_and_send(
+            self.state_dir, task_id, claim.secret, held["report"], self.sender, stamp
         )
         if safe:
             self.claims.forget_result(task_id)
