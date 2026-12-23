@@ -319,6 +319,14 @@ describe("every Settings group is the one card", () => {
     expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["On this computer", "Messenger bridges"]);
   });
 
+  // bug #1416: the note still names a pairing code
+  it.fails("Devices says that a phone signs in with a Ragon username and password", async () => {
+    await show("connections");
+    const note = [...main().querySelectorAll("p, small, span, div")].map((el) => el.textContent ?? "").find((text) => text.startsWith("A phone or another computer"));
+    expect(note).toMatch(/username and password/);
+    expect(note).not.toMatch(/pairing code/);
+  });
+
   it("with memories off the three switches under it wait", async () => {
     await show("personalization", { readConfig: async () => ({}) });
     expect(box("Memories")?.disabled).toBe(false);
