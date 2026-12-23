@@ -1,7 +1,8 @@
 # Scheduled tasks
 
 Run a prompt on a calendar, such as a dependency check every Monday, and read the results in one
-**Scheduled** inbox. Scheduled tasks run on Linux.
+**Scheduled** inbox. Scheduled tasks run on Linux only: on a Mac or on Windows the desktop app does
+not save a new one, and marks those already saved as not running.
 
 ## Create one
 
