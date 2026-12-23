@@ -31,6 +31,7 @@ from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_certificate import FAILURES, NodeCertificate
 from dreamference.node.node_pairing import (
     NODE_ID,
+    PAIRING_REQUEST,
     UNPAIR_CONFIRMED,
     NodePairing,
 )
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
 WIPE_OPERATION: Final[str] = "wipe"
 WIPE_CONFIRMED: Final[str] = "wipe_confirmed"
 OWNER_PAIRING: Final[str] = "automation-owner-pairing"
+PAIRING_APPROVAL: Final[str] = "pairing-approval"
 MAX_OWNER_PAIRING_BYTES: Final[int] = 32 * 1024
 OWNER_PAIRING_SUFFIX: Final[str] = ".json"
 # Ragon's data in a home folder, as the node keeps it (never the user's own files). The install
@@ -191,6 +193,8 @@ class NodeRemove:
                 message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
                 return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message)
         revoked, failed = cls._revoke(node_id, store)
+        if not cls._end_approval(record, store):
+            failed.append(PAIRING_APPROVAL)
         if removal is not None:
             revoked.insert(0, CLUSTER_CERTIFICATE)
         if failed:
@@ -203,6 +207,20 @@ class NodeRemove:
             unknown = [] if wiped else [MESSAGES["node.remove.secrets_unknown"]]
             result["message"] = " ".join([result["message"], *unknown, *cls._spread(removal)])
         return result
+
+    @staticmethod
+    def _end_approval(record: dict[str, Any], store: "AccountsStore") -> bool:
+        """Ends the approval that made the node a member, so that it cannot join with it again."""
+        request_id = record.get(PAIRING_REQUEST)
+        if request_id is None:
+            return True
+        from dreamference.node.pairing_requests import PairingRequests
+
+        try:
+            PairingRequests(store).end_approval(request_id)
+        except sqlite3.Error:
+            return False
+        return True
 
     @classmethod
     def _revoke(cls, node_id: str, store: "AccountsStore") -> tuple[list[str], list[str]]:
