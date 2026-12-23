@@ -83,9 +83,10 @@ def test_hosted_job_builds_the_server_and_compares_the_contracts() -> None:
     assert "--target ragon-serve ragon-tokenize ragon-template" in build
 
 
-@pytest.mark.parametrize("change", [None, "new", *CONTRACTS])
+@pytest.mark.parametrize("change", [None, "new", "twice", *CONTRACTS])
 def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: str | None) -> None:
-    names = {*CONTRACTS, "api"} ^ ({"tiny_new"} if change == "new" else {change} - {None})
+    more = {"new": ["tiny_new"], "twice": ["tiny_chat"]}.get(change or "", [])
+    names = [name for name in (*CONTRACTS, "api") if name != change] + more
     registered = tmp_path / "registered.json"
     registered.write_text(json.dumps({"tests": [{"name": name} for name in names]}))
     result = subprocess.run(
@@ -98,7 +99,7 @@ def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: st
         assert result.returncode == 0, result.stdout
     else:
         assert result.returncode == 1
-        assert ("tiny_new" if change == "new" else change) in result.stdout
+        assert (more[0] if more else str(change)) in result.stdout
 
 
 def report(outputs: dict[str, str | None], status: dict[str, str] | None = None) -> bytes:
@@ -106,7 +107,7 @@ def report(outputs: dict[str, str | None], status: dict[str, str] | None = None)
     suite = ET.Element("testsuite")
     for name, output in outputs.items():
         state = (status or {}).get(name, "run")
-        case = ET.SubElement(suite, "testcase", name=name, status=state)
+        case = ET.SubElement(suite, "testcase", name=name, classname=name, status=state)
         if state == "notrun":  # "disabled" stands alone, so the status itself has to be read
             ET.SubElement(case, "skipped")
         if output is not None:
@@ -256,6 +257,10 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
         lambda run: run.write(report(PASSES), tests=CONTRACTS[1:]),
         "missing in the record's test list: tiny_chat",
     ),
+    "a contract listed twice": (
+        lambda run: run.write(report(PASSES), tests=[*CONTRACTS, "tiny_chat"]),
+        "more than once in the record's test list: tiny_chat",
+    ),
     "no exit": (
         lambda run: run.write(report(PASSES), ctest_exit=None),
         "cannot be read: KeyError('ctest_exit')",
@@ -286,6 +291,112 @@ def test_broken_record_is_refused(recorded: HandRun, name: str) -> None:
     output = recorded.gate()
     assert output and error in output, output
     assert "Traceback" not in output
+
+
+def edited(change: Callable[[ET.Element], object]) -> bytes:
+    """A report that would pass, after `change` to its suite."""
+    suite = ET.fromstring(report(PASSES))
+    change(suite)
+    return ET.tostring(suite)
+
+
+def nest(suite: ET.Element, results: bytes) -> None:
+    """Put a second suite inside the first."""
+    suite.append(ET.fromstring(results))
+
+
+FAILED_AGAIN = report({"tiny_chat": "1 failed in 0.01s"}, {"tiny_chat": "fail"})
+UNTRUE: dict[str, tuple[bytes, str]] = {
+    "a row twice": (
+        edited(lambda suite: suite.append(suite[0])),
+        "more than once in the results: tiny_chat\n",
+    ),
+    "a row twice, one of them failed": (
+        edited(lambda suite: suite.append(ET.fromstring(FAILED_AGAIN)[0])),
+        "more than once in the results: tiny_chat\n",
+    ),
+    "a row without a name": (
+        edited(lambda suite: ET.SubElement(suite, "testcase", status="run")),
+        "in the results but not required",
+    ),
+    "a name with a space": (
+        edited(lambda suite: suite[0].set("name", "tiny_chat ")),
+        "missing in the results: tiny_chat\n",
+    ),
+    "another class": (
+        edited(lambda suite: suite[0].set("classname", "tiny_sessions")),
+        "tiny_chat: its classname is 'tiny_sessions'",
+    ),
+    "a suite in the suite": (
+        edited(lambda suite: nest(suite, FAILED_AGAIN)),
+        "not a CTest report: testsuite in testsuite",
+    ),
+    "two suites in one": (
+        b"<testsuites>" + report(PASSES) + FAILED_AGAIN + b"</testsuites>",
+        "not a CTest report: it starts with testsuites",
+    ),
+    "another root with the rows": (
+        report(PASSES).replace(b"testsuite>", b"results>"),
+        "not a CTest report: it starts with results",
+    ),
+    "two suites side by side": (report(PASSES) + FAILED_AGAIN, "results.xml cannot be read"),
+    "a row in a row": (
+        edited(lambda suite: suite[0].append(ET.fromstring(FAILED_AGAIN)[0])),
+        "not a CTest report: testcase in testcase",
+    ),
+    "a row of another namespace": (
+        edited(lambda suite: ET.SubElement(suite, "{urn:x}testcase", name="tiny_chat")),
+        "not a CTest report: {urn:x}testcase in testsuite",
+    ),
+    "an error": (
+        edited(lambda suite: ET.SubElement(suite[0], "error")),
+        "not a CTest report: error in testcase",
+    ),
+    "a second output": (
+        edited(lambda suite: setattr(ET.SubElement(suite[0], "system-out"), "text", "1 failed")),
+        "tiny_chat: 2 outputs",
+    ),
+    "output behind an element": (
+        edited(lambda suite: setattr(ET.SubElement(suite[0][0], "b"), "tail", "1 failed in 1s")),
+        "not a CTest report: b in system-out",
+    ),
+    "the name only in a property": (
+        edited(
+            lambda suite: (
+                suite.remove(suite[0]),
+                ET.SubElement(
+                    ET.SubElement(suite[0], "properties"), "property", name="tiny_chat", value="run"
+                ),
+            )
+        ),
+        "missing in the results: tiny_chat\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", UNTRUE)
+def test_a_report_that_only_looks_complete_is_refused(recorded: HandRun, name: str) -> None:
+    results, error = UNTRUE[name]
+    recorded.write(results)
+    output = recorded.gate()
+    assert output and error in output, output
+    assert "Traceback" not in output
+
+
+def test_labels_of_a_test_are_no_fault(recorded: HandRun) -> None:
+    def label(suite: ET.Element) -> None:
+        for case in suite:
+            labels = ET.SubElement(case, "properties")
+            ET.SubElement(labels, "property", name="cmake_labels", value="validate")
+
+    recorded.write(edited(label))
+    assert recorded.gate() is None
+
+
+def test_the_rows_are_compared_before_the_cases(recorded: HandRun) -> None:
+    recorded.write(report({name: "4 passed in 0.01s" for name in CONTRACTS[1:]}))
+    output = recorded.gate()
+    assert output and output.splitlines() == ["::error::missing in the results: tiny_chat"]
 
 
 @pytest.mark.parametrize("missing", CONTRACTS)
@@ -406,10 +517,12 @@ class Build:
         return product.gate()
 
 
-# More than CTest's default limit of 1,024 bytes stands before pytest's closing summary.
+# More than CTest's default limit of 1,024 bytes stands before pytest's closing summary, and a case is named like
+# the title of pytest's list of outcomes.
 CONTRACT = (
     "import os\nimport socket\nfrom pathlib import Path\nimport pytest\n\n"
-    "@pytest.mark.parametrize('text', ['<a> \"b\" & c'])\ndef test_reply(text):\n    pass\n\n"
+    "@pytest.mark.parametrize('text', ['<a> \"b\" & c', 'short test summary info'])\n"
+    "def test_reply(text):\n    pass\n\n"
     "def test_contract():\n    print('x' * 2048, Path.home(), socket.gethostname())\n"
 )
 needs_ctest = pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
@@ -432,6 +545,7 @@ def test_a_complete_hand_run_becomes_the_record(
         lines = case.findtext("system-out", "").splitlines()
         assert [line for line in lines if line.startswith("PASSED")] == [
             f'{file}test_reply[<a> "b" & c]',
+            f"{file}test_reply[short test summary info]",
             f"{file}test_contract",
         ]
     assert "x" * 2048 in results
@@ -502,6 +616,32 @@ def test_a_contract_that_ran_another_file_is_refused(
     output = "\n".join(problems) if entry == "run" else built.gate()
     assert output and "tiny_kv_pool: no pass of tests/server/tiny_kv_pool.py::test_" in output
     assert "tiny_sessions: " not in output
+    assert not built.records.exists()
+
+
+@needs_ctest
+@pytest.mark.parametrize("entry", ["run", "check"])
+def test_a_contract_registered_in_two_directories_is_refused(tmp_path: Path, entry: str) -> None:
+    """CTest runs both and reports two rows of one name, each a true pass of the same cases."""
+    built = Build(tmp_path, CONTRACT)
+    tests = built.build / "server/CTestTestfile.cmake"
+    again = next(line for line in tests.read_text().splitlines() if "tiny_kv_pool" in line)
+    (tests.parent / "more").mkdir()
+    (tests.parent / "more/CTestTestfile.cmake").write_text(
+        f'{again}\nset_tests_properties(tiny_kv_pool PROPERTIES WORKING_DIRECTORY "{tests.parent}")\n'
+    )
+    tests.write_text(tests.read_text() + "\nsubdirs(more)\n")
+    problems = built.run()
+    results = ET.parse(built.build / "attempt" / built.commit / "results.xml").getroot()
+    outputs = [
+        case.findtext("system-out", "")
+        for case in results.findall("testcase")
+        if case.get("name") == "tiny_kv_pool"
+    ]
+    assert len(results.findall("testcase")) == len(CONTRACTS) + 1
+    assert [output.count("PASSED tests/server/tiny_kv_pool.py::") for output in outputs] == [3, 3]
+    output = "\n".join(problems) if entry == "run" else built.gate()
+    assert output and "more than once in the results: tiny_kv_pool\n" in output
     assert not built.records.exists()
 
 
