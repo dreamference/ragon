@@ -26,6 +26,8 @@ pub mod ext_pair;
 pub mod ext_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod guard;
+#[cfg(target_os = "macos")]
+mod managed_mac;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mutations;

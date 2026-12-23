@@ -229,17 +229,18 @@ impl CleanBrowser {
                 "An absolute Chromium executable path is required",
             ));
         }
-        // Both parts of the switch are Linux only: on macOS Chromium can override UserDataDir in
-        // the child before it reads the locked profile, so the browser starts there as without it.
-        let suppress_background =
-            cfg!(target_os = "linux") && crate::config::browser_airgap_layers(codex_home)?;
+        let suppress_background = crate::config::browser_airgap_layers(codex_home)?;
         // Read once: if it changes before the browser runs, the kill switch ends that browser.
         let contained = kill.allowed() == Allowed::Contained;
-        if contained && !suppress_background {
+        if contained && !(cfg!(target_os = "linux") && suppress_background) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the browser cannot run without a network: that needs Linux and features.browser_airgap_layers on",
             ));
+        }
+        #[cfg(target_os = "macos")]
+        if suppress_background {
+            crate::managed_mac::require_own_profile(executable)?;
         }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
         let directory = profile.prepare(suppress_background)?;
@@ -339,6 +340,10 @@ impl CleanBrowser {
                 "Clean Chromium failed to start its DevTools pipe ({error}). If the browser sandbox failed to start, run `ragon-admin host setup`."
             ))
         })?;
+        #[cfg(target_os = "macos")]
+        if suppress_background {
+            browser.verify_profile(directory)?;
+        }
         if suppress_background {
             browser.verify_translation_policy(deadline)?;
         }
@@ -388,6 +393,19 @@ impl CleanBrowser {
         }
 
         Ok(())
+    }
+
+    /// Whether the browser runs in the prepared profile. A policy set after the check before the
+    /// start could still have moved it. Chromium names its process in the profile it opened
+    /// (`SingletonLock`, a link to `<host>-<pid>`) before it answers DevTools.
+    #[cfg(target_os = "macos")]
+    fn verify_profile(&self, directory: &File) -> io::Result<()> {
+        let pid = self.child.as_ref().expect("child remains owned until shutdown").id();
+        match rustix::fs::readlinkat(directory, "SingletonLock", Vec::new()) {
+            Ok(owner) if owner.to_bytes().ends_with(format!("-{pid}").as_bytes()) => Ok(()),
+            Ok(_) | Err(Errno::NOENT) => Err(crate::managed_mac::other_profile()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn verify_translation_policy(&mut self, deadline: Instant) -> io::Result<()> {
@@ -1078,7 +1096,6 @@ for arg in "$@"; do
 done
 "#;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn background_suppression_is_opt_in_for_both_clean_modes() {
         let scratch = Scratch::new();
@@ -1099,6 +1116,8 @@ reply() {
     fi
 }
 
+# As Chromium does before it answers, in the profile it opened.
+if [[ ! -f "$0-other-profile" ]]; then ln -sfn "host-$$" SingletonLock; fi
 reply 1 Browser.getVersion '{"protocolVersion":"1.3"}'
 if [[ " $* " = *" --disable-background-networking "* ]]; then
     cp 'Local State' "$0-local-state"
@@ -1257,6 +1276,25 @@ IFS= read -r -d '' request <&3
             panic!("launch accepted effective translation policy");
         };
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        fs::remove_file(scratch.0.join("chromium-managed-translation")).unwrap();
+
+        // A browser that opened another profile leaves the earlier one's owner behind, or none.
+        #[cfg(target_os = "macos")]
+        {
+            let other_profile = scratch.0.join("chromium-other-profile");
+            fs::write(&other_profile, "").unwrap();
+            for owner in [Some("host-1"), None] {
+                let _ = fs::remove_file(suppressed_profile.join("SingletonLock"));
+                if let Some(owner) = owner {
+                    symlink(owner, suppressed_profile.join("SingletonLock")).unwrap();
+                }
+                let Err(error) = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed) else {
+                    panic!("launch accepted a browser in another profile");
+                };
+                assert!(error.to_string().contains("UserDataDir"), "{error}");
+            }
+            fs::remove_file(other_profile).unwrap();
+        }
 
         fs::write(&config, "[features]\nbrowser_airgap_layers = false\n").unwrap();
         launch(Mode::Headed);
@@ -1267,32 +1305,14 @@ IFS= read -r -d '' request <&3
         assert!(!suppressed_profile.exists());
     }
 
+    /// The half of the switch that keeps a browser under the air gap is Linux only.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_airgap_layers_switch_changes_nothing_on_a_mac() {
+    fn the_air_gap_leaves_no_browser_on_a_mac_with_the_airgap_layers_on() {
         let scratch = Scratch::new();
         let executable = scratch.executable("");
         fs::write(&executable, ANSWERING_BROWSER).unwrap();
-        let launches = scratch.0.join("chromium-launches");
-        for mode in [Mode::Headless, Mode::Headed] {
-            let mut started = Vec::new();
-            for on in [false, true] {
-                fs::write(
-                    scratch.0.join("config.toml"),
-                    format!("[features]\nbrowser_airgap_layers = {on}\n"),
-                )
-                .unwrap();
-                CleanBrowser::launch(&executable, &scratch.0, mode).unwrap().close().unwrap();
-                started.push(fs::read_to_string(&launches).unwrap());
-                fs::remove_file(&launches).unwrap();
-            }
-            assert!(started[0].contains("--user-data-dir=."));
-            assert_eq!(started[0], started[1]);
-        }
-        assert!(scratch.0.join("browser").join(PROFILE).exists());
-        assert!(!scratch.0.join("browser").join(BACKGROUND_OFF_PROFILE).exists());
-
-        // `/airgapped on` still leaves no browser, with the switch on.
+        fs::write(scratch.0.join("config.toml"), "[features]\nbrowser_airgap_layers = true\n").unwrap();
         assert!(!can_contain(&scratch.0));
         for allowed in [Allowed::Contained, Allowed::None] {
             let kill = KillSwitch::default();
@@ -1301,7 +1321,7 @@ IFS= read -r -d '' request <&3
                 CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err()
             );
         }
-        assert!(!launches.exists());
+        assert!(!scratch.0.join("chromium-launches").exists());
     }
 
     #[test]
