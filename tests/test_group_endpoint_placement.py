@@ -274,6 +274,20 @@ def test_a_repetition_after_the_longest_wait_goes_at_once_or_expires_at_once() -
     assert door.policy.end(first) == PlacementStep()
 
 
+def test_a_repetition_whose_node_fails_does_not_wait_a_second_time() -> None:
+    door = Door(a=1, b=1)
+    first, *_ = door.send()
+    again, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    assert [one.request_id for one in step.sent] == [again]
+    assert door.policy.retry(again) == PlacementStep(expired=(again,)), "the other node is full"
+    assert door.policy.position(again) is None
+    assert door.policy.end(again) == PlacementStep()
+    door.policy.end(first)
+    again, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    failed = step.sent[0].node_id
+    assert [one.node_id for one in door.policy.retry(again).sent] == [{"a": "b", "b": "a"}[failed]]
+
+
 def test_a_second_end_does_not_free_a_second_seat() -> None:
     door = Door(a=2)
     first, *_ = door.send()

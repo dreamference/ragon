@@ -107,13 +107,17 @@ class Placement:
         request = PlacementRequest(
             self._arrivals, user, session or None, klass, length, group=group or None
         )
-        if waited_out:
+        request.waited_out = waited_out
+        return request.request_id, self._enqueue(request, now)
+
+    def _enqueue(self, request: PlacementRequest, now: float) -> PlacementStep:
+        if request.waited_out:
             request.home_until = now
         self._queue.add(request, now)
         step = self._run(now)
-        if waited_out and self._queue.remove(request.request_id, now) is not None:
+        if request.waited_out and self._queue.remove(request.request_id, now) is not None:
             step = PlacementStep(step.sent, (*step.expired, request.request_id))
-        return request.request_id, step
+        return step
 
     def end(self, request_id: int) -> PlacementStep:
         """A request is over: finished, failed for good, or cancelled, running or waiting.
@@ -137,8 +141,7 @@ class Placement:
         now = self._read_clock()
         request, node_id = self._release(request_id)
         request.failed.add(node_id)
-        self._queue.add(request, now)
-        return self._run(now)
+        return self._enqueue(request, now)
 
     def node_ready(self, node_id: str, *, seats: int, max_length: int) -> PlacementStep:
         """A node is Ready, or its cap or length limit changed.
