@@ -128,18 +128,16 @@ class SpeechSidecar:
         return cls._fetch_model() if wait_for_model else cls._fetch_model_in_background()
 
     @classmethod
-    def _curl(cls, *arguments: str, detached: bool = False) -> list[str]:
+    def _curl(cls, *arguments: str) -> list[str]:
         """The `docker exec` argv of one request from inside the container.
 
         Args:
             *arguments (str): curl's arguments after the common ones.
-            detached (bool): Leave it running in the container (`docker exec -d`).
 
         Returns:
             List[str]: The argv; an HTTP error is a failure (`-f`).
         """
-        mode = ["-d"] if detached else []
-        return ["docker", "exec", *mode, STT_CONTAINER_NAME, "curl", "-sSf", *arguments]
+        return ["docker", "exec", STT_CONTAINER_NAME, "curl", "-sSf", *arguments]
 
     @classmethod
     def _until_it_listens(cls) -> list[str]:
@@ -149,7 +147,10 @@ class SpeechSidecar:
             List[str]: The arguments; no attempt starts after `STT_LISTEN_LIMIT_S`.
         """
         limit = str(STT_LISTEN_LIMIT_S)
-        return ["--retry", limit, "--retry-delay", "1", "--retry-max-time", limit]
+        return [
+            *("--retry", limit, "--retry-delay", "1", "--retry-max-time", limit),
+            *("--retry-all-errors", "--max-time", "10"),
+        ]
 
     @classmethod
     def _fetch_model(cls) -> bool:
@@ -162,10 +163,9 @@ class SpeechSidecar:
             bool: True if the server has the model; otherwise `problem` says why not.
         """
         # Inside the container: the published port accepts connections before the server listens.
-        wait = [*cls._until_it_listens(), "--retry-all-errors", "--max-time", "10"]
         try:
             listed = subprocess.run(
-                cls._curl(*wait, STT_MODELS_URL),
+                cls._curl(*cls._until_it_listens(), STT_MODELS_URL),
                 capture_output=True,
                 text=True,
                 timeout=STT_LISTEN_LIMIT_S + 30,
@@ -199,18 +199,22 @@ class SpeechSidecar:
 
     @classmethod
     def _fetch_model_in_background(cls) -> bool:
-        """Leaves a fetch in the container that waits for the server by itself.
+        """Leaves `_fetch_model`'s steps in the container, to run there by themselves.
+
+        Only the question which models are there is repeated. A model that is listed is not
+        fetched; another is asked for once, within `STT_FETCH_LIMIT_S`.
 
         Returns:
             bool: True once Docker started it; its own outcome is not known here.
         """
+        wait = " ".join(cls._until_it_listens())
+        script = (
+            f"models=$(curl -sSf {wait} {STT_MODELS_URL}) || exit 1; "
+            f"case $models in *'\"{STT_MODEL}\"'*) exit 0;; esac; "
+            f"exec curl -sSf --max-time {STT_FETCH_LIMIT_S} -X POST {STT_MODELS_URL}/{STT_MODEL}"
+        )
         started = subprocess.run(
-            cls._curl(
-                *cls._until_it_listens(),
-                "--retry-connrefused",
-                *("-X", "POST", f"{STT_MODELS_URL}/{STT_MODEL}"),
-                detached=True,
-            ),
+            ["docker", "exec", "-d", STT_CONTAINER_NAME, "sh", "-c", script],
             capture_output=True,
             text=True,
             timeout=60,
