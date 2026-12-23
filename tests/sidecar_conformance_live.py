@@ -139,12 +139,11 @@ class Node:
                 descriptor["args"] = args
             if role == "forge":
                 descriptor["env"] = {}
-                # The Windows advertisement requires a fixed SSH port. This Linux fixture
-                # does not advertise and exercises ForgeContainer's dynamic host publication.
-                for port in descriptor["ports"]:
-                    port.pop("advertise", None)
+            # This fixture stays on loopback with its own ports. The supervisor refuses a descriptor
+            # that advertises a loopback port, or an advertised fixed port that moved.
             for port in descriptor["ports"]:
                 port["bind"] = "loopback"
+                port.pop("advertise", None)
             (self.descriptors / f"{role}.json").write_text(json.dumps(descriptor))
             settings[role] = {"ports": ports}
             if low_shares:
@@ -405,6 +404,8 @@ def ragon_serve_start(node: Node, sessions_that_fit: int) -> tuple[int | None, s
     )
     with node_manager(node, available_gb) as (manager, mp), redirect_stdout(StringIO()) as output:
         mp.setattr(manager, "ragon_serve_plan", plan)
+        # The stand-in is a GB10, whatever graphics carve-out the machine running this check has.
+        mp.setattr(manager, "platform_plan_of", lambda _recipe: None)
         mp.setattr("dreamference.hardware.download_model", lambda *_args, **_kwargs: True)
         mp.setattr("dreamference.hardware.download_recipe_companions", lambda *_a, **_k: None)
         mp.setattr(manager, "build_launch_command", stop_before_launch)
