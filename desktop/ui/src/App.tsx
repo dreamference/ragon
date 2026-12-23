@@ -569,6 +569,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
   const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
@@ -3286,11 +3287,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       .then((answer) => {
         const list = answer.enabled ? answer.environments : [];
         setCloudEnvs(list);
+        setCloudError(answer.enabled ? answer.error : null);
         if (!answer.enabled) {
           setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
         }
       })
-      .catch(() => setCloudEnvs([]));
+      .catch((error) => {
+        setCloudEnvs([]);
+        setCloudError(error instanceof Error ? error.message : String(error));
+      });
   };
   if (adminOpen && webSignInRequired) {
     return <main className="startup">
@@ -4026,6 +4031,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
             cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
             cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
+            cloudError={view === "work" && HOST === "electron" ? cloudError : null}
             onCloudEnvironment={(env) =>
               setNewChoice((current) => ({
                 ...current,

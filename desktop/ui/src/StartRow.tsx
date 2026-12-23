@@ -73,6 +73,8 @@ export function StartRow(props: {
   cloudEnvironments?: StartCloudEnvironment[];
   cloudEnvironment?: StartCloudEnvironment | null;
   onCloudEnvironment?: (environment: StartCloudEnvironment) => void;
+  /** Why the primary offers no cloud environment, in its own words; null when it answered. */
+  cloudError?: string | null;
   /** The other nodes this client could use; picking one switches the app to it. */
   nodes: StartNode[];
   onNode: (choice: string) => void;
@@ -141,6 +143,7 @@ export function StartRow(props: {
                 }}>
                 <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.label}<PickerCheck on={row.id === activeRowId} /></button>
             ))}
+            {props.cloudError ? <p className="empty none-found cloud-error" role="status">Cloud is not available: {props.cloudError}</p> : null}
           </div>
         ) : null}
       </span>
