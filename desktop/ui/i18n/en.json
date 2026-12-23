@@ -2038,5 +2038,6 @@
   "admin.traces.text.message": "{value} %",
   "admin.traces.text.c": "{value} °C",
   "admin.traces.text.w": "{value} W",
-  "admin.traces.text.tokensS": "{value} tokens/s"
+  "admin.traces.text.tokensS": "{value} tokens/s",
+  "admin.usage.usageText.since": "Requests through the FrontDoor are counted since {time} UTC."
 }

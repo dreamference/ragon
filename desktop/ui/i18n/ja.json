@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "ユーザー",
   "admin.usage.usageText.by_group": "グループ",
   "admin.usage.usageText.countsOnly": "件数のみです。メッセージ本文は保存・表示されません。",
+  "admin.usage.usageText.since": "FrontDoor を経由したリクエストは {time} UTC 以降を集計しています。",
   "admin.usage.usageText.none": "この期間に利用はありません。",
   "admin.usage.usageText.badPeriod": "開始日を終了日より後の日付に設定しないでください。",
   "admin.usage.usageText.failed": "利用レポートを読み込めませんでした。",

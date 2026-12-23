@@ -12,10 +12,12 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.admin.runner import AdminRunner
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
@@ -25,6 +27,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -897,3 +900,46 @@ def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_client(messages):
         error = json.loads(answer.partition(b"\r\n\r\n")[2])["error"]
         assert (error["type"], error["message"]) == ("overloaded_error", "New disk.")
     assert front.engine.bodies == []
+
+
+def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_path, monkeypatch):
+    """R53: one row a user, with the tokens of the requests that nodes answered, for admins only."""
+    front, *_ = messages
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    store.create_user("t-bob", "correct horse battery")
+    keys = {"t-alice": front.key, "t-bob": store.mint_key("t-bob", "work")}
+    ids = {name: store.user_by_name(name)["user_id"] for name in keys}
+    store.db.close()
+    mark = "MARKER7f3c"
+    body = {"model": "m", "messages": [{"role": "user", "content": mark}]}
+    for name, times in (("t-alice", 1), ("t-bob", 2)):
+        for _ in range(times):
+            sent = front.post(body, f"Authorization: Bearer {keys[name]}", path=CHAT)
+            assert sent.startswith(b"HTTP/1.1 200 "), sent
+    front.until(lambda: len(routed(front)) == 3)
+    assert {row["user"] for row in routed(front)} == set(ids.values())
+    assert front.engine.bodies == [], "the nodes answered"
+
+    # Admin reads the folders of the one who runs it.
+    monkeypatch.setenv("HOME", str(tmp_path / "admin"))
+    folders = {".local/share/dreamference/accounts": tmp_path, GATE_DIR_REL: front.folder}
+    for name, folder in folders.items():
+        place = Path.home() / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(folder)
+    days = sorted(row["time"][:10] for row in routed(front))
+
+    def shown(name, by):
+        inputs = {"from": days[0], "to": days[-1], "by": by}
+        admin = {"id": ids[name], "username": name}
+        return AdminRunner.run({"action": "node.user.usage", "inputs": inputs, "admin": admin})
+
+    answer = shown("t-alice", "user")
+    assert [(row["key"], row["tokens"]) for row in answer["fields"]["rows"]] == [
+        ("t-alice", 13),
+        ("t-bob", 26),
+    ]
+    assert mark not in json.dumps(answer)
+    assert sum(row["tokens"] for row in shown("t-alice", "day")["fields"]["rows"]) == 39
+    refused = shown("t-bob", "user")
+    assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)

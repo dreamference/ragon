@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "వినియోగదారుడు",
   "admin.usage.usageText.by_group": "సమూహం",
   "admin.usage.usageText.countsOnly": "గణనలు మాత్రమే. సందేశ పాఠ్యం ఎప్పుడూ నిల్వ చేయబడదు లేదా చూపబడదు.",
+  "admin.usage.usageText.since": "FrontDoor ద్వారా వచ్చిన అభ్యర్థనలు {time} UTC నుండి లెక్కించబడ్డాయి.",
   "admin.usage.usageText.none": "ఈ కాలంలో వినియోగం ఏమీ లేదు.",
   "admin.usage.usageText.badPeriod": "ప్రారంభ తేదీ ముగింపు తేదీ తర్వాత కాకుండా ఎంచుకోండి.",
   "admin.usage.usageText.failed": "వినియోగ నివేదికను లోడ్ చేయలేకపోయాము.",

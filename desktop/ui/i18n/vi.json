@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Người dùng",
   "admin.usage.usageText.by_group": "Nhóm",
   "admin.usage.usageText.countsOnly": "Chỉ số lượng. Nội dung tin nhắn không được lưu hay hiển thị.",
+  "admin.usage.usageText.since": "Các yêu cầu đi qua FrontDoor được tính từ {time} UTC.",
   "admin.usage.usageText.none": "Không có mức sử dụng trong giai đoạn này.",
   "admin.usage.usageText.badPeriod": "Chọn ngày bắt đầu không sau ngày kết thúc.",
   "admin.usage.usageText.failed": "Không tải được báo cáo sử dụng.",

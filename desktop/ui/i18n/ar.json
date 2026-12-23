@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "المستخدم",
   "admin.usage.usageText.by_group": "المجموعة",
   "admin.usage.usageText.countsOnly": "أعداد فقط. لا تُخزَّن نصوص الرسائل ولا تُعرض.",
+  "admin.usage.usageText.since": "تُحسب الطلبات عبر FrontDoor منذ {time} UTC.",
   "admin.usage.usageText.none": "لا يوجد استخدام في هذه الفترة.",
   "admin.usage.usageText.badPeriod": "اختر تاريخ بداية ليس بعد تاريخ النهاية.",
   "admin.usage.usageText.failed": "تعذّر تحميل تقرير الاستخدام.",

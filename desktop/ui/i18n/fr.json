@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Utilisateur",
   "admin.usage.usageText.by_group": "Groupe",
   "admin.usage.usageText.countsOnly": "Compteurs uniquement. Aucun texte de message n'est conservé ni affiché.",
+  "admin.usage.usageText.since": "Les requêtes passant par FrontDoor sont comptées depuis {time} UTC.",
   "admin.usage.usageText.none": "Aucune utilisation sur cette période.",
   "admin.usage.usageText.badPeriod": "Choisissez une date de début qui ne soit pas postérieure à la date de fin.",
   "admin.usage.usageText.failed": "Le rapport d'utilisation n'a pas pu être chargé.",

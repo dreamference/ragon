@@ -7,6 +7,7 @@ export const usageText = localized({
   from: "From", to: "To", by: "Group by", apply: "Show usage", export: "Export CSV",
   by_user: "User", by_group: "Group", by_day: "Day",
   countsOnly: "Counts only. No message text is stored or shown.",
+  since: (time: string) => msg("Requests through the FrontDoor are counted since {time} UTC.", { time }),
   none: "No usage in this period.", badPeriod: "Pick a start date that is not after the end date.",
   failed: "The usage report could not be loaded.",
   devices: "Signed-in devices", sessions: "Running sessions", tokens: "Tokens", keys: "API keys",

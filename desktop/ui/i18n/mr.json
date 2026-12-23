@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "वापरकर्ता",
   "admin.usage.usageText.by_group": "समूह",
   "admin.usage.usageText.countsOnly": "फक्त गणती. संदेश मजकुर साठवला किंवा दाखवला जात नाही.",
+  "admin.usage.usageText.since": "FrontDoor मधून आलेल्या विनंत्या {time} UTC पासून मोजल्या आहेत.",
   "admin.usage.usageText.none": "या कालावधीत वापर नाही.",
   "admin.usage.usageText.badPeriod": "सुरुवात दिनांक समाप्ती दिनांकापेक्षा नंतर नसलेला निवडा.",
   "admin.usage.usageText.failed": "वापर अहवाल लोड करता आला नाही.",

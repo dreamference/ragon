@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "User",
   "admin.usage.usageText.by_group": "Group",
   "admin.usage.usageText.countsOnly": "Numbers only. E no store no show any message text.",
+  "admin.usage.usageText.since": "We dey count requests wey pass through FrontDoor since {time} UTC.",
   "admin.usage.usageText.none": "No usage in this time.",
   "admin.usage.usageText.badPeriod": "Pick a start date wey no pass the end date.",
   "admin.usage.usageText.failed": "E no fit load the usage report.",

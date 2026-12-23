@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Pengguna",
   "admin.usage.usageText.by_group": "Grup",
   "admin.usage.usageText.countsOnly": "Hanya jumlah. Teks pesan tidak disimpan atau ditampilkan.",
+  "admin.usage.usageText.since": "Permintaan melalui FrontDoor dihitung sejak {time} UTC.",
   "admin.usage.usageText.none": "Tidak ada pemakaian dalam periode ini.",
   "admin.usage.usageText.badPeriod": "Pilih tanggal awal yang tidak setelah tanggal akhir.",
   "admin.usage.usageText.failed": "Laporan pemakaian tidak dapat dimuat.",

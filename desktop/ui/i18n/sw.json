@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Mtumiaji",
   "admin.usage.usageText.by_group": "Kikundi",
   "admin.usage.usageText.countsOnly": "Idadi pekee. Maandishi ya ujumbe hayahifadhiwi wala kuonyeshwa.",
+  "admin.usage.usageText.since": "Maombi yanayopitia FrontDoor yanahesabiwa tangu {time} UTC.",
   "admin.usage.usageText.none": "Hakuna matumizi katika kipindi hiki.",
   "admin.usage.usageText.badPeriod": "Chagua tarehe ya mwanzo ambayo haifuati tarehe ya mwisho.",
   "admin.usage.usageText.failed": "Ripoti ya matumizi haiwezi kupakuliwa.",

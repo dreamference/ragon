@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Пользователь",
   "admin.usage.usageText.by_group": "Группа",
   "admin.usage.usageText.countsOnly": "Только счётчики. Текст сообщений не хранится и не отображается.",
+  "admin.usage.usageText.since": "Запросы через FrontDoor учтены с {time} UTC.",
   "admin.usage.usageText.none": "Нет использования за этот период.",
   "admin.usage.usageText.badPeriod": "Укажите дату начала, которая не позже даты окончания.",
   "admin.usage.usageText.failed": "Не удалось загрузить отчёт об использовании.",

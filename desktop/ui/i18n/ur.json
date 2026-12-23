@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "صارف",
   "admin.usage.usageText.by_group": "گروپ",
   "admin.usage.usageText.countsOnly": "صرف گنتیاں۔ کسی میسج کا متن محفوظ یا دکھایا نہیں جاتا۔",
+  "admin.usage.usageText.since": "FrontDoor کے ذریعے آنے والی درخواستیں {time} UTC سے شمار کی گئی ہیں۔",
   "admin.usage.usageText.none": "اس مدت میں کوئی استعمال نہیں۔",
   "admin.usage.usageText.badPeriod": "ایسی آغاز کی تاریخ منتخب کریں جو اختتام کی تاریخ کے بعد نہ ہو۔",
   "admin.usage.usageText.failed": "استعمال کا رپورٹ لوڈ نہیں ہو سکا۔",

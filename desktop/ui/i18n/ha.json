@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Mai amfani",
   "admin.usage.usageText.by_group": "Kungiya",
   "admin.usage.usageText.countsOnly": "Lambobi kawai. Ba a adana ko nuna rubutun saƙo ba.",
+  "admin.usage.usageText.since": "An ƙidaya buƙatun da suka bi ta FrontDoor tun daga {time} UTC.",
   "admin.usage.usageText.none": "Ba akai amfani a wannan lokacin ba.",
   "admin.usage.usageText.badPeriod": "Zaɓu ranar farawa da ba ta wuce ranar ƙarshi ba.",
   "admin.usage.usageText.failed": "Ba a iya tace rahoton amfani ba.",

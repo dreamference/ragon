@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "ব্যবহারকারী",
   "admin.usage.usageText.by_group": "দল",
   "admin.usage.usageText.countsOnly": "শুধু সংখ্যা। কোনো বার্তার টেক্সট সংরক্ষণ বা দেখানো হয় না।",
+  "admin.usage.usageText.since": "FrontDoor-এর মাধ্যমে আসা অনুরোধগুলি {time} UTC থেকে গণনা করা হয়েছে।",
   "admin.usage.usageText.none": "এই সময়ে কোনো ব্যবহার নেই।",
   "admin.usage.usageText.badPeriod": "শুরুর তারিখ শেষ তারিখের পরে এমন একটি তারিখ নির্বাচন করুন।",
   "admin.usage.usageText.failed": "ব্যবহারের রিপোর্ট লোড করা যায়নি।",

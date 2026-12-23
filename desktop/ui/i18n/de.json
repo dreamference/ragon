@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Nutzer",
   "admin.usage.usageText.by_group": "Gruppe",
   "admin.usage.usageText.countsOnly": "Nur Zählungen. Kein Nachrichtentext wird gespeichert oder angezeigt.",
+  "admin.usage.usageText.since": "Anfragen über den FrontDoor werden seit {time} UTC gezählt.",
   "admin.usage.usageText.none": "Keine Nutzung in diesem Zeitraum.",
   "admin.usage.usageText.badPeriod": "Wählen Sie ein Startdatum, das nicht nach dem Enddatum liegt.",
   "admin.usage.usageText.failed": "Der Nutzungsbericht konnte nicht geladen werden.",

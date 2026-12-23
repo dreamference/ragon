@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "उपयोगकर्ता",
   "admin.usage.usageText.by_group": "समूह",
   "admin.usage.usageText.countsOnly": "केवल गिनती। संदेश का पाठ न तो संचित होता है और न दिखाया जाता है।",
+  "admin.usage.usageText.since": "FrontDoor से आए अनुरोध {time} UTC से गिने गए हैं।",
   "admin.usage.usageText.none": "इस अवधि में कोई उपयोग नहीं।",
   "admin.usage.usageText.badPeriod": "शुरुआत की तारीख अंत की तारीख के बाद नहीं हो।",
   "admin.usage.usageText.failed": "उपयोग रिपोर्ट लोड नहीं हो सकी।",

@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "Kullanıcı",
   "admin.usage.usageText.by_group": "Grup",
   "admin.usage.usageText.countsOnly": "Yalnızca sayılar. Mesaj metni saklanmaz ve gösterilmez.",
+  "admin.usage.usageText.since": "FrontDoor üzerinden gelen istekler {time} UTC tarihinden itibaren sayılır.",
   "admin.usage.usageText.none": "Bu dönemde kullanım yok.",
   "admin.usage.usageText.badPeriod": "Başlangıç tarihini bitiş tarihinden sonra seçmeyin.",
   "admin.usage.usageText.failed": "Kullanım raporu yüklenemedi.",

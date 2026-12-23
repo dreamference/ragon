@@ -1019,6 +1019,7 @@
   "admin.usage.usageText.by_user": "用户",
   "admin.usage.usageText.by_group": "群组",
   "admin.usage.usageText.countsOnly": "仅显示计数。不会存储或显示消息内容。",
+  "admin.usage.usageText.since": "经由 FrontDoor 的请求自 {time} UTC 起计数。",
   "admin.usage.usageText.none": "此时间段内没有使用记录。",
   "admin.usage.usageText.badPeriod": "请选择一个不早于结束日期的开始日期。",
   "admin.usage.usageText.failed": "无法加载使用报告。",
