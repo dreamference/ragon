@@ -26,8 +26,8 @@ announced.
 
 | Command | What it does |
 |---|---|
-| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed |
-| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery |
+| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed: `ragon` uses only the primary |
+| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery. For a node of a cluster, its primary is used |
 | `ragon node forget` | Forget the node; the next start looks again |
 | `RAGON_NODE=<name> ragon …` | Another node, for one command |
 
@@ -35,6 +35,15 @@ If there are several nodes and none is remembered, each `ragon` session uses the
 (the quickest to answer) and keeps it until the session ends; `ragon node use <name>` makes one
 node the one every session uses. If the node's model server is stopped or still loading, it says so
 instead of waiting.
+
+When the node you use joins a cluster, `ragon` moves to that cluster's primary by itself. The same
+goes for `ragon` started on a node of a cluster. If the primary is stopped, `ragon` says so and does
+not use another node. An address saved as `vllm_host` that is a node's leads to the primary too; one
+given in `DREAMFERENCE_VLLM_HOST` is used as it is.
+
+Over remote access the same holds: if the machine you joined is now a node of a cluster, `ragon`
+uses the primary when that has remote access as well. If not, start `ragon` once on the cluster's
+network, and ask the primary's owner for remote access to it.
 
 Gmail in `ragon`, Night Shift (tasks run on the node, so `/night add` is refused on a client) and
 `ragon-admin` work only on the node. The desktop app, `ragon-app`, uses the node's model.

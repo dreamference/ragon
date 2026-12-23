@@ -35,6 +35,8 @@ class NodeReport:
             None when it dropped all of them.
         seen: What to acknowledge with the next question. Empty when the node said nothing about
             its histories, and then ``dropped`` is empty too.
+        thinking_keys: The ids of the group's signing keys it holds (RAGON_CLAUDE_API CL-27); None
+            when it takes none: its Messages API is off, or it is an older release.
     """
 
     state: str
@@ -49,6 +51,7 @@ class NodeReport:
     marks_every_s: float | None
     dropped: frozenset[str] | None
     seen: str
+    thinking_keys: tuple[str, ...] | None = None
 
     @classmethod
     def parse(cls, body: bytes) -> Self:
@@ -66,6 +69,7 @@ class NodeReport:
                 seen = f"{histories['epoch']} {int(histories['last'])}"
                 named = frozenset(str(key) for key in histories["dropped"])
                 dropped = None if histories["all"] else named
+            held = found.get("thinking_keys")
             return cls(
                 state=str(found["state"]),
                 hold=found["hold"],
@@ -79,6 +83,7 @@ class NodeReport:
                 marks_every_s=found["marks_every_s"],
                 dropped=dropped,
                 seen=seen,
+                thinking_keys=None if held is None else tuple(str(name) for name in held),
             )
         except (ValueError, KeyError, TypeError, RecursionError) as error:
             raise NodeReportError(NOT_A_REPORT) from error

@@ -345,6 +345,9 @@ PLAIN_DAYS_KEPT: Final[int] = 7
 # The remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6, A1, A2). Codex's
 # listener answers its two health paths with 200 and no body, GET and HEAD only.
 SESSION_PATH: Final[str] = "/"
+# In `NODE_FILE` on a node that is not paired: the text that says how to pair it.
+UNPAIRED: Final[str] = "unpaired"
+UNPAIRED_CODE: Final[str] = "node_not_paired"
 HEALTH_PATHS: Final[tuple[str, ...]] = ("/readyz", "/healthz")
 HEALTH_METHODS: Final[str] = "GET,HEAD"
 UPGRADE: Final[bytes] = b"upgrade"
@@ -1204,6 +1207,50 @@ class ModelGateService:
             await self.discard_refused_call(reader)
         return True
 
+    async def refuse_unpaired(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> bool:
+        """Refuses every request on a node that is not paired, but those that ask what it is.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            peer_address: The client's address.
+
+        Returns:
+            bool: True when the request was answered `403` here.
+        """
+        message = (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get(UNPAIRED)
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        if not message or (
+            method in READ_METHODS and route in (PROBE_PATH, INFO_PATH, CA_PATH, *HEALTH_PATHS)
+        ):
+            return False
+        self.log(f"refused {method} {route} from {peer_address} (not paired)")
+        expects_continue = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        await self.drain(reader, self.framing(headers), expects_continue)
+        await self.respond(
+            writer,
+            FORBIDDEN,
+            "Forbidden",
+            {
+                "error": {
+                    "message": message,
+                    "type": "invalid_request_error",
+                    "code": UNPAIRED_CODE,
+                    "param": None,
+                }
+            },
+            head_only=method == METHOD_HEAD,
+        )
+        return True
+
     def node_info(self, door_ca: str | None = None) -> dict[str, Any]:
         """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint.
 
@@ -1216,6 +1263,9 @@ class ModelGateService:
             key: node.get(key)
             for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
+        # A node of a cluster names its primary: a client that reaches it by an address turns there.
+        if follows := node.get("follows"):
+            info["follows"] = follows
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
         info["accounts"] = node.get("accounts") is True
@@ -1432,8 +1482,10 @@ class ModelGateService:
             method, path, headers = request
             state = self.state(self.state_dir)
             context = (peer_address, state, head)
-            if await self.answer_here(reader, writer, request, context) or await self.answer_claude(
-                reader, writer, request, context
+            if (
+                await self.refuse_unpaired(reader, writer, request, peer_address)
+                or await self.answer_here(reader, writer, request, context)
+                or await self.answer_claude(reader, writer, request, context)
             ):
                 return
             framing = self.framing(headers)
@@ -1556,7 +1608,7 @@ class ModelGateService:
 
         None without nodes, as maintenance then stops no model request, and for a run's own.
         """
-        if method != POST or self.nodes is None or not self.nodes.active():
+        if method != POST or self.nodes is None or not self.nodes.has_nodes():
             return None
         if self.from_networks(peer, state.get("networks") or []):
             return None
@@ -1784,9 +1836,17 @@ class ModelGateService:
         known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
         if not known or method == METHOD_OPTIONS or not self.claude_api():
             return False
+        return bool(self.claude_route().applies(method, path, headers))
+
+    def claude_route(self) -> Any:  # noqa: ANN401 - a `ModelGateClaudeRoute`, loaded when it is used
+        """The Claude routes, now loaded."""
         if self.claude is None:
             self.claude = self.load_claude().ModelGateClaudeRoute(self)
-        return bool(self.claude.applies(method, path, headers))
+        return self.claude
+
+    def thinking_keys(self) -> Any:  # noqa: ANN401 - as `claude_route`
+        """The keys of the thinking blocks, None while `[features] claude_api` is off."""
+        return self.claude_route().keys if self.claude_api() else None
 
     def answer_tap(
         self,
@@ -3898,13 +3958,15 @@ class ModelGateService:
         server = self.server
         assert server is not None
         reporting = asyncio.create_task(self.report.run()) if self.report is not None else None
+        watching = asyncio.create_task(self.nodes.watch()) if self.nodes is not None else None
         try:
             async with server:
                 await server.serve_forever()
         finally:
             if reporting is not None:
                 reporting.cancel()
-            if self.nodes is not None:
+            if watching is not None:
+                watching.cancel()
                 self.nodes.close()
             if self.key_usage is not None:
                 await self.key_usage.close()

@@ -2,6 +2,7 @@
 
 import asyncio
 import ssl
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -19,10 +20,14 @@ from dreamference.node.group_endpoint.placement_step import PlacementStep
 
 REPORT_PATH: Final[str] = "/ragon/v1/load"
 SEEN_HEADER: Final[str] = "ragon-histories-seen"
+KEYS_HEADER: Final[str] = "ragon-thinking-keys"
 # The limit of one check (OP41).
 LIMIT_S: Final[float] = 2.0
 MAX_REPORT: Final[int] = 1 << 20
 HTTP_OK: Final[bytes] = b" 200 "
+
+# The signing keys to send to a node that holds the ones with these ids; empty for none.
+KeysFor = Callable[[list[str]], str]
 
 
 class ReportReader:
@@ -35,6 +40,9 @@ class ReportReader:
             placement: The policy whose session table the reports change.
             folder: The primary's certificates; `ClusterTls.directory()` unless named.
         """
+        # The signing keys a node lacks (`FrontDoor.hand_keys`); without it none are sent.
+        self.keys_for: KeysFor | None = None
+        self._keys: dict[str, str] = {}
         self._placement = placement
         self._folder = folder
         self._seen: dict[str, str] = {}
@@ -67,17 +75,25 @@ class ReportReader:
         step, kept = self._placement.histories_dropped(node_id, report.dropped, asked_at)
         if report.seen and not kept:
             self._seen[node_id] = report.seen
+        # Sent with the next question, and again until the node's report names them.
+        self._keys.pop(node_id, None)
+        held = report.thinking_keys
+        if self.keys_for is not None and held is not None and (keys := self.keys_for(list(held))):
+            self._keys[node_id] = keys
         return report, step
 
     def forget(self, node_id: str) -> None:
         """Forget a removed node."""
         self._seen.pop(node_id, None)
+        self._keys.pop(node_id, None)
 
     async def _ask(self, node_id: str, host: str, port: int, limit_s: float) -> bytes:
         name = ClusterTls.node_name(node_id)
         lines = [f"GET {REPORT_PATH} HTTP/1.1", f"host: {name}", "connection: close"]
         if node_id in self._seen:
             lines.append(f"{SEEN_HEADER}: {self._seen[node_id]}")
+        if node_id in self._keys:
+            lines.append(f"{KEYS_HEADER}: {self._keys[node_id]}")
         context = self._tls()
         writer = None
         head = b""

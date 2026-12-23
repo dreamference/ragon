@@ -486,6 +486,27 @@ async fn an_admin_reads_the_catalogue_and_a_user_gets_the_404_of_any_unknown_pat
     assert!(line["result"].as_str().unwrap().starts_with("refused"));
 }
 
+// FrontDoor R54, R55: the nodes, their drains and the caps are the admin's.
+#[tokio::test]
+async fn a_user_can_neither_see_the_nodes_nor_change_a_cap_and_an_admin_can() {
+    let env = env("fleet-caps", true, &[]).await;
+    let calls = [
+        ("fleet.nodes", json!({}), "fleet/nodes"),
+        ("fleet.cap.set", json!({ "node": N2, "cap": 2 }), "fleet-caps:set"),
+        ("fleet.user-cap.set", json!({ "cap": 2 }), "fleet-user-cap:set"),
+    ];
+    for (n, (action, inputs, path)) in (1..).zip(&calls) {
+        let run = || Spec::post("run", run_body(N1, action, inputs.clone(), n));
+        assert_eq!(send(&env, &run().as_token(CY)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "{action}");
+        let path = format!("v1/nodes/{N1}/{path}");
+        let rest = if *action == "fleet.nodes" { Spec::get(&path) } else { Spec::post(&path, inputs.clone()) };
+        assert_eq!(send(&env, &rest.as_token(CY)).await.0, StatusCode::NOT_FOUND, "{action}");
+        assert_eq!(runs(&env), n as usize - 1, "{action}: nothing ran for the user");
+        let (status, body) = send(&env, &run()).await;
+        assert_eq!((status, runs(&env)), (StatusCode::OK, n as usize), "{action}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn only_the_primary_home_owner_can_change_messenger_groups() {
     let env = env("group-owner", true, &[]).await;
@@ -5401,6 +5422,11 @@ async fn citation_policy_needs_a_fact_for_what_the_node_has_even_with_a_referenc
         ("Is the audit log trimmed?", "The audit log is kept for seven days.", json!(["audit"])),
         ("Is the forge running?", "The forge is running.", json!(["forge"])),
         ("What is a group?", "A group is a set of people. There are 3 groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. There are thirteen groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. You have seventy-one of them.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. Dozens exist.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. You have no groups.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people. There aren't any groups.", json!(["node.group.set"])),
         ("What is a group, and how many are there?", "A set of people; you have a couple.", json!(["node.group.set"])),
         ("What is a group?", "A group is a set of people who share the same limits.", json!([])),
     ].into_iter().enumerate() {

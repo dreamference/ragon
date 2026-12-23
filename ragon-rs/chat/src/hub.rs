@@ -195,6 +195,9 @@ fn messenger_name(adapter: &str) -> &'static str {
     }
 }
 
+/// How each line about the user's air gap begins: the only text an off-node messenger gets while it is on.
+pub(crate) const AIRGAP_LINE: &str = "The air gap ";
+
 /// The one line an off-node messenger gets at `/airgapped on` instead of an answer.
 pub fn airgap_pause(adapter: &str) -> String {
     let name = messenger_name(adapter);
@@ -4034,6 +4037,7 @@ mod tests {
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));
+        assert!(airgap_pause("telegram").starts_with(AIRGAP_LINE) && airgap_withheld("telegram").starts_with(AIRGAP_LINE));
         assert!(airgap_pause("kakao").contains("so KakaoTalk is paused"));
     }
 

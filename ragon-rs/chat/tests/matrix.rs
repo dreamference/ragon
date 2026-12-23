@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Json;
@@ -10,6 +12,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::Method;
+use axum::http::StatusCode;
 use axum::http::Uri;
 use ragon_chat::hub::Inbound;
 use ragon_chat::hub::Outbound;
@@ -30,6 +33,8 @@ struct Stand {
     syncs: Arc<Mutex<VecDeque<Value>>>,
     events: Arc<Mutex<u32>>,
     pairing_members: Arc<Mutex<Value>>,
+    /// Set: the next message is refused with a rate limit, and this flag is raised with it.
+    limit: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl Stand {
@@ -65,10 +70,16 @@ fn decode(path: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Bytes) -> Json<Value> {
+async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Bytes) -> (StatusCode, Json<Value>) {
     let path = decode(uri.path());
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     stand.calls.lock().unwrap().push((method.to_string(), path.clone(), body));
+    if path.contains("/send/")
+        && let Some(raised) = stand.limit.lock().unwrap().take()
+    {
+        raised.store(true, Ordering::SeqCst);
+        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Too Many Requests", "retry_after_ms": 300 })));
+    }
     let answer = if path.ends_with("/sync") {
         let next = stand.syncs.lock().unwrap().pop_front();
         match next {
@@ -93,7 +104,7 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
     } else {
         json!({})
     };
-    Json(answer)
+    (StatusCode::OK, Json(answer))
 }
 
 /// Authenticated media: the bytes name the file, for the bot's token only.
@@ -651,5 +662,50 @@ async fn a_named_member_gives_the_room_a_task_and_approves_it_with_a_reaction() 
     hub.on_inbound(inbound.try_recv().unwrap()).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(std::iter::from_fn(|| requests.try_recv().ok()).any(|(method, _)| method == "turn/interrupt"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Matrix stays on this machine, so the air gap that comes on while its rate limit is waited out
+/// withholds nothing: the answer is sent after the wait, and the next question is answered too.
+#[tokio::test]
+async fn a_rate_limited_answer_is_still_sent_when_the_air_gap_comes_on_during_the_wait() {
+    use ragon_chat::agent::{AgentCommand, AgentHandle};
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let (stand, root) = stand_in().await;
+    let (dir, _config) = setup("gap", &root);
+    let (to_hub, _inbound) = mpsc::unbounded_channel();
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    let (agent, mut commands) = AgentHandle::channel();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let AgentCommand::Request { method, reply, .. } = command {
+                let _ = reply.send(Ok(match method.as_str() {
+                    "thread/start" => json!({ "thread": { "id": "th1" } }),
+                    "turn/start" => json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } }),
+                    _ => json!({}),
+                }));
+            }
+        }
+    });
+    let gap = Arc::new(AtomicBool::new(false));
+    let read = gap.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(move || read.load(Ordering::SeqCst)));
+    let (out, mut shown) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out);
+    *stand.limit.lock().unwrap() = Some(gap.clone());
+    for text in ["The first answer.", "The second answer."] {
+        hub.on_inbound(Inbound::Text { chat: "matrix:!dm:x".into(), text: "a question".into() }).await;
+        let item = json!({ "type": "agentMessage", "id": "a", "text": text, "phase": "final_answer" });
+        hub.on_event(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+        hub.on_tick();
+        hub.on_event(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } } })).await;
+        while let Ok(out) = shown.try_recv() {
+            renderer.render(out).await;
+        }
+    }
+    assert!(gap.load(Ordering::SeqCst), "the air gap came on with the rate limit");
+    let sent: Vec<String> = stand.calls("PUT", "/send/").into_iter().map(|(_, body)| body["body"].as_str().unwrap_or_default().to_string()).collect();
+    assert_eq!(sent, ["The first answer.", "The first answer.", "The second answer."], "refused once, sent after the wait, and the next one");
     std::fs::remove_dir_all(dir).unwrap();
 }

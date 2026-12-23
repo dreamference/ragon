@@ -257,7 +257,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         // remembered one: the system's store never stands in for it, or a password could go to
         // whatever answers under the primary's name.
         if ca_pem.is_none() {
-            let remembered = pin::trusted_at(codex_home, &super::node_label(&gate)).or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+            let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
                 let path = pin::path(codex_home, &id);
                 match std::fs::read(&path) {
