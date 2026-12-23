@@ -104,10 +104,16 @@ async function ask(page: Page, text: string): Promise<void> {
 
 /** A code from the first computer, entered on the second one. */
 async function pair(host: Page, client: Page): Promise<void> {
+  const shown = thisComputer(host).locator("code");
+  // A code that was used stays on the page until the host next asks about it; it would be refused.
+  await expect(shown).toHaveCount(0, { timeout: 30_000 });
   await thisComputer(host).getByRole("button", { name: "Get pairing code" }).click();
-  const code = await thisComputer(host).locator("code").innerText({ timeout: 30_000 });
-  await otherDevices(client).getByLabel("Pairing code from another computer").fill(code);
+  const code = await shown.innerText({ timeout: 30_000 });
+  const field = otherDevices(client).getByLabel("Pairing code from another computer");
+  await field.fill(code);
   await otherDevices(client).getByRole("button", { name: "Pair device" }).click();
+  // Emptied once the code was taken: an earlier pairing's button alone says nothing about this one.
+  await expect(field).toHaveValue("", { timeout: 30_000 });
   await expect(otherDevices(client).locator("p > button")).toHaveCount(1, { timeout: 30_000 });
 }
 
