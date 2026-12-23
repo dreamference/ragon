@@ -60,6 +60,10 @@ enum Turn {
     ToolCall,
     /// `automation_update` calls with these arguments, each answered before the next, then completion.
     Updates(Vec<Value>),
+    /// Each model call waits this long for a seat: one before a command, one before the answer.
+    Queued(Duration),
+    /// A command that never ends.
+    Stuck,
     /// The server goes away after turn/start.
     Close,
     /// Commits a new file in the thread's folder, then completes.
@@ -207,7 +211,20 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     let said = |text: &str| {
                         let _ = to_client.send(json!({"method": "item/completed", "params": {"threadId": active_thread_id, "item": {"type": "agentMessage", "text": text}}}));
                     };
+                    let command = |method: &str| {
+                        let item = json!({"type": "commandExecution", "id": "cmd1", "status": "inProgress"});
+                        let _ = to_client.send(json!({"method": method, "params": {"threadId": active_thread_id, "turnId": "turn1", "item": item}}));
+                    };
                     match &stub.turn {
+                        Turn::Queued(wait) => {
+                            thread::sleep(*wait);
+                            command("item/started");
+                            command("item/completed");
+                            thread::sleep(*wait);
+                            said("Late but done");
+                            done("completed", None);
+                        }
+                        Turn::Stuck => command("item/started"),
                         Turn::BrowserEvents(events) => {
                             for event in events {
                                 to_client.send(event.clone()).unwrap();
@@ -224,6 +241,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         }
                         Turn::Fail => done("failed", Some("model error")),
                         Turn::Approval => {
+                            command("item/started");
                             let _ = to_client.send(json!({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": active_thread_id}}));
                         }
                         Turn::ToolCall => {
@@ -479,6 +497,33 @@ fn under_never_an_approval_that_arrives_anyway_is_refused() {
     let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(Duration::from_millis(300)));
     let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
     assert!(refused);
+}
+
+/// At a primary with nodes a model call may wait for a seat longer than the run may work: that wait
+/// is not the run's (ragon-tracker #1111).
+#[test]
+fn a_run_that_waits_for_a_seat_is_not_ended_by_its_time_limit() {
+    for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
+        let fx = fixture();
+        let auto = automation(&fx, kind, "p", RunMode::Local);
+        let queued = Stub::new(Turn::Queued(Duration::from_millis(900)));
+        let (rec, log, _) = go(&fx, &auto, queued, false, Some(Duration::from_millis(600)));
+        assert_eq!(rec.state, RunState::Done, "{kind:?}: {rec:?}");
+        assert_eq!(rec.final_message.as_deref(), Some("Late but done"), "{kind:?}");
+        assert!(sent(&log, "turn/interrupt").is_none(), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_run_that_works_past_its_time_limit_is_ended() {
+    for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
+        let fx = fixture();
+        let auto = automation(&fx, kind, "p", RunMode::Local);
+        let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Stuck), false, Some(Duration::from_millis(600)));
+        assert_eq!(rec.state, RunState::TimedOut, "{kind:?}: {rec:?}");
+        assert_eq!(rec.error.as_deref(), Some("time limit reached"), "{kind:?}");
+        assert!(sent(&log, "turn/interrupt").is_some(), "{kind:?}");
+    }
 }
 
 #[test]
@@ -1215,6 +1260,7 @@ fn heartbeat_resumes_bound_same_machine_thread_sends_envelope_and_tracks_no_find
     let turn = sent(&log, "turn/start").expect("turn/start sent");
     assert_eq!(turn["threadId"], "thr-x");
     assert_eq!(turn["turnTrigger"], "automation_heartbeat_scheduled");
+    assert_eq!(turn["responsesapiClientMetadata"], json!({"ragon_class": "background"}));
     assert_eq!(turn["model"], "custom-model");
     assert_eq!(turn["effort"], "high");
     let expected_envelope = ragon_automations::format_heartbeat_envelope(

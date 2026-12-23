@@ -12974,6 +12974,7 @@ dependencies = [
  "iana-time-zone",
  "libc",
  "ragon-automations",
+ "ragon-node-locator",
  "ragon-safegit",
  "ragon-supervisor",
  "reqwest 0.12.28",

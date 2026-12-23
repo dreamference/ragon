@@ -21,11 +21,13 @@ use serde_json::{Value, json};
 
 use crate::appserver::{Client, Incoming, RpcError, Transport};
 use crate::browser_report::BrowserReport;
-use crate::limits::Limits;
+use crate::env::{BACKGROUND, CLASS_KEY};
+use crate::limits::{Limits, SEAT_WAIT};
 use crate::permissions::{
     Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
     describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
 };
+use crate::turn_clock::TurnClock;
 use crate::worktree;
 
 /// How long a setup request (initialize, config, thread start) may take.
@@ -252,7 +254,8 @@ where
     T: Transport,
     F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
-    // The time limit counts from here, the same moment the scope's `RuntimeMaxSec` does.
+    // The time limit counts from here, the same moment the scope's `RuntimeMaxSec` does; what the
+    // turn waits for the model is not part of it (`TurnClock`).
     let started_at = Instant::now();
     let input = ctx.input;
     let Some(file) = input.automation.file.as_ref().filter(|_| input.automation.is_valid()) else {
@@ -460,8 +463,8 @@ where
     ctx.save();
 
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
-    let deadline = started_at + limit;
-    let mut end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some(), false);
+    let clock = TurnClock::new(limit, SEAT_WAIT, started_at.elapsed(), Instant::now());
+    let mut end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), clock, sent_never.is_some(), false);
 
     // Steps 7 and 8: the record, the diff stat, the findings.
     // A run changed something when the working copy or `HEAD` differs from the start.
@@ -867,6 +870,8 @@ where
         "input": [{"type": "text", "text": envelope, "text_elements": []}],
         "turnTrigger": TURN_TRIGGER_HEARTBEAT,
         "clientUserMessageId": format!("{HEARTBEAT_CLIENT_ID_PREFIX}{}", input.run_id),
+        // For this turn only: the user's own turns in the thread stay interactive.
+        "responsesapiClientMetadata": {CLASS_KEY: BACKGROUND},
         "additionalContext": {ADDITIONAL_CONTEXT_KEY: {"value": info, "kind": "application"}},
     });
     if let Some(model) = &file.model {
@@ -899,13 +904,13 @@ where
     let effective_never = requirements.allows_never()
         || resumed.get("approvalPolicy").and_then(Value::as_str) == Some("never");
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
-    let deadline = started_at + limit;
+    let clock = TurnClock::new(limit, SEAT_WAIT, started_at.elapsed(), Instant::now());
     let end = wait_for_turn(
         &mut ctx,
         &mut client,
         tid,
         turn_id.as_deref(),
-        deadline,
+        clock,
         effective_never,
         true,
     );
@@ -1371,7 +1376,7 @@ fn wait_for_turn<T: Transport>(
     client: &mut Client<T>,
     thread_id: &str,
     turn_id: Option<&str>,
-    deadline: Instant,
+    mut clock: TurnClock,
     sent_never: bool,
     scoped_to_thread: bool,
 ) -> TurnEnd {
@@ -1385,7 +1390,7 @@ fn wait_for_turn<T: Transport>(
         file_changed,
     };
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = clock.left(Instant::now());
         if left.is_zero() {
             interrupt(client, thread_id, turn_id);
             let note = if waiting_for_approval { "needs approval at the time limit" } else { "time limit reached" };
@@ -1394,7 +1399,7 @@ fn wait_for_turn<T: Transport>(
         match client.next(left) {
             Err(RpcError::Timeout) => continue,
             Err(RpcError::Closed) => {
-                let late = Instant::now() + Duration::from_secs(1) >= deadline;
+                let late = clock.left(Instant::now()) <= Duration::from_secs(1);
                 return if late {
                     end(RunState::TimedOut, Some("time limit reached".to_owned()), final_message, file_changed)
                 } else {
@@ -1405,6 +1410,9 @@ fn wait_for_turn<T: Transport>(
             Ok(Incoming::Notification { method, params }) => {
                 if let Some(report) = &mut ctx.browser_report {
                     report.observe(&method, &params, thread_id, turn_id);
+                }
+                if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) {
+                    clock.observe(Instant::now(), &method, &params);
                 }
                 match method.as_str() {
                     "item/completed" if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) => {
@@ -1464,6 +1472,7 @@ fn wait_for_turn<T: Transport>(
                     } else if !waiting_for_approval {
                         // Q10: the run waits, as an interactive thread in that mode would.
                         waiting_for_approval = true;
+                        clock.asks_approval(Instant::now());
                         ctx.rec.state = RunState::NeedsApproval;
                         ctx.save();
                     }

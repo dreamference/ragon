@@ -1019,6 +1019,9 @@ class SweBenchRunner:
             # Named on every request, so a run never depends on the engine's inference of the
             # drafter (docs/dev/loop-guard.md); no output changes.
             "DREAMFERENCE_RAGON_WORKLOAD": "swe-bench",
+            # Nobody waits for a run's answers: at a primary with nodes its requests go after
+            # those of people (specs/DREAMFERENCE_FRONTDOOR.md §2.4).
+            "DREAMFERENCE_RAGON_CLASS": "background",
         }
         # The turn-end compaction arm (spec §16): Codex's key on every exec command
         # line (`SweBenchInstanceRun`), the launcher's switch beside it, only when the run asks.
@@ -1330,7 +1333,8 @@ class SweBenchRunner:
 
         See specs/DREAMFERENCE_RAGON_NODE.md §12.3. The containers all run here; a replica only
         answers some of their model requests, each lane holding as many instances as its own KV
-        pool allows.
+        pool allows. Where this machine's gate has nodes of its own to forward to (the FrontDoor),
+        there is one lane: every request goes to the gate, which places it.
 
         Args:
             vllm_host: This machine's model server.
@@ -1341,6 +1345,7 @@ class SweBenchRunner:
         Returns:
             tuple: `(lanes, notes)`, this machine's lane first.
         """
+        from dreamference.node.door_node_list import DoorNodeList
         from dreamference.node.node_lanes import NodeLanes
         from dreamference.node.node_pairing import NodePairing
 
@@ -1353,6 +1358,10 @@ class SweBenchRunner:
         }
         if NodeLanes.wanted(settings.nodes) == [] or not NodePairing.paired():
             return [local], []
+        if DoorNodeList.in_use():
+            return [local], [
+                "The other nodes answer through this machine, the primary: no node is called directly."
+            ]
         max_parallel = cls.max_parallel(settings, served)
 
         def budget(pool):
