@@ -704,7 +704,7 @@ def held(node):
     node.script(
         "ragon-search",
         f'for last; do :; done; echo "$$ $last" >> {node.folder}/started\n'
-        f"while [ ! -e {node.folder}/go ]; do sleep 0.02; done\n"
+        f"while [ -d {node.folder} ] && [ ! -e {node.folder}/go ]; do sleep 0.02; done\n"
         f"cat {node.folder}/ragon-search.json",
     )
 
