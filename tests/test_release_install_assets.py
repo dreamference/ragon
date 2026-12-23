@@ -6,6 +6,7 @@ list, so a release could ship without the file an installer demands and every on
 """
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -232,3 +233,65 @@ def test_the_desktop_matrix_takes_its_architecture_from_the_runner_and_never_bui
     extra = include[include.index("(inputs.build_clients") :]
     assert extra.startswith("(inputs.build_clients && endsWith(inputs.desktop_runner, '-arm'))")
     assert include.count('"arch":"amd64","runner":"ubuntu-24.04"') == 1
+
+
+# Who makes each file the release demands: the workflow, the artifact its job uploads, and the file
+# (the workflow itself or the script it runs) with the text that names the asset.
+PRODUCERS = {
+    "ragon-engine-${VERSION}-windows-gfx1151.zip": (
+        "windows.yml",
+        "ragon-engine-windows-gfx1151",
+        ".github/workflows/windows.yml",
+        "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip",
+    ),
+    "ragon-rescue-x86_64-pc-windows-msvc.gz": (
+        "windows.yml",
+        "ragon-windows-${{ matrix.target }}",
+        ".github/scripts/package_ragon.py",
+        '"ragon-rescue"',
+    ),
+    "ragon-rescue-aarch64-apple-darwin.gz": (
+        "build-clients.yml",
+        "ragon-client-${{ matrix.target }}",
+        "scripts/package_ragon.sh",
+        "names+=(ragon-rescue)",
+    ),
+    "ragon-rescue-x86_64-apple-darwin.gz": (
+        "build-clients.yml",
+        "ragon-client-${{ matrix.target }}",
+        "scripts/package_ragon.sh",
+        "names+=(ragon-rescue)",
+    ),
+    "ragon_${VERSION}_${arch}.deb": (
+        "release-build.yml",
+        "desktop-bundles-${{ matrix.arch }}",
+        ".github/workflows/release-build.yml",
+        "desktop/electron/out/make/deb/*/*.deb",
+    ),
+    "ragon-engine-macos-arm64-${VERSION}.tar.gz": (
+        "mac-engine.yml",
+        "ragon-engine-macos-arm64",
+        "scripts/mac_engine_tarball.py",
+        'ASSET_PREFIX = "ragon-engine-macos-arm64-"',
+    ),
+}
+
+
+def test_every_file_the_release_demands_is_made_by_one_of_its_jobs():
+    """Bug #1446: 0.9.11 demanded an archive no workflow builds, so the asset check could not pass."""
+    demanded = set(re.findall(r'--require "([^"]+)"', _asset_check_flags()))
+    assert demanded, "the asset check demands nothing"
+    unmade = sorted(demanded - set(PRODUCERS))
+    assert not unmade, f"release.yml demands files no job of the release makes: {unmade}"
+    reachable = _reachable_workflows()
+    for name in sorted(demanded):
+        workflow, artifact, source, text = PRODUCERS[name]
+        assert workflow in reachable, f"{name}: the release does not run {workflow}"
+        assert artifact in _uploaded_artifact_names(workflow), (
+            f"{name}: {workflow} uploads no {artifact}"
+        )
+        run = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+        assert source.endswith(workflow) or source in run, (
+            f"{name}: {workflow} does not run {source}"
+        )
+        assert text in (ROOT / source).read_text(encoding="utf-8"), f"{name}: not named in {source}"
