@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -83,6 +84,10 @@ USER_LIMIT: Final[int] = 16 << 20
 CONFIG_LIMIT: Final[int] = 64 << 10
 CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
+# How long a task may wait for its place among the primary's agent runs before it ends as an error.
+WAIT_LIMIT_S: Final[float] = 86400.0
+# A job is not started this short before that end, so that the gate cannot end what starts now.
+LAST_START_S: Final[float] = 60.0
 STATUS_STEP_S: Final[float] = 5.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
@@ -130,8 +135,10 @@ LINUX_ONLY: Final[str] = (
 LINUX_ONLY_BODY: Final[dict[str, Any]] = {
     "error": {"message": LINUX_ONLY, "code": "cloud_needs_linux"}
 }
-SPOOL_MAX: Final[int] = 16
+SPOOL_MAX: Final[int] = 256
 SEEN: Final[str] = ".seen"
+START_LIMIT: Final[int] = 64
+NO_PLACE: Final[str] = "The primary had no room to start this task within a day."
 SEEN_MAX: Final[int] = 4096
 CREATE_BODY_LIMIT: Final[int] = 256 * 1024
 JOB_BODY_LIMIT: Final[int] = 256 * 1024
@@ -883,17 +890,26 @@ class CloudTasks:
         return False
 
     def expire(self, state: dict[str, Any]) -> None:
-        """End every unpaused task that has run past its limit as an error (saved on change)."""
+        """End every unpaused task that has run past its limit as an error (saved on change).
+
+        The time a job waits for its place on this machine is not its running time.
+        """
         now = self.clock()
         changed = False
-        for task in state["tasks"].values():
+        for identifier, task in state["tasks"].items():
             if task["status"] not in (PENDING, RUNNING) or task.get("paused_at") is not None:
                 continue
-            elapsed = now - float(task["created_at"]) - float(task.get("paused_s", 0.0))
-            if elapsed >= JOB_LIMIT_S:
+            waits = task["status"] == RUNNING and self._waits(identifier)
+            begun, paused = float(task["created_at"]), 0.0
+            if task["status"] == RUNNING and not waits:
+                start, before = self._start_of(identifier)
+                if start > begun:
+                    begun, paused = start, before
+            elapsed = now - begun - max(0.0, float(task.get("paused_s", 0.0)) - paused)
+            if elapsed >= (WAIT_LIMIT_S if waits else JOB_LIMIT_S):
                 task.update(
                     status=FAILED,
-                    error="The node job did not finish in time.",
+                    error=NO_PLACE if waits else "The node job did not finish in time.",
                     updated_at=now,
                     secret=None,
                 )
@@ -904,6 +920,70 @@ class CloudTasks:
             # expiry; the next write that works keeps it.
             with contextlib.suppress(OSError, ValueError):
                 self.save(state)
+
+    def _waits(self, identifier: str) -> bool:
+        """Whether the task's job is still in this machine's spool: its runner has not started it."""
+        return (self.state_dir / SPOOL_DIR / (identifier + ".json")).exists()
+
+    def _start_of(self, identifier: str) -> tuple[float, float]:
+        """When this machine's runner started the task's job, and how long its clock stood before.
+
+        Both are 0 when the runner did not say.
+        """
+        try:
+            raw = self.read_file(self.state_dir / SPOOL_DIR / (identifier + SEEN), START_LIMIT)
+            begun, paused = (float(word) for word in raw.split())
+        except (OSError, ValueError):
+            return 0.0, 0.0
+        return (begun, paused) if math.isfinite(begun) and math.isfinite(paused) else (0.0, 0.0)
+
+    def job_task(self, identifier: str) -> dict[str, Any] | None:
+        """The task of a spooled job, for the runner; None when this machine does not keep it.
+
+        Raises:
+            OSError: The store cannot be read.
+            ValueError: The store is not usable.
+        """
+        task = self.load()["tasks"].get(identifier)
+        return task if isinstance(task, dict) else None
+
+    def may_start(self, task: dict[str, Any] | None, came: float) -> bool:
+        """Whether a waiting job may start now: its task is open and does not give up at once.
+
+        Args:
+            task: What `job_task` answered.
+            came: When the job came, for a task that this machine does not keep.
+        """
+        if task is None:
+            waited = self.clock() - came
+        elif task.get("status") not in (PENDING, RUNNING):
+            return False
+        elif task.get("paused_at") is not None:
+            return True
+        else:
+            waited = self.clock() - float(task["created_at"]) - float(task.get("paused_s", 0.0))
+        return waited < WAIT_LIMIT_S - LAST_START_S
+
+    @staticmethod
+    def note_start(
+        directory: int, identifier: str, now: float, task: dict[str, Any] | None = None
+    ) -> None:
+        """Write into the task's marker when its job started; the runner calls it.
+
+        Args:
+            directory: The open spool folder.
+            identifier: The task id.
+            now: Wall-clock seconds.
+            task: The task, whose clock may have stood while the job waited.
+        """
+        paused = float(task.get("paused_s", 0.0)) if task else 0.0
+        if task and task.get("paused_at") is not None:
+            paused += max(0.0, now - float(task["paused_at"]))
+        flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW
+        with contextlib.suppress(OSError):
+            descriptor = os.open(identifier + SEEN, flags, 0o600, dir_fd=directory)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(f"{now!r} {paused!r}")
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
         """Place each pending attempt independently, returning whether any was taken."""
@@ -1236,9 +1316,13 @@ class CloudTasks:
 
     @staticmethod
     def _expired(directory: int, entry: os.DirEntry[str], now: float) -> bool:
-        """Removes a marker older than a task can live; True when it is gone."""
+        """Removes a marker older than a task can live; True when it is gone.
+
+        A marker that says when the job started counts longer: the task's clock may have stood.
+        """
         try:
-            if now - entry.stat(follow_symlinks=False).st_mtime <= JOB_LIMIT_S:
+            info = entry.stat(follow_symlinks=False)
+            if now - info.st_mtime <= (WAIT_LIMIT_S if info.st_size else JOB_LIMIT_S):
                 return False
             os.unlink(entry.name, dir_fd=directory)
         except OSError:
