@@ -635,7 +635,10 @@
 /dreamference/node/pairing_proof.py             @dreamference/nodes
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
+/dreamference/node/secondary_pairing_record.py   @dreamference/nodes
+/dreamference/node/primary_link.py               @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
+/tests/test_e2e_node_request.py                 @dreamference/nodes
 /dreamference/node/cluster_authority_error.py    @dreamference/nodes
 /dreamference/node/node_certificate_record.py    @dreamference/nodes
 /dreamference/node/cluster_tls.py                @dreamference/nodes
