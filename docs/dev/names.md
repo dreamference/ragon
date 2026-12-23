@@ -28,5 +28,11 @@ certificate authority.
   loopback address only. A renewed certificate needs a restart. The node's client verifies `https://`
   against the system roots, follows no redirect, and takes `http://` for loopback only.
 - **Node:** `client::run` handles `claim <name> --address <ip>`, `update --address <ip>`, `release`; it
-  refuses at `/airgapped on` before connecting and says names are public first. Wiring it under
-  `ragon-admin web public name ...` belongs to PW1 (`ragon-admin web public` has `schedule-renewal`, `status`, `renew`, `deny` and `allow` today; it has no `name` command).
+  refuses at `/airgapped on` before connecting and says names are public first. `ragon-admin web public
+  name claim|update|release` (`remote_public_web_name.py`) asks the one air-gap reader, refuses unless it
+  says `off`, and runs the `ragon-name` binary beside `ragon` with `--airgapped off`; the binary takes any
+  other word, or none, as on. A claim whose answer was lost stays pending: the same claim again finishes
+  it, `release` gives it up. There is no default service address (`--service` or `RAGON_NAME_SERVICE`).
+- **Switch:** `[features] public_names` in `~/.config/dreamference/config.toml`, off by default: `claim`
+  and `update` refuse, `release` still works. No release carries `ragon-name` yet (the service has no
+  domain and is not deployed, §13); without it the command says so.

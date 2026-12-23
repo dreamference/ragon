@@ -3,9 +3,9 @@
 //! key, or an update from another node, is refused by the service.
 //!
 //! The commands refuse at `/airgapped on` (PW-18, PW-55) before any connection, and `claim` says
-//! first that names are public (PW-19). The caller resolves the air-gap level (the launcher's
-//! `ragon-airgapped` crate) and passes it in; wiring the commands under `ragon-admin web public`
-//! belongs to row PW1, which creates that command group.
+//! first that names are public (PW-19). The caller resolves the air-gap level and passes it in:
+//! `ragon-admin web public name ...` asks the one reader and runs the `ragon-name` binary
+//! (`src/name_main.rs`), which takes anything but an explicit `off` as on.
 
 use crate::http;
 use crate::rules;
@@ -67,6 +67,10 @@ impl NodeNames<'_> {
     }
     fn held_path(&self) -> PathBuf {
         self.dir.join("name.json")
+    }
+
+    fn pending_path(&self) -> PathBuf {
+        self.dir.join("name.pending.json")
     }
 
     pub fn held(&self) -> Option<Held> {
@@ -138,14 +142,15 @@ impl NodeNames<'_> {
         rules::check_name(&name).map_err(|e| e.message().to_string())?;
         rules::check_address(address)?;
         let _lock = self.lock()?;
-        let pending = self.dir.join("name.pending.json");
+        let pending = self.pending_path();
         if let Some(h) = self.read_state(&self.held_path())? {
             return Err(format!("this node already holds the name {}; release it first", h.name));
         }
         let candidate = Held { name: name.clone(), address: address.to_string() };
         let previous = self.read_state(&pending)?;
         if previous.as_ref().is_some_and(|p| p != &candidate) {
-            return Err("retry the pending claim before claiming another name".into());
+            let p = previous.map(|p| format!("{} at {}", p.name, p.address)).unwrap_or_default();
+            return Err(format!("retry the pending claim ({p}) before claiming another name, or give it up with `name release`"));
         }
         notice(PUBLIC_NOTICE)?;
         let key = if previous.is_some() { self.load_key()? } else { self.load_or_make_key()? };
@@ -201,10 +206,19 @@ impl NodeNames<'_> {
         Ok(format!("Updated {} to {address}.", held.name))
     }
 
+    /// Releases the held name, or gives up a claim that never got its answer: the service may have
+    /// taken that one, so it is asked to release it before the claim is forgotten here.
     pub fn release(&self, now: u64) -> Result<String, String> {
         self.guard()?;
         let _lock = self.lock()?;
-        let held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
+        let mut path = self.held_path();
+        let mut state = self.read_state(&path)?;
+        let pending = state.is_none();
+        if pending {
+            path = self.pending_path();
+            state = self.read_state(&path)?;
+        }
+        let held = state.ok_or("this node holds no name")?;
         let key = self.load_key()?;
         let req = ReleaseRequest {
             name: held.name.clone(),
@@ -212,12 +226,15 @@ impl NodeNames<'_> {
             signature: wire::sign(&key, "release", &held.name, "", now),
         };
         let (status, text) = self.transport.post("/v1/release", &serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
-        // A name the service no longer has (expired, or its store was lost) must not pin the hold.
-        if status != 404 || serde_json::from_str::<serde_json::Value>(&text).map_or(true, |v| v["error"] != "unknown") {
+        // A name the service no longer has (expired, or its store was lost) must not pin the hold, nor
+        // may a pending claim for a name that another key holds.
+        let error = serde_json::from_str::<serde_json::Value>(&text).map_or(serde_json::Value::Null, |v| v["error"].clone());
+        let not_ours = (status == 404 && error == "unknown") || (pending && status == 403 && error == "bad_signature");
+        if !not_ours {
             Self::answer(status, &text)?;
         }
-        std::fs::remove_file(self.held_path()).map_err(|e| e.to_string())?;
-        Ok(format!("Released {}.", held.name))
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        Ok(if pending { format!("Gave up the pending claim for {}.", held.name) } else { format!("Released {}.", held.name) })
     }
 }
 
