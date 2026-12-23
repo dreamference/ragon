@@ -15,7 +15,12 @@ certificate authority.
 - **Store:** `names.json`, four fields per name (name, address, public key, time); a test reads it.
   Expiry 90 days; a request or `sweep` releases the stale names.
 - **Abuse counters:** in memory, per address (requests per hour, claims and refusals per 24 hours) and
-  per key (requests per hour, names held); none is written to disk. The address is the socket's peer.
+  per key (requests per hour, names held); none is written to disk. The address is the socket's peer;
+  an IPv6 one is counted by its /64, an IPv4-mapped one as the IPv4 address. The table is bounded
+  (`max_subjects`). Full, it drops the oldest request logs and never a claim, refusal or key counter;
+  an eighth of it is kept for request logs and another eighth for refusals. A request
+  whose refusal could not be counted, or a claim that could not, is answered `503 busy` and changes
+  nothing; `/v1/health` always answers. The full sweep for day-old counters runs at most once a second.
 - **DNS:** the `DnsZone` trait; `MemoryZone` (tests) and `ZoneFile` (an include file with one A or AAAA
   line per name, TTL 60). A provider adapter is a later row.
 - **TLS:** `ragon-names-service --tls-cert PEM --tls-key PEM` serves HTTPS only (TLS 1.2 and 1.3). A file
