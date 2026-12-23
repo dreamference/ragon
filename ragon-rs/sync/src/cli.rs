@@ -669,4 +669,84 @@ mod tests {
         assert!(text.contains("ExecStart=/home/u/.local/bin/ragon sync agent\n"));
         assert!(text.contains("MemoryMax=256M\n"));
     }
+
+    #[tokio::test]
+    async fn enable_with_no_unit_writes_the_three_files_the_hub_and_host_read_without_installing_a_unit() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("ragon-sync-enable-no-unit-{}", auth::random_hex(8)));
+        std::fs::create_dir(&root).unwrap();
+        let scratch = Scratch(root);
+        let home = scratch.0.join("home");
+        let codex_home = home.join(".ragon");
+        std::fs::create_dir_all(&home).unwrap();
+        let environment = Environment {
+            codex_home: codex_home.clone(),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            is_node: true,
+            resolve_node: Arc::new(|| Err("no node found".to_string())),
+        };
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(run_cli(&words(&["enable", "--no-unit", "--port", "3199"]), environment.clone()).await, 0);
+        assert!(!unit_path(&home).exists(), "--no-unit must never install the user unit");
+
+        let device_toml: toml::Table = toml::from_str(&std::fs::read_to_string(codex_home.join("sync/device.toml")).unwrap()).unwrap();
+        let mut device_keys: Vec<&str> = device_toml.keys().map(String::as_str).collect();
+        device_keys.sort_unstable();
+        assert_eq!(device_keys, ["device", "local", "name", "port", "secret"]);
+        let device_id = device_toml["device"].as_str().unwrap();
+        let secret = device_toml["secret"].as_str().unwrap();
+        let device_name = device_toml["name"].as_str().unwrap();
+        assert_eq!(device_id.len(), 8);
+        assert_eq!(secret.len(), 64);
+        assert_eq!(device_toml["port"].as_integer(), Some(3199));
+        assert_eq!(device_toml["local"].as_bool(), Some(true));
+
+        let hub_json: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("sync/hub/hub.json")).unwrap()).unwrap();
+        let mut hub_keys: Vec<&str> = hub_json.as_object().unwrap().keys().map(String::as_str).collect();
+        hub_keys.sort_unstable();
+        assert_eq!(hub_keys, ["changed", "enabled"]);
+        assert_eq!(hub_json["enabled"], Value::Bool(true));
+        assert!(hub_json["changed"].as_u64().is_some());
+
+        let devices_json: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("web/devices.json")).unwrap()).unwrap();
+        let records = devices_json.as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        let mut record_keys: Vec<&str> = records[0].as_object().unwrap().keys().map(String::as_str).collect();
+        record_keys.sort_unstable();
+        assert_eq!(record_keys, ["created", "id", "kind", "last_used", "name", "scope", "token_sha256"]);
+        assert_eq!(records[0]["id"].as_str(), Some(device_id));
+        assert_eq!(records[0]["name"].as_str(), Some(device_name));
+        assert!(records[0]["token_sha256"].as_str() == Some(auth::sha256_hex(secret).as_str()));
+        assert_eq!(records[0]["kind"].as_str(), Some("sync"));
+        assert_eq!(records[0]["scope"].as_str(), Some("control"));
+        assert!(records[0]["created"].as_u64().is_some());
+        assert!(records[0]["last_used"].as_u64().is_some());
+
+        assert!(sync_store::enabled(&codex_home));
+        assert!(DeviceFile::load(&codex_home).is_some_and(|device| {
+            device.device == device_id && device.name == device_name && device.secret == secret && device.port == 3199 && device.local
+        }));
+
+        // Renaming a key in any of the three files breaks the reader that uses it.
+        let raw_device = std::fs::read_to_string(codex_home.join("sync/device.toml")).unwrap();
+        std::fs::write(codex_home.join("sync/device.toml"), raw_device.replace("\nsecret = ", "\ntoken = ")).unwrap();
+        assert!(DeviceFile::load(&codex_home).is_none(), "renamed secret key in device.toml must fail to load");
+        std::fs::write(codex_home.join("sync/device.toml"), &raw_device).unwrap();
+
+        let raw_hub = std::fs::read_to_string(codex_home.join("sync/hub/hub.json")).unwrap();
+        std::fs::write(codex_home.join("sync/hub/hub.json"), raw_hub.replace("\"enabled\"", "\"on\"")).unwrap();
+        assert!(!sync_store::enabled(&codex_home), "renamed enabled key in hub.json must turn the hub off");
+        std::fs::write(codex_home.join("sync/hub/hub.json"), &raw_hub).unwrap();
+
+        let raw_devices = std::fs::read_to_string(codex_home.join("web/devices.json")).unwrap();
+        std::fs::write(codex_home.join("web/devices.json"), raw_devices.replace("\"token_sha256\"", "\"secret_sha256\"")).unwrap();
+        assert!(auth::load_devices(&environment.web_state()).is_empty(), "renamed token_sha256 key in devices.json must fail to load");
+    }
 }
