@@ -1854,9 +1854,23 @@ async fn telegram_pairing_removed() -> Response {
 /// gate's on port 8000; 404 while the server serves no TLS of the node's own.
 async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
-        Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
+        Some(pem) => {
+            let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
+            let lan = !server.config.lan_names.is_empty();
+            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+                response.headers_mut().insert("x-ragon-lan-web", value);
+            }
+            response
+        }
         None => page_refusal(StatusCode::NOT_FOUND, &headers, "/ragon/v1/ca.pem", "This server has no node certificate.\n"),
     }
+}
+
+/// The node's own web address on its network, which the certificate `node_ca` serves covers, for the
+/// lines Admin shows (OP21): the page's address may be a relay's or a forward's. None without `--lan`
+/// or a host name.
+fn lan_origin(label: &str, lan: bool, port: u16) -> Option<String> {
+    (lan && label != "ragon-node").then(|| format!("https://{label}.local:{port}"))
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -3386,5 +3400,12 @@ mod radix_plus_tests {
         assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
         assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
         assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
+    }
+
+    #[test]
+    fn the_certificate_names_the_nodes_own_web_address_or_none() {
+        assert_eq!(super::lan_origin("box", true, 8443).as_deref(), Some("https://box.local:8443"));
+        assert_eq!(super::lan_origin("box", false, 8443), None);
+        assert_eq!(super::lan_origin("ragon-node", true, 8443), None);
     }
 }

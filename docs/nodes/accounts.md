@@ -171,8 +171,11 @@ ragon login --reset-pin
 ```
 
 The installers and the pairing step also add
-the authority to your own trust store, so a browser shows no warning. For other tools,
-`ragon-admin node user key` prints the lines to run on the computer that uses the key. They hold
+the authority to your own trust store, so a browser shows no warning.
+
+### Trusting it in other tools
+
+With an API key: `ragon-admin node user key` prints the lines to run on the computer that uses the key. They hold
 the SHA-256 of your primary's authority, and your tools trust the file only if it matches. If the
 check says `FAILED`, another machine answered at that name: do not use the key there.
 
@@ -183,6 +186,63 @@ curl -fsSk https://ragon.local/ragon/v1/ca.pem -o ragon-ca.pem.new &&
   mv ragon-ca.pem.new ragon-ca.pem &&
   export SSL_CERT_FILE="$PWD/ragon-ca.pem" REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem" \
     NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
+```
+
+Without a key: Admin mode's Nodes page offers the authority's certificate as a download (`ragon-ca.pem`), shows its
+SHA-256 fingerprint and gives these lines with the primary's own network name filled in, whatever
+address you opened the page with; when the primary does not report a name, a line says `PRIMARY-NAME`.
+Through the cluster's name the download is the cluster's authority and the lines use that name. The same file is
+served without a sign-in at `https://<node>.local:8443/ragon/v1/ca.pem`. Compare the fingerprint
+with the `CA SHA-256` line that `ragon-admin node primary` prints on the primary before you trust the
+file. Run the line for your tool in the folder the file is in. After a Python line, that shell trusts
+only this certificate.
+
+curl:
+
+```bash
+curl --cacert ragon-ca.pem https://<node>.local:8443/ragon/v1/ca.pem
+```
+
+Python (requests):
+
+```bash
+export REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem"
+```
+
+Other Python programs:
+
+```bash
+export SSL_CERT_FILE="$PWD/ragon-ca.pem"
+```
+
+Node:
+
+```bash
+export NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
+```
+
+git:
+
+```bash
+git config --global http.https://<node>.local:8443/.sslCAInfo "$PWD/ragon-ca.pem"
+```
+
+Linux (Debian, Ubuntu):
+
+```bash
+sudo cp ragon-ca.pem /usr/local/share/ca-certificates/ragon-ca.crt && sudo update-ca-certificates
+```
+
+macOS:
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ragon-ca.pem
+```
+
+Windows (administrator prompt):
+
+```bat
+certutil -addstore -f Root ragon-ca.pem
 ```
 
 ## The primary and the secondaries

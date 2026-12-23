@@ -332,6 +332,14 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
     ).stdout
     assert digest.strip().endswith(info["ca_fingerprint_sha256"])
     assert door.ask("/ragon/v1/ca.pem") == (200, pem.encode())
+    # It names the address this certificate covers, for the lines Admin shows.
+    with door.connect() as link:
+        link.sendall(f"GET /ragon/v1/ca.pem HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+        head = b""
+        while chunk := link.recv(1 << 16):
+            head += chunk
+    assert b"X-Ragon-Lan-Api" not in head
+    assert re.search(rb"X-Ragon-Lan-Web: https://[a-z0-9-]+\.local\r\n", head)
     # On its own port the gate shows its own certificate's, as before.
     assert door.gate.node_info()["ca_fingerprint_sha256"] is None
 
