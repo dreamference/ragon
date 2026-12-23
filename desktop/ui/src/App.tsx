@@ -134,7 +134,7 @@ import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { slowerModeLabel } from "./slowerMode";
-import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
+import { ActivitySidebar, AvatarMenu, FirstSteps, ModeSwitch as AskWorkSwitch, RowPreview, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminConnecting, AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAdminRoute } from "./admin/navigation";
 import { connectAdmin, webAdminMessage } from "./admin/production";
@@ -238,6 +238,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return threads;
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
+  /** The chats were read once: until then the sidebar draws the outline of its rows. */
+  const [chatsRead, setChatsRead] = useState(false);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
@@ -701,6 +703,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         loadPrefs(),
       ]);
       dispatch({ type: "threads", list: list.data });
+      setChatsRead(true);
       if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) setWelcome(true);
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
       if (list.nextCursor) {
@@ -3360,6 +3363,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const sectioned = new Set(prefs.sections.flatMap((section) => section.threads));
   const workLabel = (thread: Thread) => thread.name || thread.preview || "(new chat)";
   const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
+  /** Where a chat is: its project's name, or its folder's; an Ask chat outside a project is just in Ask. */
+  const chatPlace = (thread: Thread) => serverProjects.find((project) => project.id === thread.projectId)?.name ?? (isAskThread(thread, askRoot) ? "Ask" : folderName(projectFolder(thread, links)));
+  /** A heading of the sidebar that folds what is under it. */
+  const foldedHead = (name: string, open: boolean, toggle: () => void) => (
+    <h2 className="section-label"><button className="section-toggle" aria-expanded={open} onClick={toggle}>{name}<Icon name={open ? "chevronDown" : "chevronRight"} size={14} /></button></h2>
+  );
+  const projectsHead = foldedHead(desktopText("projects"), prefs.projectsOpen, () => updatePrefs({ projectsOpen: !prefs.projectsOpen }));
+  /** The outline of a list still being read. */
+  const readingRows = chatsRead ? null : <div className="skeleton-rows" aria-hidden="true">{[70, 52, 84].map((width) => <span key={width} style={{ width: `${width}%` }} />)}</div>;
 
   /** A project in the sidebar: its name (a click makes it where the next thread or question starts), its menu, its threads. */
   const projectSection = (project: Project, threads: Thread[], where: "ask" | "work") => (
@@ -3402,7 +3414,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ) : (
       <div key={thread.id} data-thread-id={thread.id} className={`thread-row${thread.id === state.selected ? " selected" : ""}${unread.has(thread.id) ? " unread" : ""}${chosen.has(thread.id) ? " chosen" : ""}`}
         onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setRowMenu(rowMenu === thread.id ? null : thread.id); }}>
-        <button className="thread" onClick={(event) => { if (chooseRow(event)) return; if (chosen.size) setChoice(NO_CHOICE); void openThread(thread.id); }} title={summaryShown(thread) ? `${label}\n${summaryShown(thread)}` : label}>
+        <button className="thread" onClick={(event) => { if (chooseRow(event)) return; if (chosen.size) setChoice(NO_CHOICE); void openThread(thread.id); }} >
           <span className="thread-label">{prefs.pinnedThreads.includes(thread.id) ? <Icon name="pin" size={12} /> : null}{label}</span>
           {snippets.get(thread.id) ? <span className="snippet">{snippets.get(thread.id)}</span> : null}
           {found && summaryShown(thread) ? <span className="snippet thread-summary">{summaryShown(thread)}</span> : null}
@@ -3411,11 +3423,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {unread.has(thread.id) && !waiting.has(thread.id) ? <span className="unread-dot" aria-label="unread" /> : null}
         {subagents(state, thread.id).filter((agent) => isWorking(state, agent.id)).slice(0, 3).map((agent) => <AgentMark key={agent.id} id={agent.id} label={`Subagent ${agent.agentNickname || agent.name || ""} working`.replace("  ", " ")} />)}
         <RowMark view={state.threads[thread.id]} listed={thread} />
-        <span className="age" title={new Date(thread.updatedAt * 1000).toLocaleString()}>{age(thread.updatedAt)}</span>
         <span className="row-actions">
           <button className="icon" title={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} aria-label={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} onClick={() => pin(thread.id)}><Icon name="pin" size={14} /></button>
           <button className="icon" title="Archive" aria-label="Archive" onClick={() => void archive(thread.id)}><Icon name="archive" size={14} /></button>
         </span>
+        <RowPreview title={label} age={age(thread.updatedAt)} when={new Date(thread.updatedAt * 1000).toLocaleString()} place={chatPlace(thread)} summary={summaryShown(thread)} />
       {rowMenu === thread.id ? (
         <span className="menu" role="menu" aria-label="Chat" onClick={() => setRowMenu(null)}>
           <button role="menuitem" onClick={() => setRenaming({ id: thread.id, name: renameStart(thread) })}>Rename</button>
@@ -3580,7 +3592,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </>
         ) : view === "ask" ? (
           <>
-            <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
+            <div className="nav-line">
+              <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
+              {bridge.incognito.available() ? <button className="icon quick-ask" aria-label="Ask without keeping the chat" title={`Ask without keeping the chat (${shortcutLabel("temporaryChat")})`} onClick={commands.temporaryChat}><Icon name="eyeOff" size={16} /></button> : null}
+            </div>
             {!found && pinnedHere.length ? (
               <>
                 <h2 className="section-label">{desktopText("pinned")}</h2>
@@ -3588,20 +3603,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               </>
             ) : null}
             <h2 className="section-label">{desktopText("questions")}</h2>
-            {asks.length === 0 ? <p className="empty small">{desktopText(found ? "noMatches" : "noQuestions")}</p> : null}
+            {readingRows}
+            {chatsRead && asks.length === 0 ? <p className="empty small">{desktopText(found ? "noMatches" : "noQuestions")}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
             {found ? null : (
               <div className="section-head">
-                <h2 className="section-label">{desktopText("projects")}</h2>
+                {projectsHead}
                 <button className="icon new-project-button" aria-label={sharedText("app.projectText.newTitle")} title={sharedText("app.projectText.newTitle")} onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
-            {!found && listedProjects.length === 0 ? <p className="empty no-projects">{desktopText("noProjects")}</p> : null}
-            {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
+            {!found && prefs.projectsOpen && listedProjects.length === 0 ? <p className="empty no-projects">{desktopText("noProjects")}</p> : null}
+            {found || !prefs.projectsOpen ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
           </>
         ) : (
           <>
-            <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
+            <div className="nav-line">
+              <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
+              <button className="icon quick-ask" aria-label="Quick question" title={`Quick question (${shortcutLabel("quickChat")})`} onClick={commands.quickChat}><Icon name="messageSquare" size={16} /></button>
+            </div>
             <DrawerFiles
               host={HOST}
               open={drawer && narrow}
@@ -3654,18 +3673,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             ) : null}
             {found ? null : (
               <div className="section-head">
-                <h2 className="section-label">{desktopText("projects")}</h2>
+                {projectsHead}
                 <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
                   title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
                 <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
+            {readingRows}
             {sshProjectsEnabled && !found ? (
               <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
             ) : null}
-            {found || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
-            {found || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
+            {found || !prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
+            {found || !prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
               .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
               <section key={project.cwd} className="project">
                 <h2 title={project.cwd} {...dragHeader(`folder:${project.cwd}`)} onClick={() => { setNewProject(null); setNewCwd(project.cwd); }}>
@@ -3683,7 +3703,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <div className="section-head">
                 <h2 title="The most recent chats of every project">
                   <button className="section-toggle" aria-expanded={prefs.recentsOpen} onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })}>
-                    {desktopText("recents")}<Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={12} />
+                    {desktopText("recents")}<Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={14} />
                   </button>
                 </h2>
                 <button className="icon" aria-label="Add a chat" title="Add a chat" onClick={newThread}><Icon name="plus" size={14} /></button>
@@ -3704,6 +3724,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </section>
         ) : null}
         <span className="sidebar-spacer" />
+        {chatsRead && !POPOUT && !prefs.firstStepsHidden && allThreads.length < 5 ? (
+          <FirstSteps onClose={() => updatePrefs({ firstStepsHidden: true })} steps={[
+            { id: "ask", label: "Ask something", done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { showView("ask"); newQuestion(); } },
+            { id: "work", label: "Let Ragon work in a folder", done: workThreads.length > 0, run: () => { showView("work"); newThread(); } },
+            { id: "project", label: "Group chats in a project", done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
+          ]} />
+        ) : null}
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
@@ -4249,7 +4276,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ) : null}
       {searchOpen ? (
         <SearchPalette
-          chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined }))}
+          chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined, project: chatPlace(chat) }))}
           actions={[
             { id: "newChat", label: "New chat", icon: "squarePen", key: shortcutLabel("newChat"), run: goHome },
             ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, key: shortcutLabel("openFolder"), run: () => void openFolderDialog() }] : []),
@@ -4494,7 +4521,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
+      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true">Working</span> : null}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}

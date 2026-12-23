@@ -1,4 +1,4 @@
-.avatar-menu .menu-key { margin-left: 24px; color: var(--faint); font-size: 12px; }
+.avatar-menu .menu-key { margin-left: auto; padding-left: 24px; color: var(--faint); font-size: 13px; }
 /* The look of the first screen (owner answer 15): neutral controls as the Codex app has them, ours drawn.
    The send button is the text colour with the canvas inside; the checklist's ticks are neutral; the accent
    stays for links, focus and selection. */
@@ -15,21 +15,24 @@
 .rail-button:hover { background: var(--hover); color: var(--text); }
 .rail-button.active { background: var(--selected); color: var(--text); }
 .rail-button.active .icon-house { fill: currentColor; }
+.rail-button.active .icon-house path:last-child { stroke: var(--canvas); }
+.rail-button .tip { top: 50%; right: auto; left: calc(100% + 8px); transform: translateY(-50%); }
+.rail-line { flex: none; width: 24px; height: 1px; background: var(--line); }
 .rail-badge { position: absolute; top: 1px; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--on-accent, #fff); font-size: 10px; line-height: 14px; text-align: center; }
 .rail-spacer { flex: 1; }
 .rail .menu-anchor { display: inline-flex; }
 .rail .menu { top: auto; right: auto; left: calc(100% + 6px); bottom: 0; z-index: 25; }
 .menu-row { display: flex; align-items: center; gap: 2px; border-radius: 15px; }
 .menu-row:hover { background: var(--hover); }
-.menu-row > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; }
+.menu-row > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; white-space: nowrap; }
 .menu-row .pin-space { opacity: 0.55; }
 .menu-row .pin-space[aria-pressed="true"] { opacity: 1; color: var(--accent-text); }
-.menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 12px; }
+.menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 13px; }
 .menu > button, .menu .menu-anchor > button { display: flex; align-items: center; gap: 8px; width: 100%; }
 .menu .menu-anchor > button { border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; border-radius: 15px; font-weight: 400; transition: none; }
 .menu .menu-anchor > button:hover:not(:disabled) { background: var(--hover); }
 .menu .menu-anchor { display: block; }
-.menu .check { display: inline-flex; width: 14px; }
+.menu .check { display: inline-flex; flex: none; width: 16px; }
 .menu.submenu { top: 0; left: calc(100% + 4px); right: auto; }
 .avatar-menu { min-width: 230px; }
 .sidebar-header { display: flex; align-items: center; gap: 2px; margin: 2px 2px 8px; }
