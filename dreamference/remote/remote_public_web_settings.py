@@ -3,10 +3,12 @@
 Written by `ragon-admin web public enable`, read by `ragon web serve` (`ragon-rs/web/src/public_wiring.rs`,
 which refuses a file that is not ours, is writable by others, or does not parse). It is the node's, never
 the repository's: nothing here reads a checkout. A sibling .resume file holds one start permission.
-The service consumes it before binding.
+The service consumes it before binding. An admin may add a `[limits]` table (PUBLIC_WEB §8): the
+service checks its numbers, and every rewrite here keeps them.
 """
 
 import os
+import re
 import stat
 import tempfile
 from pathlib import Path
@@ -25,6 +27,7 @@ READY: Final[bytes] = b"1"
 SETTINGS_FILE: Final[str] = "~/.config/dreamference/web-public.toml"
 FILE_MODE: Final[int] = 0o600
 MAX_BYTES: Final[int] = 4096
+LIMIT_KEY: Final[re.Pattern[str]] = re.compile(r"[a-z_]+")
 
 
 def replace_private_file(path: Path, text: str) -> None:
@@ -150,6 +153,23 @@ class PublicWebSettings:
             raise PublicRouteError(f"{self.path}: not a usable name or staging flag")
         return (name, staging) if self._authorized() else None
 
+    def _limits(self, *, strict: bool) -> str:
+        """The file's `[limits]` table as text; empty when there is none or the file cannot be read.
+
+        Raises:
+            PublicRouteError: `strict`, and an entry is not a whole number under a plain key.
+        """
+        try:
+            found = (self._record() or {}).get("limits", {})
+        except PublicRouteError:
+            return ""
+        table = found if isinstance(found, dict) else {}
+        kept = {k: v for k, v in table.items() if type(v) is int and LIMIT_KEY.fullmatch(k)}
+        if strict and kept != found:
+            raise PublicRouteError(f"{self.path}: [limits] takes whole numbers only")
+        lines = "".join(f"{key} = {value}\n" for key, value in kept.items())
+        return f"\n[limits]\n{lines}" if lines else ""
+
     def _publish(self, temporary: Path, *, enabled: bool, live_responder: bool) -> None:
         """Publish the setting and grant a start only when no service owns the spent permission."""
         with self._permit(create=True) as permit:
@@ -179,7 +199,7 @@ class PublicWebSettings:
     def write(
         self, name: str, *, staging: bool, enabled: bool = True, live_responder: bool = False
     ) -> None:
-        """Replaces the file by one rename, mode 0600; a name that is not a host name is refused."""
+        """Replaces the file by one rename, mode 0600, its limits kept; a name that is no host name is refused."""
         if not valid_name(name):
             raise PublicRouteError(f"not a usable public name: {name!r}")
         if fcntl is None:
@@ -187,6 +207,7 @@ class PublicWebSettings:
             raise PublicRouteError("only a node that runs Linux or macOS can open the public page.")
         text = (
             f'enabled = {str(enabled).lower()}\nname = "{name}"\nstaging = {str(staging).lower()}\n'
+            + self._limits(strict=enabled)
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".web-public-")

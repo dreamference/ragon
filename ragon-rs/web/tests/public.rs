@@ -64,7 +64,7 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
     };
     let app = public::public_router(PublicConfig::new(NAME, hsts).unwrap(), router);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(public::serve_public(listener, app, async move {
+    let task = tokio::spawn(public::serve_public(listener, app, Default::default(), async move {
         let _ = stopped.await;
     }));
     Running { port, stop: Some(stop), task }

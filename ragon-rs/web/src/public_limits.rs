@@ -4,8 +4,8 @@
 //! caps on sockets, turns and uploads.
 //!
 //! Pure code in the style of `limits.rs` (PW-45): the module owns no clock, no socket and no file.
-//! The caller passes the time in whole seconds, so the tests run without waiting. Wiring into the
-//! public listener (PW6) and the `web-public.toml` loader are later rows.
+//! The caller passes the time in whole seconds, so the tests run without waiting. The numbers an admin
+//! set are read from `web-public.toml` by `public_wiring::read_settings`.
 //!
 //! Fail closed, everywhere:
 //! - a configuration with a zero or an out-of-range number is refused by [`Config::validated`];
@@ -55,8 +55,10 @@ pub fn public_body() -> &'static str {
     PUBLIC_BODY
 }
 
-/// The numbers of §8; `Default` is the table of the spec.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The numbers of §8; `Default` is the table of the spec. The field names are the keys of `[limits]`
+/// in the node's setting.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub window_secs: u64,
     pub pair_failures: u32,
