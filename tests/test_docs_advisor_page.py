@@ -19,12 +19,13 @@ def test_advisor_page_is_listed_says_preview_and_is_not_thin() -> None:
 
 
 def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None:
-    """The page states what the build does: no engine program, sessions ask on their own, what is sent."""
+    """The page states what the build does: no engine program, who a session asks and when, what is sent."""
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
     launcher = "".join(
         path.read_text(encoding="utf-8") for path in (REPO / "ragon-rs" / "src").glob("*.rs")
     )
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
     gate = (REPO / "ragon-rs" / "advise" / "src" / "gate.rs").read_text(encoding="utf-8")
 
@@ -33,6 +34,7 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "`ragon-glm53-pair`, and releases do not include it yet" in page
     assert "advise::register(&codex_home" in launcher
     assert 'var("RAGON_ADVISOR_LEVEL")' in ask and "0 if failures >= 3" in gate
+    assert "session_advisor(&env, &recorded, " in launcher  # the recorded setup decides
     assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::command(cwd, &args)" in ask
 
@@ -44,4 +46,10 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert all(f"| `{level}` |" in page for level in ("auto", "verdict", "off"))
     assert "`RAGON_ADVISOR_LEVEL` to `off`" in page
     assert "your messages in the session" in page and "the output of its commands" in page
+    assert "ask the advisor on their own only after it is set up on the machine they run on" in page
+    assert (
+        "A node that only announces an advisor on the network is never asked by a session" in page
+    )
+    assert "only when `ragon-admin advisor setup` has run on its own box" in dev
+    assert "from the recorded setup alone" in dev
     assert "uncommitted changes (`git diff HEAD`" in page
