@@ -524,3 +524,31 @@ L034	settings-keyboard-shortcuts	kbd	fontSize	12px
 L034	settings-keyboard-shortcuts	kbd	borderTopLeftRadius	10px
 V276	settings-hooks	.table-card	borderTopLeftRadius	20px
 V276	settings-hooks	.table-card	borderTopColor	rgba(26, 28, 31, 0.08)
+# rows measured on the last surfaces
+V210	customize-plugins	.page-add	backgroundColor	rgb(26, 28, 31)
+V210	customize-plugins	.page-add	h	32
+V210	customize-plugins	.page-add	fontSize	13px
+V210	customize-plugins	.page-add	borderTopLeftRadius	9999px
+V208,L028	customize-plugins	.plugin-card	h	60
+V208,L028	customize-plugins	.plugin-card	w	371
+V208,L028	customize-plugins	.plugin-card	borderTopLeftRadius	20px
+V208,L028	customize-plugins	.card-badge	w	34.5
+V208,L028	customize-plugins	.card-title	fontSize	14px
+V208,L028	customize-plugins	.card-title	fontWeight	500
+V208,L028	customize-plugins	.card-text	fontSize	13px
+V208,L028	customize-plugins	.card-button.icon-only	h	28
+L024	ask-local-menu	.location-menu	w	280
+L024	ask-local-menu	.location-menu h3	fontSize	13px
+L024	ask-local-menu	.location-menu h3	h	26
+L024	ask-local-menu	.location-menu button	h	29
+L024	ask-local-menu	.location-menu button	fontSize	13px
+L024	ask-local-menu	.location-menu .picker-check	count	1
+V075,V254	work-thread-done	.subagents	w	736
+V075,V254	work-thread-done	.subagents	borderTopWidth	0px
+V075,V254	work-thread-done	.subagents	backgroundColor	rgba(0, 0, 0, 0)
+L039	work-review	.review-empty-icon	w	40
+L039	work-review	.review-empty h3	fontSize	18px
+L039	work-review	.review-empty p	fontSize	14px
+V149	settings-personalization	.danger-button	h	28
+V175	settings-profile	.profile-empty	borderTopLeftRadius	20px
+V175	settings-profile	.profile-empty	paddingTop	40px
