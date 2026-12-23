@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub use ragon_supervisor::firewall::{LINK_PORT_OFFSET, port_beside};
 use ragon_supervisor::json::Value;
 use rustls::{ServerConnection, Stream};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -27,10 +28,9 @@ use crate::node_http::{Request, Until, answer, copy, finish};
 use crate::primary_only::{certified, object, own_machine, paired, refusal};
 use crate::served_model::renamed;
 
-/// As dreamference/config/ports.py: the engine's port on loopback, and the link port, are the model
-/// port plus these.
+/// As dreamference/config/ports.py: the engine's port on loopback is the model port plus this, the
+/// link port the model port plus [`LINK_PORT_OFFSET`].
 pub const ENGINE_PORT_OFFSET: u16 = 10_000;
-pub const LINK_PORT_OFFSET: u16 = 10_200;
 pub const MODEL_PATHS: [&str; 3] = ["/v1/responses", "/v1/chat/completions", "/v1/completions"];
 const REQUEST: Duration = Duration::from_secs(10);
 /// Not the time of a whole request: a long prompt with images over a slow network takes what it takes.
@@ -41,11 +41,6 @@ const RETRY: &str = "Retry-After: 5\r\n";
 const UNKNOWN_CALLERS: usize = 128;
 /// After a refused `accept` (no more files): a moment, not a busy loop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
-
-/// The port `offset` above the model port, or below it where there is none above.
-pub fn port_beside(model: u16, offset: u16) -> u16 {
-    model.checked_add(offset).unwrap_or_else(|| model - offset)
-}
 
 /// Where the node listens and where its engine does.
 #[derive(Clone, Copy, Debug)]
