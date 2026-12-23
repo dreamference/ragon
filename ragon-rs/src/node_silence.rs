@@ -5,13 +5,14 @@
 //! above Codex's retries, through its extension API: it sees each request start, fail, answer and end.
 //!
 //! - After [`NOTICE`] without an event from the node, one line per turn says who is waited for, on
-//!   every surface. Codex's extension API can warn but not end a turn, so where a person watches,
-//!   ending it stays theirs.
-//! - `ragon exec`, where nobody may be watching, ends itself as Ctrl-C ends it (exit 1), so nothing
-//!   runs twice and `ragon resume` goes on from there: when a request has had no answer for the
-//!   provider's `stream_idle_timeout_ms`, when twice that time brought no event whatever was retried,
-//!   and when the node could not be reached for [`NETWORK_WAIT_ENV`] / `ragon_network_wait_seconds`
-//!   (10 minutes; `0` is no limit).
+//!   every surface.
+//! - A turn ends as Ctrl-C ends it, so nothing runs twice and `ragon resume` goes on from there, when
+//!   a request has had no answer for the provider's `stream_idle_timeout_ms`, and when twice that time
+//!   brought no event whatever was retried. The terminal, web and desktop apps stay open: only the
+//!   turn is interrupted, through Codex's thread manager ([`register`]). `ragon exec` exits 1.
+//! - `ragon exec`, where nobody may be watching, also ends when the node could not be reached for
+//!   [`NETWORK_WAIT_ENV`] / `ragon_network_wait_seconds` (10 minutes; `0` is no limit). Elsewhere
+//!   Codex shows that it waits for the network, and ending that stays with the person.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,8 +20,10 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::Weak;
 use std::time::Duration;
 
+use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionEventSink;
 use codex_extension_api::ExtensionFuture;
@@ -39,6 +42,8 @@ use codex_extension_api::TurnAbortInput;
 use codex_extension_api::TurnErrorInput;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStopInput;
+use codex_protocol::ThreadId;
+use codex_protocol::protocol::Op;
 use futures::StreamExt;
 use tokio::time::Instant;
 
@@ -57,7 +62,7 @@ const SLEPT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Limits {
     /// The wait for an answer to start: the provider's idle timeout.
-    answer: Option<Duration>,
+    answer: Duration,
     /// The wait for a node that cannot be reached.
     network: Option<Duration>,
 }
@@ -146,15 +151,13 @@ impl Wait {
         {
             return Due::Unreachable(quiet);
         }
-        if let Some(limit) = limits.answer {
-            let silent = match self.phase {
-                Phase::Sent(at) => since(at) >= limit,
-                Phase::Answering => quiet >= limit * 2,
-                Phase::Idle | Phase::Failed => false,
-            };
-            if silent {
-                return Due::Silent(quiet);
-            }
+        let silent = match self.phase {
+            Phase::Sent(at) => since(at) >= limits.answer,
+            Phase::Answering => quiet >= limits.answer * 2,
+            Phase::Idle | Phase::Failed => false,
+        };
+        if silent {
+            return Due::Silent(quiet);
         }
         if !self.noticed && quiet >= NOTICE {
             self.noticed = true;
@@ -186,6 +189,7 @@ impl std::fmt::Debug for Silence {
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
+static MANAGERS: Mutex<Vec<Weak<ThreadManager>>> = Mutex::new(Vec::new());
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -194,6 +198,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Says which surface this process is; one that is not told is taken for an app server.
 pub(crate) fn configure(process: Process) {
     let _ = PROCESS.set(process);
+}
+
+/// Registers the app server's threads, so that a turn can be ended.
+pub(crate) fn register(manager: &Weak<ThreadManager>) {
+    let mut managers = locked(&MANAGERS);
+    managers.retain(|known| known.strong_count() > 0);
+    managers.push(manager.clone());
 }
 
 pub(crate) fn install(registry: &mut ExtensionRegistryBuilder<Config>) {
@@ -259,6 +270,19 @@ impl Silence {
         self.with(thread, |wait| *wait = Wait::new(Instant::now()));
     }
 
+    /// Puts every thread of a conversation to rest and names them: a sub-agent's silence ends the
+    /// whole turn, as in `exec`, and is said once.
+    fn rest_all(&self, session: &str) -> Vec<String> {
+        let mut threads = locked(&self.threads);
+        let members = threads.iter_mut().filter(|(_, entry)| entry.session == session);
+        members
+            .map(|(thread, entry)| {
+                entry.wait = Wait::new(Instant::now());
+                thread.clone()
+            })
+            .collect()
+    }
+
     /// Looks once a second until the thread asks nothing of the node any more.
     async fn watch(self: Arc<Self>, thread: String) {
         loop {
@@ -281,14 +305,18 @@ impl Silence {
             if ends || (due == Due::Notice && !json_output()) {
                 self.sink.emit_warning(ExtensionWarning {
                     message: line(due, &node, &session),
-                    thread_id: session,
+                    thread_id: session.clone(),
                     turn_id: None,
                 });
             }
             if ends {
                 // Whether or not the turn could be ended, this is said once and not every second.
-                self.rest(&thread);
-                interrupt().await;
+                let members = self.rest_all(&session);
+                if is_exec() {
+                    interrupt().await;
+                } else {
+                    end_turns(&members).await;
+                }
             }
         }
     }
@@ -300,6 +328,19 @@ fn is_exec() -> bool {
 
 fn json_output() -> bool {
     is_exec() && std::env::args_os().any(|arg| arg == "--json" || arg == "--experimental-json")
+}
+
+/// Interrupts the running turn of each thread, as the user's own interrupt does.
+async fn end_turns(threads: &[String]) {
+    let managers: Vec<_> = locked(&MANAGERS).iter().filter_map(Weak::upgrade).collect();
+    for id in threads.iter().filter_map(|id| ThreadId::from_string(id).ok()) {
+        for manager in &managers {
+            // Either fails only for a thread that is gone, and its turn with it.
+            if let Ok(thread) = manager.get_thread(id).await {
+                let _ = thread.submit(Op::Interrupt).await;
+            }
+        }
+    }
 }
 
 /// Ends the turn of `ragon exec` the way Ctrl-C does: Codex interrupts it, keeps the session, exits 1.
@@ -330,7 +371,7 @@ impl ThreadLifecycleContributor<Config> for Silence {
             });
             let entry = Thread {
                 limits: Limits {
-                    answer: is_exec().then(|| provider.stream_idle_timeout()),
+                    answer: provider.stream_idle_timeout(),
                     network: network.flatten(),
                 },
                 node: crate::auth::node_label(provider.base_url.as_deref().unwrap_or_default()),
@@ -447,7 +488,7 @@ mod tests {
     use super::*;
 
     const LIMITS: Limits = Limits {
-        answer: Some(Duration::from_secs(900)),
+        answer: Duration::from_secs(900),
         network: Some(Duration::from_secs(600)),
     };
 
@@ -531,15 +572,27 @@ mod tests {
     }
 
     #[test]
-    fn a_session_someone_watches_gets_the_notice_and_no_end() {
-        let t = Instant::now();
-        let mut wait = Wait::new(t);
-        wait.sent(t);
-        let limits = Limits {
-            answer: None,
-            network: None,
+    fn a_sub_agents_silence_ends_its_whole_conversation_and_no_other() {
+        let thread = |session: &str| {
+            let mut wait = Wait::new(Instant::now());
+            wait.sent(Instant::now());
+            let (session, node) = (session.to_string(), String::new());
+            Thread { limits: LIMITS, node, session, wait, watched: true }
         };
-        assert_eq!(run(&mut wait, t, 1..=5000, &limits), [(30, Due::Notice)]);
+        let silence = Silence {
+            sink: Arc::new(codex_extension_api::NoopExtensionEventSink),
+            threads: Mutex::new(HashMap::from([
+                ("root".to_string(), thread("root")),
+                ("agent".to_string(), thread("root")),
+                ("other".to_string(), thread("other")),
+            ])),
+        };
+        let mut ended = silence.rest_all("root");
+        ended.sort();
+        assert_eq!(ended, ["agent", "root"]);
+        let threads = locked(&silence.threads);
+        assert_eq!(threads["agent"].wait.phase, Phase::Idle);
+        assert!(matches!(threads["other"].wait.phase, Phase::Sent(_)));
     }
 
     #[test]
