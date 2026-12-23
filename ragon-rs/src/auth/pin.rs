@@ -37,6 +37,12 @@ pub fn any(codex_home: &Path) -> bool {
     std::fs::read_dir(codex_home.join("nodes")).is_ok_and(|nodes| nodes.flatten().any(|node| node.path().join("ca.pem").is_file()))
 }
 
+/// When the newest pin was stored: the last time a node was paired with this machine.
+pub fn newest(codex_home: &Path) -> Option<std::time::SystemTime> {
+    let nodes = std::fs::read_dir(codex_home.join("nodes")).ok()?;
+    nodes.flatten().filter_map(|node| node.path().join("ca.pem").metadata().ok()?.modified().ok()).max()
+}
+
 /// The certificate's text without line endings and spacing, so a CRLF copy compares equal.
 fn canonical(pem: &str) -> String {
     pem.split_whitespace().collect()
