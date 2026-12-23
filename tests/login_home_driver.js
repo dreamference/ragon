@@ -2,6 +2,7 @@
 // secondary home would serve it, clicks "company sign-in" and prints the requests it made.
 // Usage: node login_home_driver.js <path to login.js> <home|primary>
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const [file, flavour] = process.argv.slice(2);
 const els = {};
@@ -32,7 +33,9 @@ const sandbox = {
 sandbox.window = sandbox;
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 (async () => {
-  vm.runInNewContext(fs.readFileSync(file, "utf8"), sandbox);
+  // The server serves device-session.js in front of login.js (assets.rs).
+  const device = fs.readFileSync(path.join(__dirname, "..", "ragon-rs", "web", "static", "device-session.js"), "utf8");
+  vm.runInNewContext(device + "\n" + fs.readFileSync(file, "utf8"), sandbox);
   await flush();
   els["do-company"].handlers.click();
   await flush();
