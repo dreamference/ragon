@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import http.client
 import io
+import itertools
 import json
 import socket
 import subprocess
@@ -789,6 +790,75 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
     assert asked == ["http://127.0.0.1:8000"]  # started is not enough: it must answer
 
 
+def started_gate_command(monkeypatch):
+    """The `docker run` of `ModelGate.start`, with Docker and the running gate stood in for."""
+    calls = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda command, **kwargs: (
+            calls.append(command) or subprocess.CompletedProcess(command, 0, "", "")
+        ),
+    )
+    monkeypatch.setattr(
+        ModelGate, "probe", classmethod(lambda cls, host, timeout=2.0: {"gate": "ragon"})
+    )
+    assert ModelGate.start(8000, "image")
+    (command,) = [call for call in calls if call[:2] == ["docker", "run"]]
+    return command[: command.index("image")]
+
+
+def flag_values(command, flag):
+    return [value for name, value in itertools.pairwise(command) if name == flag]
+
+
+def test_a_started_primary_serves_the_distribution_its_operator_staged(live, monkeypatch, tmp_path):
+    distribution = tmp_path / "distribution"
+    distribution.mkdir()
+    asset = "Ragon-0.9.12-arm64.dmg"
+    (distribution / asset).write_bytes(b"test installer")
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", str(distribution))
+    command = started_gate_command(monkeypatch)
+
+    # The service sees only what the container has: the variable from the command, and the folder
+    # it names where the command mounts one.
+    environment = dict(value.split("=", 1) for value in flag_values(command, "-e"))
+    mounts = {
+        target: (source, mode)
+        for source, target, mode in (value.split(":") for value in flag_values(command, "-v"))
+    }
+    source, mode = mounts[environment["RAGON_DESKTOP_DISTRIBUTION"]]
+    assert mode == "ro"
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", source)
+    (live["state"] / "placement.json").write_text(
+        '{"role":"primary","node_id":"P"}', encoding="utf-8"
+    )
+    url = f"http://127.0.0.1:{live['port']}/ragon/v1/desktop/{asset}"
+    with urllib.request.urlopen(url, timeout=5) as response:
+        assert response.read() == b"test installer"
+
+
+@pytest.mark.parametrize("staged", [None, "", "relative", "missing", "with:colon", "file"])
+def test_a_gate_without_a_usable_distribution_starts_without_one(
+    monkeypatch, tmp_path, capsys, staged
+):
+    monkeypatch.chdir(tmp_path)
+    for name in ("relative", "with:colon"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    if staged is None:
+        monkeypatch.delenv("RAGON_DESKTOP_DISTRIBUTION", raising=False)
+    else:
+        absolute = staged not in ("", "relative")
+        monkeypatch.setenv(
+            "RAGON_DESKTOP_DISTRIBUTION", str(tmp_path / staged) if absolute else staged
+        )
+    command = started_gate_command(monkeypatch)
+    assert not any("desktop" in word.lower() for word in command)
+    assert not (tmp_path / "missing").exists()
+    assert ("RAGON_DESKTOP_DISTRIBUTION" in capsys.readouterr().out) == bool(staged)
+
+
 def test_a_gate_that_never_answers_is_removed_so_the_engine_keeps_the_port(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(
@@ -1498,3 +1568,52 @@ def test_install_reply_obeys_primary_boolean_switch(live, monkeypatch, role, ena
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(url, timeout=5)
         assert refused.value.code == 403
+
+
+def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatch, tmp_path):
+    distribution = tmp_path / "distribution"
+    distribution.mkdir()
+    asset = "Ragon-0.9.12-arm64.dmg"
+    payload = b"test installer" * 8192
+    (distribution / asset).write_bytes(payload)
+    (distribution / "private.txt").write_text("outside the distribution contract", encoding="utf-8")
+    (distribution / "Ragon-0.9.12-x64.dmg").symlink_to(distribution / "private.txt")
+    base = f"http://127.0.0.1:{live['port']}/ragon/v1/desktop"
+    monkeypatch.delenv("RAGON_DESKTOP_DISTRIBUTION", raising=False)
+    with pytest.raises(urllib.error.HTTPError) as disabled:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert disabled.value.code == 404
+
+    monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", str(distribution))
+    placement = live["state"] / "placement.json"
+    placement.write_text("{", encoding="utf-8")
+    with pytest.raises(urllib.error.HTTPError) as malformed:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert malformed.value.code == 404
+
+    placement.write_text('{"role":"primary","node_id":"P"}', encoding="utf-8")
+    with urllib.request.urlopen(f"{base}/{asset}", timeout=5) as response:
+        assert response.read() == payload
+    request = urllib.request.Request(f"{base}/{asset}", method="HEAD")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.headers["Content-Length"] == str(len(payload))
+        assert response.read() == b""
+
+    for filename in ["private.txt", "../distribution/private.txt", "Ragon-0.9.12-x64.dmg"]:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{base}/{filename}", timeout=5)
+        assert refused.value.code == 404
+    placement.write_text(
+        json.dumps(
+            {
+                "role": "secondary",
+                "node_id": "P",
+                "key": "ab" * 24,
+                "primary": {"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(urllib.error.HTTPError) as secondary:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert secondary.value.code == 404

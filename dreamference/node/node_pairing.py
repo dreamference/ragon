@@ -6,6 +6,8 @@ restricts to one forced command, `ragon-admin node serve-job`. `ragon-admin node
 sets the key up once; the user never types an SSH command.
 """
 
+import base64
+import hmac
 import ipaddress
 import json
 import os
@@ -460,6 +462,36 @@ class NodePairing:
             )
             candidates[node] = list(dict.fromkeys(ep for ep in endpoints if ep))
         return candidates
+
+    @classmethod
+    def monitor_ssh_routes(cls, node_ids: list[str], *, lookup: bool) -> dict[str, dict[str, Any]]:
+        """What the node monitor needs to ask paired nodes for `monitor-status`.
+
+        The options pin each node's host key to its id, so an address that moved to another machine
+        is refused by ssh.
+
+        Args:
+            node_ids: Paired node IDs.
+            lookup: Also find where the nodes are now, with one LAN browse for all of them. The
+                monitor charges it to each node's hourly allowance.
+
+        Returns:
+            dict[str, dict[str, Any]]: `options`, `user` and the numeric `hosts` by node; no hosts
+            without `lookup`. A node whose record is missing or damaged is absent.
+        """
+        found = cls.model_probe_addresses(node_ids) if lookup else {}
+        routes = {}
+        for node in node_ids:
+            record = cls._monitor_record(node)
+            if record is None or not isinstance(record.get("user"), str) or not record["user"]:
+                continue
+            hosts = (item.rpartition(":")[0].strip("[]") for item in found.get(node, []))
+            routes[node] = {
+                "options": cls.ssh_options(record),
+                "user": record["user"],
+                "hosts": list(dict.fromkeys(hosts)),
+            }
+        return routes
 
     @classmethod
     def _monitor_record(cls, node_id: str) -> dict[str, Any] | None:
@@ -1284,7 +1316,25 @@ class NodePairing:
     def _pinned_host_keys(cls, path: Path, node_id: str) -> set[str]:
         alias = cls.host_alias(node_id)
         lines = path.read_text().splitlines() if path.is_file() else []
-        return {" ".join(line.split()[1:3]) for line in lines if line.split()[:1] == [alias]}
+        return {
+            " ".join(line.split()[1:3])
+            for line in lines
+            if line.split() and cls._names_alias(line.split()[0], alias)
+        }
+
+    @staticmethod
+    def _names_alias(field: str, alias: str) -> bool:
+        """Whether a known-hosts line names `alias`, also as `HashKnownHosts yes` writes it.
+
+        ssh then stores `|1|<salt>|<HMAC-SHA1 of the name>`, the default on Debian and Ubuntu.
+        """
+        if not field.startswith("|1|"):
+            return field == alias
+        try:
+            salt, digest = (base64.b64decode(part, validate=True) for part in field[3:].split("|"))
+        except ValueError:
+            return False
+        return hmac.compare_digest(hmac.digest(salt, alias.encode(), "sha1"), digest)
 
     @classmethod
     def _host_keys_compatible(cls, path: Path, node_id: str, keys: list[str]) -> bool:

@@ -19,6 +19,7 @@
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
+  "ragon-rs/node-monitor/src/health_pull.rs",
   "ragon-rs/src/night_send.rs",
   "ragon-rs/src/node_model_transfer.rs",
   "ragon-rs/src/node_pairing.rs",
@@ -731,7 +732,7 @@
    "actions": [
     "monitor.status"
    ],
-   "note": "Fleet round; specified, no sender in the tree today.",
+   "note": "The primary's health pull, with `[features] node_health` on.",
    "served_by": [
     "python"
    ]

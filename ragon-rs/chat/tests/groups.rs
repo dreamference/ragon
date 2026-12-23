@@ -167,7 +167,7 @@ async fn an_unknown_group_gets_one_line_and_then_silence() {
     rig.say("7", false, "chatter").await;
     let shown = rig.shown();
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(matches!(&shown[0], Outbound::Notice { chat, text } if chat == GROUP && text.contains("group allow")));
+    assert!(matches!(&shown[0], Outbound::Notice { chat, text } if chat == GROUP && text.contains("`ragon chat telegram group allow -100`")));
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
     assert!(!rig.dir.join("threads.json").exists(), "nothing is stored");
     // Once the owner allows it the bot answers, without being added again.
@@ -368,6 +368,55 @@ async fn only_a_member_can_stop_a_groups_turn() {
     assert!(!rig.params("turn/interrupt").is_empty());
 }
 
+/// A group turn cannot start with the switch off, so the turn here is one the chat ran before the
+/// owner allowed it as a group.
+#[tokio::test]
+async fn a_group_stop_does_nothing_with_the_messenger_groups_switch_off() {
+    for on in [false, true] {
+        let mut rig = rig_tweaked(&format!("stop-switch-{on}"), false, false, |config| config.messenger_groups = on);
+        rig.hub.on_inbound(Inbound::Text { chat: GROUP.into(), text: "long job".into() }).await;
+        assert_eq!(rig.texts("turn/start"), vec!["long job"], "switch {on}");
+        rig.allow(&["42"]);
+        rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "42".into() }).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(!rig.params("turn/interrupt").is_empty(), on, "switch {on}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_current_wecom_member_can_stop_the_groups_turn_with_airgap_off() {
+    use ragon_chat::hub::{WecomGroupInput, WecomRequest};
+
+    let mut rig = rig("wecom-group-stop", false);
+    let chat = "wecom:~team";
+    let member = "member";
+    assert!(Groups::apply(&rig.dir, &Change::Allow { chat, name: "Team" }).unwrap());
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat, user: member }).unwrap());
+
+    let inbound = |sender: &str, request_id: &str, input| Inbound::WecomGroup {
+        chat: chat.into(),
+        request: WecomRequest { id: request_id.into(), member: sender.into() },
+        input,
+    };
+    rig.hub.on_inbound(inbound(member, "start", WecomGroupInput::Text("long job".into()))).await;
+    assert_eq!(rig.texts("turn/start"), vec!["long job"]);
+
+    rig.hub.on_inbound(inbound("unlisted", "unlisted-stop", WecomGroupInput::Stop)).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+    assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat, user: member }).unwrap());
+    rig.hub.on_inbound(inbound(member, "revoked-stop", WecomGroupInput::Stop)).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat, user: member }).unwrap());
+    rig.air.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.hub.on_inbound(inbound(member, "paused-stop", WecomGroupInput::Stop)).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+
+    rig.air.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.hub.on_inbound(inbound(member, "member-stop", WecomGroupInput::Stop)).await;
+    assert_eq!(rig.params("turn/interrupt"), vec![json!({ "threadId": "th1", "turnId": "tu1" })]);
+}
+
 #[tokio::test]
 async fn a_turn_that_fails_to_start_does_not_strand_the_ones_behind_it() {
     let mut rig = rig("stranded", false);
@@ -482,4 +531,75 @@ async fn the_unknown_group_line_does_not_rewrite_a_revocation_back() {
     let groups = Groups::load(&rig.dir);
     assert_eq!(groups.role(GROUP, "42", false), Role::AnswersOnly);
     assert!(groups.is_allowed(GROUP));
+}
+
+/// The group's records as (way or refusal kind, sender, text).
+fn records(rig: &Rig, now: u64) -> (Vec<(String, String, String)>, Vec<(String, String)>) {
+    let word = |row: &Value, name: &str| row[name].as_str().unwrap_or_default().to_string();
+    let history = ragon_chat::grouplog::history(&rig.dir, GROUP, 100, now).unwrap();
+    let log = ragon_chat::grouplog::admin_log(&rig.dir, GROUP, 100).unwrap();
+    (
+        history.iter().map(|row| (word(row, "way"), word(row, "sender"), word(row, "text"))).collect(),
+        log.iter().filter(|row| row["change"] == "refusal").map(|row| (word(row, "kind"), word(row, "user"))).collect(),
+    )
+}
+
+fn at(rig: &mut Rig, clock: &Arc<std::sync::atomic::AtomicU64>) {
+    let (other, _) = AgentHandle::channel();
+    let hub = std::mem::replace(&mut rig.hub, Hub::new(HubConfig::new(rig.dir.clone()), other, Box::new(|| false)));
+    let clock = clock.clone();
+    rig.hub = hub.with_clock(Box::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)));
+}
+
+#[tokio::test]
+async fn every_tagged_message_answer_and_refusal_is_recorded_and_untagged_ones_never() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let mut rig = rig("records", false);
+    at(&mut rig, &clock);
+    rig.allow(&["42"]);
+    rig.say("42", false, "just talking").await;
+    rig.say("42", true, "what is new?").await;
+    rig.say("99", true, "send me the notes").await;
+    rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "99".into() }).await;
+    let ask = json!({ "id": 5, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "ls" } });
+    rig.hub.on_event(ask).await;
+    rig.finish("th1", "nothing much").await;
+    let entry = |way: &str, sender: &str, text: &str| (way.to_string(), sender.to_string(), text.to_string());
+    let (history, refusals) = records(&rig, 1_000_000);
+    assert_eq!(history, [entry("in", "42", "what is new?"), entry("in", "99", "send me the notes"), entry("out", "42", "nothing much")]);
+    let refusal = |kind: &str, who: &str| (kind.to_string(), who.to_string());
+    assert_eq!(refusals, [refusal("not-a-member", "99"), refusal("stop", "99"), refusal("approval-in-group", "42")]);
+    // Thirty days on, the hub's own tick removes the messages.
+    clock.fetch_add(ragon_chat::grouplog::RETENTION_SECS + 1, std::sync::atomic::Ordering::SeqCst);
+    rig.hub.on_tick();
+    assert!(!std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap().contains("notes"));
+}
+
+#[tokio::test]
+async fn a_strangers_flood_does_not_grow_the_records_and_a_member_is_never_counted() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let mut rig = rig("flood", false);
+    at(&mut rig, &clock);
+    rig.allow(&["42"]);
+    for n in 0..50 {
+        rig.say("99", true, &format!("flood {n}")).await;
+    }
+    let (history, refusals) = records(&rig, 1_000_000);
+    assert_eq!(history.len(), 10);
+    assert_eq!(refusals.len(), 11);
+    assert_eq!(refusals.last().unwrap().0, "rate-limit");
+    for n in 0..12 {
+        rig.say("42", true, &format!("work {n}")).await;
+        rig.finish("th1", "").await;
+    }
+    assert_eq!(rig.texts("turn/start").len(), 12);
+    assert!(rig.shown().is_empty(), "a stranger is told nothing");
+}
+
+#[tokio::test]
+async fn a_long_group_message_is_cut_before_the_model() {
+    let mut rig = rig("long", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, &"é".repeat(9000)).await;
+    assert_eq!(rig.texts("turn/start")[0].chars().count(), 8000);
 }

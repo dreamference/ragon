@@ -1,0 +1,314 @@
+//! The one local writer: a thread that takes records from the endpoints and stores them.
+//!
+//! It never waits for a peer. Each round it accepts who is waiting and reads at most
+//! [`ROUND_BYTES`] from every connection, so its memory is one partial record per connection and
+//! the queues stay with the producers.
+
+use super::record::{ErrorKind, Operation, Outcome, Record, Severity, components};
+use super::storage::{Limits, Store};
+use super::{CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, ipc, reason};
+use crate::time::now_ms;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const LOCK_FILE: &str = "writer.lock";
+/// What one connection may have read in one round.
+const ROUND_BYTES: usize = 64 * 1024;
+/// The pause after a round with records, and after one without.
+const BUSY: Duration = Duration::from_millis(2);
+const IDLE: Duration = Duration::from_millis(50);
+/// How often changed counters are saved, and how often old segments are looked for.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+const HOUSEKEEPING: Duration = Duration::from_secs(3600);
+/// How long a stop goes on reading a producer that keeps sending.
+const LAST_ROUNDS: Duration = Duration::from_millis(500);
+
+/// The running writer; dropping it stores what has arrived and removes the endpoints.
+pub struct Writer {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    /// Starts the writer in `dir`. `Ok(None)` with telemetry off, and then nothing is created; an
+    /// error when another writer runs there or the endpoints cannot be made private.
+    pub fn start(enabled: bool, dir: &Path) -> Result<Option<Writer>, String> {
+        Self::with_limits(enabled, dir, Limits::default())
+    }
+
+    pub fn with_limits(
+        enabled: bool,
+        dir: &Path,
+        limits: Limits,
+    ) -> Result<Option<Writer>, String> {
+        if !enabled {
+            return Ok(None);
+        }
+        let failed = |e: io::Error| format!("telemetry in {}: {e}", dir.display());
+        ipc::private_dir(dir).map_err(failed)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(LOCK_FILE))
+            .map_err(failed)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "telemetry in {}: another writer runs",
+                    dir.display()
+                ));
+            }
+            Err(TryLockError::Error(e)) => return Err(failed(e)),
+        }
+        let store = Store::open(dir, limits, now_ms()).map_err(failed)?;
+        let mut endpoints = Vec::new();
+        for component in components() {
+            let listener = ipc::Listener::bind(dir, component)
+                .map_err(|e| failed(io::Error::new(e.kind(), format!("{component}: {e}"))))?;
+            endpoints.push(Endpoint {
+                component,
+                listener,
+                peers: Vec::new(),
+            });
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut serving = Serving {
+            store,
+            endpoints,
+            unavailable: 0,
+            exhausted: 0,
+            _lock: lock,
+        };
+        let theirs = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("telemetry-write".into())
+            .spawn(move || serving.run(&theirs))
+            .map_err(failed)?;
+        Ok(Some(Writer {
+            stop,
+            thread: Some(thread),
+        }))
+    }
+
+    /// Whether its thread still runs.
+    pub fn running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Endpoint {
+    component: &'static str,
+    listener: ipc::Listener,
+    peers: Vec<Peer>,
+}
+
+struct Peer {
+    conn: ipc::Conn,
+    /// Read and not yet a whole record.
+    partial: Vec<u8>,
+}
+
+/// What one frame of a peer says.
+enum Said {
+    Record(Record),
+    Dropped(Drops),
+}
+
+struct Serving {
+    store: Store,
+    endpoints: Vec<Endpoint>,
+    /// Drops the producers reported and no `telemetry.write` event has told of yet.
+    unavailable: u64,
+    exhausted: u64,
+    // Last, so it is freed after the endpoints are gone.
+    _lock: File,
+}
+
+impl Serving {
+    fn run(&mut self, stop: &AtomicBool) {
+        let mut counted = (self.store.written, self.store.dropped.clone());
+        let (mut saved_at, mut kept_at) = (Instant::now(), Instant::now());
+        loop {
+            // Read before the round: what arrived before the stop is stored.
+            let stopping = stop.load(Ordering::SeqCst);
+            let mut busy = self.round();
+            let last = Instant::now() + LAST_ROUNDS;
+            while stopping && busy && Instant::now() < last {
+                busy = self.round();
+            }
+            if kept_at.elapsed() >= HOUSEKEEPING {
+                kept_at = Instant::now();
+                self.store.expire(now_ms());
+            }
+            if stopping || saved_at.elapsed() >= SAVE_EVERY {
+                saved_at = Instant::now();
+                self.tell_drops();
+                let now = (self.store.written, self.store.dropped.clone());
+                // Tried again next time when it fails; the counts themselves are not lost.
+                if now != counted && self.store.save_counters().is_ok() {
+                    counted = now;
+                }
+            }
+            if stopping {
+                return;
+            }
+            std::thread::sleep(if busy { BUSY } else { IDLE });
+        }
+    }
+
+    /// Accepts and reads once from everyone; `true` when something arrived.
+    fn round(&mut self) -> bool {
+        let share = CONNECTIONS_MAX / self.endpoints.len();
+        let mut busy = false;
+        for endpoint in &mut self.endpoints {
+            loop {
+                match endpoint.listener.accept() {
+                    // A component's connections are its own: one that opens many shuts out no other.
+                    Ok(Some(conn)) if endpoint.peers.len() < share => endpoint.peers.push(Peer {
+                        conn,
+                        partial: Vec::new(),
+                    }),
+                    // Turned away; its producer counts the rest itself.
+                    Ok(Some(_)) => self.store.count(reason::UNAVAILABLE, 1),
+                    Ok(None) => break,
+                    Err(e) => {
+                        if e.kind() != io::ErrorKind::PermissionDenied {
+                            break;
+                        }
+                        self.store.count(reason::NOT_AUTHORIZED, 1);
+                    }
+                }
+            }
+            let mut said = Vec::new();
+            endpoint.peers.retain_mut(|peer| {
+                let before = said.len();
+                let stays = peer.read(&mut said);
+                busy |= said.len() > before;
+                stays
+            });
+            for frame in said {
+                match frame {
+                    Err(why) => self.store.count(why, 1),
+                    Ok(Said::Record(r)) if r.component() != endpoint.component => {
+                        self.store.count(reason::NOT_AUTHORIZED, 1);
+                    }
+                    Ok(Said::Record(r)) => self.store.append(&r.to_json(), now_ms()),
+                    Ok(Said::Dropped(drops)) => {
+                        for (why, n) in drops {
+                            self.store.count(why, n);
+                            if why == reason::UNAVAILABLE {
+                                self.unavailable = self.unavailable.saturating_add(n);
+                            } else {
+                                self.exhausted = self.exhausted.saturating_add(n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        busy
+    }
+
+    /// Puts what the producers lost into the record itself, at most once per [`SAVE_EVERY`].
+    fn tell_drops(&mut self) {
+        let Some(operation) = Operation::registered("launcher", "telemetry.write") else {
+            return;
+        };
+        let lost = [
+            (
+                std::mem::take(&mut self.unavailable),
+                ErrorKind::Unavailable,
+            ),
+            (
+                std::mem::take(&mut self.exhausted),
+                ErrorKind::ResourceExhausted,
+            ),
+        ];
+        for (n, kind) in lost.into_iter().filter(|(n, _)| *n > 0) {
+            let now = now_ms();
+            let event = Record::event(operation, Severity::Warn, now.saturating_mul(1_000_000))
+                .outcome(Outcome::Error)
+                .error_kind(kind)
+                .count(n);
+            self.store.append(&event.to_json(), now);
+        }
+    }
+}
+
+impl Peer {
+    /// Reads what is there, up to a round's share. `false`: the connection is over.
+    fn read(&mut self, said: &mut Vec<Result<Said, &'static str>>) -> bool {
+        let mut buffer = [0; RECORD_MAX_BYTES];
+        let mut taken = 0;
+        while taken < ROUND_BYTES {
+            match self.conn.read(&mut buffer) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    taken += n;
+                    self.partial.extend_from_slice(&buffer[..n]);
+                    if !self.frames(said) {
+                        return false;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    if e.kind() == io::ErrorKind::PermissionDenied {
+                        said.push(Err(reason::NOT_AUTHORIZED));
+                    }
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Takes the whole frames out of `partial`; `false` when a length cannot be one of ours, after
+    /// which no boundary in the stream can be trusted.
+    fn frames(&mut self, said: &mut Vec<Result<Said, &'static str>>) -> bool {
+        let mut from = 0;
+        while let Some(length) = self.partial[from..].first_chunk::<4>() {
+            let end = from + 4 + u32::from_be_bytes(*length) as usize;
+            if end - from > RECORD_MAX_BYTES {
+                said.push(Err(reason::TOO_LARGE));
+                return false;
+            }
+            let Some(payload) = self.partial.get(from + 4..end) else {
+                break;
+            };
+            said.push(read_frame(payload).ok_or(reason::INVALID));
+            from = end;
+        }
+        self.partial.drain(..from);
+        true
+    }
+}
+
+fn read_frame(payload: &[u8]) -> Option<Said> {
+    if let Some(record) = Record::from_json(payload) {
+        return Some(Said::Record(record));
+    }
+    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    let mut drops = Drops::new();
+    for (word, n) in fields.get("dropped")?.as_object()? {
+        let reason = reason::PRODUCER.into_iter().find(|known| known == word)?;
+        drops.insert(reason, n.as_u64()?);
+    }
+    Some(Said::Dropped(drops))
+}

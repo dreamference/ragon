@@ -1,13 +1,13 @@
 /* The composer: a card at the foot of the column, its textarea borderless inside it. */
 .composer { padding: 6px 16px 16px; max-width: calc(var(--column) + 32px); width: 100%; margin: 0 auto; }
-.composer-card { display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--raised); box-shadow: var(--shadow); transition: border-color var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease); }
-.composer-card:focus-within { border-color: var(--line-strong); box-shadow: var(--shadow-focus); }
-.composer textarea { width: 100%; resize: none; border: none; background: none; padding: 14px 16px 4px; field-sizing: content; min-height: 54px; max-height: 40vh; line-height: 1.5; font-size: var(--size-prose); }
+.composer-card { display: flex; flex-direction: column; border-radius: 22px; background: var(--raised); box-shadow: var(--shadow-card); }
+.composer textarea { width: 100%; resize: none; border: none; background: none; padding: 14px 16px 4px; field-sizing: content; min-height: 56px; max-height: 40vh; line-height: 1.5; font-size: var(--size-prose); }
 .composer textarea:focus-visible { box-shadow: none; }
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px; }
 /* Every control of the box's foot is 28px tall. */
 .composer-actions :is(.chip, button.icon, button.steer) { height: 28px; }
 .composer-actions button.icon { justify-content: center; width: 28px; border-radius: 50%; }
+.composer-actions button.icon:not(:hover) { color: var(--faint); }
 .composer-actions select { border: none; background: none; font-size: 13px; color: var(--muted); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
 .composer-run-location { position: relative; font-size: 13px; }
 .composer-run-location summary { cursor: pointer; color: var(--muted); padding: 4px 6px; }
@@ -42,6 +42,7 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 /* As wide as the box under it, with no card of its own. */
 .subagents { max-width: var(--column); width: calc(100% - 32px); margin: 0 auto 6px; font-size: 13px; }
 .subagents .link-button { color: var(--text); font-weight: 400; }
+.subagents .link-button.danger { color: var(--muted); }
 .subagents > header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .subagent { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 /* One marker, one size, one colour: a dot while it works, a tick when it is done. */
@@ -71,14 +72,14 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .plan-chip { cursor: pointer; border: 1px solid transparent; background: none; color: var(--muted); font-size: 13px; gap: 4px; padding: 3px 10px; }
 .plan-chip:hover { background: var(--hover); color: var(--text); }
 .plan-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
-.model-chip { cursor: pointer; border: none; background: none; color: var(--text); font-size: 13px; font-weight: 400; gap: 4px; padding: 0 8px; }
+.model-chip { cursor: pointer; border: none; background: none; color: var(--faint); font-size: 13px; font-weight: 400; gap: 4px; padding: 0 8px; }
 .model-chip .model-effort, .model-chip .icon-svg { color: var(--muted); }
 .model-chip:hover { background: var(--hover); color: var(--text); }
-.picker { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 6; width: 280px; max-width: calc(100vw - 24px); padding: 4px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-focus); display: flex; flex-direction: column; }
+.picker { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 6; width: 280px; max-width: calc(100vw - 24px); padding: 4px; background: var(--menu); backdrop-filter: blur(16px); border-radius: 20px; box-shadow: var(--shadow-menu); display: flex; flex-direction: column; }
 /* Right of the spacer a picker keeps to its chip's right end, so it stays over the box. */
 .composer-actions > .spacer ~ .picker-anchor .picker { left: auto; right: 0; }
 .picker h3 { margin: 0; padding: 4px 8px; font-size: 13px; line-height: 18px; font-weight: 400; color: var(--muted); }
-.picker > button { display: flex; align-items: center; gap: 8px; min-height: 29px; text-align: left; border: none; background: none; padding: 4px 8px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 400; line-height: 18px; }
+.picker > button { display: flex; align-items: center; gap: 8px; min-height: 29px; text-align: left; border: none; background: none; padding: 4px 8px; border-radius: 15px; font-size: 13px; font-weight: 400; line-height: 18px; transition: none; }
 .picker > button > .icon-svg { color: var(--muted); }
 .picker-text { display: flex; flex-direction: column; min-width: 0; }
 .picker-check { display: inline-flex; margin-left: auto; padding-left: 8px; color: var(--muted); }

@@ -3,6 +3,7 @@
 // (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §3). `desktop/ui/src/bridge.ts` holds the page's
 // copy of these shapes.
 
+import type { RemoteSessionEvent, RemoteSessionMessage } from "../../shared/remote-sessions";
 import type { WorkTarget } from "./args";
 import type { TerminalSession } from "./terminal-mirror";
 import type { WindowsState } from "./windows";
@@ -33,6 +34,7 @@ export type FromView =
   | { type: "ssh-project/open"; host: string; cwd: string }
   | { type: "ssh-project/send"; message: unknown }
   | { type: "ssh-project/close" }
+  | RemoteSessionMessage
   | { type: "work/start" }
   | { type: "work/send"; message: unknown }
   | { type: "work/stop" }
@@ -43,6 +45,7 @@ export type FromView =
    */
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
+  | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
@@ -50,8 +53,8 @@ export type FromView =
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
   /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
-  | { type: "work/advisor-status" }
-  | { type: "work/advise"; question: string; cwd: string | null }
+  | { type: "work/advisor-status"; cwd: string | null; thread: string | null }
+  | { type: "work/advise"; question: string; cwd: string | null; thread: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
   /** An attachment for an Ask thread, written into its folder (ask.ts); the bytes base64. */
@@ -239,8 +242,8 @@ export type FromView =
   /** The agent message board (board.ts): its SQLite file, read only; `sqliteHome` is config.toml's `sqlite_home`, if set. */
   | { type: "board/read"; sqliteHome: string | null }
   /** The preview tab (preview.ts): a page in a view laid over the tab's body, under the rules of preview-rules.ts. */
-  | { type: "preview/open"; id: string; url: string; thread: string | null }
-  | { type: "preview/navigate"; id: string; url: string; thread: string | null }
+  | { type: "preview/open"; id: string; url: string; thread: string | null; cwd: string | null }
+  | { type: "preview/navigate"; id: string; url: string; thread: string | null; cwd: string | null }
   | { type: "preview/go"; id: string; step: "back" | "forward" }
   /** The agent's console tool (windowtools.ts): the recent console of the thread's previews. */
   | { type: "preview/console"; thread: string | null }
@@ -260,6 +263,7 @@ export type FromView =
 export type ForView =
   | { channel: "ssh-project://message"; payload: unknown }
   | { channel: "ssh-project://exit"; payload: string }
+  | { channel: "remote-sessions://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
   | { channel: "work://protocol-error"; payload: string }

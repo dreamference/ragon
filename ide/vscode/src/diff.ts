@@ -8,6 +8,7 @@ import * as vscode from "vscode";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
 import { NATIVE_STRINGS } from "./strings";
+import type { ApprovalSession } from "./approvals";
 
 export const BEFORE_SCHEME = "ragon-before";
 export const PROPOSED_SCHEME = "ragon-proposed";
@@ -363,6 +364,8 @@ export class DiffSession {
   private readonly rootIdentity: string | null;
   private sessionGeneration = 0;
   private undoing = false;
+  /** Who answers for this session's proposed changes. */
+  approvals: ApprovalSession | null = null;
 
   constructor(
     private readonly root: string,
@@ -646,6 +649,23 @@ interface VirtualDocument {
   scheme: DiffScheme;
   uri: vscode.Uri;
   text: string;
+  owner?: { session: DiffSession; turn: string; item: string };
+}
+
+/** One item's proposed change as an open diff shows it now. */
+export interface ShownProposal {
+  session: DiffSession;
+  turn: string;
+  item: string;
+  files: string[];
+  sides: VirtualDocument[];
+  texts: string[];
+}
+
+function tabSides(tab: vscode.Tab | undefined): vscode.Uri[] {
+  const input = tab?.input as { modified?: vscode.Uri; textDiffs?: { modified?: vscode.Uri }[] } | undefined;
+  const sides = Array.isArray(input?.textDiffs) ? input.textDiffs.map((diff) => diff.modified) : [input?.modified];
+  return sides.filter((uri) => uri !== undefined);
 }
 
 export class DiffDocuments implements vscode.Disposable {
@@ -704,6 +724,8 @@ export class DiffDocuments implements vscode.Disposable {
       if (view.proposal) {
         const byProposal = this.opened.get(session) ?? new Map<string, [VirtualDocument, VirtualDocument]>();
         byProposal.set(view.proposal, [left, right]);
+        const [turn, item] = JSON.parse(view.proposal) as [string, string];
+        right.owner = { session, turn, item };
         this.opened.set(session, byProposal);
       }
       resources.push([left.uri, left.uri, right.uri]);
@@ -714,6 +736,59 @@ export class DiffDocuments implements vscode.Disposable {
     } else if (resources.length) {
       await vscode.commands.executeCommand("vscode.changes", NATIVE_STRINGS.nativeDiffAll, resources);
     }
+  }
+
+  /** The one item the given diff, or the active tab, proposes; null when it is none, several or out of date. */
+  shown(uri?: unknown): ShownProposal | null {
+    const given = uri instanceof vscode.Uri && uri.scheme === PROPOSED_SCHEME ? [uri] : null;
+    const uris = given ?? tabSides(vscode.window.tabGroups.activeTabGroup.activeTab);
+    const sides = uris.map((side) => this.contents.get(side.toString()));
+    const owner = sides[0]?.owner;
+    if (!owner) return null;
+    const { session, turn, item } = owner;
+    const files: string[] = [];
+    for (const side of sides) {
+      const entry = [...this.opened.get(session) ?? []].find(([, pair]) => pair[1] === side);
+      if (!side || !entry || side.owner?.session !== session || side.owner.turn !== turn || side.owner.item !== item) return null;
+      files.push((JSON.parse(entry[0]) as [string, string, string])[2]);
+    }
+    const shown = { session, turn, item, files, sides: sides as VirtualDocument[], texts: sides.map((side) => side!.text) };
+    if (this.current(shown)) return shown;
+    this.update(session, turn);
+    return null;
+  }
+
+  /** Whether the diff still shows what applying the change to the files on disk would give. */
+  current({ session, turn, sides, texts }: ShownProposal): boolean {
+    const views = new Map(session.views(turn).map((view) => [view.proposal, view]));
+    return sides.every((side, index) => [...this.opened.get(session) ?? []].some(([key, [left, right]]) => {
+      const view = views.get(key);
+      return right === side && right.text === texts[index] && view?.before === left.text && view.after === right.text;
+    }));
+  }
+
+  /** Shows every open proposal against the files as they are on disk now. */
+  refresh(): void {
+    for (const [session, entries] of this.opened) {
+      for (const turn of new Set([...entries.keys()].map((key) => JSON.parse(key)[0] as string))) this.update(session, turn);
+    }
+  }
+
+  /** Closes the diffs of an answered item, but no diff that also shows another change. */
+  close(approvals: ApprovalSession, turn: string, item: string): void {
+    const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => {
+      const sides = tabSides(tab);
+      return sides.length > 0 && sides.every((side) => {
+        const owner = this.contents.get(side.toString())?.owner;
+        return owner?.session.approvals === approvals && owner.turn === turn && owner.item === item;
+      });
+    });
+    if (tabs.length) void Promise.resolve(vscode.window.tabGroups.close(tabs, true)).catch(() => undefined);
+  }
+
+  /** Opens the text on disk beside the editor's own copy of a file. */
+  async compare(file: vscode.Uri, disk: string, title: string): Promise<void> {
+    await vscode.commands.executeCommand("vscode.diff", this.allocate(BEFORE_SCHEME, file.fsPath, disk).uri, file, title);
   }
 
   update(session: DiffSession, turnKey: string): void {
@@ -752,7 +827,7 @@ export class DiffDocuments implements vscode.Disposable {
 
   private allocate(scheme: DiffScheme, file: string, text: string): VirtualDocument {
     const uri = vscode.Uri.from({ scheme, path: `/${path.basename(file)}`, query: randomUUID() });
-    const doc = { scheme, uri, text };
+    const doc: VirtualDocument = { scheme, uri, text };
     if (this.contents.size >= MAX_OPEN_DOCUMENTS) {
       const oldest = this.contents.keys().next().value;
       if (oldest !== undefined) this.contents.delete(oldest);

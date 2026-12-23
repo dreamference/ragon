@@ -18,6 +18,8 @@ export interface PreviewTabProps {
   id: string;
   url: string;
   thread: string | null;
+  /** The project folder: its own `/airgapped` setting holds the page too. */
+  cwd: string | null;
   /** In front, in a shown tab area, and nothing (a dialog) over it. */
   visible: boolean;
   /** Bumped when the layout around the tab may have moved it (the sidebar, the split, the text size). */
@@ -60,11 +62,11 @@ export function PreviewTab(props: PreviewTabProps) {
     // A tab opened empty (Ctrl+T) has no view until its first address; placed when the view exists,
     // or it stayed 0×0 and hidden until the layout changed (a Mac, where the view took longer to come
     // than the layout effect's one late placement).
-    (opened.current ? bridge.preview.navigate(id, url, props.thread) : bridge.preview.open(id, url, props.thread))
+    (opened.current ? bridge.preview.navigate(id, url, props.thread, props.cwd) : bridge.preview.open(id, url, props.thread, props.cwd))
       .then(() => placeView.current())
       .catch(notice);
     opened.current = true;
-  }, [id, props.thread, notice]);
+  }, [id, props.thread, props.cwd, notice]);
 
   // The view lives as long as the tab.
   useEffect(() => {

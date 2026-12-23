@@ -66,7 +66,7 @@ export function ProjectPage(props: {
   return (
     <div className="project-page" aria-label={`Project ${props.project.name}`}>
       <header>
-        <Icon name="folderTree" size={22} />
+        <Icon name="folderTree" size={20} />
         <h1>{props.project.name}</h1>
         <button className="link-button" onClick={props.onEdit}>Edit project…</button>
       </header>
@@ -79,12 +79,12 @@ export function ProjectPage(props: {
         <h2>Knowledge</h2>
         {files === null ? <p className="empty small">…</p> : files.length === 0 ? <p className="empty small">No files yet.</p> : (
           <ul className="project-files">
-            {files.map((file) => <li key={file.name}><Icon name="file" size={13} /><span>{file.name}</span><span className="dialog-note">{file.size < 1024 ? `${file.size} B` : humanBytes(file.size)}</span></li>)}
+            {files.map((file) => <li key={file.name}><Icon name="file" size={14} /><span>{file.name}</span><span className="dialog-note">{file.size < 1024 ? `${file.size} B` : humanBytes(file.size)}</span></li>)}
           </ul>
         )}
         {reach !== "none" ? <p className="dialog-note knowledge-reach">{REACH[reach]}</p> : null}
         {bridge.knowledge.available() ? (
-          <button className="project-add-files" onClick={() => void addFiles()}><Icon name="plus" size={13} />Add files…</button>
+          <button className="project-add-files" onClick={() => void addFiles()}><Icon name="plus" size={14} />Add files…</button>
         ) : null}
       </section>
       <section>

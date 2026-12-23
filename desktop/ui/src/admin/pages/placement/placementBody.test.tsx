@@ -64,3 +64,11 @@ describe("PlacementBody offered gating", () => {
     expect(boxes(html).every(tag => tag.includes("disabled"))).toBe(true);
   });
 });
+
+describe("PlacementBody set-aside notice", () => {
+  it("shows the sentence only when the primary set old rules aside", () => {
+    const told = renderToStaticMarkup(<PlacementBody view={{ ...view, setAside: true }} toggleAccepts={() => {}} toggleDrain={() => {}} />);
+    expect(told).toContain(`<p role="status">${t["admin.placement.setAside"]}</p>`);
+    expect(render()).not.toContain(t["admin.placement.setAside"]);
+  });
+});

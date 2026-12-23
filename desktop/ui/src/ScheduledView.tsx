@@ -19,7 +19,10 @@ import { NightArchive } from "./NightArchive";
 import { INBOX_STATUSES, isUnread, unreadRuns } from "./nightinbox";
 import { NightRunDetails } from "./NightRunDetails";
 import { PageSide, PageSideEntry } from "./PageSide";
+import { nightTimerChip, timerWords } from "./nighttimer";
 import { withThreadContext } from "./tonight";
+
+export { timerWords };
 
 /** Statuses of a task that has run (the runner's words, ragon-rs/src/night.rs), as the inbox lists them (nightinbox.ts). */
 export const FINISHED = INBOX_STATUSES;
@@ -32,11 +35,17 @@ export function unseen(tasks: bridge.NightTask[], seen: string | null, read: rea
 /** The attempt counts the Queue form offers (`--best-of`); the launcher takes any count of 1 or more. */
 export const BEST_OF = [1, 2, 3, 4, 5];
 
-/** Whether Night Shift runs by itself, in words, for the top of Scheduled. */
-export function timerWords(status: { timer: "on" | "off" | "unsupported"; window: string | null }): string {
-  if (status.timer === "on") return status.window ? `Night Shift is on: it works through the queue every night, ${status.window}.` : "Night Shift is on: it works through the queue every night.";
-  if (status.timer === "off") return "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.";
-  return "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.";
+/** The page's picture: a clock at ten past ten in colours of its own. */
+function ClockFace() {
+  return (
+    <svg className="clock-face" width={54} height={54} viewBox="0 0 54 54" fill="none" strokeLinecap="round">
+      <circle className="clock-rim" cx="27" cy="27" r="25" />
+      <circle className="clock-dial" cx="27" cy="27" r="19.5" />
+      <path className="clock-marks" d="M27 11v2.5M43 27h-2.5M27 43v-2.5M11 27h2.5" strokeWidth="2" />
+      <path className="clock-hands" d="M19 20.5 27 27l9-6.5" strokeWidth="3" strokeLinejoin="round" />
+      <circle className="clock-pin" cx="27" cy="27" r="2.2" />
+    </svg>
+  );
 }
 
 export function ScheduledView(props: {
@@ -94,6 +103,8 @@ export function ScheduledView(props: {
   const waiting = data?.tasks.filter((entry) => !FINISHED.includes(entry.status)) ?? [];
   const name = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;
+  /** Which of the upcoming tasks the sidebar lists. */
+  const [shownTasks, setShownTasks] = useState<"all" | "queued" | "repeating">("all");
   const openThread = props.onOpenThread ? (threadId: string) => { props.onClose(); props.onOpenThread?.(threadId); } : undefined;
 
   const create = () => {
@@ -197,33 +208,42 @@ export function ScheduledView(props: {
     ...(repeating ?? []).map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${cadenceWords(entry)}`, repeats: true })),
   ];
 
+  const listed = upcoming.filter((entry) => shownTasks === "all" || entry.repeats === (shownTasks === "repeating"));
+
   return (
     <>
       <PageSide host={props.sidebar} title="Scheduled">
         <button className="nav-row" onClick={() => compose()}><Icon name="plus" />New task</button>
-        <h3 className="section-label">Upcoming</h3>
-        {data !== null && upcoming.length === 0 ? <p className="empty no-projects">Nothing is queued</p> : null}
-        {upcoming.map((entry) => (
+        <div className="page-side-head">
+          <h3 className="section-label">Upcoming</h3>
+          <select aria-label="Filter upcoming tasks" value={shownTasks} onChange={(event) => setShownTasks(event.target.value as typeof shownTasks)}>
+            <option value="all">All</option>
+            <option value="queued">Queued</option>
+            <option value="repeating">Repeating</option>
+          </select>
+        </div>
+        {data !== null && repeating !== null && listed.length === 0 ? <p className="empty no-projects">{upcoming.length === 0 ? "Nothing is queued" : "No task of this kind"}</p> : null}
+        {listed.map((entry) => (
           <PageSideEntry key={`${entry.repeats}-${entry.id}`} icon={entry.repeats ? "refresh" : "clock"} name={entry.task.split("\n")[0]} line={entry.line}
             onClick={() => document.getElementById(`night-row-${entry.id}`)?.scrollIntoView({ block: "center" })} />
         ))}
       </PageSide>
       <section className="page scheduled-page" aria-label="Scheduled">
-        <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <div className="page-hero">
-          <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} strokeWidth={1.5} /></span>
+          <span className="page-hero-icon" aria-hidden="true"><ClockFace /></span>
           <h2>Schedule a task</h2>
-          <p>Night Shift works through your tasks at night, each in its own worktree and branch; nothing is merged or pushed.</p>
+          <p title="Each task has its own worktree and branch; nothing is merged or pushed.">Night Shift works through your tasks at night.</p>
           <div className="page-hero-actions">
-            <button className="pill primary" onClick={() => compose()}>New task</button>
-            <button className="pill" title="Starts the queue at once, if the machine is free" onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
+            <button className="pill" onClick={() => compose()}>New task</button>
+            <button className="pill" title={`Starts the queue at once, if the machine is free.${status ? ` ${timerWords(status)}` : ""}`} onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
           </div>
-          {status ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
+          {/* Only a timer that will not start the queue is worth a line here; Run now's tooltip has the words for one that will. */}
+          {status && status.timer !== "on" ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}
         </div>
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
-              <span className="template-icon" aria-hidden="true"><Icon name={entry.icon} size={20} /></span>
+              <span className={`template-icon template-${entry.icon}`} aria-hidden="true"><Icon name={entry.icon} size={36} /></span>
               <span className="template-title">{entry.title}</span>
               <span className="template-text">{entry.description}</span>
             </button>

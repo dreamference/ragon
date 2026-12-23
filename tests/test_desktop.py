@@ -650,8 +650,8 @@ def test_window_background_is_painted_rather_than_left_black():
     assert "--canvas: #ffffff;" in styles
     assert ':root[data-theme="dark"] {' in styles
     theme = (ELECTRON / "src" / "theme.ts").read_text(encoding="utf-8")
-    assert 'CANVAS: Record<Theme, string> = { light: "#ffffff", dark: "#212121" }' in theme
-    assert "--canvas: #212121;" in styles
+    assert 'CANVAS: Record<Theme, string> = { light: "#ffffff", dark: "#181818" }' in theme
+    assert "--canvas: #181818;" in styles
     work = (ELECTRON / "src" / "work.ts").read_text(encoding="utf-8")
     assert "...windowColours(options.theme)," in work
 

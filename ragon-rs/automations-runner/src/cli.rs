@@ -167,7 +167,7 @@ pub fn main_with(args: &[String]) -> i32 {
     let vllm_host = std::env::var("DREAMFERENCE_VLLM_HOST").ok();
     let linux = cfg!(target_os = "linux");
     let unit = scope_unit(&input.run_id);
-    let record = run(&input, &host, |cwd, airgapped| {
+    let record = run(&input, &host, |cwd, airgapped, unattended_browser| {
         let env = run_env(&parsed.codex_home, &automation_id, vllm_host.as_deref(), airgapped);
         // On Linux the memory and time limits are not optional: without a scope no run starts.
         if linux && !scope_works() {
@@ -176,10 +176,10 @@ pub fn main_with(args: &[String]) -> i32 {
         // BR-2: an automation may read pages in the clean browser, read-only, unless the run is
         // `/airgapped on`, which has no browser at all.
         let program = ragon_program();
-        let flags = if airgapped {
-            Vec::new()
-        } else {
+        let flags = if unattended_browser {
             browser_declaration(&program, &parsed.codex_home)
+        } else {
+            Vec::new()
         };
         let argv = app_server_command_with(&program, &flags, &limits, linux.then_some(unit.as_str()));
         ChildTransport::spawn(&argv, &env, cwd).map(Client::new).map_err(|e| e.to_string())

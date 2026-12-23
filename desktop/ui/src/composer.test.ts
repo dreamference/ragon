@@ -265,7 +265,7 @@ describe("editing, forking and the picker", () => {
 
     it("a list with no adapter keeps the one Model group, and a recent third-party adapter keeps its mark and warning", () => {
       const plain = picker(catalog.slice(0, 1));
-      expect(plain).toContain("<h3>Model</h3>");
+      expect(plain).toContain("<h3>Select model</h3>");
       expect(plain).not.toContain("<h3>Base</h3>");
       expect(plain).not.toContain("<h3>Adapters</h3>");
       const recent = picker(catalog, ["qwen3.8-27b+acme"], "recent");

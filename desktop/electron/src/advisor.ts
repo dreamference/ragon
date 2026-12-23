@@ -3,6 +3,7 @@
 // Both go through the launcher, the one reader of the advisor's node and level; nothing here opens a socket.
 
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { command } from "./platform";
 
 import type { AdvisorAnswer, AdvisorStatus } from "./api";
@@ -11,9 +12,15 @@ import type { AdvisorAnswer, AdvisorStatus } from "./api";
 export const ADVISE_LIMIT_MS = 10 * 60_000;
 const STATUS_LIMIT_MS = 10_000;
 
+/**
+ * The chat a run is made for: its folder and its thread. The launcher reads the air-gap level from both (a
+ * project's `dreamference.toml`, the thread's own `/airgapped`), so a chat at `on` holds the run to it.
+ */
+export interface AdviseChat { cwd: string | null; thread: string | null }
+
 /** What one `ragon advise ...` run came to; `status` null: it did not run or was killed at the limit. */
 export interface AdviseRun { stdout: string; stderr: string; status: number | null; timedOut: boolean }
-export type AdviseRunner = (ragon: string, args: string[], cwd: string | null, limitMs: number) => Promise<AdviseRun>;
+export type AdviseRunner = (ragon: string, args: string[], chat: AdviseChat, limitMs: number) => Promise<AdviseRun>;
 
 /** `ragon advise --status`: "advisor node: NAME (source)" or "advisor node: none", then "level: auto|verdict|off". */
 export function parseStatus(stdout: string, status: number | null): AdvisorStatus {
@@ -25,13 +32,13 @@ export function parseStatus(stdout: string, status: number | null): AdvisorStatu
   return { state: named && level !== "off" ? "on" : "off", node: named, level };
 }
 
-export const run: AdviseRunner = (ragon, args, cwd, limitMs) =>
+export const run: AdviseRunner = (ragon, args, { cwd, thread }, limitMs) =>
   new Promise((resolve) => {
     const spawned = command(ragon, args);
     execFile(
       spawned.file,
       spawned.args,
-      { timeout: limitMs, shell: spawned.shell, windowsHide: true, maxBuffer: 4 << 20, ...(cwd ? { cwd } : {}) },
+      { timeout: limitMs, shell: spawned.shell, windowsHide: true, maxBuffer: 4 << 20, ...(cwd && fs.existsSync(cwd) ? { cwd } : {}), env: { ...process.env, ...(thread ? { CODEX_THREAD_ID: thread } : {}) } },
       (error, stdout, stderr) => {
         const killed = error !== null && (error as { killed?: boolean }).killed === true;
         const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" && !killed ? ((error as { code: number }).code) : null;
@@ -40,8 +47,8 @@ export const run: AdviseRunner = (ragon, args, cwd, limitMs) =>
     );
   });
 
-export async function advisorStatus(ragon: string, runner: AdviseRunner = run): Promise<AdvisorStatus> {
-  const result = await runner(ragon, ["advise", "--status"], null, STATUS_LIMIT_MS);
+export async function advisorStatus(ragon: string, chat: AdviseChat, runner: AdviseRunner = run): Promise<AdvisorStatus> {
+  const result = await runner(ragon, ["advise", "--status"], chat, STATUS_LIMIT_MS);
   return parseStatus(result.stdout, result.status);
 }
 
@@ -50,11 +57,11 @@ export const timeoutLine = (minutes: number): string =>
   `The advisor did not answer within ${minutes} minute${minutes === 1 ? "" : "s"}; the chat goes on without its advice.`;
 
 /** `ragon advise "<question>"` in the chat's folder; never throws: a refusal, a failure and the limit each come back as a line. */
-export async function advise(ragon: string, question: string, cwd: string | null, limitMs: number = ADVISE_LIMIT_MS, runner: AdviseRunner = run): Promise<AdvisorAnswer> {
+export async function advise(ragon: string, question: string, chat: AdviseChat, limitMs: number = ADVISE_LIMIT_MS, runner: AdviseRunner = run): Promise<AdvisorAnswer> {
   const asked = question.trim();
   if (!asked) return { ok: false, reason: "Ask the advisor something: /advisor <question>." };
   // A question that starts with "--" would be read as a launcher option.
-  const result = await runner(ragon, ["advise", asked.startsWith("--") ? ` ${asked}` : asked], cwd, limitMs);
+  const result = await runner(ragon, ["advise", asked.startsWith("--") ? ` ${asked}` : asked], chat, limitMs);
   if (result.timedOut) return { ok: false, reason: timeoutLine(Math.max(1, Math.round(limitMs / 60_000))) };
   if (result.status === 0 && result.stdout.trim()) return { ok: true, text: result.stdout.trim() };
   const said = (result.stderr || result.stdout).trim().replace(/^ragon advise: /, "");

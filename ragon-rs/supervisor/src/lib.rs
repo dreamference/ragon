@@ -36,6 +36,7 @@ pub mod sidecar;
 pub mod sidecar_log;
 pub mod sidecar_run;
 pub mod seatbelt;
+pub mod telemetry;
 #[cfg(windows)]
 pub mod windows_job;
 #[cfg(windows)]

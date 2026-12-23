@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
+pub const KINDS: [&str; 6] = ["telegram", "discord", "matrix", "kakao", "wechat", "wecom"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -513,7 +513,7 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = if kind == crate::kakao::ADAPTER {
+        let value: Value = if matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER) {
             if response.content_length().is_some_and(|len| len > MAX_REDEEM_REPLY as u64) {
                 return Err(Refused::Unreachable);
             }
@@ -529,11 +529,17 @@ impl Primary {
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
-                (Some(username), Some(key)) if kind != crate::kakao::ADAPTER || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
+                (Some(username), Some(key)) if !matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER) || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
                 _ => Err(Refused::Unreachable),
             };
         }
-        if status.is_client_error() { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
+        let wrong_code = if kind == "wecom" {
+            status == reqwest::StatusCode::BAD_REQUEST
+                && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code")
+        } else {
+            status.is_client_error()
+        };
+        if wrong_code { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
     }
 }
 
@@ -627,8 +633,36 @@ async fn redeem_and_store(
     identity: &str,
     chat: &str,
 ) -> Result<(Redeemed, String), Refused> {
+    let snapshot = match kind {
+        "wecom" => Some(PairingSetup::Wecom(crate::store::WecomConfig::load(dir).ok_or(Refused::Unreachable)?)),
+        "wechat" => Some(PairingSetup::Wechat(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Unreachable)?)),
+        _ => None,
+    };
     let redeemed = primary.redeem(code, kind, identity).await?;
+    let _lock = if let Some(expected) = snapshot {
+        let lock = crate::store::messenger_lock(dir).map_err(|_| Refused::Unreachable)?;
+        if !expected.is_current(dir) {
+            return Err(Refused::Unreachable);
+        }
+        Some(lock)
+    } else {
+        None
+    };
     persist(dir, &primary, kind, identity, chat, redeemed)
+}
+
+enum PairingSetup {
+    Wecom(crate::store::WecomConfig),
+    Wechat(crate::store::WechatConfig),
+}
+
+impl PairingSetup {
+    fn is_current(&self, dir: &Path) -> bool {
+        match self {
+            Self::Wecom(expected) => crate::store::WecomConfig::load(dir).as_ref() == Some(expected),
+            Self::Wechat(expected) => crate::store::WechatConfig::load_unchecked(dir).as_ref() == Some(expected),
+        }
+    }
 }
 
 pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, setup: &crate::kakao::KakaoConfig) -> Result<(Redeemed, String), Refused> {
@@ -646,13 +680,14 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
 }
 
 fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
-    let mut bindings = if kind == crate::kakao::ADAPTER {
+    let strict = matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER);
+    let mut bindings = if strict {
         Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
     } else {
         Bindings::load(dir)
     };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
-    bindings.save(dir).map_err(|_| Refused::Unreachable)?;
+    bindings.save_checked(dir, strict).map_err(|_| Refused::Unreachable)?;
     let line = whoami(&redeemed.username, &primary.node);
     Ok((redeemed, line))
 }
@@ -670,10 +705,47 @@ mod tests {
         }
     }
 
+    /// A name no other call in this process gets. The clock alone is not enough: macOS reads it in whole
+    /// microseconds, so two parallel tests could be handed one folder.
+    fn scratch_name() -> String {
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        format!("ragon-bindings-{}-{clock}-{call}", std::process::id())
+    }
+
     fn dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-bindings-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(scratch_name());
+        std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn parallel_tests_never_share_a_scratch_folder() {
+        const THREADS: usize = 16;
+        const CALLS: usize = 20_000;
+        let start = std::sync::Barrier::new(THREADS);
+        let names: Vec<String> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| scope.spawn(|| {
+                    start.wait();
+                    (0..CALLS).map(|_| scratch_name()).collect::<Vec<_>>()
+                }))
+                .collect();
+            workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+        });
+        let distinct: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), THREADS * CALLS);
+
+        // `dir` itself: `create_dir` refuses a folder that is already there.
+        let dirs: Vec<PathBuf> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS).map(|_| scope.spawn(dir)).collect();
+            workers.into_iter().map(|worker| worker.join().unwrap()).collect()
+        });
+        assert_eq!(dirs.iter().collect::<std::collections::HashSet<_>>().len(), THREADS);
+        for dir in dirs {
+            std::fs::remove_dir(dir).unwrap();
+        }
     }
 
     #[test]

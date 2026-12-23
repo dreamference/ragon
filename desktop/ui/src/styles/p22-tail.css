@@ -5,7 +5,7 @@
 
 @media (max-width: 1160px) {
   .work.plain-work, .work.plain-work.sidebar-hidden { grid-template-columns: var(--sidebar) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 44%); }
-  .work.plain-work.sidebar-hidden { grid-template-columns: 0 minmax(0, 1fr); }
+  .work.plain-work.sidebar-hidden { grid-template-columns: var(--rail) minmax(0, 1fr); }
   .work.plain-work > .sidebar { grid-row: 1 / -1; }
   .work.plain-work > .desk-pane { grid-column: 2; border-top: 1px solid var(--line); }
 }

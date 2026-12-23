@@ -27,6 +27,7 @@
 /docs/extend/mcp-and-plugins.md                    @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/nodes/remote-sessions.md                  @dreamference/docs
+/docs/apps/messengers/groups.md                 @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
 /docs/dev/amd-linux-node.md                      @dreamference/docs
 /docs/dev/advisor.md                               @dreamference/docs
@@ -94,6 +95,7 @@
 /tests/desk/                                    @dreamference/quality
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes
+/tests/test_gate_settings.py                     @dreamference/nodes
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release
@@ -126,10 +128,13 @@
 /tests/test_desk_pins.py                        @dreamference/quality
 /tests/test_desktop_real_launcher_gate.py       @dreamference/quality
 /tests/test_desk_bundle_build.py                @dreamference/quality
+/tests/test_night_cli_real.py                   @dreamference/quality
 /conftest.py                                    @dreamference/quality
 /scripts/auth_compat_nightly.py              @dreamference/security
 /tests/test_auth_compat_nightly.py            @dreamference/security
 /scripts/as_team.py                             @dreamference/quality
+/scripts/messenger_acceptance.py             @dreamference/messengers
+/tests/test_messenger_acceptance.py          @dreamference/messengers
 /scripts/signal_latency_probe.py             @dreamference/messengers
 /tests/test_signal_latency_probe.py          @dreamference/messengers
 /tests/test_signal_stage_runtime.py           @dreamference/messengers
@@ -137,6 +142,7 @@
 /scripts/qa/                                     @dreamference/quality
 /scripts/qa/emergency_browser_drive.mjs         @dreamference/quality
 /scripts/qa/emergency_browser_fixture.py         @dreamference/quality
+/scripts/qa/web_browser_admin_rest_drive.mjs     @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
 /scripts/qa/desktop_speech.wav                    @dreamference/quality
 /scripts/qa/desktop_speech_qa.mjs                 @dreamference/quality
@@ -146,7 +152,11 @@
 /ragon-rs/                                       @dreamference/agent
 /ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
 /contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
+/scripts/qa/post_build_airgapped_sandbox_network.sh @dreamference/quality
+/scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
+/ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
+/ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/tests/no_codex_signin.rs                @dreamference/agent
 /scripts/qa/post_build_no_codex_signin.sh          @dreamference/agent
@@ -260,6 +270,10 @@
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
+/ragon-rs/src/update_e2e.rs                      @dreamference/release
+/tests/test_install_node_upgrade_e2e.py          @dreamference/release
+/ragon-rs/src/update_rollback.rs                 @dreamference/release
+/ragon-rs/update-rollback/                       @dreamference/release
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
@@ -301,10 +315,13 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
+/ragon-rs/web/src/admin/ask/typed.rs              @dreamference/web
 /ragon-rs/web/static/locked-form.html            @dreamference/web
 /ragon-rs/web/vectors/signed-out-web.json         @dreamference/web
 /ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/names/                                 @dreamference/web
+/ragon-rs/web/tests/phone_page.mjs               @dreamference/web
+/ragon-rs/web/tests/phone_page.rs                @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/guard.rs                   @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
@@ -315,9 +332,14 @@
 /ragon-rs/browser/src/windows_files.rs           @dreamference/agent
 /ragon-rs/browser/src/windows_policy.rs          @dreamference/agent
 /ragon-rs/browser/tests/real_windows_attach.rs   @dreamference/agent
+/browser-extension/                               @dreamference/agent
+/docs/dev/browser-extension.md                    @dreamference/agent
+/scripts/build_firefox_extension.py               @dreamference/agent
+/tests/test_firefox_extension.py                  @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
+/ragon-rs/tests/mac_node_update_daemon.rs        @dreamference/release
 /ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /codex-patches/0050-browser-history.patch        @dreamference/agent
@@ -340,6 +362,8 @@
 /sidecars/voice/gpu_marker_test.cpp                  @dreamference/web
 /tests/test_voice_gpu_marker.py                      @dreamference/web
 /tests/test_voice_gpu_marker_edges.py                @dreamference/web
+/tests/settings_page_driver.js                   @dreamference/web
+/tests/test_settings_page_browser.py             @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
 /ragon-rs/search-service/src/engines/general/    @dreamference/web
@@ -441,19 +465,29 @@
 /desktop/electron/e2e/mcp-signin.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop
+/desktop/electron/src/renderer-styles.test.ts    @dreamference/desktop
+/desktop/ui/workspace-styles.ts                  @dreamference/desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/styles/                         @dreamference/desktop
 /desktop/electron/src/ssh-project.ts            @dreamference/desktop
 /desktop/electron/src/ssh-project.real.test.ts  @dreamference/desktop
 /scripts/ci/ssh_project_proof.sh                @dreamference/desktop
 /desktop/ui/src/SshProjectDialog.tsx              @dreamference/desktop
+/desktop/electron/src/remote-sessions.ts        @dreamference/desktop
+/desktop/electron/src/remote-sessions.test.ts   @dreamference/desktop
+/desktop/shared/remote-sessions.ts              @dreamference/desktop
+/desktop/ui/src/RemoteSessions.tsx              @dreamference/desktop
+/desktop/ui/src/RemoteSessions.test.tsx         @dreamference/desktop
+/desktop/electron/e2e/remote-control-pair.e2e.ts @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
+/desktop/electron/src/main-router.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
 /desktop/ui/src/admin/navigation.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/navigation.ts             @dreamference/desktop
 /desktop/electron/e2e/night-shift-real.e2e.ts    @dreamference/desktop
 /desktop/electron/e2e/night-shift-run-fixture.py @dreamference/desktop
+/desktop/electron/e2e/real-app-desk.e2e.ts      @dreamference/desktop
 /desktop/electron/e2e/real-command-review.e2e.ts @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
@@ -485,6 +519,14 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/chat/deploy/ragon-kakao-relay.service      @dreamference/messengers
+/ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
+/ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers
+/ragon-rs/chat/src/relay.rs                          @dreamference/messengers
+/ragon-rs/chat/src/relay_client.rs                   @dreamference/messengers
+/ragon-rs/chat/src/wecom.rs                          @dreamference/messengers
+/ragon-rs/chat/tests/relay.rs                        @dreamference/messengers
+/ragon-rs/chat/tests/wecom.rs                        @dreamference/messengers
 /ragon-rs/signal/windows/stage_runtime.py        @dreamference/messengers
 /ragon-rs/chat/tests/fixtures/                   @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
@@ -540,10 +582,12 @@
 /dreamference/advisor/windows_pair_*.py          @dreamference/nodes
 /dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
 /dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
+/dreamference/advisor/windows_service_manager.py @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_push_session.py         @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
+/dreamference/node/node_pairing_admin.py         @dreamference/nodes
 /dreamference/node/pairing_requests.py           @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
 /tests/test_node_api_route.py                  @dreamference/nodes
@@ -676,6 +720,7 @@
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/node-monitor/tests/notice_add.rs        @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
+/ragon-rs/watchdog/                              @dreamference/nodes
 /ragon-rs/supervisor/tests/job_plumbing.rs        @dreamference/nodes
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
@@ -737,6 +782,7 @@
 /dreamference/remote/hooks_certificate.py       @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
+/tests/test_remote_reachability_live.py        @dreamference/quality
 /ragon-rs/src/remote_ca_entry.rs                  @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_enrol.rs                    @dreamference/nodes @dreamference/security
 /ragon-rs/src/remote_primary.rs                  @dreamference/nodes @dreamference/security
@@ -760,6 +806,7 @@
 /scripts/router_proof/                          @dreamference/nodes
 /scripts/remote_conformance.py                   @dreamference/nodes @dreamference/security
 /tests/test_remote_conformance.py               @dreamference/nodes @dreamference/security
+/scripts/remote_acceptance/public-certificate-pebble.sh @dreamference/nodes @dreamference/security @dreamference/quality
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
 /SECURITY.md                                    @dreamference/security
@@ -824,6 +871,8 @@
 /tests/test_admin_fleet.py                       @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
+/tests/admin_pages_driver.js                      @dreamference/web
+/tests/test_admin_pages_browser.py                @dreamference/web
 /tests/test_admin_api_disposable.py               @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /tests/test_admin_ascii_digits.py                @dreamference/security @dreamference/web
@@ -886,10 +935,18 @@
 /tests/test_signin_area_addresses.py             @dreamference/quality
 /ragon-rs/src/signin_area_tests.rs               @dreamference/quality
 /ide/                                            @dreamference/desktop
+/ide/vscode/src/approvals.ts                     @dreamference/desktop
 /ide/vscode/src/diff-patch.ts                    @dreamference/desktop
 /ide/vscode/src/diff.ts                          @dreamference/desktop
 /scripts/jetbrains_offline_install.py            @dreamference/desktop
 /tests/test_jetbrains_offline_install.py          @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/Approvals.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/UnifiedDiff.kt @dreamference/desktop
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/WorkspaceFiles.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/ApprovalsTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/UnifiedDiffTest.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/WorkspaceFilesTest.kt @dreamference/desktop
+/ide/jetbrains/plugin/src/main/kotlin/ai/dreamference/ragon/ide/plugin/IdeSupport.kt @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
 /dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
 /tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security
@@ -1021,6 +1078,13 @@
 /tests/test_admin_enterprise_settings.py       @dreamference/nodes
 /tests/test_node_api_command_report.py         @dreamference/nodes
 /tests/test_fleet_askpass_socket_errors.py      @dreamference/nodes
+/.github/workflows/desktop-real-node.yml  @dreamference/release @dreamference/desktop
+/desktop/electron/e2e/real-node.ts           @dreamference/desktop
+/desktop/electron/e2e/real-node.e2e.ts       @dreamference/desktop
+/desktop/electron/e2e/os-menu.e2e.ts          @dreamference/desktop
+/desktop/electron/e2e/real/gate.py           @dreamference/desktop
+/desktop/electron/e2e/real/build-web.sh      @dreamference/desktop
+/ragon-rs/web/examples/serve.rs              @dreamference/web
 /tests/account_page_harness.js               @dreamference/web
 /tests/test_account_page_seam.py              @dreamference/web
 /tests/test_remote_overlay_live.py              @dreamference/quality
@@ -1033,6 +1097,9 @@
 /tests/test_accounts_bindings_lockout.py         @dreamference/quality
 /tests/test_accounts_device_wrong_attempts_on_settled_rows.py  @dreamference/nodes @dreamference/security
 /tests/test_move_primary_helpers.py            @dreamference/quality
+/.github/workflows/landing-required-ci.yml  @dreamference/release
+/scripts/required_ci_jobs.py                 @dreamference/release
+/tests/test_required_ci_jobs.py              @dreamference/release
 /scripts/release_check_suites.py              @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /.github/workflows/managed-browser.yml        @dreamference/quality @dreamference/release
@@ -1044,10 +1111,17 @@
 /desktop/electron/e2e/real-work-stop-revert.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-continue.e2e.ts   @dreamference/desktop
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
+/desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-side-chat.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-queue-goal.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/admin-primary.py           @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
+/tests/admin_signin_driver.js @dreamference/nodes @dreamference/security
+/tests/test_admin_signin_page_browser.py @dreamference/nodes @dreamference/security
+/tests/test_web_user_service.py  @dreamference/quality
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_support_bundle_browser.py  @dreamference/quality
@@ -1096,6 +1170,7 @@
 /desktop/electron/src/advisor.test.ts           @dreamference/desktop
 /desktop/ui/src/advisor.ts                      @dreamference/desktop
 /desktop/ui/src/advisor.test.ts                 @dreamference/desktop
+/desktop/ui/src/nighttimer.ts                   @dreamference/desktop
 /tests/test_chat_mac_gaps_0911.py               @dreamference/quality
 /tests/test_desktop_audit_launch.py             @dreamference/quality
 /tests/test_release_dry_run_remote.py            @dreamference/quality
@@ -1133,6 +1208,9 @@
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
 /desktop/electron/src/file-edit.ts                @dreamference/desktop
+/desktop/electron/src/preview-guard.ts            @dreamference/desktop
+/desktop/electron/src/preview-preload.ts          @dreamference/desktop
+/desktop/electron/src/preview-preload.test.ts     @dreamference/desktop
 /desktop/electron/src/handoff.ts @dreamference/desktop
 /desktop/electron/src/handoff.test.ts @dreamference/desktop
 /desktop/electron/src/handoff.appserver.test.ts @dreamference/desktop
@@ -1158,3 +1236,6 @@
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
+/ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
+/desktop/electron/src/remote-sessions.ts          @dreamference/desktop
+/desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop

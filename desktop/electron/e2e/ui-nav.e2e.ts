@@ -139,9 +139,11 @@ test("R25: Back is disabled at Home and returns from Scheduled; Hide sidebar hid
     await page.keyboard.press("ControlOrMeta+[");
     await expect(page.getByRole("dialog", { name: /Scheduled/ })).toHaveCount(0);
     await page.getByRole("button", { name: "Hide sidebar" }).click();
-    await expect(page.locator(".sidebar")).toBeHidden();
+    // The chats go away; the rail stays.
+    await expect(page.locator(".sidebar-body")).toBeHidden();
+    await expect(page.getByRole("navigation", { name: "Spaces" })).toBeVisible();
     await page.getByRole("button", { name: "Show sidebar" }).click();
-    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect(page.locator(".sidebar-body")).toBeVisible();
     await page.keyboard.press("ControlOrMeta+,");
     await expect(page.getByRole("button", { name: /^(Hide|Show) sidebar$/ })).toHaveCount(0);
   } finally {
@@ -155,7 +157,7 @@ test("R26: the avatar menu holds the account line, Settings, Help and Log out; H
     await page.getByRole("button", { name: "Account" }).click();
     const menu = page.getByRole("menu", { name: "Account" });
     const items = await menu.getByRole("menuitem").allTextContents();
-    expect(items.slice(0, 2)).toEqual(["SettingsCtrl+,", "Help"]);
+    expect([items[0], items[2]]).toEqual(["SettingsCtrl+,", "Help"]);
     await menu.getByRole("menuitem", { name: "Help" }).click();
     const help = page.getByRole("menu", { name: "Help" });
     await expect(help.getByRole("menuitem", { name: "What's new" })).toBeVisible();

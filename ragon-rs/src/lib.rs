@@ -125,6 +125,7 @@ pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
+mod update_rollback;
 
 /// For the Codex patches that print a version (`update::shown_version`).
 pub use update::shown_version;
@@ -184,7 +185,7 @@ const COMMANDS_WITHOUT_MODEL: &[&str] = &[
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
+    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -456,7 +457,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
         let rest = &user_args[index + if user_args[index] == "chat" { 2 } else { 1 }..];
-        let host = node::resolve_host(false).await?;
+        // `--help` prints the usage and asks no node, so it works before there is one.
+        let help = matches!(rest, [flag] | [_, flag] if matches!(flag.as_str(), "-h" | "--help"));
+        let host = if help { String::new() } else { node::resolve_host(false).await? };
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -496,6 +499,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "uninstall"
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
+    }
+    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "update"
+        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+    {
+        eprintln!("{reason}");
+        std::process::exit(1);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand

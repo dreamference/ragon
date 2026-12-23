@@ -37,6 +37,7 @@ It has no network access of its own and cannot restart or power off anything.
 - **Stored history and Dashboard charts**: read stored check series from a terminal with `ragon-admin monitor history` (`--window 30m`, `6h`, `2d`, or `--item <name>`), or see CPU, memory, GPU, power and model-server charts in [Admin mode](../apps/admin.md) (**Admin › Dashboard**).
 - **Power, reboot and model-port checks**: the monitor records unexpected reboots and power events and verifies model-port reachability alongside local unit health.
 - **Fleet monitoring (`fleet.toml`)**: inspect and validate paired nodes and clients with `ragon-admin monitor fleet show` and `ragon-admin monitor fleet check`, surfaced across nodes on **Admin › Dashboard**.
+- **Health pull (off by default)**: with `node_health = true` under `[features]` in `~/.config/dreamference/config.toml`, a node writes a versioned health snapshot and the primary asks each paired node for it every 20–30 seconds, over the pairing it already has. Set it on the primary and on each node that should report; no port is opened. A node on an older version keeps working and shows no measurements.
 - **Admin messenger notices**: when a paired admin bridge (Signal, Matrix, Telegram or Discord) is enabled, state transitions on the node or fleet send concise notices automatically.
 
 ## Where to look when a check is not `ok`

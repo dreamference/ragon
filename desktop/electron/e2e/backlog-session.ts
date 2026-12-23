@@ -31,10 +31,12 @@ export interface OpenOptions {
   args?: string[];
   /** Waits for the stand-in's threads in the sidebar (true unless the stand-in lists none). */
   waitForThreads?: boolean;
+  /** A scratch HOME of the test's own, kept at close: the same computer started again. */
+  home?: string;
 }
 
 export async function open(options: OpenOptions = {}): Promise<Session> {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-backlog-"));
+  const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-backlog-"));
   const codexHome = path.join(home, ".ragon");
   const askRoot = path.join(codexHome, "ask");
   const { fetcher, website } = projectFolders(home);
@@ -54,6 +56,7 @@ export async function open(options: OpenOptions = {}): Promise<Session> {
     app, page, home,
     close: async () => {
       await closeApp(app);
+      if (options.home) return;
       // The app may still be writing as it exits: try the removal again for a moment.
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     },

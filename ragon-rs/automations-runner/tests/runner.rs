@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 thread_local! {
     /// What the last `connect` was told about `/airgapped` (the closure runs on the test's thread).
+    static LAST_UNATTENDED_BROWSER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static LAST_AIRGAPPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
@@ -234,9 +235,10 @@ fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: 
         limits: Limits::new(None, None),
         deadline_override: wait,
     };
-    let rec = run(&input, &FakeHost { airgapped }, |_cwd, air| {
+    let rec = run(&input, &FakeHost { airgapped }, |_cwd, air, unattended_browser| {
         *flag.lock().unwrap() = true;
         LAST_AIRGAPPED.with(|a| a.set(Some(air)));
+        LAST_UNATTENDED_BROWSER.with(|value| value.set(Some(unattended_browser)));
         Ok(Client::new(transport))
     });
     let was = *connected.lock().unwrap();
@@ -592,7 +594,7 @@ fn a_run_id_the_store_would_refuse_never_starts() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| Ok(Client::new(transport)));
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| Ok(Client::new(transport)));
     assert_eq!(rec.state, RunState::Failed);
     assert!(rec.error.as_deref().unwrap().contains("invalid run id"));
     assert!(!fx.codex_home.join("x").exists());
@@ -664,7 +666,7 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
     assert_eq!(rec.state, RunState::Failed);
     assert!(rec.worktree.is_none());
     assert!(rec.branch.is_none());
@@ -717,7 +719,7 @@ fn a_removed_automation_is_skipped_without_recreating_its_folder_or_worktree() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| {
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| {
         fx.store.remove_to_trash("daily-check", 1_800_000_000_000).unwrap();
         Ok(Client::new(transport))
     });
@@ -783,10 +785,44 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
 }
 
+fn set_bridge_browser(fx: &Fixture, enabled: bool) {
+    std::fs::write(
+        fx.codex_home.join("config.toml"),
+        format!("[features]\nbridge_browser = {enabled}\n"),
+    ).unwrap();
+}
+
+#[test]
+fn the_unattended_browser_is_opt_in_and_airgap_wins() {
+    for (setting, airgapped, expected) in [
+        (None, false, false),
+        (Some(false), false, false),
+        (Some(true), true, false),
+        (Some(true), false, true),
+    ] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+        if let Some(enabled) = setting {
+            set_bridge_browser(&fx, enabled);
+        }
+        let result: Value = serde_json::from_str(include_str!(
+            "../../../contracts/ragon-rs-automations/v1/browser-denial-result.json"
+        )).unwrap();
+        let event = json!({"method":"item/completed","params":{"threadId":"thr1","turnId":"turn1",
+            "item":{"type":"mcpToolCall","id":"call1","server":"ragon_browser","tool":"browser_click",
+            "result":result}}});
+        let (record, _, _) = go(&fx, &auto, Stub::new(Turn::BrowserEvents(vec![event])), airgapped, None);
+        assert_eq!(record.state, RunState::Done);
+        assert_eq!(LAST_UNATTENDED_BROWSER.with(|value| value.get()), Some(expected));
+        assert_eq!(record.final_message.unwrap().contains("Browser actions denied"), expected);
+    }
+}
+
 #[test]
 fn browser_denials_are_listed_in_the_report_and_the_run_is_flagged() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+    set_bridge_browser(&fx, true);
     let mut event = json!({"method":"item/completed","params":{"threadId":"thr1","turnId":"turn1",
         "item":{"type":"mcpToolCall","id":"call1","server":"ragon_browser","tool":"browser_open",
         "result":{"_meta":{"ragon/browserDenials":[
@@ -821,6 +857,7 @@ fn browser_denials_are_listed_in_the_report_and_the_run_is_flagged() {
 fn a_run_without_denials_keeps_its_message_and_its_quiet_result() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+    set_bridge_browser(&fx, true);
     let (rec, _log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "All good", touch: false }), false, None);
     assert_eq!(rec.final_message.as_deref(), Some("All good"));
     // The findings flag is the runner's old rule alone (`has_findings`); no denial changes it.
@@ -833,6 +870,7 @@ fn a_browser_call_without_its_audit_result_flags_the_report() {
     for method in ["item/started", "item/completed"] {
         let fx = fixture();
         let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+        set_bridge_browser(&fx, true);
         let event = json!({"method":method, "params":{"threadId":"thr1","turnId":"turn1",
             "item":{"type":"mcpToolCall","id":"call1","server":"ragon_browser","tool":"browser_click"}}});
         let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::BrowserEvents(vec![event])), false, None);
@@ -843,10 +881,76 @@ fn a_browser_call_without_its_audit_result_flags_the_report() {
     }
 }
 
+#[cfg(unix)]
+fn run_with_child_frames(
+    browser_on: bool,
+    frames: &[u8],
+) -> ragon_automations::RunRecord {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Check the build.", RunMode::Local);
+    set_bridge_browser(&fx, browser_on);
+    let events = fx.project.join("events.jsonl");
+    std::fs::write(&events, frames).unwrap();
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: Some(Duration::from_secs(10)),
+    };
+    let script = r#"
+        read -r line && echo '{"id":1,"result":{}}'
+        read -r line  # initialized
+        read -r line && echo '{"id":2,"result":null}'
+        read -r line && echo '{"id":3,"result":{"config":{"sandbox_mode":"workspace-write"}}}'
+        read -r line && echo '{"id":4,"result":{"thread":{"id":"thr1"}}}'
+        read -r line && echo '{"id":5,"result":{"turn":{"id":"turn1"}}}'
+        cat "$1"
+        echo '{"method":"item/completed","params":{"threadId":"thr1","item":{"type":"agentMessage","text":"Finished"}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"thr1","turn":{"id":"turn1","status":"completed"}}}'
+    "#;
+    run(&input, &FakeHost { airgapped: false }, |cwd, _, unattended_browser| {
+        assert_eq!(unattended_browser, browser_on);
+        let argv = ["sh".into(), "-ec".into(), script.into(), "app-server-stub".into(), events.clone().into_os_string()];
+        ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
+    })
+}
+
+#[test]
+#[cfg(unix)]
+fn child_transport_accepts_a_full_command_result_with_json_escaping() {
+    let command = json!({"method":"item/completed","params":{"threadId":"thr1","turnId":"turn1",
+        "item":{"type":"commandExecution","id":"cmd1","aggregatedOutput":"\0".repeat(1024 * 1024)}}});
+    let frames = format!("{command}\n");
+    for browser_on in [false, true] {
+        let rec = run_with_child_frames(browser_on, frames.as_bytes());
+        assert_eq!(rec.state, RunState::Done, "{rec:?}");
+        assert_eq!(rec.final_message.as_deref(), Some("Finished"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn child_transport_skips_bad_frames_and_flags_only_the_enabled_browser_report() {
+    for frames in [b"not json\n".to_vec(), [vec![b' '; 33 * 1024 * 1024], b"{}\n".to_vec()].concat()] {
+        let off = run_with_child_frames(false, &frames);
+        assert_eq!(off.state, RunState::Done, "{off:?}");
+        assert_eq!(off.final_message.as_deref(), Some("Finished"));
+        let on = run_with_child_frames(true, &frames);
+        assert_eq!(on.state, RunState::Failed, "{on:?}");
+        assert_eq!(on.error.as_deref(), Some("the browser denial report is incomplete"));
+        assert!(on.final_message.unwrap().starts_with("Finished"));
+    }
+}
+
 #[test]
 fn reporting_never_consumes_an_unowned_replacement() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+    set_bridge_browser(&fx, true);
     let folder = fx.store.sidecar_dir("daily-check").join("browser-denials");
     std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
     #[cfg(unix)]
@@ -874,6 +978,7 @@ fn oversized_legacy_line_and_nonregular_replacement_cannot_supply_a_denial() {
     for directory in [false, true] {
         let fx = fixture();
         let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+        set_bridge_browser(&fx, true);
         let folder = fx.store.sidecar_dir("daily-check").join("browser-denials");
         std::fs::create_dir_all(&folder).unwrap();
         let entry = folder.join("run-1.jsonl");
@@ -910,6 +1015,7 @@ fn too_many_pending_notifications_fail_the_request_without_delivering_the_answer
 fn go_over_a_pipe(events: &[Value]) -> ragon_automations::RunRecord {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "Run the tests.", RunMode::Local);
+    set_bridge_browser(&fx, true);
     let sandbox = json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []});
     let answers = [
         json!({"id": 1, "result": {"userAgent": "stub"}}),
@@ -942,7 +1048,7 @@ fn go_over_a_pipe(events: &[Value]) -> ragon_automations::RunRecord {
         limits: Limits::new(None, None),
         deadline_override: Some(Duration::from_secs(60)),
     };
-    run(&input, &FakeHost { airgapped: false }, |cwd, _| {
+    run(&input, &FakeHost { airgapped: false }, |cwd, _, _| {
         ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
     })
 }

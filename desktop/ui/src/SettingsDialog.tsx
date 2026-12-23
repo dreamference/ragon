@@ -10,14 +10,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/desktop";
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
-import { Icon } from "./icons";
+import { Icon, RagonMark, type IconName } from "./icons";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
 import { useShownTheme, type ThemeChoice } from "./theme";
+import { PetPreview } from "./PetView";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
+import { RemoteSessions } from "./RemoteSessions";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
@@ -56,6 +58,8 @@ export interface SettingsProps {
   onWorktree: (key: "git-worktree-root" | "worktree-keep-count" | "worktree-auto-cleanup-enabled" | typeof ACROSS_REPOS_KEY, value: string | number | boolean | null) => void;
   /** Archived threads (`thread/list` with `archived`), and bringing one back (`thread/unarchive`). */
   listArchived: () => Promise<Thread[]>;
+  /** Who is signed in, for the Profile page; null when nobody is. */
+  profile?: { name: string; line: string } | null;
   /** Projects removed from the sidebar (projects.ts), and bringing one back. */
   removedProjects?: Project[];
   restoreProject?: (project: Project) => void;
@@ -68,6 +72,13 @@ export interface SettingsProps {
   memoryStatus: () => Promise<{ v2ConsolidatedThreads: number; v2Ready: boolean } | null>;
   resetMemories: () => Promise<void>;
 }
+
+/** Each page's icon in the navigation. */
+const PAGE_ICONS: Record<SettingsPage, IconName> = {
+  general: "settings", appearance: "sun", voice: "mic", configuration: "code", personalization: "pencil", pets: "smile", shortcuts: "keyboard",
+  notifications: "bell", documents: "file", profile: "user", suggestions: "lightbulb", connections: "monitor", node: "monitor", import: "arrowDown", browser: "globe",
+  approvals: "shield", git: "gitPullRequest", worktrees: "gitFork", hooks: "plug", agents: "users", archived: "archive",
+};
 
 // The groups and their order (R17, spec §4.5): Codex's groups for the pages both have, ours at the end.
 const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as const;
@@ -119,22 +130,22 @@ export function SettingsDialog(props: SettingsProps) {
       <aside className="sidebar settings-sidebar">
         <button className="nav-row settings-home" onClick={props.onClose} title={text("backToApp")}><Icon name="x" size={14} />{text("backToApp")}</button>
         <h2>{shared("admin.shell.areas.settings")}</h2>
-        <input type="search" className="settings-search" value={query} placeholder={shared("admin.settings.settingsEn.search")} aria-label={shared("admin.settings.settingsEn.search")} onChange={(event) => setQuery(event.target.value)} />
+        <label className="settings-search"><Icon name="search" size={16} /><input type="search" value={query} placeholder={shared("admin.settings.settingsEn.search")} aria-label={shared("admin.settings.settingsEn.search")} onChange={(event) => setQuery(event.target.value)} /></label>
         <nav className="settings-nav" aria-label="Settings pages">
           {groups.map(({ group, pages }) => (
             <div key={group} className="settings-group">
               <h3 className="settings-group-name">{group}</h3>
               {pages.map((page) => (
-                <button key={page.id} className={props.page === page.id ? "selected" : ""} aria-current={props.page === page.id ? "page" : undefined} onClick={() => props.setPage(page.id)}>{page.label}</button>
+                <button key={page.id} className={props.page === page.id ? "selected" : ""} aria-current={props.page === page.id ? "page" : undefined} onClick={() => props.setPage(page.id)}><Icon name={PAGE_ICONS[page.id]} size={16} />{page.label}</button>
               ))}
             </div>
           ))}
         </nav>
       </aside>
-      <main className="settings-page">
+      <main className={`settings-page${props.page === "profile" ? " profile-page" : ""}`}>
         {props.page === "general" ? <General {...props} /> : null}
         {props.page === "documents" ? <Documents notice={props.notice} /> : null}
-        {props.page === "profile" ? <Profile /> : null}
+        {props.page === "profile" ? <Profile who={props.profile ?? null} /> : null}
         {props.page === "shortcuts" ? <Shortcuts {...props} /> : null}
         {props.page === "appearance" ? <AppearancePage {...props} /> : null}
         {props.page === "approvals" && props.reviewSettings ? <CommandReview {...props} /> : null}
@@ -301,16 +312,13 @@ function Documents({ notice }: { notice: (error: unknown) => void }) {
           </li>
         ))}
       </ul>
-      <fieldset>
-        <legend>Add a folder</legend>
-        <label className="field">Full path
+      <SettingCard legend="Add a folder">
+        <SettingRow title="Full path" stacked>
           <input value={folder} placeholder="/home/you/Documents/contracts" aria-label="Folder to add" onChange={(event) => setFolder(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") add(folder); }} />
-        </label>
-        <div className="buttons">
           {bridge.host() === "electron" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((chosen) => { if (chosen) add(chosen); }).catch(notice)}>Choose…</button> : null}
           <button disabled={busy || !folder.trim()} onClick={() => add(folder)}>Add</button>
-        </div>
-      </fieldset>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -444,13 +452,21 @@ function Worktrees(props: SettingsProps) {
   );
 }
 
-function Profile() {
+function Profile({ who }: { who: { name: string; line: string } | null }) {
   const [data, setData] = useState<bridge.Insights | null | "loading">("loading");
   useEffect(() => {
     bridge.insights().then(setData).catch(() => setData(null));
   }, []);
-  if (data === "loading") return <p className="empty small">Reading the session files…</p>;
-  if (!data) return <p className="empty small">No session files were found.</p>;
+  // The person first, whatever the session files hold.
+  const head = (
+    <header className="profile-head">
+      <span className="profile-avatar" aria-hidden="true">{(who?.name ?? "R").slice(0, 1).toUpperCase()}</span>
+      <h3>{who?.name ?? "Profile"}</h3>
+      {who ? <p className="profile-handle">{who.line}</p> : null}
+    </header>
+  );
+  if (data === "loading") return <>{head}<p className="empty small">Reading the session files…</p></>;
+  if (!data) return <>{head}<p className="empty small">No session files were found.</p></>;
   const rows: [string, string][] = [
     ["Sessions", `${data.sessions.toLocaleString()} on ${data.days.toLocaleString()} days`],
     ["Tokens, all time", data.lifetimeTokens.toLocaleString()],
@@ -460,7 +476,7 @@ function Profile() {
   ];
   return (
     <>
-      <h3>Profile</h3>
+      {head}
       <p className="dialog-note">Read from this machine's session files (~/.ragon/sessions); nothing is sent anywhere.</p>
       <dl className="info-rows">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     </>
@@ -497,6 +513,7 @@ const THEME_LABELS: Record<ThemeChoice, string> = { system: "System", light: "Li
  */
 function AppearancePage({ prefs, onChange, notice, language }: SettingsProps) {
   const { text } = useDesktopText();
+  const themeFile = useRef<HTMLInputElement>(null);
   const shown = useShownTheme();
   const set = (values: Appearance) => onChange({ appearance: cleanAppearance({ ...prefs.appearance, ...values }) });
   // The colours belong to the theme shown: the light set at the top level, the dark one under `dark`.
@@ -524,53 +541,63 @@ function AppearancePage({ prefs, onChange, notice, language }: SettingsProps) {
     <>
       <h3>{text("appearance")}</h3>
       {language ? <DesktopLanguageSetting choice={language.choice} /> : null}
-      <fieldset>
-        <legend>Mode</legend>
-        <span className="segmented theme-choice" role="radiogroup" aria-label="Mode">
-          {(Object.keys(THEME_LABELS) as ThemeChoice[]).map((choice) => (
-            <button key={choice} role="radio" aria-checked={prefs.theme === choice} aria-label={THEME_LABELS[choice]} title={THEME_LABELS[choice]} className={`mode-thumbnail ${choice}${prefs.theme === choice ? " selected" : ""}`} onClick={() => onChange({ theme: choice })}>
-              <Icon name={choice === "system" ? "monitor" : choice === "light" ? "sun" : "moon"} size={16} />
-              <span className="thumbnail-name">{THEME_LABELS[choice]}</span>
-            </button>
-          ))}
-        </span>
-        <p className="dialog-note">{prefs.theme === "system" ? `System follows this computer's theme; it is ${shown} now.` : `${THEME_LABELS[prefs.theme]} whatever this computer's theme is.`}</p>
-      </fieldset>
-      <fieldset>
-        <legend>Theme</legend>
-        <div className="buttons">
-          <label className="file-button">Import<input type="file" accept="application/json,.json" hidden aria-label="Import a theme file" onChange={(event) => {
-            // Cleared, so the same file picked again after an edit is read again.
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            void importTheme(file);
-          }} /></label>
-          <button onClick={exportTheme}>Copy to a file</button>
-          <button onClick={() => onChange({ appearance: {} })}>Back to Ragon's own</button>
-        </div>
-        <p className="dialog-note">The colours below belong to the {shown} theme; the {shown === "dark" ? "light" : "dark"} theme keeps colours of its own{shown === "dark" ? "; the accent is the light theme's unless set here" : ""}.</p>
-      </fieldset>
-      <fieldset>
-        <legend>Accent</legend>
-        <label className="colour"><input type="color" value={colour("accent", "--accent")} aria-label="Accent colour" onChange={(event) => setColour({ accent: event.target.value })} /> {colour("accent", "--accent")}</label>
-      </fieldset>
-      <fieldset>
-        <legend>Background</legend>
-        <label className="colour"><input type="color" value={colour("canvas", "--canvas")} aria-label="Background colour" onChange={(event) => setColour({ canvas: event.target.value })} /> {colour("canvas", "--canvas")}</label>
-      </fieldset>
-      <fieldset>
-        <legend>Foreground</legend>
-        <label className="colour"><input type="color" value={colour("text", "--text")} aria-label="Foreground colour" onChange={(event) => setColour({ text: event.target.value })} /> {colour("text", "--text")}</label>
-      </fieldset>
-      <fieldset>
-        <legend>Font</legend>
-        <label className="field">Interface font <input key={prefs.appearance.fontUi ?? ""} defaultValue={prefs.appearance.fontUi ?? ""} placeholder="Inter, sans-serif" aria-label="Interface font" onBlur={(event) => set({ fontUi: event.target.value.trim() || undefined })} /></label>
-        <label className="field">Code font <input key={prefs.appearance.fontCode ?? ""} defaultValue={prefs.appearance.fontCode ?? ""} placeholder='"JetBrains Mono", monospace' aria-label="Code font" onBlur={(event) => set({ fontCode: event.target.value.trim() || undefined })} /></label>
-      </fieldset>
-      <fieldset>
-        <legend>Advanced</legend>
-        <label><input type="checkbox" checked={prefs.appearance.fontUi === READABLE_FONT} onChange={(event) => set({ fontUi: event.target.checked ? READABLE_FONT : undefined })} /> A font made for reading: Atkinson Hyperlegible, its letters hard to mistake for each other</label>
-      </fieldset>
+      <SettingCard legend="Mode">
+        <SettingRow title="Light or dark" note={prefs.theme === "system" ? `System follows this computer's theme; it is ${shown} now.` : `${THEME_LABELS[prefs.theme]} whatever this computer's theme is.`}>
+          <span className="segmented theme-choice" role="radiogroup" aria-label="Mode">
+            {(Object.keys(THEME_LABELS) as ThemeChoice[]).map((choice) => (
+              <button key={choice} role="radio" aria-checked={prefs.theme === choice} aria-label={THEME_LABELS[choice]} title={THEME_LABELS[choice]} className={`mode-thumbnail ${choice}${prefs.theme === choice ? " selected" : ""}`} onClick={() => onChange({ theme: choice })}>
+                <Icon name={choice === "system" ? "monitor" : choice === "light" ? "sun" : "moon"} size={16} />
+                <span className="thumbnail-name">{THEME_LABELS[choice]}</span>
+              </button>
+            ))}
+          </span>
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend="Theme">
+        <SettingRow title="Theme file" note={`The colours below belong to the ${shown} theme; the ${shown === "dark" ? "light" : "dark"} theme keeps colours of its own${shown === "dark" ? "; the accent is the light theme's unless set here" : ""}.`}>
+          <span className="theme-tools">
+            <button className="icon" aria-label="Import" title="Import a theme file" onClick={() => themeFile.current?.click()}><Icon name="arrowDown" size={16} /></button>
+            <input ref={themeFile} type="file" accept="application/json,.json" hidden aria-label="Import a theme file" onChange={(event) => {
+              // Cleared, so the same file picked again after an edit is read again.
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              void importTheme(file);
+            }} />
+            <button className="icon" aria-label="Copy to a file" title="Copy to a file" onClick={exportTheme}><Icon name="copy" size={16} /></button>
+            <button className="icon" aria-label="Back to Ragon's own" title="Back to Ragon's own" onClick={() => onChange({ appearance: {} })}><Icon name="undo" size={16} /></button>
+          </span>
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend="Accent">
+        <SettingRow title="Accent colour" note="Links, focus and selection.">
+          <span className="setting-value">{colour("accent", "--accent")}</span>
+          <input type="color" value={colour("accent", "--accent")} aria-label="Accent colour" onChange={(event) => setColour({ accent: event.target.value })} />
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend="Background">
+        <SettingRow title="Background colour" note="The page behind the chat.">
+          <span className="setting-value">{colour("canvas", "--canvas")}</span>
+          <input type="color" value={colour("canvas", "--canvas")} aria-label="Background colour" onChange={(event) => setColour({ canvas: event.target.value })} />
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend="Foreground">
+        <SettingRow title="Foreground colour" note="The text.">
+          <span className="setting-value">{colour("text", "--text")}</span>
+          <input type="color" value={colour("text", "--text")} aria-label="Foreground colour" onChange={(event) => setColour({ text: event.target.value })} />
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend="Font">
+        <SettingRow title="Interface font">
+          <input key={prefs.appearance.fontUi ?? ""} defaultValue={prefs.appearance.fontUi ?? ""} placeholder="Inter, sans-serif" aria-label="Interface font" onBlur={(event) => set({ fontUi: event.target.value.trim() || undefined })} />
+        </SettingRow>
+        <SettingRow title="Code font">
+          <input key={prefs.appearance.fontCode ?? ""} defaultValue={prefs.appearance.fontCode ?? ""} placeholder='"JetBrains Mono", monospace' aria-label="Code font" onBlur={(event) => set({ fontCode: event.target.value.trim() || undefined })} />
+        </SettingRow>
+      </SettingCard>
+      <SettingCard legend="Advanced">
+        <SwitchRow title="A font made for reading" note="Atkinson Hyperlegible, its letters hard to mistake for each other."
+          checked={prefs.appearance.fontUi === READABLE_FONT} onChange={(value) => set({ fontUi: value ? READABLE_FONT : undefined })} />
+      </SettingCard>
     </>
   );
 }
@@ -701,13 +728,13 @@ function StatusBlock({ kind, title, note, commands, notice }: { kind: "messenger
   }, [kind, notice]);
   useEffect(load, [load]);
   return (
-    <fieldset className="settings-block" aria-label={title}>
-      <legend>{title}</legend>
-      <p className="dialog-note">{note}</p>
+    <SettingCard title={title} className="settings-block">
+      <SettingRow title="Status" note={note}>
+        {bridge.git.available() ? <button disabled={busy} onClick={load}>{busy ? "Looking…" : "Refresh"}</button> : null}
+      </SettingRow>
       {bridge.git.available() ? <pre className="status-text" aria-label={`${title} status`}>{text ?? (busy ? "…" : "No status.")}</pre> : null}
-      <p className="dialog-note">To change it, run in a terminal on this machine: {commands.map((command, index) => <span key={command}>{index ? ", " : ""}<code>{command}</code></span>)}.</p>
-      {bridge.git.available() ? <div className="buttons dialog-buttons"><button disabled={busy} onClick={load}>{busy ? "Looking…" : "Refresh"}</button></div> : null}
-    </fieldset>
+      <SettingRow title="Change it in a terminal on this machine" note={commands.map((command, index) => <span key={command}>{index ? ", " : ""}<code>{command}</code></span>)} />
+    </SettingCard>
   );
 }
 
@@ -718,7 +745,7 @@ function NotificationsPage(props: SettingsProps) {
       <h3>Notifications</h3>
       <NotificationsBlock prefs={props.prefs} onChange={props.onChange} />
       <StatusBlock kind="messengers" title="Messenger bridges" notice={props.notice}
-        note="Signal, Telegram and Discord reach the agent from a phone; each sends the turn's answer, and what waits for a yes or no, back to the chat it came from. They pair with one account each, and strangers are ignored."
+        note="Signal, Telegram and Discord reach the agent from a phone and get its answers and questions back. Each pairs with one account; strangers are ignored."
         commands={["ragon signal setup", "ragon chat pair telegram", "ragon chat discord setup", "ragon chat status"]} />
     </>
   );
@@ -731,7 +758,7 @@ const CONNECTION_PANES = [
 ] as const;
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }: SettingsProps) {
+function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConnection }: SettingsProps) {
   const pane = connection?.pane;
   const [awakeAvailable, setAwakeAvailable] = useState(false);
   useEffect(() => {
@@ -761,9 +788,10 @@ function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }:
       {connection?.addAlias !== undefined ? (
         <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
       ) : null}
+      {!pane || pane === "devices" ? <RemoteSessions notice={notice} onClose={onClose} /> : null}
       {!pane || pane === "devices" ? (
         <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
-          note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
+          note="A phone or another computer signs in to this machine's web page by a pairing code you can revoke. A node elsewhere on the internet joins with a remote code."
           commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
       ) : null}
     </>
@@ -800,8 +828,7 @@ function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
 
   if (!connections) return null;
   return (
-    <fieldset className="settings-group">
-      <legend>SSH</legend>
+    <SettingCard legend="SSH">
       {connections.length === 0 ? <p className="empty small">No OpenSSH aliases.</p> : (
         <table className="shortcut-table" aria-label="SSH connections">
           <thead><tr><th>Alias</th><th>OpenSSH settings</th><th>Actions</th></tr></thead>
@@ -819,7 +846,7 @@ function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
           ))}</tbody>
         </table>
       )}
-    </fieldset>
+    </SettingCard>
   );
 }
 
@@ -1074,25 +1101,28 @@ function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemor
   return (
     <>
       <h4>Memory</h4>
-      <p className="dialog-note">Memories are notes the agent keeps between chats, under ~/.ragon/memories/. Making them runs on the model this machine serves; nothing leaves it. Kept in config.toml, shared with ragon.</p>
-      <fieldset>
-        <label><input type="checkbox" checked={switches.enabled} aria-label="Memories" onChange={(event) => void write("features.memories", event.target.checked)} /> Memories on</label>
-        <label><input type="checkbox" checked={switches.use} disabled={!switches.enabled} onChange={(event) => void write("memories.use_memories", event.target.checked)} /> New chats use what is remembered</label>
-        <label><input type="checkbox" checked={switches.generate} disabled={!switches.enabled} onChange={(event) => void write("memories.generate_memories", event.target.checked)} /> TChats add to the memories</label>
-        <label><input type="checkbox" checked={switches.external} disabled={!switches.enabled} onChange={(event) => void write("memories.disable_on_external_context", !event.target.checked)} /> Including chats that used the web or an MCP server</label>
-      </fieldset>
+      <SettingCard>
+        <SwitchRow title="Memories" note="Notes the agent keeps between chats under ~/.ragon/memories/, made by this machine's model; nothing leaves it."
+          checked={switches.enabled} onChange={(value) => void write("features.memories", value)} />
+        <SwitchRow title="New chats use what is remembered" note="Kept in config.toml, shared with ragon."
+          checked={switches.use} disabled={!switches.enabled} onChange={(value) => void write("memories.use_memories", value)} />
+        <SwitchRow title="Chats add to the memories" note="/memories in a chat turns them off or on for that chat."
+          checked={switches.generate} disabled={!switches.enabled} onChange={(value) => void write("memories.generate_memories", value)} />
+        <SwitchRow title="Include chats that used the web or an MCP server" note="Off: what came from outside is never remembered."
+          checked={switches.external} disabled={!switches.enabled} onChange={(value) => void write("memories.disable_on_external_context", !value)} />
+      </SettingCard>
       {bridge.recall.available() ? (
-        <fieldset className="recall">
-          <legend>Earlier questions</legend>
-          <label><input type="checkbox" checked={prefs.recallQuestions} onChange={(event) => onChange({ recallQuestions: event.target.checked })} /> Let the agent search your earlier Ask questions</label>
-          <p className="dialog-note">Off by default. When on, Ragon keeps a copy of each Ask question and its answers as a Markdown file under ~/.ragon/ask-history/ and gives the agent a skill, earlier-questions, to search and read them on this machine, read only. Incognito questions are never kept, archived ones are removed, and turning this off deletes the copies.</p>
-        </fieldset>
+        <SettingCard legend="Earlier questions" className="recall">
+          <SwitchRow title="Let the agent search your earlier Ask questions" note="Off by default. Copies stay under ~/.ragon/ask-history/, never incognito or archived ones; turning this off deletes them."
+            checked={prefs.recallQuestions} onChange={(value) => onChange({ recallQuestions: value })} />
+        </SettingCard>
       ) : null}
       {bridge.memoryFiles.available() ? <MemoryFiles notice={notice} /> : null}
-      <p className="dialog-note">{status ? `${status.v2ConsolidatedThreads} chat${status.v2ConsolidatedThreads === 1 ? "" : "s"} remembered${status.v2Ready ? "" : "; the memories are still being made"}.` : ""} /memories in a chat turns them off or on for that chat.</p>
-      <div className="buttons dialog-buttons">
-        <button className="danger-button" onClick={() => window.confirm("Delete everything the agent remembers? This cannot be undone.") && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}>Delete the memories</button>
-      </div>
+      <SettingCard>
+        <SettingRow title="Delete the memories" note={status ? `${status.v2ConsolidatedThreads} chat${status.v2ConsolidatedThreads === 1 ? "" : "s"} remembered${status.v2Ready ? "" : "; the memories are still being made"}.` : undefined}>
+          <button className="danger-button" onClick={() => window.confirm("Delete everything the agent remembers? This cannot be undone.") && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}>Delete the memories</button>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -1105,13 +1135,12 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
   useEffect(() => { void load(); }, [load]);
   if (files === null) return null;
   return (
-    <fieldset className="memory-files">
-      <legend>What the agent remembers</legend>
-      {files.length === 0 ? <p className="dialog-note">Nothing yet: the memories are made from finished chats, a while after they end.</p> : files.map((file) => {
+    <SettingCard legend="What the agent remembers" className="memory-files">
+      {files.length === 0 ? <SettingRow title="Nothing yet" note="The memories are made from finished chats, a while after they end." /> : files.map((file) => {
         const text = drafts[file.name] ?? file.text;
         const changed = drafts[file.name] !== undefined && drafts[file.name] !== file.text;
         return (
-          <div key={file.name} className="memory-file">
+          <div key={file.name} className="setting-row stacked memory-file">
             <label className="field">
               <span><code>{file.name}</code>: {file.about}</span>
               <textarea rows={8} aria-label={file.name} value={text} readOnly={file.cut} spellCheck={false} onChange={(event) => { const value = event.target.value; setDrafts((now) => ({ ...now, [file.name]: value })); }} />
@@ -1129,8 +1158,8 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
           </div>
         );
       })}
-      <p className="dialog-note">Edit a line to correct it, or delete it so the agent forgets it. The memory pipeline reads your edits the next time it brings the memories up to date.</p>
-    </fieldset>
+      {files.length ? <SettingRow title="Correct or forget" note="Edit a line to correct it, or delete it so the agent forgets it. Your edits are read at the next update." /> : null}
+    </SettingCard>
   );
 }
 
@@ -1148,26 +1177,18 @@ function Browser({ prefs, onChange, notice }: SettingsProps) {
     <>
       <h3>Browser</h3>
       <p className="dialog-note">The preview tab ({shortcutLabel("previewOpen")}) opens pages on this machine, on the local network and files without asking. A site on the internet asks first; what you chose is kept here. With airgapped on, only this machine is reachable, whatever is allowed. A download always asks where to save it.</p>
-      <fieldset>
-        <legend>Sites on the internet</legend>
-        {sites.length === 0 ? <p className="empty small">None yet: every site asks.</p> : null}
-        <table className="sites">
-          <tbody>
-            {sites.map(([host, choice]) => (
-              <tr key={host}>
-                <td>{host}</td>
-                <td>
-                  <select aria-label={`${host}: allow or block`} value={choice} onChange={(event) => set(host, event.target.value as "allow" | "block")}>
-                    <option value="allow">Allow</option>
-                    <option value="block">Block</option>
-                  </select>
-                </td>
-                <td><button className="link-button" onClick={() => set(host, null)}>Ask again</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <form className="add-site" onSubmit={(event) => {
+      <SettingCard legend="Sites on the internet" className="sites">
+        {sites.length === 0 ? <SettingRow title="None yet" note="Every site asks." /> : null}
+        {sites.map(([host, choice]) => (
+          <SettingRow key={host} title={host}>
+            <select aria-label={`${host}: allow or block`} value={choice} onChange={(event) => set(host, event.target.value as "allow" | "block")}>
+              <option value="allow">Allow</option>
+              <option value="block">Block</option>
+            </select>
+            <button className="link-button" onClick={() => set(host, null)}>Ask again</button>
+          </SettingRow>
+        ))}
+        <form className="setting-row add-site" onSubmit={(event) => {
           event.preventDefault();
           const host = site.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split(/[/:?#]/)[0];
           if (host) set(host, "block");
@@ -1176,15 +1197,16 @@ function Browser({ prefs, onChange, notice }: SettingsProps) {
           <input value={site} placeholder="example.com" aria-label="A site to block" onChange={(event) => setSite(event.target.value)} />
           <button type="submit">Block</button>
         </form>
-      </fieldset>
-      <fieldset>
-        <legend>Developer mode</legend>
-        <label><input type="checkbox" checked={prefs.previewDevTools} onChange={(event) => onChange({ previewDevTools: event.target.checked })} /> Developer tools for the preview tab (preview tabs opened from now on)</label>
-      </fieldset>
-      <fieldset>
-        <legend>Data</legend>
-        <button onClick={() => bridge.preview.clear().then(() => notice("The preview's cookies, storage and cache are cleared.")).catch(notice)}>Clear the preview's cookies, storage and cache</button>
-      </fieldset>
+      </SettingCard>
+      <SettingCard legend="Developer mode">
+        <SwitchRow title="Developer tools for the preview tab" note="For preview tabs opened from now on."
+          checked={prefs.previewDevTools} onChange={(value) => onChange({ previewDevTools: value })} />
+      </SettingCard>
+      <SettingCard legend="Data">
+        <SettingRow title="Browsing data" note="The preview's cookies, storage and cache.">
+          <button onClick={() => bridge.preview.clear().then(() => notice("The preview's cookies, storage and cache are cleared.")).catch(notice)}>Clear the preview's cookies, storage and cache</button>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -1218,6 +1240,7 @@ function Pets({ prefs, onChange, notice }: SettingsProps) {
     <>
       <h3>Mini &amp; Pets</h3>
       <p className="dialog-note">A small companion above your other windows that shows what the agent is doing: resting, working, waiting for you, done. Click it for a quick question or to open Ragon; drag it anywhere. Super+Alt+P shows or hides it.</p>
+      <PetPreview size={prefs.petSize} image={prefs.petImage} />
       <SettingCard>
         <SwitchRow title="Show the pet" note="Super+Alt+P shows or hides it." checked={prefs.petShown} onChange={(value) => onChange({ petShown: value })} />
         <SettingRow title="Size" note="How large the companion is.">
@@ -1226,10 +1249,14 @@ function Pets({ prefs, onChange, notice }: SettingsProps) {
           </select>
         </SettingRow>
       </SettingCard>
-      <fieldset>
-        <legend>Look</legend>
-        <label><input type="radio" name="pet-look" checked={!prefs.petImage} onChange={() => onChange({ petImage: null })} /> Ragon's ragon</label>
-        <label><input type="radio" name="pet-look" checked={Boolean(prefs.petImage)} onChange={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)} /> A picture of your own{prefs.petImage ? `: ${prefs.petImage.split(/[\\/]/).pop()}` : " (PNG, GIF, WebP, SVG or JPEG, 2 MB at most)"}</label>
+      <fieldset className="setting-card">
+        <legend className="setting-card-title">Look</legend>
+        <div className="pet-looks">
+        <label className="pet-look"><input type="radio" name="pet-look" checked={!prefs.petImage} onChange={() => onChange({ petImage: null })} />
+          <span className="pet-picture"><RagonMark size={72} /></span><span className="pet-name">Ragon's ragon</span><span className="setting-note">The faceted one, as in the logo.</span></label>
+        <label className="pet-look"><input type="radio" name="pet-look" checked={Boolean(prefs.petImage)} onChange={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)} />
+          <span className="pet-picture"><Icon name={prefs.petImage ? "smile" : "plus"} size={40} strokeWidth={1.25} /></span><span className="pet-name">A picture of your own</span><span className="setting-note">{prefs.petImage ? prefs.petImage.split(/[\\/]/).pop() : "PNG, GIF, WebP, SVG or JPEG, 2 MB at most"}</span></label>
+        </div>
         {prefs.petImage ? <button className="link-button" onClick={() => bridge.chooseImage().then((file) => file && onChange({ petImage: file })).catch(notice)}>Choose another picture</button> : null}
       </fieldset>
     </>
@@ -1242,15 +1269,13 @@ function Suggestions({ prefs, onChange }: SettingsProps) {
     <>
       <h3>Suggested prompts</h3>
       <p className="dialog-note">When a turn ends, the served model predicts the message you are most likely to send next. It shows in grey in the empty composer; Tab or → puts it there to edit or send, and typing anything else ignores it. It is never sent by itself. Each prediction is one short extra turn on this machine's model, in a read-only chat that is not kept, and only when nothing else is running.</p>
-      <fieldset>
-        <legend>Next message</legend>
-        <label><input type="checkbox" checked={prefs.suggestPrompts} onChange={(event) => onChange({ suggestPrompts: event.target.checked })} /> Predict my next message when a turn ends</label>
-      </fieldset>
-      <fieldset>
-        <legend>Summaries of finished chats</legend>
-        <label><input type="checkbox" checked={prefs.summarizeThreads} onChange={(event) => onChange({ summarizeThreads: event.target.checked })} /> Summarize a chat left alone for a day</label>
-        <p className="dialog-note">Two lines from this machine's model, shown under the chat's title when you point at it and in Search chats, and found by a search. Made one at a time, only when nothing else is running, in a read-only chat that is not kept; a chat that changes is summarized again a day later.</p>
-      </fieldset>
+      <SettingCard legend="Next message">
+        <SwitchRow title="Predict my next message when a turn ends" checked={prefs.suggestPrompts} onChange={(value) => onChange({ suggestPrompts: value })} />
+      </SettingCard>
+      <SettingCard legend="Summaries of finished chats">
+        <SwitchRow title="Summarize a chat left alone for a day" note="Two lines by this machine's model, under the chat's title and in Search chats, made only when nothing else is running."
+          checked={prefs.summarizeThreads} onChange={(value) => onChange({ summarizeThreads: value })} />
+      </SettingCard>
     </>
   );
 }
@@ -1276,10 +1301,10 @@ function Agents({ readConfig, writeConfig, notice }: SettingsProps) {
     <>
       <h3>Agents</h3>
       <p className="dialog-note">Subagents can keep discussions with each other on a message board: channels and conversations of posts, stored on this machine (agent_message_board_1.sqlite beside the sessions). It uses the second version of the multi-agent tools, and the board is still marked as under development in Codex. Kept in config.toml, shared with ragon; new chats use it.</p>
-      <fieldset>
-        <label><input type="checkbox" checked={on === true} disabled={on === null} onChange={(event) => void set(event.target.checked)} /> A message board for subagents (multi_agent_v2 and agent_message_board)</label>
-      </fieldset>
-      <p className="dialog-note">With it on, Message board in the sidebar shows what they posted, read only.</p>
+      <SettingCard>
+        <SwitchRow title="A message board for subagents" note="multi_agent_v2 and agent_message_board. Message board in the sidebar then shows what they posted, read only."
+          checked={on === true} disabled={on === null} onChange={(value) => void set(value)} />
+      </SettingCard>
     </>
   );
 }
