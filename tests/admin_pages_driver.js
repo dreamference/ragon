@@ -1,5 +1,5 @@
 // Drives Admin pages of the shipped web app in a real browser, for test_admin_pages_browser.py.
-// Usage: node admin_pages_driver.js restart | power
+// Usage: node admin_pages_driver.js restart | power | panes
 // Env: BASE, USER, PASSWORD, NODE_NAME; SERVICE (restart); BUTTON (power).
 // Prints one JSON object: what the page said after each step.
 const { chromium } = require("playwright");
@@ -55,6 +55,16 @@ const env = process.env;
     await confirm();
     const request = await sent;
     out.sent = { path: new URL(request.url()).pathname, force: request.postDataJSON().force };
+  } else if (process.argv[2] === "panes") {
+    // Each pane draws its frame before the node has answered; a value of the node's tells the two apart.
+    const shown = { Backups: "Next run", Forge: "Read-only mirror", Sidecars: "Node config file Air-gapped" };
+    for (const [area, value] of Object.entries(shown)) {
+      await open(area);
+      const main = page.locator("main");
+      const deadline = Date.now() + 15000;
+      while (!(await words(main)).includes(value) && Date.now() < deadline) await page.waitForTimeout(200);
+      out[area] = await words(main);
+    }
   }
   console.log(JSON.stringify(out));
   await browser.close();
