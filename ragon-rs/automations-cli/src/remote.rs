@@ -404,19 +404,28 @@ fn https_remembered(codex_home: &Path, authority: &str) -> bool {
         Ok(found) => found.is_dir(),
         Err(err) => absent(&err),
     };
-    let listed = match std::fs::read_to_string(codex_home.join(HTTPS_LIST)) {
-        // Every line was written with its end, and a list cut off there got the next address in the same line.
-        Ok(list) => !list.ends_with('\n') || list.contains(authority),
-        Err(err) => !absent(&err),
+    !folder || in_https_list(codex_home, authority) != Some(false) || !std::fs::symlink_metadata(https_file(codex_home, authority)).is_err_and(|err| absent(&err))
+}
+
+/// Whether the older list names `authority`; `None` when it cannot be read or is damaged. Every line was
+/// written with its end, and a list cut off there got the next address in the same line.
+fn in_https_list(codex_home: &Path, authority: &str) -> Option<bool> {
+    let list = match std::fs::read_to_string(codex_home.join(HTTPS_LIST)) {
+        Ok(list) => list,
+        Err(err) => return (err.kind() == std::io::ErrorKind::NotFound).then_some(false),
     };
-    !folder || listed || !std::fs::symlink_metadata(https_file(codex_home, authority)).is_err_and(|err| absent(&err))
+    if list.lines().any(|line| line == authority) {
+        return Some(true);
+    }
+    let whole = |line: &str| parse_http_url(&format!("http://{line}")).is_ok_and(|read| read.authority == line);
+    (list.ends_with('\n') && list.lines().all(whole)).then_some(false)
 }
 
 /// Write down that `authority` was reached over verified HTTPS, so that it is never sent plain HTTP again.
 /// Commands that run at the same time write files of their own and need no lock.
 fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
     let file = https_file(codex_home, authority);
-    if file.is_file() {
+    if file.is_file() || in_https_list(codex_home, authority) == Some(true) {
         return Ok(());
     }
     write_private_file(&file, format!("{authority}\n").as_bytes())
