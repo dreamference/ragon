@@ -122,6 +122,7 @@ dreamference/
 ├── chat/
 │   ├── docker_bridge.py                         # DockerBridge (loopback → the Docker bridge, for containers)
 │   ├── gmail_search_service.py                  # GmailSearchService (the Google service inside its container)
+│   ├── google_drive_upload.py                   # GoogleDriveUpload (the one Drive write, staged beside it)
 │   ├── google_workspace_reader.py               # GoogleWorkspaceReader (read-only Drive and Calendar, staged beside it)
 │   ├── google_service.py                        # GoogleService (ragon-admin google start|stop|status, without the web UI)
 │   ├── gmail_credentials.py                     # GmailCredentials

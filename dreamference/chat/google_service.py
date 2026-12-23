@@ -43,10 +43,11 @@ SECRET_FILE_NAME: Final[str] = "service-secret"
 # The variable the container hands the secret to the service in (`gmail_search_service.serve`).
 SECRET_ENV: Final[str] = "RAGON_GMAIL_SECRET"
 
-# The files staged into the mounted credentials folder; the service imports the reader from
-# beside itself.
+# The files staged into the mounted credentials folder; the service imports the other two
+# from beside itself.
 STAGED_SERVICE: Final[str] = "service.py"
 STAGED_READER: Final[str] = "google_workspace_reader.py"
+STAGED_UPLOAD: Final[str] = "google_drive_upload.py"
 
 
 class GoogleService:
@@ -154,7 +155,7 @@ class GoogleService:
 
     @classmethod
     def stage(cls, directory: str) -> bool:
-        """Copies the service, its reader and the desk switch into the mounted folder.
+        """Copies the service, its reader, its upload and the desk switch into the mounted folder.
 
         Args:
             directory (str): The credentials folder mounted as the container's `/config`.
@@ -162,7 +163,11 @@ class GoogleService:
         Returns:
             bool: True when the staged inputs are in place.
         """
-        from dreamference.chat import gmail_search_service, google_workspace_reader
+        from dreamference.chat import (
+            gmail_search_service,
+            google_drive_upload,
+            google_workspace_reader,
+        )
 
         folder = pathlib.Path(directory)
         cls.restaged = False
@@ -174,6 +179,7 @@ class GoogleService:
             for source, name in (
                 (gmail_search_service.__file__, STAGED_SERVICE),
                 (google_workspace_reader.__file__, STAGED_READER),
+                (google_drive_upload.__file__, STAGED_UPLOAD),
             ):
                 target = folder / name
                 if not target.is_file() or target.read_bytes() != pathlib.Path(source).read_bytes():

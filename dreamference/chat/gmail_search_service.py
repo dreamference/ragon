@@ -70,14 +70,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Final
 
 # Drive and Calendar for Ragon's apps. In the container this file runs as /config/service.py with
-# the reader staged beside it, so the plain import is the one that works there.
+# the reader and the upload staged beside it, so the plain import is the one that works there.
 try:
+    from dreamference.chat.google_drive_upload import GoogleDriveUpload
     from dreamference.chat.google_workspace_reader import (
         CALENDAR_SCOPE,
         DRIVE_SCOPE,
         GoogleWorkspaceReader,
     )
 except ImportError:  # pragma: no cover - the container's layout
+    from google_drive_upload import GoogleDriveUpload  # type: ignore
     from google_workspace_reader import CALENDAR_SCOPE, DRIVE_SCOPE, GoogleWorkspaceReader  # type: ignore
 
 # Inside the container the credentials directory is mounted here.
@@ -1336,7 +1338,7 @@ class GmailSearchService:
         )
         try:
             with GoogleWorkspaceReader.opener(request, timeout=SEND_TIMEOUT_SECONDS) as response:
-                GoogleWorkspaceReader.send_receipt(response)
+                GoogleDriveUpload.send_receipt(response)
         except (urllib.error.URLError, OSError, ValueError) as error:
             code = getattr(error, "code", None)
             return {
@@ -1365,7 +1367,7 @@ class GmailSearchService:
         accounts = cls.credentials()
         if not accounts:
             return {"error": NOT_CONNECTED_MESSAGE}
-        return GoogleWorkspaceReader.drive_upload(
+        return GoogleDriveUpload.upload(
             accounts, name, str(meta.get("type") or "application/octet-stream"), data
         )
 
