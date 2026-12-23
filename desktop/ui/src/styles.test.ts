@@ -182,6 +182,12 @@ describe("the look", () => {
     expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: light-dark\(#2261bd, #80b0ff\);/);
   });
 
+  it("keeps a way out of Scheduled where no rail is shown (tracker #974)", () => {
+    expect(rules).toMatch(/\n\.scheduled-page > \.page-close \{ display: none; \}/);
+    expect(rules).toMatch(/\.work\.popout \.scheduled-page > \.page-close \{ display: inline-flex; \}/);
+    expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.scheduled-page > \.page-close \{ display: inline-flex; \} \}/);
+  });
+
   it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
     expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 152px\); \}/);
     expect(rules).toMatch(/\.model-chip \.model-name \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/);
