@@ -265,7 +265,8 @@ class NodeCertificate:
             not known to have the latest revocations.
         """
         try:
-            current = cls._list_number(cls.ensure_primary())
+            latest = NodeCertificateReceiver.parse_trust(cls.ensure_primary())[1]
+            current = NodeCertificateReceiver.list_number(latest)
         except FAILURES as error:
             return [f"primary: {error}"]
         alerts = []
@@ -273,8 +274,10 @@ class NodeCertificate:
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record)
             end, number = before["not_after"], before["list_number"]
-            # No number: nothing shows that the node ever got a list.
-            if problem and (number is None or number < current):
+            # No number: nothing shows that the node ever got a list. That matters only once
+            # something was revoked; an older node that cannot answer yet is no alert before.
+            missed = len(latest) > 0 if number is None else number < current
+            if problem and missed:
                 alerts.append(f"{record['name']}: it has not got the latest revocations: {problem}")
             elif problem and end is not None and end - time.time() < ALERT_DAYS * DAY_S:
                 alerts.append(f"{record['name']}: {problem}")
