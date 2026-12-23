@@ -2347,3 +2347,83 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
     let err = ragon_docs::locate::locate(&collections, &link).unwrap_err();
     assert!(err.to_string().contains("is not a file"), "{err}");
 }
+
+#[test]
+fn removing_a_collection_deletes_only_its_index_and_leaves_the_files() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let codex_home = home.join(".ragon");
+    let notes = home.join("notes");
+    std::fs::create_dir_all(notes.join("nested")).unwrap();
+    let alpha = notes.join("alpha.md");
+    let beta = notes.join("nested/beta.txt");
+    let alpha_body = "# Alpha\n\nThe quarterly review is on Tuesday.\n";
+    let beta_body = "Checklist item one.\n";
+    std::fs::write(&alpha, alpha_body).unwrap();
+    std::fs::write(&beta, beta_body).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(exe())
+            .args(args)
+            .env("HOME", &home)
+            .env("CODEX_HOME", &codex_home)
+            .env("RAGON_DOCS_TEST_HOST", "direct")
+            .env("RAGON_DOCS_TEST_EMBEDDER", "1")
+            .output()
+            .unwrap()
+    };
+
+    let added = run(&["add", notes.to_str().unwrap(), "--name", "probe"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    // `add` starts the index run itself; a second one beside it would be refused.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let status = run(&["status", "--json"]);
+        let answer: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap_or_default();
+        let probe = &answer["collections"][0];
+        if probe["last_status"] == "ok" && probe["counts"]["indexed"] == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not indexed: {answer}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let db = codex_home.join("docs/probe.db");
+    assert!(db.is_file());
+
+    let located = run(&["locate", "probe/1", "--json"]);
+    assert!(
+        located.status.success(),
+        "{}",
+        String::from_utf8_lossy(&located.stderr)
+    );
+    let located_json: serde_json::Value = serde_json::from_slice(&located.stdout).unwrap();
+    assert!(located_json["path"]
+        .as_str()
+        .unwrap()
+        .starts_with(notes.to_str().unwrap()));
+
+    let removed = run(&["remove", "probe"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(!db.exists(), "collection database must be deleted");
+
+    let status = run(&["status", "--json"]);
+    assert!(status.status.success());
+    let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert!(status_json["collections"].as_array().unwrap().is_empty());
+    assert!(!run(&["locate", "probe/1", "--json"]).status.success());
+
+    // Removal deletes only the index database, never the user's files (b-file-01).
+    assert_eq!(std::fs::read_to_string(&alpha).unwrap(), alpha_body);
+    assert_eq!(std::fs::read_to_string(&beta).unwrap(), beta_body);
+}

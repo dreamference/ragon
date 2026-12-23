@@ -145,20 +145,56 @@ if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
 if (process.argv[2] === "docs") {
-  // ragon docs add|remove|reindex|status --json, over a file of collections (a project's knowledge, DESKTOP_PARITY_CLAUDE §4.7).
+  // When RAGON_DOCS_BIN names the real ragon-docs binary, delegate straight to it over the scratch home;
+  // otherwise keep a strict stand-in (Windows e2e has no Linux ragon-docs binary).
+  const realDocs = process.env.RAGON_DOCS_BIN;
+  if (realDocs && fs.existsSync(realDocs)) {
+    const pathMod = require("node:path");
+    const realDir = pathMod.dirname(fs.realpathSync.native(realDocs));
+    const hasRuntime = fs.existsSync(pathMod.resolve(realDir, "..", "lib", "ragon-docs", "libonnxruntime.so"))
+      && fs.existsSync(pathMod.resolve(realDir, "..", "models", "snowflake-arctic-embed-m-v2.0-int8", "model.onnx"));
+    const child = require("node:child_process").spawnSync(realDocs, process.argv.slice(3), {
+      stdio: "inherit",
+      env: { ...process.env, RAGON_DOCS_TEST_HOST: "direct", ...(hasRuntime ? {} : { RAGON_DOCS_TEST_EMBEDDER: "1" }) },
+    });
+    process.exit(child.status ?? 1);
+  }
+  // ragon docs add|remove|reindex|locate|status --json, over a file of collections (DESKTOP_PARITY_CLAUDE §4.7).
+  const pathMod = require("node:path");
   const file = ${JSON.stringify(path.join(home, "docs-collections.json"))};
   const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
   const counts = { documents: 1, indexed: 1, pending: 0, failed: 0, duplicates: 0, skipped: 0, chunks: 1, embedded: 1, needs_ocr_pages: 0, needs_ocr_documents: 0 };
   const verb = process.argv[3];
   if (verb === "add") {
-    const name = process.argv[process.argv.indexOf("--name") + 1];
-    if (all.some((c) => c.name === name)) { console.error("ragon-docs: a collection named " + name + " already exists"); process.exit(1); }
-    all.push({ name, root: process.argv[4], enabled: true, default: false, counts, last_status: "ok", last_run: 0, disk_bytes: 0 });
+    const root = process.argv[4];
+    if (!root || !pathMod.isAbsolute(root)) { console.error("ragon-docs: folder path must be absolute"); process.exit(1); }
+    const nameIdx = process.argv.indexOf("--name");
+    const name = nameIdx >= 0 ? process.argv[nameIdx + 1] : pathMod.basename(root).toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+    if (all.some((c) => c.name === name)) { console.error("ragon-docs: a collection named \`" + name + "\` exists already (choose another with --name)"); process.exit(1); }
+    all.push({ name, root, enabled: true, default: false, counts, last_status: "ok", last_run: 0, disk_bytes: 4096 });
   } else if (verb === "remove") {
-    all.splice(all.findIndex((c) => c.name === process.argv[4]), 1);
+    const idx = all.findIndex((c) => c.name === process.argv[4]);
+    if (idx < 0) { console.error("ragon-docs: no collection named \`" + process.argv[4] + "\`"); process.exit(1); }
+    all.splice(idx, 1);
+  } else if (verb === "reindex") {
+    if (!all.some((c) => c.name === process.argv[4])) { console.error("ragon-docs: no collection named \`" + process.argv[4] + "\`"); process.exit(1); }
   } else if (verb === "status") {
-    console.log(JSON.stringify({ collections: all, runtime_missing: null }));
+    if (!process.argv.slice(4).includes("--json")) { console.error("ragon-docs: expected --json"); process.exit(1); }
+    console.log(JSON.stringify({ collections: all, runtime_missing: null, ocr_missing: null, network: "none: local only, unaffected by /airgapped" }));
     process.exit(0);
+  } else if (verb === "locate") {
+    if (!process.argv.slice(5).includes("--json")) { console.error("ragon-docs: expected --json"); process.exit(1); }
+    const parts = String(process.argv[4] || "").split("/");
+    const col = all.find((c) => c.name === parts[0]);
+    const n = Number(parts[1]);
+    const entries = col && fs.existsSync(col.root) ? fs.readdirSync(col.root).filter((f) => !f.startsWith(".")).sort() : [];
+    if (!col || !Number.isInteger(n) || n < 1 || n > entries.length) { console.error("ragon-docs: no document " + parts[0] + ":" + parts[1]); process.exit(1); }
+    const hit = pathMod.join(col.root, entries[n - 1]);
+    console.log(JSON.stringify({ doc_id: parts[0] + ":" + n, path: hit, rel: entries[n - 1], kind: "markdown", title: entries[n - 1], size: fs.statSync(hit).size }));
+    process.exit(0);
+  } else {
+    console.error("ragon-docs: unrecognized subcommand: " + verb);
+    process.exit(1);
   }
   fs.writeFileSync(file, JSON.stringify(all));
   console.log("ok");

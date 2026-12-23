@@ -10,8 +10,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+const INITIAL_HOME = os.homedir();
+
 /** Whether this run must have the real launcher (opt-in; the Linux desktop job of release-build.yml sets it for the air-gap test only). */
 export const requireReal = (): boolean => process.env.RAGON_REQUIRE_REAL === "1";
+
+/** Whether this run must have both real `ragon` and `ragon-docs` (CI sets RAGON_REAL_DOCS=1). */
+export const requireRealDocs = (): boolean => process.env.RAGON_REAL_DOCS === "1";
 
 /** The real launcher's path, or null when there is none and the run does not require one. */
 export function realRagon({ allowRagonBin = false } = {}): string | null {
@@ -28,11 +33,50 @@ export function realRagon({ allowRagonBin = false } = {}): string | null {
       }
     }
   }
-  if (!found && requireReal()) {
+  if (!found && (requireReal() || requireRealDocs())) {
     const sources = allowRagonBin ? "RAGON_REAL_BIN, RAGON_BIN, or PATH" : "RAGON_REAL_BIN or PATH";
-    throw new Error(`RAGON_REQUIRE_REAL=1 but no real ragon was found (${sources})`);
+    const why = requireReal() ? "RAGON_REQUIRE_REAL=1" : "RAGON_REAL_DOCS=1";
+    throw new Error(`${why} but no real ragon was found (${sources})`);
   }
   return found;
+}
+
+/**
+ * The real `ragon-docs` binary (Linux local file index), resolved before any scratch HOME hides the
+ * install directory; fails closed when `RAGON_REAL_DOCS=1`.
+ */
+export function realRagonDocs(ragon: string | null = realRagon()): string | null {
+  const named = process.env.RAGON_DOCS_BIN?.trim();
+  let found: string | null = null;
+  if (named) {
+    if (fs.existsSync(named)) found = fs.realpathSync.native(named);
+  } else if (process.platform === "linux") {
+    const candidates: string[] = [];
+    if (ragon && fs.existsSync(ragon)) {
+      candidates.push(path.join(path.dirname(fs.realpathSync.native(ragon)), "ragon-docs"));
+    }
+    candidates.push(path.join(INITIAL_HOME, ".local", "share", "dreamference", "ragon", "bin", "ragon-docs"));
+    for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(dir, "ragon-docs"));
+    }
+    const hit = candidates.find((file) => fs.existsSync(file));
+    if (hit) found = fs.realpathSync.native(hit);
+  }
+  if ((!ragon || !found) && requireRealDocs()) {
+    throw new Error("RAGON_REAL_DOCS=1 but real ragon or ragon-docs was not found (RAGON_REAL_BIN / RAGON_DOCS_BIN)");
+  }
+  return found;
+}
+
+/** Whether PDFium, ONNX Runtime and the embedding model are installed beside `ragonDocs`. */
+export function docsRuntimeInstalled(ragonDocs: string): boolean {
+  const binDir = path.dirname(fs.realpathSync.native(ragonDocs));
+  const libDir = process.env.RAGON_DOCS_LIB_DIR?.trim() || path.resolve(binDir, "..", "lib", "ragon-docs");
+  const modelDir = process.env.RAGON_DOCS_MODEL_DIR?.trim() || path.resolve(binDir, "..", "models", "snowflake-arctic-embed-m-v2.0-int8");
+  return (
+    ["libpdfium.so", "libonnxruntime.so"].every((name) => fs.existsSync(path.join(libDir, name))) &&
+    ["model.onnx", "tokenizer.json"].every((name) => fs.existsSync(path.join(modelDir, name)))
+  );
 }
 
 /** The real launcher's version line; shows in a failing run which build was tested. */
@@ -112,14 +156,28 @@ export function packagedAppExecutable(outDir: string, env: NodeJS.ProcessEnv = p
  */
 export async function withCleanHome<T>(body: (home: string) => Promise<T>): Promise<T> {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-real-")));
-  const names = ["HOME", "USERPROFILE", "CODEX_HOME", "DREAMFERENCE_RAGON_AIRGAPPED", "DREAMFERENCE_CONFIG_PATH", "DREAMFERENCE_RAGON_NODE"];
+  const names = [
+    "HOME",
+    "USERPROFILE",
+    "CODEX_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "DREAMFERENCE_RAGON_AIRGAPPED",
+    "DREAMFERENCE_CONFIG_PATH",
+    "DREAMFERENCE_RAGON_NODE",
+    "RAGON_DOCS_BIN",
+    "RAGON_DOCS_TEST_HOST",
+    "RAGON_DOCS_TEST_EMBEDDER",
+  ];
   const saved = names.map((name) => [name, process.env[name]] as const);
   try {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     process.env.CODEX_HOME = path.join(home, ".ragon");
+    process.env.XDG_DATA_HOME = path.join(home, ".local", "share");
+    process.env.XDG_CONFIG_HOME = path.join(home, ".config");
     fs.mkdirSync(process.env.CODEX_HOME, { recursive: true });
-    for (const name of names.slice(3)) delete process.env[name];
+    for (const name of names.slice(5)) delete process.env[name];
     return await body(home);
   } finally {
     for (const [name, value] of saved) {
@@ -128,4 +186,16 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
     }
     fs.rmSync(home, { recursive: true, force: true });
   }
+}
+
+/** Runs `body` in a scratch home wired to the real `ragonDocs` binary without user-systemd/bwrap host side effects. */
+export async function withCleanDocsHome<T>(ragonDocs: string, body: (home: string, codexHome: string) => Promise<T>): Promise<T> {
+  const hasRuntime = docsRuntimeInstalled(ragonDocs);
+  return withCleanHome(async (home) => {
+    const codexHome = process.env.CODEX_HOME!;
+    process.env.RAGON_DOCS_BIN = ragonDocs;
+    process.env.RAGON_DOCS_TEST_HOST = "direct";
+    if (!hasRuntime) process.env.RAGON_DOCS_TEST_EMBEDDER = "1";
+    return body(home, codexHome);
+  });
 }
