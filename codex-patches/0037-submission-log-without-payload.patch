@@ -1,20 +1,24 @@
 diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
 --- a/codex-rs/core/src/session/handlers.rs
 +++ b/codex-rs/core/src/session/handlers.rs
-@@ -425,7 +425,4 @@ pub(super) async fn submission_loop(
-     while let Ok(sub) = rx_sub.recv().await {
--        if matches!(sub.op, Op::ResolveElicitation { .. }) {
--            debug!(submission_id = %sub.id, operation = sub.op.kind(), "Submission");
--        } else {
+@@ -428,3 +428,4 @@ pub(super) async fn submission_loop(
+         } else {
 -            debug!(?sub, "Submission");
--        }
-+        // Ragon: no payload (a prompt) in logs_2.sqlite.
-+        debug!(submission_id = %sub.id, operation = sub.op.kind(), "Submission");
-         let dispatch_span = submission_dispatch_span(&sub);
++            // Ragon: no payload (a prompt) in a log.
++            debug!(submission_id = %sub.id, operation = sub.op.kind(), "Submission");
+         }
 diff --git a/codex-rs/state/src/log_db.rs b/codex-rs/state/src/log_db.rs
 --- a/codex-rs/state/src/log_db.rs
 +++ b/codex-rs/state/src/log_db.rs
-@@ -85,2 +85,4 @@ pub fn default_filter() -> Targets {
+@@ -48,3 +48,6 @@ use tracing_subscriber::fmt::FormatFields;
+ use tracing_subscriber::fmt::FormattedFields;
+-use tracing_subscriber::fmt::format::DefaultFields;
++// Ragon: rows without text.
++#[path = "../../ragon/src/codex_log_rows.rs"]
++mod rows;
++use rows::DefaultFields;
+ use tracing_subscriber::registry::LookupSpan;
+@@ -85,2 +88,4 @@ pub fn default_filter() -> Targets {
          .with_target("codex_tui::streaming::table_holdback", LevelFilter::DEBUG)
 +        // Ragon: reply text, as above.
 +        .with_target("codex_tui::markdown_stream", LevelFilter::DEBUG)
