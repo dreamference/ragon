@@ -10,7 +10,10 @@ const { RemoteAwake } = require(process.argv[2]);
 const { remoteSessionsEnabled } = require(process.argv[3]);
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "remote-awake-"));
-app.setPath("userData", home);
+// The hosted runner owns the profile until Electron has finished shutting down.
+const profile = process.env.RAGON_NATIVE_AWAKE_PROFILE || home;
+fs.mkdirSync(profile, { recursive: true });
+app.setPath("userData", profile);
 // A disposable session-bus fixture can confirm that Electron reached the Linux backend.
 async function assertNativeTrace(expected) {
   const trace = process.env.RAGON_NATIVE_INHIBIT_TRACE;
@@ -25,25 +28,27 @@ async function assertNativeTrace(expected) {
   assert.deepEqual(actual, expected, "native Linux inhibit calls");
 }
 
+const originalStart = powerSaveBlocker.start;
 app.whenReady().then(async () => {
   const starts = [];
-  const start = powerSaveBlocker.start.bind(powerSaveBlocker);
   powerSaveBlocker.start = (type) => {
     assert.equal(type, "prevent-app-suspension");
-    const id = start(type);
+    const id = originalStart.call(powerSaveBlocker, type);
     starts.push(id);
     return id;
   };
   for (const gate of [true, false]) {
     fs.writeFileSync(path.join(home, "config.toml"), `[features]\nremote_sessions = ${gate}\n`);
+    starts.length = 0;
     let external;
     const awake = new RemoteAwake(() => remoteSessionsEnabled(home), (listener) => {
       external = listener;
       listener(true);
       return () => { external = undefined; };
     });
-    starts.length = 0;
     try {
+      awake.setPreference(false);
+      assert.equal(starts.length, 0, "the off preference must acquire no blocker");
       awake.setPreference(true);
       assert.equal(starts.length, gate ? 1 : 0, "blocker acquisition must follow the release gate");
       if (gate) {
@@ -71,8 +76,10 @@ app.whenReady().then(async () => {
       awake.setPreference(false);
     }
   }
-}).finally(() => fs.rmSync(home, { recursive: true, force: true }))
-  .then(() => app.exit(0), (error) => {
+}).finally(() => {
+  powerSaveBlocker.start = originalStart;
+  fs.rmSync(home, { recursive: true, force: true });
+}).then(() => app.quit(), (error) => {
     console.error(error);
     app.exit(1);
   });
