@@ -611,6 +611,7 @@ class ModelGateClaudeRoute:
                 async with nodes.opened(asked) as answer:
                     yield answer
                 return
+            nodes.goes_direct((POST, CHAT_PATH, call.headers), call.subject, call.peer)
         self.check_own(call)
         with contextlib.nullcontext() if nodes is None else nodes.seat(POST, CHAT_PATH):
             reader, writer = await asyncio.wait_for(
