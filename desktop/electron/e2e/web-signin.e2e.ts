@@ -4,8 +4,8 @@
 //
 // Two ways to run it, both with a mode-700 folder holding the TEST accounts' credentials in files, never
 // in arguments or the environment, never printed:
-//   - against a throwaway node the harness (`scripts/web_signin_browser_run.py`) starts on a loopback port with its
-//     own HOME and accounts service;
+//   - against throwaway nodes the harness (`scripts/web_signin_browser_run.py`, run by the release build) starts
+//     on loopback ports, each with its own HOME, a real accounts service and the built `ragon` as its agent;
 //   - against a spare real node (`scripts/web_signin_release_check.py`, the release check): sign in through
 //     the page and see Admin.
 // Environment:
@@ -56,8 +56,10 @@ test.afterAll(async () => {
 });
 
 const userUrl = process.env.RAGON_WEB_SIGNIN_USER_URL ?? "";
-// The signed-in page: the view switch (Ask, Work and, for an admin, Admin) is a row of buttons.
-const view = (page: Page, name: RegExp) => page.getByRole("navigation", { name: /view/i }).getByRole("button", { name });
+// The signed-in page once the node's agent answers: one Mode button (its menu has Ask and Work) and, for an
+// admin, an Admin button beside it.
+const mode = (page: Page) => page.getByRole("button", { name: "Mode", exact: true });
+const adminButton = (page: Page) => page.getByRole("button", { name: "Admin", exact: true });
 const nameField = (page: Page) => page.getByLabel(/^(user ?name|name)$/i);
 const passwordField = (page: Page) => page.getByLabel(/^password$/i);
 
@@ -82,6 +84,24 @@ async function signIn(page: Page, who: { name: string; password: string }): Prom
   await page.getByRole("button", { name: /^sign in$/i }).click();
 }
 
+/** The page of a signed-in person is open; a first visit's welcome is put away. */
+async function opened(page: Page): Promise<void> {
+  await page.addLocatorHandler(page.getByRole("dialog", { name: /^welcome/i }), (dialog) => dialog.getByRole("button", { name: /^not now$/i }).click());
+  await expect(mode(page)).toBeAttached({ timeout: 60_000 });
+}
+
+/** Ask and Work are both offered, and Work opens. */
+async function worksInAskAndWork(page: Page): Promise<void> {
+  await opened(page);
+  // At phone size the chats and the Mode button are in the drawer.
+  if (phone) await page.locator(".menu-toggle").click();
+  await mode(page).click();
+  const menu = page.getByRole("menu", { name: "Mode" });
+  await expect(menu.getByRole("menuitemradio", { name: /^ask/i })).toBeVisible();
+  await menu.getByRole("menuitemradio", { name: /^work/i }).click();
+  await expect(mode(page)).toHaveText(/work/i);
+}
+
 test("1: a person with no session sees a username and password, and no pairing", async () => {
   const { context, page } = await open(url);
   await expect(nameField(page)).toBeVisible();
@@ -96,19 +116,25 @@ test("2: the right username and password sign in; the menu shows the name; Ask a
   test.skip(!who, "no admin-user and admin-pass in the folder");
   const { context, page } = await open();
   await signIn(page, who!);
-  await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
-  await expect(view(page, /^work$/i)).toBeVisible();
+  await worksInAskAndWork(page);
   await context.close();
 });
 
-// The header chip with the account's name needs the agent's account state, which a throwaway node
-// without an app-server cannot give: it runs on the release check's real node (RAGON_WEB_SIGNIN_NAME_CHIP=1).
+// The menu names the account the node's agent is signed in to, which a throwaway node has not: it runs on
+// the release check's real node (RAGON_WEB_SIGNIN_NAME_CHIP=1). Test 5 reads the name on the Account page.
 test("2b: the account menu shows the signed-in name and offers Sign out", async () => {
-  test.skip(!process.env.RAGON_WEB_SIGNIN_NAME_CHIP, "needs a node with a running app-server");
+  test.skip(!process.env.RAGON_WEB_SIGNIN_NAME_CHIP, "needs a node whose agent is signed in");
   const who = account("admin");
   const { context, page } = await open();
   await signIn(page, who!);
-  await expect(page.getByText(who!.name).first()).toBeVisible({ timeout: 30_000 });
+  await opened(page);
+  const face = page.locator(".avatar-button");
+  // At phone size the rail with the account's face is in the drawer.
+  if (!(await face.isVisible())) await page.locator(".menu-toggle").click();
+  await face.click();
+  const menu = page.locator(".avatar-menu");
+  await expect(menu).toContainText(who!.name, { timeout: 30_000 });
+  await expect(menu.getByRole("menuitem", { name: /^log out$/i })).toBeVisible();
   await context.close();
 });
 
@@ -117,7 +143,8 @@ test("3: an admin sees Admin; a user does not and is refused its API", async () 
   test.skip(!admin, "no admin-user and admin-pass in the folder");
   const first = await open();
   await signIn(first.page, admin!);
-  await expect(view(first.page, /^admin$/i)).toBeVisible({ timeout: 30_000 });
+  await opened(first.page);
+  await expect(adminButton(first.page)).toBeAttached();
   await first.context.close();
   const user = account("user");
   // A node serves one account, so a user-role account is signed in on a node of its own (userUrl).
@@ -126,7 +153,8 @@ test("3: an admin sees Admin; a user does not and is refused its API", async () 
     await signIn(second.page, user);
     await expect(nameField(second.page)).toHaveCount(0, { timeout: 30_000 });
     await expect(second.page.getByRole("heading", { name: /^sign in$/i })).toHaveCount(0);
-    await expect(view(second.page, /^admin$/i)).toHaveCount(0);
+    await opened(second.page);
+    await expect(adminButton(second.page)).toHaveCount(0);
     const refused = await second.context.request.get(new URL("/api/admin/status", userUrl).toString());
     expect([401, 403, 404]).toContain(refused.status());
     await second.context.close();
@@ -138,7 +166,7 @@ test("9: the password is in no URL and in no storage, the cookie is HttpOnly and
   test.skip(!who, "no admin-user and admin-pass in the folder");
   const { context, page, seen } = await open();
   await signIn(page, who!);
-  await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+  await opened(page);
   expect(seen.filter((u) => u.includes(encodeURIComponent(who!.password)) || u.includes(who!.password))).toEqual([]);
   const storage = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
   expect(storage.includes(who!.password)).toBe(false);
@@ -157,9 +185,9 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   test.skip(!who, "no admin-user and admin-pass in the folder");
   const { context, page } = await open();
   await signIn(page, who!);
-  await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+  await opened(page);
   const old = await context.cookies();
-  // Sign out from the Account page (the header chip needs an app-server, see 2b).
+  // Sign out from the Account page (the menu needs a signed-in agent, see 2b).
   await page.goto(new URL("/account", url).toString());
   await page.getByRole("button", { name: /sign out/i }).click();
   await page.waitForLoadState("networkidle");
@@ -173,6 +201,35 @@ test("8: signing out returns to the sign-in screen and the old session cookie is
   const answer = await replay.request.get(new URL("/", url).toString());
   expect([401, 403, 404]).toContain(answer.status());
   await replay.close();
+  await context.close();
+});
+
+test("5: a user-role account signs in, has Ask and Work, and signs out", async () => {
+  const who = account("user");
+  test.skip(!who || !userUrl, "needs the harness's node of a user-role account");
+  const { context, page } = await open(loginAt(userUrl));
+  await signIn(page, who!);
+  await worksInAskAndWork(page);
+  await page.goto(new URL("/account", userUrl).toString());
+  await expect(page.getByText(who!.name).first()).toBeVisible();
+  await page.getByRole("button", { name: /sign out/i }).click();
+  await page.waitForLoadState("networkidle");
+  await page.goto(loginAt(userUrl));
+  await expect(nameField(page)).toBeVisible({ timeout: 30_000 });
+  await context.close();
+});
+
+test("6: a right password of an account this node does not serve opens nothing", async () => {
+  const who = account("user");
+  test.skip(!who || !userUrl, "needs the harness's user-role account");
+  const { context, page } = await open();
+  await signIn(page, who!);
+  await expect(page.getByRole("alert").or(page.locator("#message:not(:empty)")).first()).toBeVisible({ timeout: 30_000 });
+  await expect(nameField(page)).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("ragon.session"))).toBeNull();
+  await expect(mode(page)).toHaveCount(0);
+  const refused = await context.request.get(url);
+  expect([401, 403, 404]).toContain(refused.status());
   await context.close();
 });
 
@@ -212,12 +269,12 @@ if (fixtureCommand) {
     const first = await open(loginAt(base));
     try {
       await signIn(first.page, who);
-      const newPassword = first.page.getByLabel(/^new password$/i);
+      const newPassword = first.page.getByLabel(/^new password/i);
       await expect(newPassword).toBeVisible();
-      await expect(view(first.page, /^ask$/i)).toHaveCount(0);
+      await expect(mode(first.page)).toHaveCount(0);
       await newPassword.fill(replacement);
       await first.page.getByRole("button", { name: /^sign in$/i }).click();
-      await expect(view(first.page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+      await opened(first.page);
     } finally {
       await first.context.close();
     }
@@ -225,7 +282,7 @@ if (fixtureCommand) {
     const fresh = await open(loginAt(base));
     try {
       await signIn(fresh.page, { name: who.name, password: replacement });
-      await expect(view(fresh.page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+      await opened(fresh.page);
     } finally {
       await fresh.context.close();
     }
@@ -234,7 +291,7 @@ if (fixtureCommand) {
     try {
       await signIn(used.page, who);
       await expect(used.page.locator("#message")).toHaveText(/sign in failed/i);
-      await expect(view(used.page, /^ask$/i)).toHaveCount(0);
+      await expect(mode(used.page)).toHaveCount(0);
     } finally {
       await used.context.close();
     }
@@ -245,12 +302,12 @@ if (fixtureCommand) {
     const { context, page } = await open(loginAt(base));
     try {
       await signIn(page, who);
-      await expect(view(page, /^ask$/i)).toBeVisible({ timeout: 30_000 });
+      await opened(page);
       changeFixture("remove");
       const next = await page.goto(base);
       expect(next?.status()).toBe(401);
       await expect(nameField(page)).toBeVisible();
-      await expect(view(page, /^ask$/i)).toHaveCount(0);
+      await expect(mode(page)).toHaveCount(0);
       await page.goto(loginAt(base));
       await signIn(page, who);
       await expect(page.locator("#message")).toHaveText(/sign in failed/i);
@@ -264,13 +321,14 @@ if (fixtureCommand) {
     const { context, page } = await open(loginAt(base));
     try {
       await signIn(page, who);
-      await expect(view(page, /^admin$/i)).toBeVisible({ timeout: 30_000 });
+      await opened(page);
+      await expect(adminButton(page)).toBeAttached();
       expect(await adminNodesStatus(page)).toBe(200);
       changeFixture("demote");
       expect(await adminNodesStatus(page)).toBe(404);
       // The signed-in UI reads the role again on its regular 30-second account refresh.
-      await expect(view(page, /^admin$/i)).toHaveCount(0, { timeout: 40_000 });
-      await expect(view(page, /^ask$/i)).toBeVisible();
+      await expect(adminButton(page)).toHaveCount(0, { timeout: 40_000 });
+      await expect(mode(page)).toBeAttached();
     } finally {
       await context.close();
     }
