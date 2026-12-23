@@ -601,7 +601,7 @@ mod real_app_server {
                             break pos;
                         }
                     };
-                    let head = String::from_utf8_lossy(&raw[..header_end]);
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
                     let first_line = head.lines().next().unwrap_or_default();
                     let mut parts = first_line.split_whitespace();
                     let method = parts.next().unwrap_or_default();
