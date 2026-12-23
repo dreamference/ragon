@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use support::mcp_client::{Client, McpSession};
 use support::recorder::{
-    SiteRequest, assert_consent_never_prompted, assert_markers_absent_from_outputs,
+    Recorder, SiteRequest, assert_consent_never_prompted, assert_markers_absent_from_outputs,
     assert_markers_absent_from_replies, assert_never_attached_to_user_tabs,
     assert_no_planted_requests, assert_only_allowlisted_methods,
 };
@@ -107,10 +107,15 @@ struct Done {
     raw: Vec<String>,
 }
 
+/// The recorder keeps nothing unless the fixture's configuration turns it on.
+fn enabled_recorder() -> Recorder {
+    Recorder::from_config("[features]\nbrowser_sim_recorder = true")
+}
+
 impl Run {
     fn start(mode: Mode, new_sites: NewSites) -> Self {
         let sites = Sites::start();
-        let user = SimulatedUserBrowser::start_stand_in(Consent::Allow, &sites);
+        let user = SimulatedUserBrowser::start_stand_in(Consent::Allow, &sites, enabled_recorder());
         let attached = attach(&AttachOptions {
             candidates: vec![Candidate { browser: "Simulated Chromium".into(), root: user.profile_root() }],
             consent_timeout: Duration::from_secs(10),
@@ -817,7 +822,7 @@ fn uploads_and_a_loose_submit_button_are_refused_whoever_approves() {
 #[test]
 fn an_unattended_session_never_attaches_for_any_page() {
     let sites = Sites::start();
-    let user = SimulatedUserBrowser::start_stand_in(Consent::Nobody, &sites);
+    let user = SimulatedUserBrowser::start_stand_in(Consent::Nobody, &sites, enabled_recorder());
     let result = attach(&AttachOptions {
         candidates: vec![Candidate { browser: "Simulated Chromium".into(), root: user.profile_root() }],
         consent_timeout: Duration::from_secs(2),

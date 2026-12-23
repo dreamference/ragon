@@ -10,7 +10,7 @@ use ragon_browser::turn;
 use serde_json::{Value, json};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,32 +21,26 @@ const THREAD_ID: &str = "thr-1";
 /// The owner of a turn: the server watches its socket to learn the turn is alive.
 pub struct TurnOwner {
     _watchers: Arc<Mutex<Vec<UnixStream>>>,
+    _listening: super::Listening,
 }
 
 impl TurnOwner {
     pub fn start(channel: &str, turn_id: &str) -> Self {
         let path = turn::socket_path(channel, turn_id).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let listener = UnixListener::bind(&path).unwrap();
         let watchers: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
         let held = Arc::clone(&watchers);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let held = Arc::clone(&held);
-                std::thread::spawn(move || {
-                    let mut signal = [0u8];
-                    if stream.read_exact(&mut signal).is_err() {
-                        return;
-                    }
-                    let _ = stream.write_all(&signal);
-                    if signal[0] == turn::WATCH {
-                        held.lock().unwrap().push(stream);
-                    }
-                });
+        let listening = super::Listening::unix(&path, move |mut stream: UnixStream| {
+            let mut signal = [0u8];
+            if stream.read_exact(&mut signal).is_err() {
+                return;
+            }
+            let _ = stream.write_all(&signal);
+            if signal[0] == turn::WATCH {
+                held.lock().unwrap().push(stream);
             }
         });
-        Self { _watchers: watchers }
+        Self { _watchers: watchers, _listening: listening }
     }
 }
 

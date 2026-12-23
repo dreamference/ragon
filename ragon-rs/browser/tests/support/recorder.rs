@@ -276,7 +276,7 @@ pub fn assert_never_attached_to_user_tabs(
     let created = recorder.created_targets();
     let sessions: HashSet<String> = recorder.state.lock().unwrap().sessions.clone();
     let mut bad = Vec::new();
-    let adopted: HashSet<String> = recorder.0.lock().unwrap().adopted.clone();
+    let adopted: HashSet<String> = recorder.state.lock().unwrap().adopted.clone();
     // Tabs the server has open: it opens a window of its own only for the first one, as the
     // scope does (`owned == 0`), so a tab opened after every other was closed is a first again.
     let mut live = 0usize;
