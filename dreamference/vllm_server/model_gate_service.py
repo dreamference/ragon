@@ -1501,9 +1501,9 @@ class ModelGateService:
         if self.nodes is None or (plan is not None and plan.functions):
             return None
         peer_address, (user, subject, forward) = context
-        state = self.state(self.state_dir)
-        if state["state"] == STATE_CLOSED and self.from_networks(peer_address, state["networks"]):
-            return None  # the run's own: it measures the engine it holds
+        run_networks = self.state(self.state_dir).get("networks") or []
+        if self.from_networks(peer_address, run_networks):
+            return None  # the run's own, paused or not: it measures this machine's engine
         caller = (user, subject, peer_address)
         return await self.nodes.answer(reader, writer, request, caller, forward)
 
@@ -1527,7 +1527,8 @@ class ModelGateService:
         if self.allows(state, peer_address, method, path):
             return False
         framing = self.framing(headers) if forward[1] is None else ("none", 0)  # the body was read
-        await self.refuse(reader, writer, state, framing, False, (method, path, peer_address))
+        waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        await self.refuse(reader, writer, state, framing, waits, (method, path, peer_address))
         return True
 
     # -- the remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6) -------

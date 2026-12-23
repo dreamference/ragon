@@ -420,7 +420,7 @@ def test_a_held_node_gets_no_new_request_and_its_sessions_move_until_the_release
     with front.send({"model": "m", "input": "hi", "stream": True}, "thread-id: s1") as runs:
         front.until(lambda: first.engine.running == 1)
         hold(first)
-        time.sleep(3.5)  # one check
+        time.sleep(6.5)  # two checks
         before = len(first.engine.bodies)
         for session in ("s1", "s2", "s3", "s4"):
             assert front.turn(session) == second.engine.model
@@ -484,6 +484,8 @@ def test_the_own_engine_of_a_held_primary_serves_the_run_and_nobody_else(machine
     assert front.engine.bodies == []
     hold(front, "127.0.0.0/8")
     assert front.turn("s1") == "m", "the run measures the engine that it holds"
+    (front.folder / "pause.json").write_text(json.dumps({"until": time.time() + 60}))
+    assert front.turn("s2") == "m", "and that engine while it is paused"
     assert a.engine.bodies == b.engine.bodies == []
 
 
