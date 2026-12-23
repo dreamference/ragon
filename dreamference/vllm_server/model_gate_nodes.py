@@ -151,20 +151,22 @@ class ModelGateNodes:
         if asked is None:
             return False
         tap = self.gate.usage_tap(method, path, headers)
+        tagged = tap is not None
         if tap is not None and subject is not None:
             tap["user"] = user
+        tap = tap or {"carry": b"", "usage": None}  # the routing log counts every request's tokens
         client = self.module("tapped_client").TappedClient(
             writer,
             self.gate.answer_headers(method, path, headers),
-            None if tap is None else lambda piece: self.gate.feed_usage(tap, piece),
+            lambda piece: self.gate.feed_usage(tap, piece),
         )
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
         try:
-            await self.front.run(asked, client, gone)
+            await self.front.run(asked, client, gone, tap)
         finally:
             gone.cancel()
             await asyncio.gather(gone, return_exceptions=True)
-            self.gate.log_usage(tap)
+            self.gate.log_usage(tap if tagged else None)
         return True
 
     def asked(self, path: str, head: bytes, body: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401

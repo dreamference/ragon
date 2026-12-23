@@ -471,3 +471,64 @@ def test_a_node_learns_a_scope_and_a_session_and_no_user(tmp_path):
     nobody = asked([], None, "192.0.2.1")
     assert scope_of(nobody) is None
     assert nobody.session != asked([], None, "192.0.2.2").session
+
+
+def routed(front):
+    """The lines of the primary's routing log."""
+    path = front.folder / "runtime" / "routing.jsonl"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def test_each_finished_request_writes_one_line_and_nothing_it_said(machines):
+    front, a, b = machines
+    mark = "MARKER7f3c"
+
+    def says_it(call, body):
+        answer = {"output": [{"type": "function_call", "name": mark, "arguments": mark}]}
+        call.reply(200, json.dumps({**answer, "usage": USAGE}).encode())
+
+    def fails(call, body):
+        call.reply(500, json.dumps({"error": {"message": mark, "code": mark}}).encode())
+
+    for machine in machines:
+        machine.engine.answer = says_it
+    tool = {"type": "function", "name": mark, "parameters": {}}
+    body = {"model": "m", "input": mark, "tools": [tool]}
+    headers = (f"thread-id: {mark}", f"Cookie: {mark}", "X-Ragon-Job: job-1")
+    answer = front.post(body, *headers)
+    assert answer.startswith(b"HTTP/1.1 200 ") and mark.encode() in answer
+    front.until(lambda: len(routed(front)) == 1)
+    (row,) = routed(front)
+    assert set(row) >= {"time", "user", "session", "node", "duration_s"}
+    assert re.fullmatch("[0-9a-f]{64}", row["session"])
+    assert row["node"] in (NODE, OTHER) and row["user"] is None
+    assert (row["tokens_in"], row["tokens_out"]) == (7, 3)
+    assert (row["outcome"], row["status"], row["retries"]) == ("finished", 200, 0)
+
+    assert front.post({"model": "m", "input": mark + " word" * 5000}).startswith(b"HTTP/1.1 400 ")
+    front.until(lambda: len(routed(front)) == 2)
+    long = routed(front)[1]
+    assert (long["outcome"], long["error"]) == ("refused", "context_length_exceeded")
+    assert long["node"] is None and long["tokens_in"] is None
+
+    for machine in machines:
+        machine.engine.answer = fails
+    assert front.post(body).startswith(b"HTTP/1.1 500 ")
+    front.until(lambda: len(routed(front)) == 3)
+    failed = routed(front)[2]
+    assert (failed["outcome"], failed["status"], failed["retries"]) == ("failed", 500, 1)
+
+    text = (front.folder / "runtime" / "routing.jsonl").read_text(encoding="utf-8")
+    assert mark not in text and "127.0.0.1" not in text
+
+
+def test_a_client_that_leaves_has_its_line(machines):
+    front, a, b = machines
+    for machine in machines:
+        machine.engine.free.clear()
+    with front.send({"model": "m", "input": "hi", "stream": True}, "thread-id: s1"):
+        front.until(lambda: a.engine.running + b.engine.running == 1)
+    front.until(lambda: len(routed(front)) == 1)
+    (row,) = routed(front)
+    assert (row["outcome"], row["tokens_out"]) == ("client-gone", None)

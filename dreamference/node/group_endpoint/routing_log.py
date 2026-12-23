@@ -1,0 +1,126 @@
+"""The routing log: one line per finished request (specs/DREAMFERENCE_FRONTDOOR.md, R52).
+
+The file is `runtime/routing.jsonl` in the gate's state on the primary, one JSON object a line,
+readable by its owner (the admin who started the server) only. At `LIMIT_BYTES` it becomes
+`routing.jsonl.1`, which replaces the one before.
+
+A line holds routing facts and nothing a client or a node wrote: no prompt, answer, header, key,
+model or tool name, error text or address. A request without an account has no user: what the
+FrontDoor knows it by is made from its address.
+
+A thread of its own writes, so a slow or full disk or a missing folder loses lines and never
+delays or stops a request.
+"""
+
+import contextlib
+import json
+import os
+import queue
+import threading
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Final
+
+from dreamference.node.group_endpoint.door_request import ANONYMOUS, DoorRequest
+from dreamference.node.group_endpoint.forward_result import ForwardResult
+
+# The folder of the gate's state that its container may write (`model_gate.RUNTIME_DIR`).
+RUNTIME_DIR: Final[str] = "runtime"
+FILE_NAME: Final[str] = "routing.jsonl"
+LIMIT_BYTES: Final[int] = 16 << 20
+# Lines that wait for the disk; more are dropped.
+WAITING: Final[int] = 1000
+FILE_MODE: Final[int] = 0o600
+CLOSE_S: Final[float] = 2.0
+
+
+class RoutingLog:
+    """Writes the lines of a primary's finished requests."""
+
+    def __init__(self, state_dir: Path, limit: int = LIMIT_BYTES) -> None:
+        """Set up; nothing is opened or started before the first line.
+
+        Args:
+            state_dir: The gate's state.
+            limit: The size at which the file is rotated.
+        """
+        self.path = state_dir / RUNTIME_DIR / FILE_NAME
+        self._limit = limit
+        self._lines: queue.Queue[bytes | None] = queue.Queue(WAITING)
+        self._writer: threading.Thread | None = None
+
+    def add(
+        self,
+        asked: DoorRequest,
+        result: ForwardResult,
+        duration_s: float,
+        tap: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Hand one finished request to the writer; it never waits.
+
+        Args:
+            asked: The request.
+            result: How it ended.
+            duration_s: From its arrival to its end.
+            tap: The gate's usage tap, whose `usage` is the answer's, or None.
+        """
+        usage = (tap or {}).get("usage") or {}
+        record = {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "user": None if asked.user.startswith(ANONYMOUS) else asked.user,
+            "session": asked.session,
+            "node": result.node_id or None,
+            "tokens_in": self._count(usage, "input_tokens", "prompt_tokens"),
+            "tokens_out": self._count(usage, "output_tokens", "completion_tokens"),
+            "duration_s": round(duration_s, 3),
+            "outcome": result.outcome,
+            "status": result.status,
+            "error": result.code or None,
+            "retries": result.retries,
+        }
+        try:
+            if self._writer is None or not self._writer.is_alive():
+                self._writer = threading.Thread(target=self._write, daemon=True)
+                self._writer.start()
+            self._lines.put_nowait(json.dumps(record, separators=(",", ":")).encode() + b"\n")
+        except (queue.Full, RuntimeError):  # RuntimeError: no thread can be started
+            pass
+
+    def close(self) -> None:
+        """Write what waits, as far as the disk takes it in time, and end the writer."""
+        writer, self._writer = self._writer, None
+        if writer is None:
+            return
+        try:
+            self._lines.put(None, timeout=CLOSE_S)
+        except queue.Full:
+            return
+        writer.join(CLOSE_S)
+
+    @staticmethod
+    def _count(usage: Mapping[str, Any], *names: str) -> int | None:
+        """A number of tokens; only a number is taken from what a node sent."""
+        for name in names:
+            found = usage.get(name)
+            if type(found) is int:
+                return found
+        return None
+
+    def _write(self) -> None:
+        while (line := self._lines.get()) is not None:
+            with contextlib.suppress(OSError):  # the line is lost, not the answer
+                self._append(line)
+
+    def _append(self, line: bytes) -> None:
+        try:
+            if self.path.stat().st_size + len(line) > self._limit:
+                self.path.replace(f"{self.path}.1")
+        except FileNotFoundError:
+            pass
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(self.path, flags, FILE_MODE)
+        try:
+            os.write(descriptor, line)
+        finally:
+            os.close(descriptor)
