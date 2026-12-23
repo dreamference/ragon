@@ -19,6 +19,7 @@ from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, Clu
 from dreamference.node.node_certificate_receiver import PENDING_KEY, NodeCertificateReceiver
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
+OTHER_PAIRING: Final[str] = "this node was paired again since"
 LEAVE_PURPOSE: Final[str] = "ragon-cluster-leave-v1"
 MAX_BYTES: Final[int] = 64 * 1024
 COMPLETION_FILE: Final[str] = "pairing-completion.json"
@@ -101,7 +102,7 @@ class NodeLeave:
         if not (NodeSettings.primary_unchosen() or (follows and follows == (bound or follows))):
             raise ClusterTlsError("this machine does not follow that primary any more")
         if pairing != NodeSettings.pairing():
-            raise ClusterTlsError("this node was paired again since")
+            raise ClusterTlsError(OTHER_PAIRING)
 
     @classmethod
     def serve(cls, source: TextIO, key_tag: str) -> int:

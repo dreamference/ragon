@@ -316,7 +316,7 @@ class NodeRemove:
             message = MESSAGES["node.remove.wipe_later"].format(name=label)
             return cls.answer(False, False, [], [], message)
         notes = cls._spread(removal)
-        if asking and not local_only:
+        if RemovedNodes.unfinished_there(removal) and not local_only:
             result = cls._tell(removal, [])
             result["message"] = " ".join([result["message"], *notes])
             return result

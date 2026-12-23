@@ -133,6 +133,15 @@ class NodeCertificate:
                 raise ClusterTlsError(REMOVED)
             return ClusterAuthority.sign_node(node_id, request)
 
+    @classmethod
+    def pairing_there(cls, record: dict[str, Any]) -> str:
+        """Asks a node for the id of the pairing it has now; empty when it has none.
+
+        Raises:
+            ClusterTlsError: It did not answer.
+        """
+        return str(cls._read(record).get(PAIRING_ID, ""))
+
     @staticmethod
     def _keep_pairing(record: dict[str, Any], pairing: str) -> None:
         """Notes the pairing's id that the node has, when this machine's record has another.

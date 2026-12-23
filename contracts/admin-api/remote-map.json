@@ -1020,7 +1020,8 @@
    "dreamference/node/node_remote.py::NodeRemote.start": 1,
    "dreamference/node/node_remote.py::NodeRemote.stop": 1,
    "dreamference/node/node_remove.py::NodeRemove._confirm_wipe": 1,
-   "dreamference/node/removed_nodes.py::RemovedNodes._ask": 2,
+   "dreamference/node/removed_nodes.py::RemovedNodes._ask": 1,
+   "dreamference/node/removed_nodes.py::RemovedNodes._ask_to_leave": 1,
    "dreamference/node/node_certificate.py::NodeCertificate._read": 1,
    "dreamference/node/node_certificate.py::NodeCertificate._install": 1
   }

@@ -102,7 +102,8 @@ ADDRESS_KEY: Final = "address"
 WIPE_TOKEN_PREFIX: Final[str] = "wipe-token "  # `node authorize` prints it once (node_serve)
 PAIRING_PREFIX: Final[str] = "pairing-id "  # printed beside it: NodeSettings.pairing() of the node
 REMOVED_FOLDER: Final[str] = "removed"  # nodes whose removal is not finished (removed_nodes.py)
-PIN_IN_USE: Final[str] = "pin_in_use"  # in such a record: a new pairing relies on the host pin
+# In such a record: when a new pairing began, which relies on the host pin.
+PIN_IN_USE: Final[str] = "pin_in_use"
 
 
 # IPv4 LAN prefixes: RFC 1918 and link-local. The overlay uses a separate peer map.
@@ -788,21 +789,39 @@ class NodePairing:
         return cls.record_path(node_id).is_file() and not cls.removal_path(node_id).is_file()
 
     @classmethod
-    def publish(cls, record: dict[str, Any]) -> None:
-        """Saves a new pairing. It ends a removal that was still open for the node's last one."""
+    def publish(cls, record: dict[str, Any], *, confirmed: bool = True) -> None:
+        """Saves a new pairing. It ends a removal that was still open for the node's last one.
+
+        Args:
+            record: The pairing record.
+            confirmed: The node answered through the new key. Until then an open removal stays,
+                and the record waits.
+        """
         with cls.node_lock(record["node"]):
-            cls._save(record)
-            cls.removal_path(record["node"]).unlink(missing_ok=True)
+            removal = cls.removal_path(record["node"])
+            if confirmed or not removal.is_file():
+                cls._save(record)
+                removal.unlink(missing_ok=True)
+
+    @classmethod
+    def _drop_unconfirmed(cls, node_id: str) -> None:
+        """Removes the record of a pairing the node did not confirm; an open removal goes on."""
+        with cls.node_lock(node_id):
+            if not cls.removal_path(node_id).is_file():
+                cls.record_path(node_id).unlink(missing_ok=True)
 
     @classmethod
     def _hold_pin(cls, node_id: str) -> None:
-        """Has an open removal leave the host pin alone, which the pairing that begins now uses."""
+        """Has an open removal leave the node and its host pin to the pairing that begins now."""
         from dreamference.node.cluster_tls import ClusterTls
 
         with cls.node_lock(node_id):
             path = cls.removal_path(node_id)
             if path.is_file():
-                kept = {**json.loads(path.read_text(encoding="utf-8")), PIN_IN_USE: True}
+                kept = {
+                    **json.loads(path.read_text(encoding="utf-8")),
+                    PIN_IN_USE: int(time.time()),
+                }
                 ClusterTls.write(path, (json.dumps(kept) + "\n").encode())
 
     @classmethod
@@ -911,11 +930,11 @@ class NodePairing:
             print("❌ The node did not authorise the key.")
             return False
         cls._prepare_certificate(record)
-        cls.publish(record)
+        cls.publish(record, confirmed=False)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
-            cls.record_path(str(record["node"])).unlink(missing_ok=True)
+            cls._drop_unconfirmed(str(record["node"]))
             return False
         try:
             info = json.loads(answer.stdout)
@@ -927,8 +946,9 @@ class NodePairing:
                 if isinstance(info, dict) and info.get("node")
                 else "❌ The node did not report its id through the new key; pairing removed."
             )
-            cls.record_path(str(record["node"])).unlink(missing_ok=True)
+            cls._drop_unconfirmed(str(record["node"]))
             return False
+        cls.publish(record)
         print(
             f"✅ Paired with {record['name']}. This key can ask it for `ragon-admin node` operations and nothing else."
         )
@@ -1292,6 +1312,7 @@ class NodePairing:
         from dreamference.node.node_serve import NodeServe
 
         tag = NodeServe.key_tag(public_key)
+        cls._hold_pin(record["node"])
         complete = False
         try:
             # Install only the SSH restriction here. Primary trust is committed after
@@ -1305,7 +1326,6 @@ class NodePairing:
                 _say("❌ The secondary could not follow this primary.")
                 return False
             cls.keep_wipe_token(record, (authorized.stdout or "") + (followed.stdout or ""))
-            cls._hold_pin(record["node"])
             keys = sorted(cls._pinned_host_keys(probe, record["node"]))
             if not cls._append_host_keys(cls.known_hosts(), record["node"], keys):
                 return False
@@ -1325,12 +1345,13 @@ class NodePairing:
     def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
         # Older pairings resolve by discovery. Check the original address just this once.
         cls._prepare_certificate(record)
-        cls.publish(record)
+        cls.publish(record, confirmed=False)
         check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
         if cls._matches_info(check, record["node"]):
+            cls.publish(record)
             return True
         print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-        cls.record_path(record["node"]).unlink(missing_ok=True)
+        cls._drop_unconfirmed(record["node"])
         return False
 
     @classmethod

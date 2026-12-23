@@ -42,7 +42,7 @@ from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
 from dreamference.node.node_serve import FIRST_MODEL_OPERATION
 from dreamference.node.node_verdict import NodeVerdict
-from dreamference.node.removed_nodes import NODE, STEPS, RemovedNodes
+from dreamference.node.removed_nodes import PAIRING_S, RemovedNodes
 
 # How long a node that failed its self-test rests before the next one, if nothing changed there.
 AGAIN_S: Final[float] = 600.0
@@ -55,8 +55,6 @@ NODE_S: Final[float] = 2 * INFO_S + OWN_S + GENERATION_S + 6 * REPORT_S
 LOOKUP_S: Final[float] = 0.0
 # Nor may one whose name no name server answers for.
 PLACES_S: Final[float] = 15.0
-# How long a node may be marked as new before its pairing is there.
-PAIRING_S: Final[float] = 600.0
 # Removed nodes are asked at the end of a look, so one that hangs must not delay the next look.
 REMOVED_S: Final[float] = NODE_TIMEOUT_S + 5.0
 LOOPBACK: Final[str] = "127.0.0.1"
@@ -166,7 +164,7 @@ class NodePoolCheck:
             {
                 str(each["node"]): partial(RemovedNodes.tell, each)
                 for each in removals
-                if NODE in each[STEPS]
+                if RemovedNodes.unfinished_there(each)
             },
             REMOVED_S,
         )

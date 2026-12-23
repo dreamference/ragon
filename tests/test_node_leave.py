@@ -7,6 +7,7 @@ the product's node side runs in processes. The gate reads the list that the comm
 import asyncio
 import base64
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -258,7 +259,7 @@ def test_a_node_that_is_paired_again_is_not_told_to_leave(paired):
     assert remove(NAME, "--yes") == 0
     [record] = RemovedNodes.all()
     paired["offline"].clear()
-    NodePoolCheck.expect(NODE)
+    NodePairing._hold_pin(NODE)  # as each pairing begins
     before = tree(paired[NODE].home)
     NodePoolCheck.tell_removed()
     assert tree(paired[NODE].home) == before, "its pairing may be saved in this moment"
@@ -506,6 +507,124 @@ def test_a_pairing_made_with_an_older_primary_can_be_ended_after_the_daily_run(p
     refused_as_it_was(node, json.dumps({"token": token}), "paired again")
     assert NodeCertificate.renew_all() == []
     assert remove(NAME, "--yes") == 0 and RemovedNodes.all() == []
+
+
+@pytest.mark.parametrize("lacks", ["primary", "node"])
+def test_a_pairing_with_an_older_release_can_be_ended_before_the_daily_run(paired, lacks):
+    node = paired[NODE]
+    pair(node)
+    if lacks == "primary":
+        node.record.pop("pairing", None)
+        NodePairing._save(node.record)
+    else:
+        role = node.home / f"{CONFIG}/node-advertise.json"
+        role.write_text(json.dumps({"primary": NodeIdentity.read()}))
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    paired["offline"].clear()
+    NodePoolCheck.tell_removed()
+    assert RemovedNodes.lines() == [] and not node.pin.exists()
+
+
+def test_a_pairing_that_begins_while_the_node_is_asked_is_left_alone(paired, monkeypatch):
+    node = paired[NODE]
+    pair(node)
+    NodePairing._save({**node.record, "pairing": "of-an-older-release"})
+
+    def begins(send):
+        NodePairing._hold_pin(NODE)
+        return send()[0]
+
+    on(monkeypatch, "certificate-read", begins)
+    assert remove(NAME, "--yes") == 0
+    assert node.pin.exists() and len(RemovedNodes.all()) == 1
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_node_that_confirmed_is_not_asked_again(paired, monkeypatch, tmp_path, older):
+    """What fails here after its answer is done here: its key is gone, it takes no request."""
+    if older:
+        older_node(monkeypatch, {"cluster-leave": 2, "certificate-install": 0, "unpair": 0})
+    asked, send = [], NodePairing.run
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        staticmethod(
+            lambda record, *a, **k: (asked.append(record["node"]), send(record, *a, **k))[1]
+        ),
+    )
+    write(tmp_path, "broken/ssh-keygen", "#!/bin/sh\nexit 1\n")
+    (tmp_path / "broken/ssh-keygen").chmod(0o755)
+    whole = os.environ["PATH"]
+    monkeypatch.setenv("PATH", f"{tmp_path / 'broken'}:{whole}")
+    assert remove(NAME, "--yes") == 0
+    told = asked.count(NODE)
+    NodePoolCheck.tell_removed()
+    assert asked.count(NODE) == told and len(RemovedNodes.all()) == 1
+    assert "secrets are still on it" not in RemovedNodes.lines()[0]
+    monkeypatch.setenv("PATH", whole)
+    NodePoolCheck.tell_removed()
+    assert asked.count(NODE) == told and RemovedNodes.all() == []
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+def pairing_began_long_ago(node_id):
+    path = RemovedNodes.path(node_id)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "pin_in_use": time.time() - 700}))
+
+
+def test_a_pairing_that_was_cut_off_holds_up_the_leave_for_minutes_only(paired):
+    node = paired[NODE]
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    paired["offline"].clear()
+    NodePairing._hold_pin(NODE)
+    NodePairing._prepare_certificate(node.record)
+    NodePoolCheck.tell_removed()
+    assert node.pin.exists(), "its pairing may be saved in this moment"
+    pairing_began_long_ago(NODE)
+    NodePoolCheck.tell_removed()
+    assert RemovedNodes.all() == [] and not node.pin.exists()
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+def pairs_in_vain(node, monkeypatch, how):
+    """The node takes the key of a new pairing, then does not answer through it."""
+    on(monkeypatch, "info", lambda _send: answer(255, err="connection reset"))
+    if how == "login":
+        assert NodePairing.pin_host_keys(NODE, [f"ssh-ed25519 {HOST_KEY}"])
+        assert not NodePairing._confirm_pairing(node.record, "box")
+        return
+    shown = {"node": NODE, "name": NAME, "address": "127.0.0.1"}
+    monkeypatch.setattr(NodePairing, "discover", lambda _name: shown)
+    monkeypatch.setattr(NodePairing, "ssh_config", lambda _name: ("owner", None))
+    monkeypatch.setattr(NodePairing, "ensure_key", lambda: "ssh-ed25519 AAAA")
+    monkeypatch.setattr(NodePairing, "authorize_on_node", lambda *_: True)
+    assert not NodePairing.add(NAME)
+
+
+@pytest.mark.parametrize("how", ["browse", "login"])
+def test_a_removal_outlives_a_new_pairing_that_fails(paired, monkeypatch, how):
+    node = paired[NODE]
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    pairs_in_vain(node, monkeypatch, how)
+    assert not NodePairing.record_path(NODE).exists()
+    assert "secrets are still on it" in "".join(RemovedNodes.lines())
+    paired["offline"].clear()
+    pairing_began_long_ago(NODE)
+    NodePoolCheck.tell_removed()
+    assert RemovedNodes.all() == [] and not node.pin.exists()
+
+
+@pytest.mark.parametrize("how", ["browse", "login"])
+def test_a_removal_that_was_cut_off_outlives_a_new_pairing_that_fails(paired, monkeypatch, how):
+    """Its service key is revoked by the command only, which finds the node by its record."""
+    RemovedNodes.begin(paired[NODE].record, ask_node=True)
+    paired["offline"].add(NODE)
+    pairs_in_vain(paired[NODE], monkeypatch, how)
+    assert NodePairing.record_path(NODE).is_file()
+    assert "its removal was cut off" in "".join(RemovedNodes.lines())
 
 
 def leave_request(node):
