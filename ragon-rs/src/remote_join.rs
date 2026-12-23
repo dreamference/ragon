@@ -3935,3 +3935,24 @@ mod box_proof;
 #[cfg(test)]
 #[path = "remote_join_r17_proof_tests.rs"]
 mod r17_proof_tests;
+
+#[cfg(test)]
+mod known_bug_487 {
+    use super::*;
+
+    /// The enrolment request sends `client_proof(code, nonce)` in clear. The proof must not be the
+    /// keyed MAC of the eight-digit code over the public nonce, or over the nonce with the client's
+    /// label, because an attacker holding both can check each of the 10^8 codes offline. Computed
+    /// with the independent `hmac_sha256` here, not with the code's own helpers.
+    #[test]
+    #[ignore = "bug #487"]
+    fn the_enrolment_proof_is_not_a_code_keyed_hmac_of_the_public_nonce() {
+        let code = "12345678";
+        let nonce = "00112233445566778899aabbccddeeff";
+        let captured = client_proof(code, nonce);
+        let bare = hex(&hmac_sha256(code.as_bytes(), nonce.as_bytes()));
+        let labelled = hex(&hmac_sha256(code.as_bytes(), format!("ragon-enrol-client|{nonce}").as_bytes()));
+        assert_ne!(captured, bare, "the proof is HMAC-SHA256(code, nonce)");
+        assert_ne!(captured, labelled, "the proof is HMAC-SHA256(code, label|nonce): a captured request checks each code offline");
+    }
+}
