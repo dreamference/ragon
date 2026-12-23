@@ -662,8 +662,8 @@ def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, m
     for node_id in (NODE, OTHER):
         NodePairing._save(nodes[node_id].record)
     nodes["offline"].add(NODE)
-    [alert] = NodeCertificate.renew_all()
-    assert alert.startswith("box-1111: it has not got the latest revocations")
+    # Nothing was revoked, so a node that never answered needs nobody.
+    assert NodeCertificate.renew_all() == []
     rows = {row["node"]: row["problem"] for row in NodeCertificate.nodes()}
     assert rows[NODE] and rows[OTHER] == ""
     monkeypatch.setattr(NodePairing, "ssh_command", classmethod(lambda *_, **__: ["sleep", "30"]))
