@@ -5,6 +5,8 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
+  // The agent's other questions: this page has no form for them, so it says that the session waits.
+  const ELSEWHERE = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
   const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10;
   let connection = null, stopped = "";
   let ws = null, calls = 1, rpc = 1, thread = null;
@@ -45,8 +47,8 @@
         if (!cards.size) approvals.delete(t);
         if (thread === t) renderApprovals();
       }
-    } else if (APPROVALS.includes(m.method) && m.id !== undefined) {
-      const t = threadOf(m);
+    } else if ((APPROVALS.includes(m.method) || ELSEWHERE.includes(m.method)) && m.id !== undefined) {
+      const elsewhere = ELSEWHERE.includes(m.method), t = threadOf(m);
       if (!t || typeof t !== "string" || t.length > 256) return;
       if (!approvals.has(t)) {
         if (approvals.size >= MAX_THREADS) return stopOnOverflow();
@@ -55,20 +57,22 @@
       const cards = approvals.get(t);
       if (cards.has(m.id)) return;
       if (typeof m.id !== "string" && !Number.isSafeInteger(m.id)) return;
-      if (String(m.id).length > 256 || JSON.stringify(m).length > 8192) return stopOnOverflow();
+      if (String(m.id).length > 256 || (!elsewhere && JSON.stringify(m).length > 8192)) return stopOnOverflow();
       let count = 0;
       for (const group of approvals.values()) count += group.size;
       if (count >= MAX_PENDING) return stopOnOverflow();
-      cards.set(m.id, { message: m, sending: false, note: "" });
+      // Of a question answered elsewhere only the thread is kept: its form can be large and is never drawn.
+      cards.set(m.id, elsewhere ? { message: { id: m.id, method: m.method, params: { threadId: t } }, elsewhere }
+        : { message: m, sending: false, note: "" });
       if (t === thread) renderApprovals();
-      else say($("route"), "An approval is waiting in another session.");
+      else say($("route"), (elsewhere ? "A question" : "An approval") + " is waiting in another session.");
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       const t = threadOf(m);
       if (!t || typeof t !== "string" || t.length > 256) return;
       if (!logs.has(t) && logs.size >= MAX_THREADS) return stopOnOverflow();
+      // A long session keeps the end of its log, never half a character at the cut.
       const log = (logs.get(t) || "") + (m.params.delta || "");
-      if (log.length > MAX_LOG) return stopOnOverflow();
-      logs.set(t, log);
+      logs.set(t, log.length > MAX_LOG ? log.slice(-MAX_LOG).replace(/^[\uDC00-\uDFFF]/, "") : log);
       if (t === thread) $("log").textContent = logs.get(t);
     }
   }
@@ -128,6 +132,11 @@
     const message = entry.message, t = threadOf(message);
     const box = document.createElement("div"); box.className = "card";
     const what = document.createElement("div");
+    if (entry.elsewhere) {
+      say(what, "This session waits for an answer that this page cannot give. Answer it in the Ragon app or the terminal.");
+      box.append(what); $("approvals").append(box);
+      return;
+    }
     const p = message.params || {};
     say(what, p.command || p.reason || message.method);
     const yes = document.createElement("button"); say(yes, "Approve");

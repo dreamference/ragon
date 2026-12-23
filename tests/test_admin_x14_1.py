@@ -296,3 +296,45 @@ def test_signal_trust_with_a_padded_instance_name_checks_the_instance_it_trusts(
     answer = AdminSignalServerActions.signal_trust({"name": " work ", "identity": "work-aci-9"})
     assert answer["ok"] is True
     assert calls[-1] == ["/bin/ragon-stub", "signal", "trust", "--name", "work"]
+
+
+def test_every_signal_action_runs_the_exact_ragon_signal_argv_the_rust_parser_is_tested_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The shared fixture is also parsed by `ragon_signal::cli` (`admin_argv_is_accepted_...`)."""
+    fixture = (
+        Path(__file__).resolve().parent.parent
+        / "ragon-rs"
+        / "signal"
+        / "tests"
+        / "fixtures"
+        / "admin_argv.json"
+    )
+    cases = json.loads(fixture.read_text(encoding="utf-8"))
+    assert {c["action"] for c in cases} >= {
+        "signal.setup",
+        "signal.start",
+        "signal.stop",
+        "signal.trust",
+        "signal.remove",
+        "signal.delivery",
+    }
+    root = _seed_signal_root(tmp_path)
+    monkeypatch.setattr(AdminSignalServerActions, "SIGNAL_ROOT", root)
+    monkeypatch.setattr(
+        AdminSignalServerActions, "_ragon_executable", staticmethod(lambda: "/bin/ragon-stub")
+    )
+    seen: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout=b"ok\n", stderr=b"")
+
+    monkeypatch.setattr("dreamference.admin.signal_server_actions.subprocess.run", _fake_run)
+    for case in cases:
+        seen.clear()
+        out = AdminRunner.run(
+            {"action": case["action"], "inputs": case["inputs"]}, platform="linux", airgapped=False
+        )
+        assert out["ok"] is True, case
+        assert seen == [["/bin/ragon-stub", "signal", *case["argv"]]], case

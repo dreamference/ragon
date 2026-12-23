@@ -229,6 +229,8 @@ export function ScheduledView(props: {
         ))}
       </PageSide>
       <section className="page scheduled-page" aria-label="Scheduled">
+        {/* Shown only where there is no rail to leave by: a popped-out chat and a narrow window. */}
+        <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <div className="page-hero">
           <span className="page-hero-icon" aria-hidden="true"><ClockFace /></span>
           <h2>Schedule a task</h2>

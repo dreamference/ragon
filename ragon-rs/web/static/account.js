@@ -478,8 +478,16 @@
     }).catch(function (e) { say(e.message, true); });
   });
 
+  // Only Signal asks for the password again; a company-only account leaves the field empty.
+  $("pair-kind").addEventListener("change", function () {
+    $("pair-password-row").hidden = $("pair-kind").value !== "signal";
+  });
+
   $("pair-phone").addEventListener("click", function () {
-    api("POST", V1 + "/account/bindings", { kind: $("pair-kind").value }).then(function (r) {
+    var request = { kind: $("pair-kind").value };
+    if (request.kind === "signal" && $("pair-password").value) request.password = $("pair-password").value;
+    $("pair-password").value = "";
+    api("POST", V1 + "/account/bindings", request).then(function (r) {
       var code = (r && r.once && r.once.code) || (r && (r.code || r.pairing_code));
       $("pairing-code").textContent = code ? t("access.js.pairingCode", "Send this code to the bot from your phone: {code}", { code: code }) : TEXT.pairingStarted;
       return refresh();

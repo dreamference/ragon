@@ -80,6 +80,8 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
     )
 )
 PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
+# The managed settings of an account's remote sessions, copied too.
+MANAGED_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_managed.py")
 # Exec-server registration and rendezvous (V23), copied too.
 EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(f"model_gate_exec_{part}.py")
@@ -387,6 +389,7 @@ class ModelGate:
             PLACEMENT_SOURCE,
             *CONTROL_SOURCES,
             PAUSE_SOURCE,
+            MANAGED_SOURCE,
             CLOUD_SOURCE,
             *EXEC_REGISTRY_SOURCES,
             *CLAUDE_SOURCES,
@@ -543,7 +546,8 @@ class ModelGate:
         """Return the primary's loopback realtime provider port, or zero when disabled.
 
         Only the primary's user config can opt in. A project's configuration never
-        participates in choosing the destination for a shared app-server.
+        participates in choosing the destination for a shared app-server. A value that is not a
+        port keeps realtime off and is named on the console of the start.
         """
         from dreamference.config import ConfigFileStorageManager, ConfigPathResolver
         from dreamference.node.node_settings import ROLE_PRIMARY, NodeSettings
@@ -558,6 +562,12 @@ class ModelGate:
         port = realtime.get("realtime_port") if isinstance(realtime, dict) else None
         if isinstance(port, int) and not isinstance(port, bool) and 0 < port <= MAX_PORT:
             return port
+        if port is not None:
+            print(  # noqa: T201 - console output of server start
+                f"⚠️  Voice in shared remote sessions stays off: [remote_sessions] realtime_port = "
+                f"{str(port)[:40]!r} in {ConfigPathResolver.user_path()} is not a port number "
+                f"(1 to {MAX_PORT}, without quotes)."
+            )
         return 0
 
     @classmethod

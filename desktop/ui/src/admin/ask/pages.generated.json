@@ -1940,6 +1940,14 @@
   },
   {
     "page": "nodes",
+    "id": "node.remove.localOnly",
+    "kind": "field",
+    "action": "node.remove",
+    "field": "localOnly",
+    "perNode": false
+  },
+  {
+    "page": "nodes",
     "id": "node.remove.name",
     "kind": "field",
     "action": "node.remove",

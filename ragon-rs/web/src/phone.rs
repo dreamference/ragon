@@ -4,6 +4,9 @@
 //! every tab uses, so the router of §7.3 and the relay of §7.4 serve it unchanged); this module adds
 //! the page, its route check and the one call `/ws` cannot make, the cloud-task create.
 //!
+//! The `phone-page` file in the web state directory enables all four phone endpoints. It is
+//! absent by default. `phone-internet` is a separate opt-in for public access.
+//!
 //! Three ways reach the page, and every one needs a signed-in credential: the LAN (and this
 //! machine), the user's overlay, and the internet through the user's relay box. A request that
 //! came through a front the server does not know by name is the internet route, the strictest, so
@@ -16,6 +19,7 @@
 use std::path::Path;
 
 use axum::http::HeaderMap;
+use axum::http::HeaderValue;
 use axum::http::header;
 use serde_json::Value;
 use serde_json::json;
@@ -23,9 +27,12 @@ use serde_json::json;
 /// The page and its script, compiled in.
 pub const PHONE_HTML: &str = include_str!("../static/phone.html");
 pub const PHONE_JS: &str = include_str!("../static/phone.js");
+/// The marker that enables the phone page on this node.
+pub const PAGE_MARKER: &str = "phone-page";
 /// The marker that turns the internet route on; absent means off.
 pub const INTERNET_MARKER: &str = "phone-internet";
-/// The marker naming the primary's loopback address (`127.0.0.1:PORT`) for cloud tasks.
+/// The optional file naming the primary's loopback address (`127.0.0.1:PORT`) for cloud tasks, for
+/// a gate on another port; without it they go to the gate the sign-in uses ([`cloud_primary`]).
 pub const PRIMARY_MARKER: &str = "phone-primary";
 /// The internet-route risk sentence the page shows, and the only place it is written. RS15 owns the
 /// final wording (the remote-sessions docs and PUBLIC_WEB carry the same sentence word for word, a
@@ -72,6 +79,11 @@ pub fn route_of(host: Option<&str>, public_host: bool, forwarded: bool) -> Route
         return Route::Overlay;
     }
     if forwarded { Route::Internet } else { Route::Lan }
+}
+
+/// Whether the phone page is switched on.
+pub fn page_on(state: &Path) -> bool {
+    std::fs::symlink_metadata(state.join(PAGE_MARKER)).is_ok_and(|meta| meta.is_file())
 }
 
 /// Whether the internet route is switched on.
@@ -152,7 +164,7 @@ pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
 }
 
 /// The primary's address for cloud tasks: loopback only, so the call never leaves the machine and
-/// the credential of the page is never sent to another host.
+/// the node's credential is never sent to another host.
 pub fn primary_address(state: &Path) -> Option<String> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
@@ -173,13 +185,29 @@ pub fn primary_address(state: &Path) -> Option<String> {
     file.take(129).read_to_string(&mut text).ok()?;
     if text.len() > 128 { return None; }
     let text = text.trim();
-    let (host, port) = text.rsplit_once(':')?;
-    let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
-    (loopback && port.parse::<u16>().is_ok_and(|p| p != 0)).then(|| text.to_string())
+    is_loopback(text).then(|| text.to_string())
+}
+
+/// Whether an authority is `HOST:PORT` on this machine.
+fn is_loopback(authority: &str) -> bool {
+    authority
+        .rsplit_once(':')
+        .is_some_and(|(host, port)| matches!(host, "127.0.0.1" | "localhost" | "[::1]") && port.parse::<u16>().is_ok_and(|p| p != 0))
+}
+
+/// Where a cloud task goes: the address in [`PRIMARY_MARKER`], else this machine's own gate, the one
+/// the Account page already asks (`accounts_url`; only a primary serves pages, so its gate is the
+/// primary). A file that is there but not usable is refused, never replaced by the default.
+pub fn cloud_primary(state: &Path, accounts_url: Option<&str>) -> Option<String> {
+    if std::fs::symlink_metadata(state.join(PRIMARY_MARKER)).is_ok() {
+        return primary_address(state);
+    }
+    crate::account::upstream(accounts_url).filter(|authority| is_loopback(authority))
 }
 
 /// POSTs the create call to the primary on loopback and returns its status and JSON answer.
-pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, Value), String> {
+/// `credential` is the node's own `Authorization` value ([`crate::server::Server::primary_credential`]).
+pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: &Value) -> Result<(u16, Value), String> {
     use axum::body::Body;
     use hyper_util::rt::TokioIo;
     let wait = std::time::Duration::from_secs(10);
@@ -196,6 +224,7 @@ pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, V
         .method("POST")
         .uri("/backend-api/wham/tasks")
         .header(header::HOST, authority)
+        .header(header::AUTHORIZATION, credential)
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(payload.to_string()))
         .map_err(|_| "bad request".to_string())?;
@@ -315,7 +344,17 @@ mod tests {
         assert_eq!(primary_address(&dir), None);
         set("127.0.0.1:0");
         assert_eq!(primary_address(&dir), None);
+        // A file that is not usable never falls back to the default.
+        assert_eq!(cloud_primary(&dir, None), None);
+        set("localhost:8100");
+        assert_eq!(cloud_primary(&dir, None).as_deref(), Some("localhost:8100"));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(primary_address(&dir), None);
+        // No file: the gate on this machine, and nothing that is not on it.
+        assert_eq!(cloud_primary(&dir, None).as_deref(), Some("127.0.0.1:8000"));
+        assert_eq!(cloud_primary(&dir, Some("http://localhost:8123/")).as_deref(), Some("localhost:8123"));
+        for elsewhere in ["http://primary.example.org:8000", "https://127.0.0.1:8000", "http://127.0.0.1", "http://127.0.0.1:0", ""] {
+            assert_eq!(cloud_primary(&dir, Some(elsewhere)), None, "{elsewhere}");
+        }
     }
 }

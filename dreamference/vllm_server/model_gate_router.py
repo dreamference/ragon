@@ -227,6 +227,8 @@ class Settings:
     clock: Callable[[], float] = time.time
     settle: float = SETTLE_S
     registry: Any = None  # the primary's PauseRegistry; None keeps a private one in memory
+    # The account's managed settings (`model_gate_managed.py`): (method, params) -> params.
+    managed: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
     account: str = ""
 
 
@@ -797,7 +799,7 @@ class Router:
             await self.to_client(error_of(request_id, INVALID_REQUEST, "Not initialized"))
         else:
             self.client_ids.add(key)
-            await self.dispatch(request_id, key, method, params or {})
+            await self.dispatch(request_id, key, method, self.with_managed(method, params or {}))
 
     async def admit_request(self, request_id: Any) -> tuple | None:  # noqa: ANN401
         """The key of a client request id when it may be used now; else it answers and gives None."""
@@ -916,6 +918,11 @@ class Router:
             frame["params"] = params
         if not await self.send_to(held, frame):
             await self.fail_pending(node_id)
+
+    def with_managed(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """A request's params with the account's managed settings, where it loads a thread."""
+        managed = self.settings.managed
+        return managed(method, params) if managed is not None else params
 
     async def owner_of(self, thread: str) -> str:
         """The node that holds a thread: the map, else the locator, else the home node."""
@@ -1415,7 +1422,8 @@ class Router:
         """`thread/resume`, retried while Codex says the thread is closing (-32600, retry)."""
         answer = None
         for _ in range(RESUME_TRIES):
-            answer = await self.ask(held, "thread/resume", {"threadId": thread})
+            params = self.with_managed("thread/resume", {"threadId": thread})
+            answer = await self.ask(held, "thread/resume", params)
             error = (answer or {}).get("error")
             text = error.get("message") if isinstance(error, dict) else None
             if not (isinstance(text, str) and "is closing" in text) or held.gone:

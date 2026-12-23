@@ -182,8 +182,8 @@ LEGACY_PAIRING = [
 @pytest.fixture
 def legacy_pairing(pairing_switch_config, monkeypatch):
     """Runs a command with the switch at a setting; the work behind the three commands is recorded."""
+    from dreamference.node import node_provisioner
     from dreamference.node.node_pairing import NodePairing
-    from dreamference.node.node_provisioner import NodeProvisioner
     from dreamference.remote.remote_access import RemoteAccess
 
     work = MagicMock()
@@ -193,7 +193,8 @@ def legacy_pairing(pairing_switch_config, monkeypatch):
     work.bundle_file.return_value = 5
     work.setup.return_value = 6
     monkeypatch.setattr(NodePairing, "add", work.add)
-    monkeypatch.setattr(NodeProvisioner, "__new__", lambda _cls, *args: work.provision(*args))
+    # The name, not `__new__`: a class whose `__new__` was once set refuses its arguments ever after.
+    monkeypatch.setattr(node_provisioner, "NodeProvisioner", work.provision)
     for name in ("code", "bundle_file", "setup"):
         monkeypatch.setattr(RemoteAccess, name, getattr(work, name))
 

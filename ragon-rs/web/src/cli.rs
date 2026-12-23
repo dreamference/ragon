@@ -606,7 +606,14 @@ fn stop(state: &Path) -> i32 {
         let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
         launchctl(&["bootout", &target])
     } else {
-        systemctl(&["stop", UNIT_NAME])
+        let stopped = systemctl(&["stop", UNIT_NAME]);
+        // A server that had already failed stays "failed" after a stop, and the node monitor would
+        // take it for one to repair.
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "reset-failed", UNIT_NAME])
+            .stderr(std::process::Stdio::null())
+            .status();
+        stopped
     };
     match result {
         Ok(()) => {

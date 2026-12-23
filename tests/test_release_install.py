@@ -6,14 +6,15 @@ Covers install.sh, `ragon-admin host`, and the builder on a machine that has no 
 test's own HOME. Nothing here runs sudo, docker, cargo or pip.
 """
 
+import contextlib
 import fnmatch
 import gzip
 import hashlib
-import io
 import json
 import os
 import platform
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -376,6 +377,46 @@ exit 0
 }
 
 
+@contextlib.contextmanager
+def stand_in_terminal(typed):
+    """A pseudo-terminal fed `typed`, and what was printed on it, complete once the block ends.
+
+    It is read while the installer runs, as a person's screen does: unread output blocks a writer
+    once the buffer is full, and macOS holds a process at its exit until its terminal output is
+    read, where not even a timeout can end it.
+    """
+    import pty
+    import termios
+
+    controller, terminal = pty.openpty()
+    printed = bytearray()
+    finished = threading.Event()
+
+    def read():
+        while True:
+            ready, _, _ = select.select([controller], [], [], 0.05)
+            if ready:
+                printed.extend(os.read(controller, 65536))
+            elif finished.is_set():
+                return
+
+    reader = threading.Thread(target=read, daemon=True)
+    try:
+        # Echoed input can stall PTY teardown on macOS.
+        attrs = termios.tcgetattr(terminal)
+        attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(terminal, termios.TCSANOW, attrs)
+        os.write(controller, typed.encode())
+        reader.start()
+        yield terminal, printed
+    finally:
+        finished.set()
+        if reader.ident is not None:
+            reader.join()
+        os.close(terminal)
+        os.close(controller)
+
+
 def run_install(
     home,
     server,
@@ -466,16 +507,7 @@ def run_install(
             check=False,
             start_new_session=True,
         )
-    import pty
-    import termios
-
-    controller, terminal = pty.openpty()
-    try:
-        # Echoed input can stall PTY teardown on macOS.
-        attrs = termios.tcgetattr(terminal)
-        attrs[3] &= ~termios.ECHO
-        termios.tcsetattr(terminal, termios.TCSANOW, attrs)
-        os.write(controller, terminal_input.encode())
+    with stand_in_terminal(terminal_input) as (terminal, printed):
         result = subprocess.run(
             ["bash", str(KEYS["installer"]), *args],
             env=env,
@@ -486,14 +518,9 @@ def run_install(
             check=False,
             start_new_session=True,
         )
-        if capture_terminal:
-            os.set_blocking(controller, False)
-            with io.FileIO(controller, closefd=False) as terminal_output:
-                result.stdout += (terminal_output.readall() or b"").decode()
-        return result
-    finally:
-        os.close(terminal)
-        os.close(controller)
+    if capture_terminal:
+        result.stdout += printed.decode()
+    return result
 
 
 def node_release(**kwargs):
@@ -1294,6 +1321,23 @@ def test_no_terminal_and_a_sudo_that_wants_a_password_stops_before_anything(
     # Only the fit preflight reads release metadata. No install payload was downloaded.
     assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
     assert not (tmp_path / ".local/share/dreamference").exists()
+
+
+def test_the_terminal_is_read_while_the_installer_runs(tmp_path, release_server, monkeypatch):
+    # More than a pseudo-terminal buffers: unread, the installer blocks here (Linux) or at its exit (macOS).
+    talker = tmp_path / "talker.sh"
+    talker.write_text(
+        'read -r answer\nfor i in $(seq 3000); do echo "line $i for $answer, sixty characters or so" >&0; done\n'
+        "echo finished\n"
+    )
+    monkeypatch.setitem(KEYS, "installer", talker)
+    result = run_install(
+        tmp_path, release_server(node_release()), terminal_input="me\n", capture_terminal=True
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0] == "finished"
+    assert lines[1:] == [f"line {i} for me, sixty characters or so" for i in range(1, 3001)]
 
 
 def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, release_server):

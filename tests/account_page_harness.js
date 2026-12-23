@@ -50,6 +50,7 @@ process.stdin.on("end", async () => {
     byId("signin").listeners.submit({ preventDefault() {} });
     await new Promise((r) => setTimeout(r, 50));
   }
+  for (const [id, value] of Object.entries(input.values || {})) byId(id).value = value; // typed fields
   if (input.click) { byId(input.click).listeners.click(); await new Promise((r) => setTimeout(r, 50)); }
   // `removeRow: n` clicks the Remove button the page rendered in row n of the bound list.
   if (input.removeRow != null) {

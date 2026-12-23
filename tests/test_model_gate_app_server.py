@@ -66,6 +66,7 @@ def test_the_shared_server_is_a_user_unit_of_the_gates_user(systemd, folders):
     ("config", "role", "expected"),
     [
         (("true", "8166"), ROLE_PRIMARY, 8166),
+        (("true", '"8166"'), ROLE_PRIMARY, 0),
         (("false", "8166"), ROLE_PRIMARY, 0),
         (("true", "true"), ROLE_PRIMARY, 0),
         (("true", "65536"), ROLE_PRIMARY, 0),
@@ -93,6 +94,38 @@ def test_shared_realtime_uses_only_the_primary_user_config(
     assert f"Environment=RAGON_SHARED_REALTIME_PORT={expected}\n" in unit_file().read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize(
+    ("setting", "named"),
+    [
+        (('realtime_port = "8166"', ROLE_PRIMARY), "'8166'"),
+        (("realtime_port = true", ROLE_PRIMARY), "'True'"),
+        (("realtime_port = 65536", ROLE_PRIMARY), "'65536'"),
+        (("realtime_port = 0", ROLE_PRIMARY), "'0'"),
+        (("realtime_port = 8166", ROLE_PRIMARY), None),
+        (("", ROLE_PRIMARY), None),
+        (('realtime_port = "8166"', ROLE_SECONDARY), None),
+    ],
+)
+def test_a_start_names_a_realtime_port_that_is_not_a_port(
+    systemd, tmp_path, monkeypatch, capsys, setting, named
+):
+    line, role = setting
+    user_config = tmp_path / "user.toml"
+    user_config.write_text(
+        f"[features]\nremote_sessions = true\n[remote_sessions]\n{line}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: user_config)
+    monkeypatch.setattr(NodeSettings, "role", lambda: role)
+    assert ModelGate.start_app_server(8000)
+    said = [row for row in capsys.readouterr().out.splitlines() if "realtime_port" in row]
+    if named is None:
+        assert said == []
+    else:
+        assert (
+            len(said) == 1 and f"realtime_port = {named} in {user_config} is not a port" in said[0]
+        )
 
 
 @pytest.mark.skipif(

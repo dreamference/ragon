@@ -498,13 +498,27 @@ def _sample_inputs(entry):
     return {f: _t4_sample(k) for f, k in entry["inputs"].items()}
 
 
+def _samples(action, entry):
+    """Every input at once, but never two flags the parser refuses together."""
+    inputs = _sample_inputs(entry)
+    if action != "node.remove":
+        return [inputs]
+    return [
+        {k: v for k, v in inputs.items() if k != left_out} for left_out in ("wipe", "localOnly")
+    ]
+
+
 def test_every_wired_action_builds_what_the_shown_command_parses():
     """T4 over the whole catalogue, not seven examples."""
     from dreamference.admin.catalogue import AdminRefusalError
 
     checked, refused, mismatched = 0, [], []
-    for action, entry in catalogue.load_catalogue()["actions"].items():
-        inputs = _sample_inputs(entry)
+    samples = [
+        (action, inputs)
+        for action, entry in catalogue.load_catalogue()["actions"].items()
+        for inputs in _samples(action, entry)
+    ]
+    for action, inputs in samples:
         if not AdminRunner.wired(action, inputs):
             continue
         try:
@@ -3988,13 +4002,23 @@ def test_s06_swe_bench_status_succeeds_without_docker_binary_or_cli_probe(monkey
     assert "phone-slice.txt" in degraded_out["fields"]["lists"]
 
 
-def test_chat_pair_code_is_greyed_on_a_real_node_not_run():
-    """`chat.pair-code` prints a secret and has no AdminRunner handler: the node greys it."""
-    from dreamference.admin.runner import AdminRunner
+@pytest.mark.parametrize(
+    ("action", "inputs"),
+    [
+        ("chat.pair-code", {"user": "contact", "ttl": "1h"}),
+        ("signal.pair-code", {"user": "ana", "ttl": "1h"}),
+        ("chat.telegram.pair", {}),
+    ],
+)
+def test_the_messenger_pair_code_actions_are_greyed_on_a_real_node_not_run(action, inputs):
+    """The node greys pair-code actions because their output contains a secret.
 
-    out = AdminRunner.run(
-        {"action": "chat.pair-code", "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
-    )
+    The Rust Admin tests use a stand-in runner to exercise step-up and confirmation.
+    """
+    from dreamference.admin.runner import SECRET_OUTPUT, AdminRunner
+
+    assert action in SECRET_OUTPUT
+    out = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux")
     assert out["ok"] is False
     assert out.get("greyed") is True
     assert "prints a secret" in out["reason"]

@@ -54,6 +54,9 @@ pub const IMAGE_CAP: u64 = 20 * 1024 * 1024;
 pub const FILE_CAP: u64 = 100 * 1024 * 1024;
 /// How long a device cookie lasts: as long as browsers allow.
 pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
+/// What proves that a refresh comes from the browser that handed its session to the app-server
+/// (`Login::browser_presents`). It opens nothing by itself.
+pub const HANDOFF_COOKIE: &str = "ragon_handoff";
 
 #[derive(Clone)]
 struct BrowserDevice(String);
@@ -398,6 +401,23 @@ impl Server {
         (self.served_account()? == identity.user_id).then_some(identity)
     }
 
+    /// The `Authorization` value this node sends to its own primary for the account it serves
+    /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
+    /// home's recorded one, each only while the accounts service confirms it as a person's session
+    /// of that account. Never anything a request carries. None when the node holds no such token.
+    pub(crate) async fn primary_credential(&self) -> Option<HeaderValue> {
+        let held = [self.login.access_token(), crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token)];
+        for token in held.into_iter().flatten() {
+            if self.verify_served(&token).await.is_some_and(|identity| identity.key_name.is_none())
+                && let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}"))
+            {
+                value.set_sensitive(true);
+                return Some(value);
+            }
+        }
+        None
+    }
+
     /// A home with no account takes the first sign-in handed over from a caller this machine
     /// already trusts (its own session or a paired device's cookie): `served-account.json` names it
     /// from then on. Before this, any account's token opened a home that named none.
@@ -649,12 +669,27 @@ impl Server {
         status
     }
 
-    pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
+    /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
+    /// (`Login::mark`, taken before the check): the session stays as that left it. Otherwise how many
+    /// app-servers were told, and the cookie to set in the browser that gave the session.
+    pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, extensions: &axum::http::Extensions, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<(usize, Option<HeaderValue>)> {
         if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
             // The browser owns this refresh token. Keep it out of the node-wide handoff.
-            return 0;
+            return Some((0, None));
         }
-        self.login.set_session(token, refresh, identity)
+        let secret = auth::random_hex(32);
+        let told = self.login.set_session_since(mark, token, refresh, identity, &secret)?;
+        let secure = self.secure_cookie(headers, extensions);
+        let cookie = format!("{HANDOFF_COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}");
+        let mut cookie = HeaderValue::from_str(&cookie).expect("a generated cookie is ASCII");
+        cookie.set_sensitive(true);
+        Some((told, Some(cookie)))
+    }
+
+    /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
+    pub(crate) fn secure_cookie(&self, headers: &HeaderMap, extensions: &axum::http::Extensions) -> &'static str {
+        let tls = extensions.get::<axum::extract::ConnectInfo<crate::tls::Peer>>().is_some_and(|peer| peer.0.tls);
+        if tls || self.public_host(header_str(headers, header::HOST)) { "; Secure" } else { "" }
     }
 
     /// `sign_in_peer` as the socket address `account::forward` names to the accounts service; the
@@ -1013,6 +1048,9 @@ pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this ma
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
 
+/// What a hand-over gets when someone signed in or out while its token was checked.
+pub(crate) const SESSION_CHANGED: &str = "The session changed while it was handed over: try again.";
+
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
 /// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
@@ -1162,9 +1200,13 @@ async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
 }
 
-/// The phone page's checks, run in the handler as well as in `guard`: the credential on every
+/// The phone page's checks, run in the handler as well as in `guard`: the page's own switch, off
+/// by default, before anything is served or a primary is asked; then the credential on every
 /// route, the internet route only when switched on, a watch device never changing anything.
 fn phone_check(server: &Server, path: &str, headers: &HeaderMap, from_public: bool, changes: bool) -> Result<crate::phone::Route, Response> {
+    if !crate::phone::page_on(&server.config.state_dir) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
     let route = if from_public {
         crate::phone::Route::Internet
     } else {
@@ -1205,14 +1247,15 @@ async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from
 }
 
 /// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
-/// made on loopback with the page's own fields only; the page's credential is not passed on.
+/// made on loopback with the page's own fields only and the node's own credential for the account it
+/// serves; the page's credential is not passed on.
 async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, body: axum::body::Body) -> Response {
     if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, from_public.is_some(), true) {
         return refused;
     }
     let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
-    let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
+    let Some(authority) = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref()) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Check the phone-primary file and RAGON_ACCOUNTS_URL.");
     };
     let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
@@ -1224,7 +1267,10 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
         Ok(payload) => payload,
         Err(why) => return fail(StatusCode::BAD_REQUEST, why),
     };
-    match crate::phone::post_to_primary(&authority, &payload).await {
+    let Some(credential) = server.primary_credential().await else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it.");
+    };
+    match crate::phone::post_to_primary(&authority, credential, &payload).await {
         Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
         Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
     }
@@ -1299,12 +1345,16 @@ async fn read_monitor_notices(server: &Server, after: i64, recipient: String) ->
                 .and_then(|p| p.parent()?.parent()?.parent())
                 .or_else(|| server.config.codex_home.parent());
             if let Some(alert_settings) = alert_home.and_then(crate::admin::alerts::Settings::load_from_home) {
-                let now_min = ((now_secs() / 60) % 1440) as u32;
+                let now = now_secs();
+                let now_min = ((now / 60) % 1440) as u32;
                 batch.notices.retain(|notice| {
-                    notice
-                        .events
-                        .iter()
-                        .any(|ev| alert_settings.allows_component(&ev.component, now_min))
+                    notice.events.iter().any(|ev| match ev.repair {
+                        Some(urgency) => {
+                            let urgent = urgency == ragon_node_monitor::fleet_alerts::Urgency::Now;
+                            alert_settings.allows_repair(urgent, notice.ts, now as i64)
+                        }
+                        None => alert_settings.allows_component(&ev.component, now_min),
+                    })
                 });
             }
             let heartbeat_age_secs = last_sample.map(|ts| now_secs().saturating_sub(ts));
@@ -2098,38 +2148,35 @@ fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> 
     }
 }
 
-async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes) -> Response {
+async fn auth_refresh(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(refresh) = field(&body, "refresh_token") else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "refresh_token is required." }));
     };
-    let sent = server.login.current_refresh(refresh);
+    let renewal = server.login.browser_presents(refresh, auth::cookie(header_str(&headers, header::COOKIE), HANDOFF_COOKIE));
+    let sent = renewal.as_ref().map_or(refresh, |renewal| renewal.token()).to_string();
     let fields = [("grant_type", "refresh_token"), ("refresh_token", sent.as_str()), ("client_id", crate::web_login::CLIENT_ID)];
-    let answer = server.login.token(&fields).await;
-    if let Ok((200, body)) = &answer {
-        server.login.browser_answered(refresh, body);
+    match server.login.token(&fields).await {
+        Ok((status, body)) => forwarded(Ok(server.login.browser_answered(renewal, status, body).await)),
+        Err(reason) => forwarded(Err(reason)),
     }
-    forwarded(answer)
 }
 
 fn forwarded(answer: Result<(u16, serde_json::Value), String>) -> Response {
     match answer {
         Ok((status, body)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body),
-        // The relay's refusal shape (account.rs), so the page says it in the reader's language.
-        Err(reason) => json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": { "code": "accounts_unavailable", "reason": "unreachable", "message": reason } }),
-        ),
+        Err(reason) => json_response(StatusCode::BAD_GATEWAY, crate::web_login::unavailable(&reason)),
     }
 }
 
 /// The page hands its session over (after sign-in and after each refresh): the app-server works
 /// under it from now on. The access token must be one the accounts service accepts.
-async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, extensions: axum::http::Extensions, raw: axum::body::Bytes) -> Response {
     let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
     let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
+    let mark = server.login.mark();
     // Only the account this `ragon web` serves hands its tokens to the app-server: another account's
     // session would make the owner's agent run as that account.
     let identity = match server.verify_served(token).await {
@@ -2141,8 +2188,14 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
         },
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
-    let told = server.attach_login(&headers, token, refresh, identity.clone());
-    json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
+    let Some((told, cookie)) = server.attach_login(mark, &headers, &extensions, token, refresh, identity.clone()) else {
+        return json_response(StatusCode::CONFLICT, json!({ "error": "session_changed", "error_description": SESSION_CHANGED }));
+    };
+    let mut response = json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }));
+    if let Some(cookie) = cookie {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response
 }
 
 /// End only the account session bound to this cookie, even after its access token expires.
@@ -2582,6 +2635,7 @@ mod tests {
     async fn phone_route_uses_the_public_front_marker() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::write(server.config.state_dir.join(crate::phone::PAGE_MARKER), "").unwrap();
         let mut headers = HeaderMap::new();
         let owner = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(false));
         headers.insert(header::COOKIE, HeaderValue::from_str(&owner).unwrap());
@@ -2605,6 +2659,7 @@ mod tests {
     async fn phone_routes_require_a_browser_credential() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::write(server.config.state_dir.join(crate::phone::PAGE_MARKER), "").unwrap();
         let bridge = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(true));
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_str(&bridge).unwrap());

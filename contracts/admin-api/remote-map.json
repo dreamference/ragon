@@ -961,7 +961,7 @@
    "dreamference/node/node_remote.py::NodeRemote.set_model": 1,
    "dreamference/node/node_remote.py::NodeRemote.start": 1,
    "dreamference/node/node_remote.py::NodeRemote.stop": 1,
-   "dreamference/node/node_remove.py::NodeRemove.remove": 1,
+   "dreamference/node/node_remove.py::NodeRemove._confirm_wipe": 1,
    "dreamference/node/node_certificate.py::NodeCertificate._read": 1,
    "dreamference/node/node_certificate.py::NodeCertificate._send": 1
   }

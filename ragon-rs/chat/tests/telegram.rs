@@ -2300,7 +2300,7 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
         "telegram:111".to_string(),
         store::ChatThreads {
             current: Some(app_thread_id.clone()),
-            recent: vec![store::ThreadRef { id: app_thread_id.clone(), name: "org/app".to_string() }],
+            recent: vec![store::ThreadRef { id: app_thread_id.clone(), name: "org/app".to_string(), folder: None }],
             last_ms: Some(now_ms),
             last_topic: None,
         },

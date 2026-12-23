@@ -58,7 +58,7 @@
   .turns { padding: 12px 12px 4px; }
   .approval-host { position: sticky; bottom: 0; z-index: 4; background: var(--canvas); padding-bottom: 4px; }
   .composer { position: sticky; bottom: 0; z-index: 6; background: var(--canvas); padding: 4px 10px calc(10px + max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px))); }
-  .output-view { position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 60; padding-bottom: max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px)); }
+  .output-view { position: fixed; inset: var(--title-row, 0px) 0 0; width: 100vw; height: calc(100dvh - var(--title-row, 0px)); z-index: 60; padding-bottom: max(env(safe-area-inset-bottom), var(--tg-content-safe-bottom, 0px)); }
   .output-view-bar { padding-top: calc(8px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))); }
   .output-view-bar button { min-height: 40px; }
   .item.user { max-width: 92%; }

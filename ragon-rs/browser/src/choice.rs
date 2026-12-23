@@ -56,6 +56,20 @@ impl Situation {
         }
     }
 
+    /// Whether this session may be given the user's own browser at all: a person is there, with a
+    /// screen for the consent dialog, no air gap and no `clean` setting. Every field is named, so
+    /// a new kind of session cannot be added without deciding this for it.
+    pub(crate) const fn may_use_users_browser(self) -> bool {
+        let Self {
+            attended,
+            screen,
+            airgapped,
+            setting,
+            unattended,
+        } = self;
+        attended && screen && !airgapped && !unattended && matches!(setting, BrowserSetting::User)
+    }
+
     /// How the clean browser starts, the first time and after each idle close: in a window only
     /// for a person at a screen, never for an unattended run.
     fn clean_mode(&self) -> Mode {
@@ -75,6 +89,9 @@ pub enum Kind {
     /// The browser Ragon owns.
     Clean,
 }
+
+/// The line an unattended read-only run gets, here and in `ragon browser status`.
+pub const UNATTENDED_NOTICE: &str = "Unattended run: this is the clean browser, read-only. Nothing is clicked, typed or downloaded.";
 
 /// The one line shown when the clean browser is used and the person did not ask for it.
 pub fn fallback_notice(reason: &str) -> String {
@@ -105,7 +122,7 @@ fn no_browser_reason(checks: &[AttachCheck]) -> String {
         .iter()
         .any(|reason| matches!(reason, AttachReason::NotEnabled))
     {
-        return "remote debugging is switched off in the browser".to_owned();
+        return "consent switch off".to_owned();
     }
     if reasons
         .iter()
@@ -185,10 +202,24 @@ fn start_user_browser(browser: &str) -> io::Result<()> {
         let program = match browser {
             "Google Chrome" => "google-chrome",
             "Brave" => "brave-browser",
+            "Microsoft Edge" => "microsoft-edge",
+            "Vivaldi" => "vivaldi",
             "Chromium (snap)" => "chromium",
             _ => "chromium",
         };
-        command = Command::new(program);
+        command = match browser {
+            "Google Chrome (flatpak)" => {
+                let mut flatpak = Command::new("flatpak");
+                flatpak.args(["run", "com.google.Chrome"]);
+                flatpak
+            }
+            "Chromium (flatpak)" => {
+                let mut flatpak = Command::new("flatpak");
+                flatpak.args(["run", "org.chromium.Chromium"]);
+                flatpak
+            }
+            _ => Command::new(program),
+        };
     }
     command
         .stdin(Stdio::null())
@@ -224,7 +255,7 @@ pub fn choose_runtime(
         return clean(
             seams,
             situation.clean_mode(),
-            Some("Unattended run: this is the clean browser, read-only. Nothing is clicked, typed or downloaded.".to_owned()),
+            Some(UNATTENDED_NOTICE.to_owned()),
         );
     }
     if !situation.attended {
@@ -460,6 +491,20 @@ mod tests {
     }
 
     #[test]
+    fn only_an_attended_session_with_a_screen_may_use_the_users_browser() {
+        assert!(client().may_use_users_browser());
+        for other in [
+            Situation { attended: false, ..client() },
+            Situation { screen: false, ..client() },
+            Situation { airgapped: true, ..client() },
+            Situation { setting: BrowserSetting::Clean, ..client() },
+            Situation { unattended: true, ..client() },
+        ] {
+            assert!(!other.may_use_users_browser(), "{other:?}");
+        }
+    }
+
+    #[test]
     fn unattended_runs_get_no_browser_and_nothing_is_tried() {
         let (chosen, log) = choose(
             Situation {
@@ -603,7 +648,7 @@ mod tests {
         );
         fell_back(
             || AttachError::NoBrowser(vec![check(Err(AttachReason::NotEnabled))]),
-            "remote debugging is switched off in the browser",
+            "consent switch off",
         );
         fell_back(
             || AttachError::NoBrowser(vec![check(Err(AttachReason::Unsafe("a symlink".into())))]),

@@ -1052,6 +1052,7 @@ Unpair a node: remove the key on both sides.
 |---|---|
 | `name` | The paired node. |
 | `--wipe` | Also delete the node's Ragon data. |
+| `--local-only` | Finish cleanup on this primary after verifying the secondary's pairing key is gone. |
 
 #### `ragon-admin node set`
 

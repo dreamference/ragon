@@ -19,6 +19,12 @@ pub mod elicit;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod ext_bridge;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ext_broker;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ext_pair;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ext_tools;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod guard;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -34,6 +40,8 @@ pub mod reverse_wire;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod scope;
 pub mod snapshot;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod status;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod summary;
 pub mod tools;

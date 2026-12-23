@@ -66,7 +66,27 @@ pub struct AgentHandle {
     tx: mpsc::UnboundedSender<AgentCommand>,
 }
 
+/// Names one link without keeping it open, so a revoked link still closes.
+#[derive(Clone)]
+pub(crate) struct LinkId(mpsc::WeakUnboundedSender<AgentCommand>);
+
+impl LinkId {
+    /// The link itself, while it is open.
+    pub(crate) fn handle(&self) -> Option<AgentHandle> {
+        self.0.upgrade().map(|tx| AgentHandle { tx })
+    }
+
+    /// Whether `other` is this same link (not just one with the same account).
+    pub(crate) fn is(&self, other: &AgentHandle) -> bool {
+        self.0.upgrade().is_some_and(|tx| tx.same_channel(&other.tx))
+    }
+}
+
 impl AgentHandle {
+    pub(crate) fn id(&self) -> LinkId {
+        LinkId(self.tx.downgrade())
+    }
+
     /// A handle and the receiving end the link (or a test's stand-in) serves.
     pub fn channel() -> (AgentHandle, mpsc::UnboundedReceiver<AgentCommand>) {
         let (tx, rx) = mpsc::unbounded_channel();

@@ -99,7 +99,8 @@ def test_every_row_is_staged_on_either_surface_with_the_forge_on_or_off(seeded, 
             left[number] = f"setup not staged: {why}"
             continue
         # Browser and phone differ in the viewport only: the setup is the same, and so is the count.
-        if why := RUN["unstaged"](case, row, forge):
+        # Row 34 is driven here against a target whose reference lacks the picker.
+        if why := RUN["unstaged"](case, row, forge, models=False):
             left[number] = why
     # The Models picker is published (row 33); 86 is staged by a real invite's code.
     assert not left, left

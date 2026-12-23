@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
+from dreamference.node.service_key import is_private_path
 from dreamference.remote.hooks_certificate import JOURNAL, HooksCertificate
 from dreamference.remote.remote_box import (
     AS_ROOT,
@@ -203,7 +204,11 @@ class RemoteHooks:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(_open_nofollow(path, flags), "rb") as handle:
             mode = os.fstat(handle.fileno()).st_mode
-            if not stat.S_ISREG(mode) or (private and hasattr(os, "getuid") and mode & 0o077):
+            if (
+                not stat.S_ISREG(mode)
+                or (private and hasattr(os, "getuid") and mode & 0o077)
+                or (private and not is_private_path(path))
+            ):
                 raise OSError("hooks file has unsafe permissions or type")
             data = handle.read(limit + 1)
         if len(data) > limit:
@@ -216,6 +221,9 @@ class RemoteHooks:
 
         Returns:
             str: The secret (43 characters of base64url).
+
+        Raises:
+            OSError: The new secret cannot be written, or others can read it.
         """
         secret_path = RemoteSettings.path(SECRET_FILE)
         try:
@@ -235,6 +243,8 @@ class RemoteHooks:
                 pass
         secret = secrets.token_urlsafe(SECRET_BYTES)
         RemoteSettings.write_private(SECRET_FILE, secret + "\n")
+        if not is_private_path(secret_path):
+            raise OSError("hooks file has unsafe permissions or type")
         return secret
 
     @classmethod
@@ -624,11 +634,7 @@ class RemoteHooks:
             return 0
         _say(f"hooks: on, {name}")
         secret = RemoteSettings.path(SECRET_FILE)
-        private = (
-            not secret.is_symlink()
-            and secret.is_file()
-            and (not hasattr(os, "getuid") or not secret.stat().st_mode & 0o077)
-        )
+        private = not secret.is_symlink() and secret.is_file() and is_private_path(secret)
         _say(f"  path secret: {'present, private' if private else 'missing or readable by others'}")
         tunnel_unit = RemoteTunnel.unit_path()
         second = tunnel_unit.is_file() and (

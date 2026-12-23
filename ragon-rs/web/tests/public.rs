@@ -331,6 +331,36 @@ async fn only_the_authenticated_tunnel_reaches_the_handler() {
     run.stop().await;
 }
 
+/// What HAProxy 3.4.10 sent the tunnel for a client at 203.0.113.9:4242 and one at [2001:db8::9]:4242
+/// that asked for `NAME`, up to the TLS hello. Its backend line was the one of a relay box set up
+/// before the unique id was used: `send-proxy-v2 set-proxy-v2-tlv-fmt(0xE0) <secret>`.
+const RECORDED_V4: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x11\x00\x4f\xcb\x00\x71\x09\xc0\x00\x02\x07\
+      \x10\x92\x01\xbb\xe0\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const RECORDED_V6: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x21\x00\x67\x20\x01\x0d\xb8\x00\x00\x00\x00\
+      \x00\x00\x00\x00\x00\x00\x00\x09\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\
+      \x10\x92\x01\xbb\xe0\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_haproxy_streams_with_the_earlier_tag_reach_the_handler_with_name_and_client() {
+    let f = fixture();
+    let routed = Router::new().route(
+        "/routed",
+        get(|ConnectInfo(ClientAddr(client)): ConnectInfo<ClientAddr>, headers: HeaderMap| async move {
+            format!("{} for {client}", headers["host"].to_str().unwrap())
+        }),
+    );
+    let run = start(&f, routed, false, None).await;
+    for (recorded, client) in [(RECORDED_V4, "203.0.113.9:4242"), (RECORDED_V6, "[2001:db8::9]:4242")] {
+        let answer = ask(&f, run.port, Some(recorded.to_vec()), &get_request("/routed", NAME, "")).await;
+        let answer = answer.unwrap_or_else(|| panic!("the stream for {client} was refused"));
+        assert!(status(&answer).contains("200"), "{answer}");
+        assert!(answer.ends_with(&format!("{NAME} for {client}")), "{answer}");
+    }
+    run.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_public_certificate_policy_supplies_hsts() {
     let f = fixture();

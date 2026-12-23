@@ -186,6 +186,26 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 Running and steering sessions on your nodes from another computer is coming; see
 [Sessions on other nodes](remote-sessions.md).
 
+**Voice in shared remote sessions** is off until you name a realtime provider that runs on the
+primary itself. Set both values in your own configuration file on the primary,
+`~/.config/dreamference/config.toml`:
+
+```toml
+[features]
+remote_sessions = true
+
+[remote_sessions]
+realtime_port = 8166
+```
+
+`realtime_port` is the port on which the provider listens on `127.0.0.1` (8166 is only an example;
+Ragon does not start a provider). The same setting in a project's `dreamference.toml` or on a secondary
+node has no effect. The port is read when the server starts, so after a change run
+`ragon server stop` and then `ragon server start` on the primary. This also restarts the shared session
+server, which ends the sessions it holds. A value that is not a port number (1 to 65535, without
+quotes) leaves voice off; `ragon server start` then prints a line with the wrong value, and the client
+shows "Remote realtime is disabled".
+
 ## What if it does not work?
 
 - **`ragon node remote join` finds no DGX Spark:** the code is for a computer on
@@ -283,6 +303,25 @@ On a Linux node each task gets a network namespace whose only way out is the pri
 node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
 available in the kernel: the host side of each task's link has IPv6 switched off, and a node where
 either switch cannot be set or read back refuses the task rather than running it unfenced.
+
+### From a phone
+
+The primary's web server has a small page for a phone: it lists your sessions, attaches to one,
+answers its approvals and starts a cloud task. It is off until you switch it on, on the primary:
+
+```bash
+touch ~/.ragon/web/phone-page     # switch the page on; delete the file to switch it off
+```
+
+Open `/phone` at the address of your [Web UI](../apps/web.md) and sign in with your Ragon account. To
+start a cloud task, enter the environment's id from `ragon-admin cloud environments list` and run `ragon login`
+on the primary once with the same account: the page sends the task with the primary's own sign-in, not
+with the phone's.
+
+Over the internet the page stays closed unless you also create `~/.ragon/web/phone-internet`. Anyone
+who can sign in to your account can then do from there what they can do at home, approvals included.
+If the primary's gate does not listen on port 8000, write its address on that machine, such as
+`127.0.0.1:8100`, to `~/.ragon/web/phone-primary`.
 
 ## What does this change about privacy?
 
