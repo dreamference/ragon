@@ -130,6 +130,16 @@ describe("the look", () => {
   it("gives everything under the desktop app's title row the height that is left (tracker #972)", () => {
     expect(rules).toMatch(/html\[data-host="electron"\]:has\(\.title-row\) \{ --title-row: 36px; \}/);
     for (const part of [/\.work \{[^}]*/, /\.work > \.page \{[^}]*/, /\.thread-pane \{ height[^}]*/]) expect(rules.match(part)?.[0], String(part)).toContain("calc(100dvh - var(--title-row, 0px))");
+    // The views over the whole window start under the row (tracker #1148), in a narrow window too.
+    for (const view of ["output-view", "welcome-page"]) {
+      const covers = [...rules.matchAll(new RegExp(`\\.${view} \\{[^}]*position: fixed;[^}]*`, "g"))].map((match) => match[0]);
+      expect(covers.length, view).toBeGreaterThan(0);
+      for (const rule of covers) {
+        expect(rule).toContain("inset: var(--title-row, 0px) 0 0;");
+        expect(rule).not.toMatch(/height: 100dvh/);
+      }
+    }
+    expect(rules).toMatch(/html\[data-host="electron"\] \.output-view-bar \{ padding-right: max\(14px, calc\(var\(--window-controls\) \+ 12px\)\); \}/);
   });
 
   it("draws the rail, the menus, the palette and the dialogs by the second list of measures (tracker #960)", () => {
@@ -180,6 +190,12 @@ describe("the look", () => {
     expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 8px auto; \}/);
     expect(rules).toMatch(/\.mode-switch \.menu \{ top: calc\(100% \+ 8px\);/);
     expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: light-dark\(#2261bd, #80b0ff\);/);
+  });
+
+  it("keeps a way out of Scheduled where no rail is shown (tracker #974)", () => {
+    expect(rules).toMatch(/\n\.scheduled-page > \.page-close \{ display: none; \}/);
+    expect(rules).toMatch(/\.work\.popout \.scheduled-page > \.page-close \{ display: inline-flex; \}/);
+    expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.scheduled-page > \.page-close \{ display: inline-flex; \} \}/);
   });
 
   it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {

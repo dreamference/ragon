@@ -455,7 +455,15 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        answer = {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
+        account = claims.get(OPENAI_AUTH_CLAIM) if claims is not None else None
+        account_id = account.get("chatgpt_account_id") if isinstance(account, dict) else None
+        answer = {
+            "verdict": SERVE,
+            "user": user["name"],
+            "sub": user["sub"],
+            "credentialed": True,
+            "account_id": account_id if account_id == user["sub"] else None,
+        }
         if placement_group:
             answer["placement_group"] = user.get("placement_group")
         return answer

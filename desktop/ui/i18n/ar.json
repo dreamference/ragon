@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "المهمة",
   "admin.shell.catalogueText.fields.join": "السماح بالانضمام",
   "admin.shell.catalogueText.fields.kind": "النوع",
+  "admin.shell.catalogueText.fields.localOnly": "التنظيف على العقدة الرئيسية فقط",
   "admin.shell.catalogueText.fields.maxChars": "الحد الأقصى للأحرف",
   "admin.shell.catalogueText.fields.mesh": "الشبكة المتداخلة",
   "admin.shell.catalogueText.fields.model": "النموذج",

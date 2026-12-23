@@ -245,18 +245,25 @@ def path_dependencies(crate: str) -> set[str]:
     return found
 
 
-def test_the_mac_job_runner_step_copies_every_crate_the_supervisor_needs():
-    """The step builds a copy outside the checkout, where a missing sibling crate stops cargo."""
-    steps = [s for job in workflow("build-clients.yml")["jobs"].values() for s in job["steps"]]
-    (step,) = [s for s in steps if s.get("name") == "Node job runner and its Seatbelt profile"]
-    copies = [
-        line.split() for line in step["run"].splitlines() if line.strip().startswith("cp -R ")
-    ]
-    copied = {
+def copied_crates(step: dict) -> set[str]:
+    """The ragon-rs folders a step copies out of the checkout."""
+    return {
         arg.removeprefix("ragon-rs/")
-        for line in copies
-        for arg in line
+        for line in step.get("run", "").splitlines()
+        if line.strip().startswith("cp -R ")
+        for arg in line.split()
         if arg.startswith("ragon-rs/")
     }
+
+
+def test_every_mac_step_that_copies_the_supervisor_copies_the_crates_it_needs():
+    """Such a step builds outside the checkout, where a missing sibling crate stops cargo."""
+    steps = [s for job in workflow("build-clients.yml")["jobs"].values() for s in job["steps"]]
+    copies = {s.get("name"): copied_crates(s) for s in steps}
+    copies = {name: crates for name, crates in copies.items() if "supervisor" in crates}
+    assert {"Node job runner and its Seatbelt profile", "Native user LaunchAgent lifecycle"} <= set(
+        copies
+    )
     # `log` reads the shared tables in `vectors` when it is compiled; they are no crate.
-    assert copied == {"supervisor", "vectors"} | path_dependencies("supervisor")
+    needed = {"supervisor", "vectors"} | path_dependencies("supervisor")
+    assert copies == dict.fromkeys(copies, needed)

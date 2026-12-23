@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "Trabajo",
   "admin.shell.catalogueText.fields.join": "Permitir unión",
   "admin.shell.catalogueText.fields.kind": "Tipo",
+  "admin.shell.catalogueText.fields.localOnly": "Limpiar solo en el nodo principal",
   "admin.shell.catalogueText.fields.maxChars": "Máximo de caracteres",
   "admin.shell.catalogueText.fields.mesh": "Malla",
   "admin.shell.catalogueText.fields.model": "Modelo",

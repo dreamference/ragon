@@ -102,6 +102,13 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_placement = importlib.import_module("model_gate_placement")
 GatePlacement = gate_placement.GatePlacement
+# The managed settings of an account's remote sessions, copied the same way.
+try:
+    gate_managed = importlib.import_module("dreamference.vllm_server.model_gate_managed")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_managed = importlib.import_module("model_gate_managed")
+ManagedConfig = gate_managed.ManagedConfig
 # Remote control through the primary (§7.4, S23): relayed hosts, controllers and watchers.
 try:
     gate_control = importlib.import_module("dreamference.vllm_server.model_gate_control")
@@ -326,11 +333,12 @@ UPGRADE: Final[bytes] = b"upgrade"
 ORIGIN: Final[bytes] = b"origin"
 WEBSOCKET_TOKEN: Final[bytes] = b"websocket"
 # The handshake headers handed on to the app-server; the bearer and everything else stay here.
+EXTENSIONS_HEADER: Final[bytes] = b"sec-websocket-extensions"
 HANDSHAKE_HEADERS: Final[tuple[bytes, ...]] = (
     b"sec-websocket-key",
     b"sec-websocket-version",
     b"sec-websocket-protocol",
-    b"sec-websocket-extensions",
+    EXTENSIONS_HEADER,
 )
 # The shared app-server's socket: named by the gate's start, else Ragon's convention
 # (`ragon-rs/web/src/app_server.rs`, `default_socket`): `$XDG_RUNTIME_DIR/ragon/app-server.sock`.
@@ -1465,9 +1473,10 @@ class ModelGateService:
         if gate_placement.TICKET_HEADER in dict(headers):
             await self.attach_ticketed(reader, writer, headers, (config, context[0]))
             return
-        user = await self.admit_session(writer, headers, context)
-        if user is None:
+        admitted = await self.admit_session(writer, headers, context)
+        if admitted is None:
             return
+        user, managed = admitted
         kind = self.auth.client_kind(headers)
         if await self.control.attach(reader, writer, headers, (kind, context[0])):
             return
@@ -1479,7 +1488,9 @@ class ModelGateService:
         if decision.reason:
             self.log(f"session placed user={user} node={decision.node} reason={decision.reason}")
         if config is not None and config.router:
-            await self.carry_routed(reader, writer, headers, (user, context[0]), (config, decision))
+            await self.carry_routed(
+                reader, writer, headers, (user, context[0]), (config, decision, managed)
+            )
             return
         await self.carry_session(
             reader,
@@ -1487,7 +1498,7 @@ class ModelGateService:
             headers,
             (user, context[0]),
             (decision.target, decision.ticket),
-            (config, decision.receipt),
+            (config, decision.receipt, managed),
         )
 
     async def answer_claude(
@@ -1583,7 +1594,7 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
         who: tuple[str, str],
-        placed: tuple["Config", "Decision"],
+        placed: tuple["Config", "Decision", dict[str, Any]],
     ) -> None:
         """Serves an admitted attach through the router (§7.3).
 
@@ -1597,10 +1608,11 @@ class ModelGateService:
             writer: The client's writer.
             headers: The client's upgrade headers.
             who: The user's name and the client's address.
-            placed: The primary's config and the decision (the home node is where it placed it).
+            placed: The primary's config, the decision (the home node is where it placed it) and the
+                account's managed settings.
         """
         user, peer_address = who
-        config, decision = placed
+        config, decision, managed = placed
         try:
             module = self.load_router()
         except ImportError:
@@ -1651,6 +1663,7 @@ class ModelGateService:
             place=self.routed_place(config, user),
             registry=self.pause_registry,
             account=user,
+            managed=functools.partial(ManagedConfig.add, settings=managed) if managed else None,
         )
         client = module.WsLink(reader, writer, server_side=True)
         counted = False
@@ -1836,7 +1849,7 @@ class ModelGateService:
                 )
                 return
         await self.carry_session(
-            reader, writer, headers, (user, peer_address), route, (config, None)
+            reader, writer, headers, (user, peer_address), route, (config, None, {})
         )
 
     async def respond_placement_refusal(
@@ -2135,7 +2148,7 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
         context: tuple[str, bytes],
-    ) -> str | None:
+    ) -> tuple[str, dict[str, Any]] | None:
         """Applies Codex's upgrade checks and the gate's bearer check; None when refused here.
 
         An `Origin` header is 403 (Codex's listener refuses browsers). Across machines only TLS
@@ -2144,7 +2157,9 @@ class ModelGateService:
         credentials on its model routes: Codex refuses an upgrade without one.
 
         Returns:
-            str | None: The user's name, or None when the request was answered here.
+            tuple | None: The user's name and the account's managed settings, which count for this
+                connection (a change or the switch applies from the next one); None when the
+                request was answered here.
         """
         peer_address, head = context
         if not await self.precheck_session(writer, headers, peer_address):
@@ -2167,7 +2182,21 @@ class ModelGateService:
                 [("WWW-Authenticate", gate_auth.BEARER_REALM)],
             )
             return None
-        return str(outcome["user"])
+        user = str(outcome["user"])
+        try:
+            managed = self.managed_settings(outcome.get("sub"))
+        except (OSError, ValueError):
+            self.log(f"session refused (managed configuration) user={user}")
+            await self.respond_managed_unreadable(writer, [])
+            return None
+        return user, managed
+
+    def managed_settings(self, account: str | None) -> dict[str, Any]:
+        """What the operator set for an account's sessions, with `[features] remote_sessions` on."""
+        if not self.remote_sessions_on():
+            return {}
+        text = ManagedConfig.contents(self.state_dir, account)
+        return ManagedConfig.table(text) if text is not None else {}
 
     def upgrade_request(
         self,
@@ -2199,7 +2228,7 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         who: tuple[str, str],
         route: tuple["Target | None", str | None] = (None, None),
-        placement: tuple["Config | None", str | None] = (None, None),
+        placement: tuple["Config | None", str | None, dict[str, Any]] = (None, None, {}),
     ) -> None:
         """Carries an admitted attach to the app-server's socket (or another node) and copies bytes.
 
@@ -2213,9 +2242,14 @@ class ModelGateService:
             headers: The client's upgrade headers.
             who: The user's name and the client's address.
             route: The other node and its ticket when the attach is forwarded; else both None.
-            placement: Configuration and primary receipt for recording a successful attach.
+            placement: Configuration and primary receipt for recording a successful attach, and the
+                account's managed settings. With any, the client's messages are read, and the ones
+                that load a thread get them; the answers are copied as ever.
         """
         user, peer_address = who
+        config, receipt, managed = placement
+        if managed:  # its messages are read here, so they come without a compression
+            headers = [pair for pair in headers if pair[0] != EXTENSIONS_HEADER]
         opened = await self.open_session(headers, route)
         if opened is None:
             self.log(f"session for user={user} from {peer_address}: app-server not answering")
@@ -2229,7 +2263,6 @@ class ModelGateService:
             await writer.drain()
             if answer.split(b" ", 2)[1:2] != [str(HTTP_SWITCHING_PROTOCOLS).encode()]:
                 return
-            config, receipt = placement
             if config is not None and config.role == gate_placement.PRIMARY:
                 self.placement.remember_last(user, route[0].node_id if route[0] else config.node_id)
             elif config is not None and config.primary is not None and receipt:
@@ -2244,7 +2277,7 @@ class ModelGateService:
                     )
             self.log(f"session attached user={user} from {peer_address}")
             tasks = [
-                asyncio.ensure_future(self.pipe(reader, upstream_writer)),
+                asyncio.ensure_future(self.pipe_client(reader, upstream_writer, managed)),
                 asyncio.ensure_future(self.pipe(upstream_reader, writer)),
             ]
             self.count_session(route[0], 1)
@@ -2255,6 +2288,23 @@ class ModelGateService:
             if counted:
                 self.count_session(route[0], -1)
             await self.close_connection(tasks, (upstream_writer,))
+
+    async def pipe_client(
+        self,
+        reader: asyncio.StreamReader,
+        upstream: asyncio.StreamWriter,
+        managed: dict[str, Any],
+    ) -> None:
+        """Copies a session client's bytes to the app-server, adding its managed settings if any."""
+        if not managed:
+            await self.pipe(reader, upstream)
+            return
+        module = self.load_router()
+        client = module.WsLink(reader, upstream, server_side=True)
+        server = module.WsLink(reader, upstream, server_side=False)
+        # A client that breaks the rules or goes away ends the session, as with the plain copy.
+        with contextlib.suppress(ValueError, asyncio.IncompleteReadError, ConnectionError):
+            await ManagedConfig.carry(client, server, managed, module.MAX_MESSAGE)
 
     def count_session(self, target: "Target | None", step: int) -> None:
         """Counts a carried session: on this node's app-server, or forwarded to another node."""
@@ -2555,9 +2605,12 @@ class ModelGateService:
         method, path, head = request
         parsed = self.parse_head(head)
         headers = parsed[2] if parsed else []
+        route = path.split("?", 1)[0].rstrip("/")
+        if route == gate_managed.BUNDLE_PATH and method == METHOD_GET and self.remote_sessions_on():
+            await self.respond_managed_bundle(writer, head, headers)
+            return
         bearer = dict(headers).get(AUTHORIZATION, b"").decode("latin-1")
         status, body = GateCompat.backend(path, bearer)
-        route = path.split("?", 1)[0].rstrip("/")
         tail = route[len(gate_compat.BACKEND_PREFIX) :].strip("/")
         if self.cloud.handles(tail):
             await self.respond_cloud(reader, writer, (method, path, tail, headers))
@@ -2573,6 +2626,47 @@ class ModelGateService:
             self.origin_headers(headers),
             head_only=method == METHOD_HEAD,
         )
+
+    def remote_sessions_on(self) -> bool:
+        """The primary's `[features] remote_sessions`, as `ModelGate` staged it for the gate."""
+        features = self.read_json(Path(self.state_dir) / gate_exec_registry.FEATURE_FILE) or {}
+        return features.get("remote_sessions") is True
+
+    async def respond_managed_bundle(
+        self, writer: asyncio.StreamWriter, head: bytes, headers: list[tuple[bytes, bytes]]
+    ) -> None:
+        """Serves the operator's TOML fragment for the authenticated account."""
+        extra = [*self.origin_headers(headers), ("Cache-Control", "private, no-store")]
+        bearer = self.auth.credential(headers)
+        if self.auth.url_has_credential(head) or bearer is None:
+            outcome = self.auth.refusal(UNAUTHORIZED, gate_auth.INVALID_BODY)
+        else:
+            outcome = await self.auth.check_credential(bearer, headers)
+        account = outcome.get("account_id")
+        if not isinstance(account, str) or not gate_managed.ACCOUNT_ID.fullmatch(account):
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                outcome.get("body", gate_auth.INVALID_BODY),
+                [*extra, ("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return
+        try:
+            text = ManagedConfig.contents(self.state_dir, account)
+        except (OSError, ValueError):
+            await self.respond_managed_unreadable(writer, extra)
+            return
+        await self.respond(writer, HTTP_OK_FLOOR, "OK", ManagedConfig.bundle(account, text), extra)
+
+    async def respond_managed_unreadable(
+        self, writer: asyncio.StreamWriter, extra: list[tuple[str, str]]
+    ) -> None:
+        """Answers for an account whose managed settings are there and cannot be used (500)."""
+        body = GateCompat.error(
+            "Managed configuration could not be read.", "managed_config_unavailable"
+        )
+        await self.respond(writer, 500, "Internal Server Error", body, extra)
 
     async def respond_cloud(
         self,
@@ -2813,12 +2907,7 @@ class ModelGateService:
         """Serve the registry only on an opted-in primary, using the session transport checks."""
         peer_address, head = context
         config = self.placement.config()
-        features = self.read_json(Path(self.state_dir) / gate_exec_registry.FEATURE_FILE) or {}
-        if (
-            config is None
-            or config.role != gate_placement.PRIMARY
-            or features.get("remote_sessions") is not True
-        ):
+        if config is None or config.role != gate_placement.PRIMARY or not self.remote_sessions_on():
             await self.respond(writer, NOT_FOUND, "Not Found", gate_exec_registry.NOT_FOUND)
             return
         method, path, headers = request

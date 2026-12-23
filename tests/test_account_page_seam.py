@@ -250,3 +250,21 @@ def test_sign_out_click_revokes_the_session_at_the_real_service_and_clears_the_p
     page = run_page({SIGN_OUT: answer}, "telegram", "signout", stored=stored)
     assert sorted(page["removed"]) == ["ragon.account.refresh", "ragon.account.token"]
     assert page["reloads"] == 1
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_page_sends_the_password_a_signal_pairing_code_needs(oauth, users):  # noqa: F811
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    answers = {
+        "GET /api/admin/v1/account": {"username": "t-alice", "role": "user"},
+        "POST " + V1 + "/bindings": {"once": {"code": "ABC123"}},
+    }
+    page = run_page(answers, "signal", "pair-phone", values={"pair-password": ALICE_PW})
+    sent = next(s for s in page["sent"] if s["method"] == "POST")["body"]
+    assert sent == {"kind": "signal", "password": ALICE_PW}
+    fields = {"chat_kind": sent["kind"], "password": sent["password"]}
+    status, _, made = post_json(oauth, "/ragon/v1/bindings", fields, token)
+    assert status == 200 and len(made["code"]) == 6, made
+    # Another chat never carries the password along.
+    other = run_page(answers, "telegram", "pair-phone", values={"pair-password": ALICE_PW})
+    assert [s["body"] for s in other["sent"] if s["method"] == "POST"] == [{"kind": "telegram"}]
