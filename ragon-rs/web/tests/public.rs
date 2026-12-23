@@ -342,8 +342,19 @@ const RECORDED_V6: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x2
       \x10\x92\x01\xbb\xe0\x00\x40\
       0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn recorded_haproxy_streams_with_the_earlier_tag_reach_the_handler_with_name_and_client() {
+/// What HAProxy 2.8.30 sent the tunnel for the same two clients with the backend line of today's
+/// `RemotePublicRoute.haproxy_config`: `send-proxy-v2 proxy-v2-options unique-id`. For the IPv6 client
+/// the frontend was bound to `:::443`. tests/test_remote_public_route_real_haproxy.py holds the tag and
+/// the secret against what a real HAProxy sends.
+const RECORDED_UNIQUE_ID_V4: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x11\x00\x4f\xcb\x00\x71\x09\xc0\x00\x02\x07\
+      \x10\x92\x01\xbb\x05\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const RECORDED_UNIQUE_ID_V6: &[u8] = b"\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x21\x00\x67\x20\x01\x0d\xb8\x00\x00\x00\x00\
+      \x00\x00\x00\x00\x00\x00\x00\x09\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\
+      \x10\x92\x01\xbb\x05\x00\x40\
+      0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+async fn assert_handled_with_name_and_client(v4: &[u8], v6: &[u8]) {
     let f = fixture();
     let routed = Router::new().route(
         "/routed",
@@ -352,13 +363,23 @@ async fn recorded_haproxy_streams_with_the_earlier_tag_reach_the_handler_with_na
         }),
     );
     let run = start(&f, routed, false, None).await;
-    for (recorded, client) in [(RECORDED_V4, "203.0.113.9:4242"), (RECORDED_V6, "[2001:db8::9]:4242")] {
+    for (recorded, client) in [(v4, "203.0.113.9:4242"), (v6, "[2001:db8::9]:4242")] {
         let answer = ask(&f, run.port, Some(recorded.to_vec()), &get_request("/routed", NAME, "")).await;
         let answer = answer.unwrap_or_else(|| panic!("the stream for {client} was refused"));
         assert!(status(&answer).contains("200"), "{answer}");
         assert!(answer.ends_with(&format!("{NAME} for {client}")), "{answer}");
     }
     run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_haproxy_streams_reach_the_handler_with_name_and_client() {
+    assert_handled_with_name_and_client(RECORDED_UNIQUE_ID_V4, RECORDED_UNIQUE_ID_V6).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_haproxy_streams_with_the_earlier_tag_reach_the_handler_with_name_and_client() {
+    assert_handled_with_name_and_client(RECORDED_V4, RECORDED_V6).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
