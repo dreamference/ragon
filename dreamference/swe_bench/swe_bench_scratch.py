@@ -23,6 +23,8 @@ import stat
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO, Final
 
+from dreamference.link_or_copy import is_junction, is_link
+
 # Far beyond any patch, log or rollout an instance writes.
 READ_LIMIT: Final[int] = 256 << 20
 
@@ -76,7 +78,7 @@ class SweBenchScratch:
     @classmethod
     def _is_link(cls, path: Path) -> bool:
         """Returns whether `path` is a symbolic link or NTFS junction without following it."""
-        return path.is_symlink() or path.is_junction()
+        return is_link(path)
 
     @classmethod
     def _resolve_directory(cls, root: Path, parts: list[str], create: bool = False) -> Path:
@@ -101,7 +103,7 @@ class SweBenchScratch:
                 with contextlib.suppress(FileExistsError):
                     current.mkdir(mode=0o755)
             mode = current.lstat().st_mode
-            if stat.S_ISLNK(mode) or current.is_junction():
+            if stat.S_ISLNK(mode) or is_junction(current):
                 raise OSError(errno.ELOOP, "link below the scratch", str(current))
             if not stat.S_ISDIR(mode):
                 raise NotADirectoryError(errno.ENOTDIR, "not a directory", str(current))
@@ -159,7 +161,7 @@ class SweBenchScratch:
         if cls._is_link(target):
             raise OSError(errno.ELOOP, f"link below the scratch: {relative}")
         mode = target.lstat().st_mode
-        if stat.S_ISLNK(mode) or target.is_junction():
+        if stat.S_ISLNK(mode) or is_junction(target):
             raise OSError(errno.ELOOP, f"link below the scratch: {relative}")
         if not stat.S_ISREG(mode):
             raise OSError(errno.EINVAL, f"not a regular file: {relative}")
@@ -299,7 +301,7 @@ class SweBenchScratch:
         try:
             return entry.is_dir()
         except OSError:
-            return not (entry.is_symlink() or entry.is_junction())
+            return not (entry.is_symlink() or is_junction(entry.path))
 
     @classmethod
     def _scan_directory_windows(
@@ -314,7 +316,7 @@ class SweBenchScratch:
         children: list[tuple[Path, PurePosixPath]] = []
         with contextlib.suppress(OSError), os.scandir(current) as entries:
             for entry in entries:
-                if entry.is_junction():
+                if is_junction(entry.path):
                     continue
                 is_dir = cls._is_entry_directory(entry)
                 if is_dir and recursive and not entry.is_symlink():
