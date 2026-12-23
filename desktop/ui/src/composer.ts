@@ -415,10 +415,14 @@ export function keyAnswer(method: ServerRequest["method"], key: "approve" | "dec
   }
 }
 
-/** The collaboration mode a turn carries (`turn/start` `collaborationMode`): Plan mode, or none for the default. */
-export function collaborationMode(mode: "default" | "plan", model: string | null, effort: string | null): { mode: "plan" | "default"; settings: { model: string; reasoning_effort: string | null; developer_instructions: null } } | null {
-  if (mode !== "plan" || !model) return null;
-  return { mode: "plan", settings: { model, reasoning_effort: effort, developer_instructions: null } };
+/**
+ * The collaboration mode a turn carries (`turn/start` `collaborationMode`). The server keeps a
+ * thread's mode for the turns after it, and across a resume, so leaving Plan mode has to be said:
+ * "default" ends it. null (a thread never in Plan mode) sends none.
+ */
+export function collaborationMode(mode: "default" | "plan" | null, model: string | null, effort: string | null): { mode: "plan" | "default"; settings: { model: string; reasoning_effort: string | null; developer_instructions: null } } | null {
+  if (!mode || !model) return null;
+  return { mode, settings: { model, reasoning_effort: effort, developer_instructions: null } };
 }
 
 /** The target `/review <args>` names: uncommitted changes, `base <branch>`, `commit <sha>`, or instructions of its own. */
