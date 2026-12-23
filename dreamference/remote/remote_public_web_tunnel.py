@@ -44,6 +44,11 @@ class PublicWebTunnel:
         """Where the user unit is written, computed at call time (tests move `HOME`)."""
         return Path.home() / ".config" / "systemd" / "user" / PUBLIC_TUNNEL_UNIT
 
+    @classmethod
+    def login_link(cls) -> Path:
+        """The link `systemctl --user enable` makes: with it, the tunnel starts at every login."""
+        return cls.unit_path().parent / "default.target.wants" / PUBLIC_TUNNEL_UNIT
+
     @staticmethod
     def name() -> str:
         """What this node's service manager calls the tunnel."""
@@ -129,12 +134,19 @@ class PublicWebTunnel:
 
     @classmethod
     def remove(cls) -> bool:
-        """Stops, disables and deletes the unit; True when the route is certainly closed."""
+        """Stops, disables and deletes the unit; True when the route is certainly closed.
+
+        A unit that could not be stopped keeps its file, so the next `disable`, the renewal timer and the
+        egress audit still know of the tunnel. It does not come back at the next login.
+        """
         if PublicWebLaunchd.here():
             return PublicWebLaunchd.remove(TUNNEL_LABEL)
         stopped = cls.stop()
         cls._run(["systemctl", "--user", "disable", PUBLIC_TUNNEL_UNIT])
-        cls.unit_path().unlink(missing_ok=True)
+        # Without a user bus `disable` fails as `stop` does: take the login link away here.
+        cls.login_link().unlink(missing_ok=True)
+        if stopped:
+            cls.unit_path().unlink(missing_ok=True)
         cls._run(["systemctl", "--user", "daemon-reload"])
         return stopped
 
@@ -150,7 +162,7 @@ class PublicWebTunnel:
 
     @classmethod
     def enabled(cls) -> bool:
-        """Whether the unit file is there (the route can come up at boot)."""
+        """Whether the unit file is there: the route is open, or could not be stopped for certain."""
         if PublicWebLaunchd.here():
             # An agent launchd still has is a route too, even with its file gone.
             return PublicWebLaunchd.path(TUNNEL_LABEL).is_file() or cls.state() != STATE_ABSENT

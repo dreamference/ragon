@@ -6,6 +6,10 @@ cfg=/etc/haproxy/haproxy.cfg
 drop=/etc/ssh/sshd_config.d/ragon-tunnel.conf
 keys=/etc/ssh/ragon-public-authorized_keys
 user=ragon-tunnel
+rsyslog=/etc/rsyslog.d/48-ragon-relay-haproxy.conf
+logrotate=/etc/logrotate.d/ragon-relay-haproxy
+logfolder=/var/lib/ragon-relay-log
+logfile=/var/log/ragon-relay-haproxy.log
 exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
@@ -46,7 +50,7 @@ fi
 if [ ! -d "$state/original" ]; then
     if grep -Fq "ragon-public-route" "$cfg" 2>/dev/null; then exit 1; fi
     saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
-    for item in cfg drop keys; do
+    for item in cfg drop keys rsyslog logrotate; do
         eval 'path=$'"$item"
         if [ -L "$path" ]; then exit 1; fi
         if [ -e "$path" ]; then
@@ -64,6 +68,33 @@ if ! id -u "$user" >/dev/null 2>&1; then
     useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin "$user"
 fi
 before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
+if [ -f "$stage"/rsyslog.conf ]; then
+    if ! command -v rsyslogd >/dev/null || ! command -v logrotate >/dev/null; then
+        if ! command -v rsyslogd >/dev/null; then touch "$state/rsyslog-package"; fi
+        if command -v apt-get >/dev/null; then
+            DEBIAN_FRONTEND=noninteractive apt-get update -q
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate
+        else
+            dnf install -y -q rsyslog logrotate
+        fi
+    fi
+    install -d -m 0755 "$logfolder" "$logfolder/dev"
+    publish "$stage"/rsyslog.conf "$rsyslog" 0644
+    publish "$stage"/logrotate.conf "$logrotate" 0644
+    systemctl enable rsyslog >/dev/null 2>&1 || true
+    if ! rsyslogd -N1 || ! logrotate -d "$logrotate" >/dev/null 2>&1 || ! systemctl restart rsyslog; then
+        restore rsyslog "$rsyslog"
+        restore logrotate "$logrotate"
+        systemctl restart rsyslog || true
+        echo "The box cannot keep the connection log for 7 days only: use --no-box-log." >&2
+        exit 1
+    fi
+else
+    restore rsyslog "$rsyslog"
+    restore logrotate "$logrotate"
+    if [ -d "$logfolder" ] && command -v rsyslogd >/dev/null; then systemctl restart rsyslog; fi
+    rm -rf "$logfolder" "$logfile" "$logfile".*
+fi
 publish "$stage"/haproxy.cfg "$cfg" 0600
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
