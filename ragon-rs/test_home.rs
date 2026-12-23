@@ -40,6 +40,8 @@ pub(super) fn in_child(name: &str) -> bool {
         "RAGON_TEST_NO_ACL_DIR",
         // The built ragon of direct_executor's two ignored proofs.
         "RAGON_DIRECT_EXECUTOR_PROOF",
+        // The node that node.rs's live browse must find (scripts/qa/box_proofs.py advertises it).
+        "RAGON_TEST_NODE_ID",
         // Where an instrumented case writes its coverage; without it the counts are lost.
         "LLVM_PROFILE_FILE",
     ] {
