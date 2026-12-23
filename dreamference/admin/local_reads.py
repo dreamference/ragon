@@ -798,6 +798,7 @@ class AdminLocalReads:
         capacities = cls._placement_capacities(stored_doc)
         try:
             rules: Mapping[str, Any] = settings.applied_rules()
+            saved = settings.read()["nodes"]
         except ValueError as err:
             return cls._refused(str(err), code="inputs")
         node_ids = list(cls.known_node_ids())
@@ -833,7 +834,7 @@ class AdminLocalReads:
                     "reservedFor": reserved_for,
                     "reservedUser": res_user,
                     "reservedGroup": res_group,
-                    "drained": False,
+                    "drained": bool(saved.get(nid, {}).get("drain")),
                 }
             )
         summary = f"{len(nodes_out)} placement rule(s)"
