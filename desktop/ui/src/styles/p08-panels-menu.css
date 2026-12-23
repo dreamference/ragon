@@ -42,7 +42,7 @@
 .terminal-host .xterm { height: 100%; }
 /* xterm.css paints its viewport and scroll area black; the terminal takes the canvas instead. */
 .terminal-host .xterm-viewport, .terminal-host .xterm-scrollable-element, .terminal-host .xterm-screen { background-color: var(--canvas) !important; }
-.panel-output { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; background: var(--canvas); }
+.panel-output { flex: 1; margin: 0; padding: 8px 12px; overflow: auto; font-size: 12px; line-height: 1.43; white-space: pre-wrap; background: var(--canvas); }
 .panel-empty { padding: 10px 14px; }
 .dialog-note { color: var(--muted); font-size: 13px; }
 .field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 13px; }
