@@ -4,6 +4,9 @@ An upgrade changes nothing for them: they serve their clients as before, for as 
 likes. So the primary gives such a node no certificate, which would close its ports, and no
 requests. Its pairing record says that it waits. `ragon-admin node upgrade <name>` on the primary
 is the one step that takes it into the cluster; from then on it accepts only the primary.
+
+Each record says which of the two its node is. So a backup of the primary carries it, and on the
+machine it is restored on nothing has to be guessed.
 """
 
 import json
@@ -45,7 +48,7 @@ class OldWayNodes:
 
     @classmethod
     def mark(cls) -> None:
-        """Marks every paired node that this release has not paired itself.
+        """Notes in each pairing record that does not say it yet whether this release paired the node.
 
         This release notes what came of the certificate at each pairing, and before it saves one it
         lists the node as new. A node with neither was paired by an older release.
@@ -61,20 +64,19 @@ class OldWayNodes:
         for record in NodePairing.paired():
             node = str(record["node"])
             noted = ClusterTls.directory() / NODES_DIR / f"{node}.json"
-            if not cls.waits(record) and node not in new and not noted.exists():
-                cls._note(node, waits=True)
+            if not isinstance(record.get(OLD_WAY), bool):
+                cls._note(node, waits=node not in new and not noted.exists())
 
     @staticmethod
     def _note(node_id: str, *, waits: bool) -> None:
-        """Sets or removes the mark in the record of now, unless the node is being removed."""
+        """Writes it into the record of now, unless the node is being removed."""
         from dreamference.node.node_pairing import NodePairing
 
         with NodePairing.node_lock(node_id):
             if not NodePairing.is_member(node_id):
                 return
             record = json.loads(NodePairing.record_path(node_id).read_text())
-            record.pop(OLD_WAY, None)
-            NodePairing._save({**record, OLD_WAY: True} if waits else record)
+            NodePairing._save({**record, OLD_WAY: waits})
 
     @classmethod
     def pair(cls, name: str) -> int:
