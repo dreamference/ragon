@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / "codex-patches"
 PATCH_0049 = next(PATCHES.glob("0049-*.patch"))
+CLIENT_HTTP = "codex-rs/cloud-tasks-client/src/http.rs"
 VENDOR = re.compile(r"chatgpt\.com|openai\.com|chat\.openai", re.IGNORECASE)
 
 
@@ -25,10 +26,23 @@ def test_patch_numbers_are_unique():
 def test_0049_touches_only_the_cloud_tasks_crates_and_names_no_vendor_host():
     text = PATCH_0049.read_text(encoding="utf-8")
     files = re.findall(r"^diff --git a/(\S+)", text, re.MULTILINE)
-    # Outside the crate itself only the client's logger, which wrote into the user's checkout (#878).
     outside = [f for f in files if not f.startswith("codex-rs/cloud-tasks/")]
-    assert files and set(outside) <= {"codex-rs/cloud-tasks-client/src/http.rs"}
+    assert files and set(outside) <= {CLIENT_HTTP}
     assert not [ln for ln in _added(text) if VENDOR.search(ln)]
+
+
+def test_0049_changes_only_the_loggers_file_in_the_client():
+    """Outside its crate 0049 may only move the log out of the user's checkout (#878)."""
+    text = PATCH_0049.read_text(encoding="utf-8")
+    client = text.split(f"diff --git a/{CLIENT_HTTP} ", 1)[1].split("\ndiff --git ", 1)[0]
+    assert re.findall(r"^@@ .* @@ (.*)$", client, re.MULTILINE) == [
+        "fn append_error_log(message: &str) {"
+    ]
+    changed = [ln for ln in client.splitlines()[3:] if ln.startswith(("+", "-"))]
+    assert changed == [
+        '-        .open("error.log")',
+        '+        .open(std::env::var("CODEX_HOME").unwrap_or_default() + "/cloud-tasks.log")',
+    ]
 
 
 def test_0049_defaults_to_loopback_and_asks_the_airgapped_validator():

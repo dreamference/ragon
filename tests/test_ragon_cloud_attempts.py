@@ -214,9 +214,10 @@ def test_cloud_apply_never_lands_another_attempt_for_one_without_a_patch(tmp_pat
 
     async def go():
         async with submitted(tmp_path, checkout, ["", checkout.patches[1]]) as cloud:
-            code, _, err = await cloud("apply", "--attempt", "1")
-            assert code != 0 and "Attempt 1 has no diff" in err
-            assert checkout.changed() == []
+            for chosen in ((), ("--attempt", "1")):
+                code, _, err = await cloud("apply", *chosen)
+                assert code != 0 and "Attempt 1 has no diff" in err
+                assert checkout.changed() == []
             code, out, err = await cloud("apply", "--attempt", "2")
             assert code == 0, out + err
             assert checkout.changed() == [FILES[1]]
