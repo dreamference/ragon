@@ -1,5 +1,5 @@
 // Drives the shipped web UI's Settings page (Personalization > Memory) in a real browser.
-// usage: node settings_page_driver.js <login-url>; prints one JSON line. Playwright comes from
+// usage: node settings_page_driver.js <sign-in-url>, RAGON_E2E_USER and RAGON_E2E_PASSWORD being the account to sign in with; prints one JSON line. Playwright comes from
 // RAGON_E2E_PLAYWRIGHT_DIR (a directory holding node_modules/playwright); RAGON_CHROMIUM is optional.
 const path = require("path");
 const { chromium } = require(path.join(process.env.RAGON_E2E_PLAYWRIGHT_DIR, "node_modules", "playwright"));
@@ -17,8 +17,23 @@ async function openPersonalization(page) {
 }
 
 // Whether the real app-server answered a config write with okOverridden (a session flag wins): the UI
-// shows nothing of it, so the page's own socket is watched.
-let overridden = false;
+// shows nothing of it, so the page's own socket is watched. A write is known by its request id, and only
+// the answer with that id says anything about its key: another key's override explains nothing here.
+const writes = new Map(); // request id -> key path
+const statuses = new Map(); // key path -> the status of its latest answered write
+function parsed(frame) {
+  try { return JSON.parse(String(frame.payload)); } catch (e) { return {}; }
+}
+function sent(frame) {
+  const request = (parsed(frame).message || {}).message || {};
+  if (request.method === "config/value/write") writes.set(request.id, request.params.keyPath);
+}
+function received(frame) {
+  const { channel, payload } = parsed(frame).event || {};
+  if (channel !== "work://message" || !payload || payload.method || !writes.has(payload.id)) return;
+  statuses.set(writes.get(payload.id), (payload.result || {}).status || "refused");
+  writes.delete(payload.id);
+}
 
 // A control's state after the write: wait for the page to re-read the config, and on a timeout say what the page shows.
 async function expect(locator, what, checked) {
@@ -26,7 +41,7 @@ async function expect(locator, what, checked) {
     await locator.page().waitForFunction(([el, want]) => el.checked === want, [await locator.elementHandle(), checked], { timeout: 15000 });
   } catch (e) {
     const text = (await locator.page().innerText("body")).slice(-600).replace(/\n+/g, " | ");
-    throw new Error(`${what} did not become ${checked}; app-server answered okOverridden: ${overridden}; page says: ${text}`);
+    throw new Error(`${what} did not become ${checked}; app-server answered this key's write: ${statuses.get(what) || "nothing"}; page says: ${text}`);
   }
 }
 
@@ -34,8 +49,12 @@ async function expect(locator, what, checked) {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.RAGON_CHROMIUM || undefined });
   const page = await (await browser.newContext()).newPage();
   const out = {};
-  page.on("websocket", (ws) => ws.on("framereceived", (f) => { if (String(f.payload).includes('"status":"okOverridden"')) overridden = true; }));
+  page.on("websocket", (ws) => { ws.on("framesent", sent); ws.on("framereceived", received); });
+  // The browser's only way in: the username and password form; the page then replaces itself with "/".
   await page.goto(process.argv[2]);
+  await page.fill("#username", process.env.RAGON_E2E_USER);
+  await page.fill("#password", process.env.RAGON_E2E_PASSWORD);
+  await page.press("#password", "Enter");
   await openPersonalization(page);
   const memories = page.locator('input[aria-label="Memories"]');
   const generate = page.getByLabel(/add to the memories/);
