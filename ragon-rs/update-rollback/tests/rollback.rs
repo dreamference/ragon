@@ -524,18 +524,14 @@ fn b8_the_rescue_program_works_when_the_launcher_does_not() {
     let launcher = machine.layout.generation(N1).join("ragon");
     fs::write(&launcher, "#!/bin/sh\nexit 1\n").unwrap();
 
-    // cargo builds the examples beside the tests.
+    // cargo builds the examples in the profile folder; how far below it a test program lies depends
+    // on cargo's version.
     let tests = std::env::current_exe().unwrap();
     let rescue = tests
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/rescue_fixture");
-    assert!(
-        rescue.exists(),
-        "build the example first: cargo test runs it, cargo test --test does not"
-    );
+        .ancestors()
+        .map(|folder| folder.join("examples/rescue_fixture"))
+        .find(|program| program.is_file())
+        .expect("build the example first: cargo test runs it, cargo test --test does not");
     // Without a network where the kernel lets an ordinary user make an empty one.
     let isolated = Command::new("unshare")
         .args(["-cn", "true"])
@@ -633,6 +629,9 @@ fn only_one_operation_at_a_time() {
             &["another update or rollback is running"],
             Machine::rollback,
         );
+        // Closing is not enough: a program another test starts just now may have inherited the file.
+        // SAFETY: `file` owns a live descriptor.
+        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) }, 0);
     }
     assert_eq!(machine.rollback().unwrap(), Outcome::Done);
 }
