@@ -193,6 +193,10 @@ codex-agent-roles = { workspace = true }
 # A custom profile's sandbox, decided exactly as Codex decides it (src/airgapped.rs's tests, patch 0019).
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
+# tests/codex_log_store.rs: Codex's log store as the terminal app and the app-server open it.
+codex-state = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
 rcgen = { workspace = true }
 rustls = { workspace = true }
