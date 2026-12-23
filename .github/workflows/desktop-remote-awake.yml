@@ -66,9 +66,10 @@ jobs:
                 "node_modules/electron/cli.js", "e2e/remote-awake-native.cjs", mutant, path.join(dir, "bridge.js"),
               ], { encoding: "utf8", timeout: 30000 });
               if (run.error) throw run.error;
-              assert.equal(run.status, 1, run.stdout + run.stderr);
+              // Electron can fail during Windows teardown after it prints the expected assertion.
+              assert.ok(Number.isInteger(run.status) && run.status !== 0, run.stdout + run.stderr);
               assert.ok(run.stderr.includes("AssertionError [ERR_ASSERTION]: " + expected), run.stderr);
-              console.log("Expected assertion failure: " + expected);
+              console.log("Expected assertion failure (exit " + run.status + "): " + expected);
             }
           } finally {
             fs.rmSync(mutant, { force: true });
