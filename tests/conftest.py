@@ -2486,6 +2486,19 @@ def _isolate_home(tmp_path_factory, monkeypatch):
                 )
 
 
+@pytest.fixture(autouse=True)
+def _private_runtime_folder(request, monkeypatch):
+    # `ragon web serve` finds the app-server's socket in XDG_RUNTIME_DIR, not under HOME. On a
+    # machine whose user has Ragon running, a page under test showed that user's own chats, and a
+    # turn sent from it would have run there. The folder is short: a socket's path has a limit.
+    if not request.path.name.endswith("_browser.py"):
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True) as folder:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", folder)
+        yield
+
+
 def _under_real_home(value) -> bool:
     text = str(value)
     if text == CHECKOUT or text.startswith(CHECKOUT + os.sep):
