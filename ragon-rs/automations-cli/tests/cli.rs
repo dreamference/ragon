@@ -1516,6 +1516,37 @@ fn a_lan_http_primary_moves_to_pinned_https_and_never_back() {
 }
 
 #[test]
+fn a_primary_reached_over_https_gets_no_plain_http_after_its_ca_is_lost() {
+    for pin in ["web/primary-ca.pem", "nodes/primary-node/ca.pem", "nodes/primary-node/web-ca.pem"] {
+        let h = Harness::new();
+        let ca = fixture_ca();
+        let pin = h.env.codex_home.join(pin);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, ca.pem()).unwrap();
+        let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _request = serve_tls_once(listener, lan_tls_config(&ca));
+        let mut cli = fixture_cli(&h);
+        cli.args(["list", "--json"])
+            .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+            .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
+        assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
+
+        std::fs::remove_file(&pin).unwrap();
+        let seen = plain_primary(TcpListener::bind(addr).unwrap());
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
+        assert!(seen.lock().unwrap().is_empty(), "{}", pin.display());
+
+        // A record that cannot be read must not read as "never used HTTPS".
+        let record = h.env.codex_home.join("web/primary-https");
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
+        assert!(seen.lock().unwrap().is_empty(), "{}", pin.display());
+    }
+}
+
+#[test]
 fn an_https_primary_is_trusted_through_the_join_pin_alone() {
     let h = Harness::new();
     let ca = fixture_ca();
