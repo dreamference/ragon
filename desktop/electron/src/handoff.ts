@@ -309,14 +309,12 @@ async function paths(root: string, ...args: string[]): Promise<string[]> {
   return (await git(root, args)).split("\0").filter(Boolean);
 }
 
-async function checkIgnored(root: string, existing: string, transfer: Transfer): Promise<string[]> {
+async function checkIgnored(root: string, existing: string, transfer: Transfer): Promise<void> {
   const touched = await paths(root, "diff", "--name-only", "-z", existing, transfer.head);
-  let untracked: string[] = [];
   if (transfer.stash) {
     touched.push(...await paths(root, "diff", "--name-only", "-z", transfer.head, transfer.stash));
     if (await commit(root, transfer.stash + "^3")) {
-      untracked = await paths(root, "ls-tree", "-r", "--name-only", "-z", transfer.stash + "^3");
-      touched.push(...untracked);
+      touched.push(...await paths(root, "ls-tree", "-r", "--name-only", "-z", transfer.stash + "^3"));
     }
   }
   const files = await paths(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z");
@@ -328,7 +326,53 @@ async function checkIgnored(root: string, existing: string, transfer: Transfer):
     const normalized = file.toLowerCase();
     return ignored.has(normalized) || directories.has(normalized) || parents(normalized).some((dir) => ignored.has(dir));
   })) throw new Error("The handoff would overwrite an ignored file in this checkout.");
-  return untracked;
+}
+
+/**
+ * Take out of the checkout and its index what the import wrote, and nothing else. `head` is the commit
+ * the import reached, `stash` the changes it applied on top, `previous` the commit it started from.
+ * A file the import did not write keeps its saved content and its staged content, each as it is. Throws
+ * before the first change when a file it did write, or one it removed, was changed or deleted here since.
+ */
+async function takeBack(root: string, temp: string, head: string, stash: string | null, previous: string): Promise<void> {
+  const withIndex = (file: string) => (...args: string[]) => git(root, args, undefined, 60_000, { GIT_INDEX_FILE: path.join(temp, file) });
+  const names = (...args: string[]) => paths(root, "diff", "--no-renames", "--name-only", "-z", ...args);
+  // What the import left staged, and what it left in the files, the untracked ones among them.
+  const staged = stash ? stash + "^2" : head;
+  const written = withIndex("written");
+  await written("read-tree", stash ?? head, ...(stash && await commit(root, stash + "^3") ? [stash + "^3"] : []));
+  const files = (await written("write-tree")).trim();
+
+  const imported = new Set([...await names(previous, files), ...await names(previous, staged)]);
+  if ((await names("--cached", staged)).some((name) => imported.has(name))) throw new Error("A handed-off file was staged since.");
+  // Git goes from one tree to the other as it switches branches: it refuses before it writes when a file
+  // it has to change is not what the import wrote. The files are compared by content, in an index that
+  // holds no file times: a save in the second of the import can have the time and the size of the import's.
+  const checkout = withIndex("checkout");
+  await checkout("read-tree", files);
+  const kept = await names("--diff-filter=d", previous, files);
+  if (kept.length) {
+    await git(root, ["add", "--refresh", "--pathspec-from-file=-", "--pathspec-file-nul"], kept.join("\0"), 60_000,
+      { GIT_INDEX_FILE: path.join(temp, "checkout"), GIT_LITERAL_PATHSPECS: "1" });
+  }
+  // Two states Git passes over without a word: it makes a deleted file again, and it writes over an ignored one.
+  const lstat = (name: string) => fs.lstat(path.join(root, name)).catch(() => null);
+  for (const name of kept) {
+    for (let at = name; at !== "."; at = path.posix.dirname(at)) {
+      const found = await lstat(at);
+      if (!found || (at !== name && !found.isDirectory())) throw new Error("A handed-off file was deleted since.");
+    }
+  }
+  for (const name of await names("--diff-filter=A", files, previous)) {
+    for (let at = name; at !== "."; at = path.posix.dirname(at)) {
+      const found = await lstat(at);
+      if (found && (at === name || !found.isDirectory())) throw new Error("A file the handoff removed is there again.");
+    }
+  }
+
+  await checkout("read-tree", "-m", "-u", files, previous);
+  await git(root, ["read-tree", "-m", "-i", staged, previous]);
+  await git(root, ["update-index", "-q", "--refresh"]).catch(() => undefined);
 }
 
 /** Apply a transfer to a clean matching checkout, then continue its history on this app-server. */
@@ -351,8 +395,8 @@ export async function receive(home: string, request: Request, cwd: string, file:
   let switched = false;
   let updated = false;
   let applying = false;
+  let applied = false;
   let installed: string | null = null;
-  let untracked: string[] = [];
   try {
     if (transfer.bundle) {
       const bundleFile = path.join(temp, "project.bundle");
@@ -362,7 +406,7 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (!await commit(root, transfer.head)) throw new Error("Fetch the source project's commits before importing this handoff.");
     if (nextBefore) await git(root, ["merge-base", "--is-ancestor", nextBefore, transfer.head]);
     if (transfer.stash && await commit(root, transfer.stash + "^1") !== transfer.head) throw new Error("The saved changes do not match the handoff commit.");
-    untracked = await checkIgnored(root, previous, transfer);
+    await checkIgnored(root, previous, transfer);
     if (await status(root) || await commit(root, "HEAD") !== previous || await branch(root) !== previousBranch) {
       throw new Error("The destination checkout changed while preparing the handoff.");
     }
@@ -383,6 +427,7 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (transfer.stash) {
       applying = true;
       await git(root, ["stash", "apply", "--index", transfer.stash]);
+      applied = true;
     }
     const history = await install(home, transfer.rollout, cwd);
     installed = history.file;
@@ -395,18 +440,18 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (installed) await fs.rm(installed, { force: true });
     if (switched) {
       try {
-        if (applying) {
-          await git(root, ["reset", "--hard", "--no-recurse-submodules", transfer.head]);
-          if (untracked.length) await git(root, ["--literal-pathspecs", "clean", "-f", "--", ...untracked]);
-        }
-        if (updated && nextRef && nextBefore) {
-          await git(root, ["reset", "--hard", "--no-recurse-submodules", nextBefore]);
-        }
-        await git(root, ["switch", "--quiet", "--no-overwrite-ignore",
-          ...(previousBranch ? ["--", previousBranch] : ["--detach", previous])]);
-        if (updated && nextRef && !nextBefore) await git(root, ["update-ref", "-d", nextRef, transfer.head]);
+        // The app-server can take a while to answer, and the checkout is in use meanwhile.
+        const reached = nextBefore && !updated ? nextBefore : transfer.head;
+        const moved = await commit(root, "HEAD") !== reached || await branch(root) !== transfer.branch ||
+          (previousBranch !== null && previousBranch !== transfer.branch && await commit(root, "refs/heads/" + previousBranch) !== previous);
+        if (moved) throw new Error("A branch moved since.");
+        const changed = applied || (applying && await status(root) !== "");
+        await takeBack(root, temp, reached, changed ? transfer.stash : null, previous);
+        if (!previousBranch) await git(root, ["update-ref", "--no-deref", "HEAD", previous]);
+        else if (previousBranch !== transfer.branch) await git(root, ["symbolic-ref", "HEAD", "refs/heads/" + previousBranch]);
+        if (updated && nextRef) await git(root, ["update-ref", ...(nextBefore ? [nextRef, nextBefore] : ["-d", nextRef]), transfer.head]);
       } catch {
-        throw new Error("The handoff failed and Git could not restore the destination checkout. The handoff file is intact.");
+        throw new Error("The handoff failed, and Git could not restore the destination checkout without losing work saved there meanwhile. That work is kept, next to the handoff's changes. The handoff file is intact.");
       }
     }
     throw error;

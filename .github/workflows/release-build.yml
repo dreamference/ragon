@@ -1505,15 +1505,114 @@ jobs:
       arches: ${{ inputs.dmg_arches }}
       sign: ${{ inputs.sign }}
 
+  desktop-stop-revert-mac:
+    name: Packaged Stop and Revert (macOS)
+    needs: [test, desktop-mac]
+    # A release can stage both DMGs upstream, in which case desktop-mac is intentionally skipped.
+    if: ${{ inputs.build_mac_preview && inputs.build_clients && !failure() && !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      RAGON_REAL_E2E: "1"
+      RAGON_REQUIRE_REAL: "1"
+      RAGON_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          # An arm64 DMG is either built by desktop-mac or staged by the release caller.
+          name: desktop-mac-arm64
+          path: release-app
+      - name: Run real Stop and Revert from the release DMG
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          dmg="$GITHUB_WORKSPACE/release-app/Ragon-$RAGON_VERSION-arm64-preview.dmg"
+          mount="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" && rmdir "$mount"' EXIT
+          app="$mount/Ragon.app/Contents"
+          test -x "$app/Resources/ragon"
+          "$app/Resources/ragon" --version
+          RAGON_GATE_APP="$app/MacOS/Ragon" npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
+          grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+
+  desktop-stop-revert-windows:
+    name: Packaged Stop and Revert (Windows)
+    needs: [test, windows]
+    if: ${{ inputs.build_windows && !failure() && !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RAGON_REAL_E2E: "1"
+      RAGON_REQUIRE_REAL: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-windows-x64
+          path: release-app
+      - name: Install the release app
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release-app/Ragon-Setup-*.exe
+          if (@($setup).Count -ne 1) { throw "Expected one release installer" }
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "The installer exited with $($process.ExitCode)" }
+          $root = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App"
+          $ragon = Join-Path $root "resources\ragon.exe"
+          if (!(Test-Path $ragon)) { throw "The installed app has no ragon.exe" }
+          & $ragon --version
+          if ($LASTEXITCODE -ne 0) { throw "The bundled ragon exited with $LASTEXITCODE" }
+          "RAGON_GATE_APP=$(Join-Path $root 'Ragon.exe')" >> $env:GITHUB_ENV
+      - name: Run real Stop and Revert from the installed app
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run e2e -- --reporter=list real-work-stop-revert.e2e.ts 2>&1 | tee stop-revert.log
+          grep -Eq '^ +2 passed([[:space:]]|$)' stop-revert.log
+          if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
+
 
   # A reusable workflow may succeed with skipped children. Check the planned jobs, including
   # every matrix leg, against this attempt before either caller can accept the build.
   required-jobs:
-    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac]
+    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require the packaged Stop and Revert checks
+        shell: bash
+        env:
+          MAC_ENABLED: ${{ inputs.build_mac_preview && inputs.build_clients }}
+          MAC_RESULT: ${{ needs.desktop-stop-revert-mac.result }}
+          WINDOWS_ENABLED: ${{ inputs.build_windows }}
+          WINDOWS_RESULT: ${{ needs.desktop-stop-revert-windows.result }}
+        run: |
+          if [[ "$MAC_ENABLED" == true && "$MAC_RESULT" != success ]]; then
+            echo "::error::Packaged Stop and Revert on macOS: $MAC_RESULT"
+            exit 1
+          fi
+          if [[ "$WINDOWS_ENABLED" == true && "$WINDOWS_RESULT" != success ]]; then
+            echo "::error::Packaged Stop and Revert on Windows: $WINDOWS_RESULT"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false

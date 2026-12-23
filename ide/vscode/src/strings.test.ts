@@ -1,13 +1,14 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { expect, test } from "vitest";
-import { LANGUAGES, languageOf, SHARED_WITH_ENGLISH, STRINGS, stringsFor, TABLES, type Strings } from "./strings";
+import { fillText, LANGUAGES, languageOf, SHARED_WITH_ENGLISH, STRINGS, stringsFor, TABLES, type Strings } from "./strings";
 
 const site = JSON.parse(readFileSync(new URL("../../../website/src/languages.json", import.meta.url), "utf8")) as {
   code: string;
   dir: string;
 }[];
 const nlsOf = (suffix: string) => new URL(`../package.nls${suffix}.json`, import.meta.url);
-const LIMIT: Record<string, number> = { panelTitle: 40, viewContainerTitle: 40, tabTitle: 40, openInTabTitle: 60, emptyBundle: 120, notInstalled: 120, noAskThreads: 180, noPrompt: 120, unsupportedMessage: 120, description: 180, executableMustBeAbsolute: 120, executableNotRunnable: 120, executableSetting: 320 };
+const LIMIT: Record<string, number> = { panelTitle: 40, viewContainerTitle: 40, tabTitle: 40, openInTabTitle: 60, emptyBundle: 120, notInstalled: 120, noAskThreads: 180, noPrompt: 120, unsupportedMessage: 120, description: 180, executableMustBeAbsolute: 120, executableNotRunnable: 120, executableSetting: 320,
+  openNativeDiffTitle: 60, undoTurnTitle: 60, nativeDiffAll: 60, nativeDiffProposed: 40, nativeDiffCompleted: 60, nativeDiffUnavailable: 200, nativeUndoUnavailable: 120, nativeUndoTurn: 60, nativeUndoDetail: 320, nativeUndoConfirm: 40, nativeUndoFailed: 200, nativeUndoSkipped: 60, nativeUndoIncomplete: 60, nativeUndoUnsafePath: 120, nativeUndoUnverified: 120, nativeUndoReplaced: 120, nativeUndoMaybeReplaced: 120, nativeUndoLinked: 120, nativeUndoLineEndings: 200, nativeUndoInterrupted: 120, nativeUndoChanged: 60, nativeUndoEditor: 120, nativeUndoDirty: 60, nativeUndoAutoSave: 60, approvalDirty: 80, approvalGone: 200, approvalWhole: 60, approvalAccept: 40, approvalDecline: 40, approvalAlso: 120, approvalGrant: 120, dirtyLanded: 200, dirtyCompare: 40, dirtyCompareTitle: 120 };
 
 type Issue = { key: string; issue: "missing" | "unknown" | "invalid" | "empty" | "placeholders" | "too-long" | "untranslated" };
 
@@ -51,6 +52,9 @@ test("the manifest's translation files carry the same text as the language files
   expect(manifest.description).toBe("%ragon.description%");
   expect(manifest.contributes.configuration.properties["ragon.executable"].markdownDescription).toBe("%ragon.executableSetting%");
   const keys = Object.keys(en).sort();
+  // Every command's title is translated, and every reference has its text.
+  const titles = manifest.contributes.commands.map((command: { title: string }) => command.title);
+  for (const title of titles) expect(keys, title).toContain(/^%(.+)%$/.exec(title)?.[1]);
   for (const code of LANGUAGES) {
     const path = nlsOf(code === "en" ? "" : `.${code}`);
     expect(existsSync(path), code).toBe(true);
@@ -62,6 +66,10 @@ test("the manifest's translation files carry the same text as the language files
       "ragon.panelTitle": TABLES[code].panelTitle,
       "ragon.openInTab": TABLES[code].openInTabTitle,
       "ragon.executableSetting": TABLES[code].executableSetting,
+      "ragon.openNativeDiff": TABLES[code].openNativeDiffTitle,
+      "ragon.undoTurnChanges": TABLES[code].undoTurnTitle,
+      "ragon.acceptDiff": TABLES[code].approvalAccept,
+      "ragon.declineDiff": TABLES[code].approvalDecline,
     });
   }
 });
@@ -108,4 +116,8 @@ test("the editor's language ids select a file, English otherwise", () => {
   expect(languageOf("xx")).toBe("en");
   expect(languageOf(undefined)).toBe("en");
   expect(stringsFor("ja").emptyBundle).toBe("Ragon を読み込み中です。");
+});
+
+test("a value put into a text is never read as a placeholder, and an unknown placeholder stays", () => {
+  expect(fillText("{file} in {folder}, {other}", { file: "{folder} $&", folder: "a" })).toBe("{folder} $& in a, {other}");
 });

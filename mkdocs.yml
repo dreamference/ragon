@@ -138,6 +138,7 @@ nav:
           - Use a browser: apps/desktop/browser.md
           - Automations: apps/desktop/automations.md
       - VS Code extension: ide.md
+      - JetBrains plugin: ide-jetbrains.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md
           - Groups: apps/messengers/groups.md
