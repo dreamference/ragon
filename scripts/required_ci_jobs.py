@@ -88,6 +88,9 @@ def release_build_jobs(
     if inputs["run_tests"] is not True:
         raise ValueError("release builds require run_tests=true")
     jobs = ["test", "python-dist", "messengers-e2e / messengers-e2e"]
+    jobs.extend(
+        f"desktop-remote-awake / Keep-awake ({runner})" for runner in ("macos-15", "windows-2025")
+    )
     if not inputs["skip_release_notes"]:
         jobs.extend(f"release-note-row ({locale})" for locale in RELEASE_LOCALES)
     if inputs["build_ragon"]:
