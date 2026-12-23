@@ -4,6 +4,9 @@ The gate runs as its container runs it: the files `ModelGate.start` copies, isol
 of its own. The certificates come from the real authority and the real pairing. The engine is a
 stand-in, because no engine keeps a journal of dropped histories yet: it holds a few histories,
 drops the one that has been idle longest, and lists each drop with a number.
+
+With RAGON_CLUSTER_NODE (see test_cluster_certificates.py) the tests of the report run a second time
+against the node without Python, whose service holds the same port.
 """
 
 import asyncio
@@ -43,6 +46,7 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     authority,
     nodes,
     primary,
+    pytest_generate_tests,
     pytestmark,
 )
 
@@ -171,6 +175,10 @@ class Rig:
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(self.folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         command += ["--link", f"127.0.0.1:{self.link}", "--cluster-tls", str(self.node.folder)]
+        if self.node.program:
+            ports = [str(port) for port in (self.port, self.link, self.engine.port)]
+            command = [self.node.program, str(self.node.home), "doors", *ports]
+            command += [__version__, "org/model@abc123"]
         self.process = subprocess.Popen(command, cwd=self.folder)
         self.until(lambda: self.is_open(self.port))
 
@@ -235,6 +243,13 @@ def unpaired(nodes, tmp_path):  # noqa: F811 - the fixture above
 def rig(unpaired):
     unpaired.pair()
     return unpaired
+
+
+@pytest.fixture
+def linux(nodes):  # noqa: F811 - the fixture above
+    """For what only the Linux node has: its gate's holds, and Python on the node."""
+    if nodes[NODE].program:
+        pytest.skip("the node without Python has none")
 
 
 def _raw(port, request, context=None):
@@ -394,7 +409,7 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     primary_context = ClusterTls.primary_client_context()
     assert b"sessions_busy" in _raw(rig.link, REPORT, primary_context)
     assert b" 404 " in _raw(rig.link, REPORT.replace(b"load", b"other"), primary_context)
-    assert _raw(rig.link, REPORT) == b""
+    assert b"HTTP/" not in _raw(rig.link, REPORT)  # at most a TLS alert
     nobody = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     nobody.load_verify_locations(ClusterTls.directory() / "trust.pem")
     assert _raw(rig.link, REPORT, nobody) == b""
@@ -450,7 +465,7 @@ def _detach(node, tmp_path):
     return NodeRemove.remove(node.record["name"], store)
 
 
-def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
+def test_a_detached_node_closes_its_port_and_keeps_it_closed(linux, rig, tmp_path):
     _authorize_the_primary(rig.node)
     detached = _detach(rig.node, tmp_path)
     assert detached["removed"] and detached["unconfirmed"] == [], detached["message"]
@@ -463,21 +478,21 @@ def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
     assert rig.read().state == "ok"
 
 
-def test_only_the_primary_closes_the_port(rig):
+def test_only_the_primary_closes_the_port(linux, rig):
     _authorize_the_primary(rig.node)
     assert rig.node.serve("unpair").returncode == 0  # another machine that had paired with it
     time.sleep(FOLLOW_S + 1)
     assert rig.read().state == "ok"
 
 
-def test_a_node_that_leaves_its_primary_itself_closes_the_port(rig):
+def test_a_node_that_leaves_its_primary_itself_closes_the_port(linux, rig):
     code = "from dreamference.node.node_admin_runtime import NodeAdminRuntime\n"
     code += f"assert NodeAdminRuntime.choose_primary({OTHER!r})"
     subprocess.run([sys.executable, "-c", code], env=rig.node.environment(), check=True)
     rig.until(lambda: not rig.is_open(rig.link))
 
 
-def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(rig, nodes, tmp_path):  # noqa: F811
+def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(linux, rig, nodes, tmp_path):  # noqa: F811
     nodes["offline"].add(NODE)
     detached = _detach(rig.node, tmp_path)
     assert detached["removed"] and detached["unconfirmed"] == ["cluster-secrets"]
@@ -510,7 +525,7 @@ def test_a_loading_and_a_hanging_engine_are_told_apart_from_a_silent_node(rig):
     assert (report.state, report.dropped, report.seen) == ("unhealthy", frozenset(), "")
 
 
-def test_maintenance_and_a_benchmark_hold_the_node(rig):
+def test_maintenance_and_a_benchmark_hold_the_node(linux, rig):
     run = {"run": "r", "heartbeat": time.time(), "networks": ["10.0.0.0/8"], "until": 5}
     (rig.folder / "run.json").write_text(json.dumps(run))
     assert rig.read().hold == {"kind": "bench", "until": 5}

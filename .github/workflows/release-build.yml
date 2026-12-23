@@ -963,11 +963,13 @@ jobs:
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
-      - name: Test the cluster certificates against the Rust node
+      # #1118: the same for its report and its two ports.
+      - name: Test the cluster certificates and the ports against the Rust node
         run: |
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
-            python -m pytest -q -rs tests/test_cluster_certificates.py
+            python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \
+            tests/test_node_primary_ports.py
       # Tracker #992: without Tesseract this test returns ok having read nothing; the release gate turns
       # that into a failure, and a filter that matches no test fails on the count.
       - name: Messenger images are read with the real Tesseract
