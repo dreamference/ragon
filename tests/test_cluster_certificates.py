@@ -671,6 +671,7 @@ def _short(authority, days):
 
 def test_a_certificate_that_is_due_is_renewed_over_the_pairing(nodes, authority):
     node = nodes[NODE]
+    DoorNodeList.welcome(NODE)  # as every pairing does before it saves the record
     NodePairing._save(node.record)
     whole = authority.script.read_text()
     _short(authority, 40)
@@ -687,6 +688,7 @@ def test_a_certificate_that_is_due_is_renewed_over_the_pairing(nodes, authority)
 
 @pytest.mark.parametrize(("days", "alert"), [(40, False), (20, True)])
 def test_a_renewal_that_keeps_failing_becomes_an_alert(nodes, authority, capsys, days, alert):
+    DoorNodeList.welcome(NODE)  # as every pairing does before it saves the record
     NodePairing._save(nodes[NODE].record)
     whole = authority.script.read_text()
     _short(authority, days)
@@ -831,6 +833,7 @@ def test_an_older_revocation_list_is_not_taken_back(nodes):
 
 def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, monkeypatch):
     for node_id in (NODE, OTHER):
+        DoorNodeList.welcome(node_id)
         NodePairing._save(nodes[node_id].record)
     nodes["offline"].add(NODE)
     # Nothing was revoked, so a node that never answered needs nobody.
@@ -845,6 +848,7 @@ def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, m
 
 
 def test_a_node_that_missed_a_revocation_is_named_until_it_has_it(nodes, capsys):
+    DoorNodeList.welcome(NODE)  # as every pairing does before it saves the record
     NodePairing._save(nodes[NODE].record)
     assert NodeCertificate.renew_all() == []
     nodes["offline"].add(NODE)
@@ -856,6 +860,7 @@ def test_a_node_that_missed_a_revocation_is_named_until_it_has_it(nodes, capsys)
 
 
 def test_a_node_whose_delivery_was_never_recorded_is_named(nodes, monkeypatch, capsys):
+    DoorNodeList.welcome(NODE)
     NodePairing._save(nodes[NODE].record)
     send = NodeCertificate._send
 
