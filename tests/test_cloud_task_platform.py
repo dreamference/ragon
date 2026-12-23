@@ -17,8 +17,9 @@ MODEL = {"RAGON_API_BASE": "http://127.0.0.1:8000", "AWS_TOKEN": "x"}
 
 @pytest.fixture(autouse=True)
 def proven_windows(monkeypatch):
-    """Stand-in for the recorded box proof; without it Windows stays refused."""
+    """Stand-in for the recorded box proofs; without them macOS and Windows stay refused."""
     monkeypatch.setattr(plat, "WINDOWS_NETWORK_DENIAL_PROVEN", True)
+    monkeypatch.setattr(plat, "MACOS_SANDBOX_PROVEN", True)
 
 
 def job(task_id="task_a"):
@@ -356,3 +357,15 @@ def test_endpoint_settings_do_not_forward_other_node_settings(tmp_path, platform
     for call in runner.calls:
         assert {"RAGON_NODE_TOKEN", "RAGON_OTHER"}.isdisjoint(call["env"])
         assert call["env"]["RAGON_API_BASE"] == MODEL["RAGON_API_BASE"]
+
+
+def test_a_mac_task_is_refused_until_its_sandbox_is_proven(tmp_path, monkeypatch):
+    monkeypatch.setattr(plat, "MACOS_SANDBOX_PROVEN", False)
+    jobs, runner, sandbox = rig(tmp_path, "darwin", ragon="/opt/ragon/bin/ragon")
+    assert not sandbox.ready()
+    with pytest.raises(plat.SandboxUnavailableError):
+        sandbox.wrap(space(tmp_path), ["sh", "-s"])
+    sent = []
+    outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
+    assert outcome.status == "failed" and runner.calls == []
+    assert sent[0]["error"] == "This node cannot isolate a task yet."
