@@ -31,7 +31,7 @@ from dreamference.remote.remote_public_route import (
     PUBLIC_HTTP_TUNNEL_PORT,
     PUBLIC_TUNNEL_PORT,
 )
-from dreamference.remote.remote_windows_service import SERVICE_NAME, STATE_DIR_DEFAULT
+from dreamference.remote.remote_windows_service import ADMINS_SID, SERVICE_NAME, STATE_DIR_DEFAULT
 from dreamference.remote.remote_windows_service import RemoteWindowsService as Service
 
 RELAY = "relay.example.org"
@@ -74,6 +74,17 @@ def run(*argv: str) -> subprocess.CompletedProcess[str]:
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     print(argv[0], done.returncode, done.stdout.strip(), done.stderr.strip(), flush=True)
     return done
+
+
+def give_to_administrators(path: Path) -> None:
+    """The built-in Administrator, whom the hosted runner uses, owns what it makes; the scripts refuse that."""
+    check(run("icacls.exe", str(path), "/setowner", f"*{ADMINS_SID}").returncode == 0, "owner set")
+
+
+def record_host_key(public: str) -> None:
+    known = STATE / "known_hosts"
+    known.write_text(f"{RELAY} {public}")
+    give_to_administrators(known)
 
 
 async def script(text: str) -> subprocess.CompletedProcess[str]:
@@ -150,12 +161,12 @@ async def prove(work: Path) -> None:
 
     print("A relay whose host key is not on record", flush=True)
     stranger = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode()
-    (STATE / "known_hosts").write_text(f"{RELAY} {stranger}")
+    record_host_key(stranger)
     await asyncio.sleep(15)
     check(Relay.sign_ins == 0 and not await relay_port_open(), "the service does not sign in to it")
 
     print("The relay of record", flush=True)
-    (STATE / "known_hosts").write_text(f"{RELAY} {host_key.export_public_key().decode()}")
+    record_host_key(host_key.export_public_key().decode())
     check(await wait_for(relay_port_open, UP_WITHIN), "the tunnel comes up")
     check(Relay.sign_ins == 1, "the service signed in with the key the script made")
     for port, node_port in ROUTES.items():
@@ -180,6 +191,7 @@ def main() -> None:
     check(not SETTINGS.exists() and not STATE.exists(), "nothing is left from an earlier run")
     # The node's install makes this folder; the script refuses to make the state directory without it.
     STATE.parent.mkdir(exist_ok=True)
+    give_to_administrators(STATE.parent)
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS.write_text("[features]\npublic_web = true\n")
     hosts = HOSTS.read_bytes()
