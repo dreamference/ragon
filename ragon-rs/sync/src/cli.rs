@@ -22,6 +22,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ragon_airgapped::private_ip;
 use ragon_web_server::auth;
 use ragon_web_server::sync_store;
 use serde_json::Value;
@@ -137,21 +138,6 @@ fn host_name() -> String {
                 .filter(|name| !name.is_empty())
         })
         .unwrap_or_else(|| "this computer".to_string())
-}
-
-/// Whether an address is the user's own network: loopback, a private range, link-local, the
-/// overlay's carrier-grade range (100.64/10) or an IPv6 unique-local one.
-pub fn private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (b & 0xc0) == 64)
-        }
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| private_ip(IpAddr::V4(v4)))
-        }
-    }
 }
 
 /// The hub's base URL on a host that is the user's own (§9): every address the host resolves to
@@ -630,13 +616,6 @@ mod tests {
 
     #[test]
     fn only_the_users_own_network_is_a_hub_address() {
-        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.50.105", "169.254.1.1", "100.64.0.1", "100.101.102.103", "::1", "fd12::1", "fe80::1"] {
-            assert!(private_ip(ip.parse().unwrap()), "{ip}");
-        }
-        assert!(private_ip("::ffff:192.168.1.1".parse().unwrap()), "an IPv4-mapped address is its IPv4 one");
-        for ip in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:4860::8888", "1.1.1.1", "::ffff:8.8.8.8", "fec0::1", "ff02::1"] {
-            assert!(!private_ip(ip.parse().unwrap()), "{ip}");
-        }
         assert_eq!(hub_base("192.168.50.105", 3100).unwrap(), "http://192.168.50.105:3100");
         assert_eq!(hub_base("[::1]", 3100).unwrap(), "http://[::1]:3100");
         assert!(hub_base("8.8.8.8", 3100).unwrap_err().contains("not on your own network"));

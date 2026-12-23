@@ -6,7 +6,7 @@
 //! or overlay only. The transport (`--remote-transport`) makes no difference.
 
 use crate::airgapped::Level;
-use ragon_sync::cli::private_ip;
+use ragon_airgapped::private_ip;
 use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 
