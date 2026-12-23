@@ -45,6 +45,7 @@
 .exit { flex: none; font-size: 12px; }
 .status-declined summary { text-decoration: line-through; }
 .item.note, .turn-note { color: var(--faint); font-size: 12px; }
+.advisor-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .item.tool .tool-label code { font: inherit; }
 /* Tool calls in full (DESKTOP §16 B11). */
 div.item.tool { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }

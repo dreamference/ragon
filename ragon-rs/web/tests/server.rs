@@ -931,6 +931,7 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("POST", "/api/projects/folder", "/api/projects/folder"),
     ("DELETE", "/api/projects/folder", "/api/projects/folder?folder=/tmp"),
     ("POST", "/api/projects/file", "/api/projects/file?folder=/tmp&path=a.txt"),
+    ("POST", "/api/phone/cloud-task", "/api/phone/cloud-task"),
     ("POST", "/api/bridge/conversation", "/api/bridge/conversation"),
     ("POST", "/api/telegram/check", "/api/telegram/check"),
     ("POST", "/api/telegram/launch-pair", "/api/telegram/launch-pair"),
