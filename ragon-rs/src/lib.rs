@@ -102,6 +102,7 @@ pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
+pub mod node_request;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
