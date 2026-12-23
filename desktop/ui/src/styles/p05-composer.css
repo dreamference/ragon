@@ -6,7 +6,7 @@
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px; }
 /* Every control of the box's foot is 28px tall. */
 .composer-actions :is(.chip, button.icon, button.steer) { height: 28px; }
-.composer-actions button.icon { justify-content: center; width: 28px; padding: 0; border-radius: 50%; }
+.composer-actions button.icon { justify-content: center; width: 28px; padding: 0; line-height: 18px; border-radius: 50%; }
 .composer-actions button.icon:not(:hover) { color: var(--faint); }
 .composer-actions select { border: none; background-color: transparent; font-size: 13px; color: var(--muted); padding-block: 4px; padding-inline-start: 6px; border-radius: 6px; cursor: pointer; }
 .composer-run-location { position: relative; font-size: 13px; }
@@ -73,6 +73,7 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .plan-chip:hover { background: var(--hover); color: var(--text); }
 .plan-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 .model-chip { cursor: pointer; border: none; background: none; color: var(--faint); font-size: 13px; font-weight: 400; gap: 4px; padding: 0 8px; }
+.model-chip .model-name { color: var(--text); }
 .model-chip .model-effort, .model-chip .icon-svg { color: var(--muted); }
 .model-chip:hover { background: var(--hover); color: var(--text); }
 .picker { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 6; width: 280px; max-width: calc(100vw - 24px); padding: 4px; background: var(--menu); backdrop-filter: blur(16px); border-radius: 20px; box-shadow: var(--shadow-menu); display: flex; flex-direction: column; }

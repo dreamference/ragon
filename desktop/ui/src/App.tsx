@@ -76,7 +76,7 @@ import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
-import { AutomationsPanel } from "./AutomationsPanel";
+import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
@@ -3337,6 +3337,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       event.preventDefault();
       setSettingsPage("general");
       setSettingsOpen((open) => !open);
+    } else if (event.key === "Escape" && event.defaultPrevented) {
+      // A menu over the page took it: the page stays.
     } else if (event.key === "Escape" && escapeLayerOpen) {
       closeEscapeLayers();
     } else if (event.key === "Escape" && choice.ids.length) {
@@ -3646,7 +3648,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(selectedRepo) }] : []),
     ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
-  ];
+  ].map((space) => ({ ...space, open: () => { setSettingsOpen(false); space.open(); } }));
   const nodeLine = (() => {
     const load = workingCount(state);
     const slower = slowerModeLabel(slowerMode);
@@ -3699,7 +3701,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" aria-label={desktopText("chats")}>
-        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
@@ -4422,7 +4424,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
               defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
               permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
-          ) : null}
+          ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}

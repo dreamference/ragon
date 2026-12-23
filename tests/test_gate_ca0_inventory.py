@@ -171,6 +171,20 @@ class TestCa0Inventory(TestCase):
         self.assertIn("messages.content", body)
         self.assertNotIn("messages.content.content", body)
 
+    def test_the_table_says_what_the_builder_says(self) -> None:
+        """A row on a route the node has is changed in the builder, never by hand in the table."""
+        builder = run_path(str(BUILDER))
+        kinds = {"header", "query", "path", "body", "response", "error"}
+        seen = 0
+        for (vendor, scope, kind, case), target in self.read_cases().items():
+            if vendor != "claude" or scope.split("?")[0] not in builder["CLAUDE_TARGETS"]:
+                continue
+            # The builder adds the query's one value beside the page's fields.
+            if kind in kinds and (kind, case) != ("query", "beta=true"):
+                seen += 1
+                self.assertEqual(target, builder["claude_state"](scope, kind, case), case)
+        self.assertGreater(seen, 30_000)
+
     def test_builder_reads_values_a_resource_page_defines(self) -> None:
         """Give a field its values when only another page lists them."""
         rows = run_path(str(BUILDER))["claude_rows"](CLAUDE_VALUE_PAGES)
