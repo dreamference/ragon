@@ -2,11 +2,12 @@
 """Run the browser sign-in spec (desktop/electron/e2e/web-signin.e2e.ts) for real, in every engine.
 
 Starts the REAL accounts service in this process (own store, loopback port), creates disposable accounts
-for each journey, starts one real `signin_node` per account on a loopback port with a scratch home,
-then runs the Playwright spec
-once per surface: chromium, firefox, webkit and the phone viewport (chromium and webkit).
+for each journey, starts one real `signin_node` per account on a loopback port with a scratch home and
+the built `ragon` as its agent (the page of a signed-in person opens only once that answers), then runs
+the Playwright spec once per surface: chromium, firefox, webkit and the phone viewport (chromium and webkit).
 
-  web_signin_browser_run.py --node <signin_node> --electron <desktop/electron> [--surfaces chromium,firefox,...]
+  web_signin_browser_run.py --node <signin_node> --ragon <the built ragon> --electron <desktop/electron>
+                            [--surfaces chromium,firefox,...]
 
 Exit 0 only when every selected surface ran and passed without skips.
 Never touches the installed ragon or ports 3100, 8000, 18000.
@@ -15,11 +16,13 @@ Never touches the installed ragon or ports 3100, 8000, 18000.
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 from contextlib import ExitStack, closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Final
 
@@ -43,8 +46,10 @@ PLAYWRIGHT_EXPECTED: Final = "expected"
 MAX_PORT: Final = 65535
 ACCOUNT_CASES: Final = frozenset(f"account: {kind}" for kind in FIXTURES[2:])
 SURFACES: Final = ("chromium", "firefox", "webkit", "chromium:phone", "webkit:phone")
-# This journey needs a running app-server and belongs to the real-node release check.
-APP_SERVER_JOURNEY: Final = "2b: the account menu shows the signed-in name"
+MODELS: Final = "/v1/models"
+NODE_RAGON: Final = "no-ragon"  # the name `Config::for_test` gives a node's ragon
+# This journey needs a node whose agent is signed in and belongs to the real-node release check.
+SIGNED_IN_AGENT_JOURNEY: Final = "2b: the account menu shows the signed-in name"
 
 
 def fixture_action(action: str) -> None:
@@ -67,11 +72,51 @@ def fixture_action(action: str) -> None:
             store.set_role(name, USER)
 
 
+class OneModel(BaseHTTPRequestHandler):
+    """The model server a node's `ragon` waits for: it lists one model, and answers no question."""
+
+    def do_GET(self) -> None:
+        """`GET /v1/models`; anything else is unknown."""
+        if self.path != MODELS:
+            self.send_error(404)
+            return
+        body = json.dumps(
+            {"object": "list", "data": [{"id": "stub-model", "object": "model"}]}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_: object) -> None:
+        """Quiet: the run prints only the spec's results."""
+
+
+def node_env(scratch: Path, ragon: Path, model_port: int) -> dict[str, str]:
+    """The environment of one node: `ragon` where the example looks for it, with a home of its own."""
+    (scratch / NODE_RAGON).symlink_to(ragon.resolve(strict=True))
+    home = str(scratch / "home")
+    kept = {name: os.environ[name] for name in ("PATH", "LANG", "TMPDIR") if name in os.environ}
+    return {
+        **kept,
+        "HOME": home,
+        "CODEX_HOME": home,
+        "DREAMFERENCE_VLLM_HOST": f"127.0.0.1:{model_port}",
+    }
+
+
+def end_node(process: subprocess.Popen) -> None:
+    """End the node with the agent it started, which outlives a kill of the node alone."""
+    os.killpg(process.pid, signal.SIGKILL)
+
+
 def start_fixture(
     node: Path,
     node_dir: Path,
     account: dict[str, Any],
     accounts_port: int,
+    env: dict[str, str],
     cleanup: ExitStack,
 ) -> str:
     """Start the account's loopback router on an ephemeral port."""
@@ -86,10 +131,11 @@ def start_fixture(
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
-            env={**os.environ, "HOME": str(node_dir / "home")},
+            env=env,
+            start_new_session=True,
         )
     )
-    cleanup.callback(process.kill)
+    cleanup.callback(end_node, process)
     _, marker, port = (
         (process.stdout.readline() if process.stdout else "")
         .strip()
@@ -159,6 +205,9 @@ def run_surface(args: argparse.Namespace, surface: str) -> bool:
         httpd = cleanup.enter_context(AccountsService.server(AccountsOauth(store, signer), 0))
         creds = base / CREDS_DIR
         creds.mkdir(mode=0o700)
+        model = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), OneModel))
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        cleanup.callback(model.shutdown)
         passwords: list[str] = []
         urls = {}
         for kind in FIXTURES:
@@ -176,8 +225,10 @@ def run_surface(args: argparse.Namespace, surface: str) -> bool:
             passwords.append(password)
             (creds / f"{kind}-user").write_text(name + "\n")
             (creds / f"{kind}-pass").write_text(password + "\n")
+            (base / kind).mkdir()
+            env = node_env(base / kind, args.ragon, model.server_address[1])
             urls[kind] = start_fixture(
-                args.node, base / kind, account, httpd.server_address[1], cleanup
+                args.node, base / kind, account, httpd.server_address[1], env, cleanup
             )
         for kind in FIXTURES[2:]:
             (creds / f"{kind}-url").write_text(urls[kind] + "\n")
@@ -207,7 +258,7 @@ def run_surface(args: argparse.Namespace, surface: str) -> bool:
             "e2e/playwright.config.ts",
             "web-signin.e2e.ts",
             "--grep-invert",
-            APP_SERVER_JOURNEY,
+            SIGNED_IN_AGENT_JOURNEY,
             "--reporter=list,json",
         ]
         if args.grep:
@@ -236,6 +287,7 @@ def main() -> int:
         return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("--node", required=True, type=Path)
+    parser.add_argument("--ragon", required=True, type=Path)
     parser.add_argument("--electron", required=True, type=Path)
     parser.add_argument("--surfaces", default=",".join(SURFACES))
     parser.add_argument("--grep", default="")

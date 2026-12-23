@@ -89,6 +89,11 @@ impl Caller {
         }
     }
 
+    /// Whether the caller signed in with a phone bridge's binding key.
+    pub fn is_bridge(&self) -> bool {
+        matches!(self.kind, CallerKind::BridgeBinding { .. })
+    }
+
     fn check_route_permission(
         &self,
         method: &str,

@@ -190,6 +190,14 @@ impl Bindings {
         before - self.map.len()
     }
 
+    /// The current identity and binding for each private chat of this messenger.
+    pub fn for_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a str, &'a Binding)> {
+        let prefix = format!("{kind}:");
+        self.map.iter().filter_map(move |(key, binding)| {
+            Some((key.strip_prefix(&prefix)?, binding))
+        })
+    }
+
     /// How many identities are bound.
     pub fn len(&self) -> usize {
         self.map.len()

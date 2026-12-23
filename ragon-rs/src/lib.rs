@@ -42,6 +42,7 @@ use toml_edit::value;
 
 pub mod adapter;
 pub mod airgapped;
+mod approval_review;
 #[cfg(unix)]
 mod browser_turns;
 pub mod app;
@@ -92,7 +93,7 @@ pub mod model_registry;
 pub mod host_safety_macos;
 pub mod node_advertise_macos;
 pub mod node_advertise_windows;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
@@ -563,7 +564,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         // (node_job_macos.rs; specs/DREAMFERENCE_MAC_NODE.md §4.5).
         #[cfg(target_os = "macos")]
         if user_args.get(index + 1).map(String::as_str) == Some("serve-job") {
-            std::process::exit(node_job_macos::run_serve_job());
+            std::process::exit(node_job_macos::run_serve_job(&user_args[index + 1..]));
         }
         std::process::exit(node::run_cli(&user_args[index + 1..]).await);
     }

@@ -38,12 +38,31 @@ fn canonicalize_existing_prefix(path: &std::path::Path) -> Option<std::path::Pat
     }
 }
 
+///
+/// A Windows path (`C:\repo\a`, `C:/repo/a`, `\\server\share\a` and the `\\?\` form of either, which
+/// `canonicalize` returns) is read as text, so the rule is the same, and tested, on every platform.
 pub fn repository_relative(pattern: &str, root: &std::path::Path) -> String {
     let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    let path = std::path::Path::new(pattern);
+    if windows_absolute(pattern).is_some() {
+        // The canonical form first: its short names are expanded and its case is the stored one,
+        // which is how rows carry the path.
+        let patterns = [canonicalize_existing_prefix(path), Some(path.to_path_buf())];
+        let roots = [root.canonicalize().ok(), Some(root.to_path_buf())];
+        return patterns
+            .iter()
+            .flatten()
+            .find_map(|candidate| {
+                roots
+                    .iter()
+                    .flatten()
+                    .find_map(|root| under_windows_root(candidate, root))
+            })
+            .unwrap_or_else(|| pattern.to_string());
+    }
     if !pattern.starts_with('/') {
         return pattern.to_string();
     }
-    let path = std::path::Path::new(pattern);
     let patterns = [Some(path.to_path_buf()), canonicalize_existing_prefix(path)];
     let roots = [Some(root.to_path_buf()), root.canonicalize().ok()];
     for candidate in patterns.into_iter().flatten() {
@@ -54,6 +73,32 @@ pub fn repository_relative(pattern: &str, root: &std::path::Path) -> String {
         }
     }
     pattern.to_string()
+}
+
+/// An absolute Windows path with `/` separators and without its `\\?\` prefix; `None` for any other.
+fn windows_absolute(path: &str) -> Option<String> {
+    let slashed = path.replace('\\', "/");
+    let plain = match slashed.strip_prefix("//?/") {
+        Some(rest) => match rest.get(..4) {
+            Some(unc) if unc.eq_ignore_ascii_case("UNC/") => format!("//{}", &rest[4..]),
+            _ => rest.to_string(),
+        },
+        None => slashed,
+    };
+    let bytes = plain.as_bytes();
+    let drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/";
+    // A share needs the backslashes: `//x` is a plain absolute path on Unix.
+    (drive || path.starts_with("\\\\") && plain.starts_with("//")).then_some(plain)
+}
+
+/// `path` below `root`, both absolute Windows paths, compared without case as Windows does.
+fn under_windows_root(path: &std::path::Path, root: &std::path::Path) -> Option<String> {
+    let path = windows_absolute(path.to_str()?)?;
+    let root = windows_absolute(root.to_str()?)?;
+    let root = root.trim_end_matches('/');
+    let rest = path.get(root.len()..)?;
+    (path[..root.len()].eq_ignore_ascii_case(root) && (rest.is_empty() || rest.starts_with('/')))
+        .then(|| rest.trim_start_matches('/').to_string())
 }
 
 /// Applies narrowing and paging in place, and checks the cursor.
@@ -336,7 +381,7 @@ pub fn render(answer: &Answer, page: &Page, body: Option<&str>) -> String {
 mod tests {
     use super::{
         canonicalize_existing_prefix, fold_docstring, path_matches, render, repository_relative,
-        Page, DOCSTRING_LINES, SHOW_LINES,
+        under_windows_root, Page, DOCSTRING_LINES, SHOW_LINES,
     };
     use crate::router::Answer;
 
@@ -471,6 +516,53 @@ mod tests {
     }
 
     #[test]
+    fn an_absolute_windows_path_inside_the_repository_narrows_like_a_relative_one() {
+        for root in [r"C:\repo", "C:/repo/", r"\\?\C:\repo"] {
+            let root = std::path::Path::new(root);
+            for (pattern, relative) in [
+                (r"C:\repo\a\*.py", "a/*.py"),
+                ("C:/repo/a/*.py", "a/*.py"),
+                (r"c:\Repo\a/b.py", "a/b.py"),
+                (r"\\?\C:\repo\a\b.py", "a/b.py"),
+                (r"C:\repo", ""),
+                // Outside the repository nothing matches: another folder, another drive.
+                (r"C:\repository\a.py", r"C:\repository\a.py"),
+                (r"D:\repo\a.py", r"D:\repo\a.py"),
+            ] {
+                assert_eq!(
+                    repository_relative(pattern, root),
+                    relative,
+                    "{pattern} in {root:?}"
+                );
+            }
+        }
+        let share = std::path::Path::new(r"\\?\UNC\server\share\repo");
+        let file = std::path::Path::new(r"\\server\share\repo\a\b.py");
+        assert_eq!(under_windows_root(file, share).as_deref(), Some("a/b.py"));
+        // On Unix `//testbed` and a file named `C:x` keep their meaning.
+        #[cfg(unix)]
+        {
+            let root = std::path::Path::new("/testbed");
+            assert_eq!(repository_relative("//testbed/a.py", root), "a.py");
+            assert_eq!(repository_relative("C:x/a.py", root), "C:x/a.py");
+        }
+    }
+
+    /// Real folders: on Windows `canonicalize` answers in the `\\?\` form with backslashes.
+    #[test]
+    fn an_absolute_path_of_a_real_folder_narrows_on_every_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("shapes")).unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        for (typed, root) in [(dir.path(), &*real), (&*real, dir.path())] {
+            let pattern = typed.join("shapes").join("*.py");
+            let relative = repository_relative(pattern.to_str().unwrap(), root);
+            assert_eq!(relative, "shapes/*.py");
+            assert!(path_matches("shapes/circle.py", &relative));
+        }
+    }
+
+    #[test]
     fn the_existing_prefix_of_a_path_is_resolved_and_the_missing_tail_kept() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().canonicalize().unwrap();
@@ -479,8 +571,6 @@ mod tests {
         assert_eq!(got, real.join("a/missing/deeper.py"));
         assert!(canonicalize_existing_prefix(std::path::Path::new("/")).is_some());
         // A path with a missing tail narrows like one that exists.
-        // Unix only: repository_relative narrows just '/' patterns, so a Windows C:\ path comes back unchanged.
-        #[cfg(unix)]
         assert_eq!(
             repository_relative(real.join("a/missing/*.py").to_str().unwrap(), &real),
             "a/missing/*.py"
