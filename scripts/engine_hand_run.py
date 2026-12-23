@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -237,9 +236,7 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     ]  # fmt: skip
     # CTest reports a contract by its registered name only. Pytest itself has to say which cases of which file ran.
     root, server = engine.resolve(), (build / "server").resolve()
-    environment = plain_environment() | {
-        "PYTEST_ADDOPTS": shlex.join(["-rap", f"--rootdir={root}"])
-    }
+    environment = plain_environment() | {"PYTEST_ADDOPTS": "-rap"}
     started = datetime.now(UTC)
     code = subprocess.run(command, cwd=server, env=environment, check=False).returncode
     finished = datetime.now(UTC)

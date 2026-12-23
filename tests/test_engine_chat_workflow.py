@@ -476,16 +476,19 @@ def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
 
 @needs_ctest
 @pytest.mark.parametrize("entry", ["run", "check"])
-@pytest.mark.parametrize("other", ["another contract's file", "another engine's file"])
+@pytest.mark.parametrize("other", ["tiny_sessions", "same name elsewhere", "another engine"])
 def test_a_contract_that_ran_another_file_is_refused(
     tmp_path: Path, entry: str, other: str
 ) -> None:
     """The other file has as many cases with the same names, so only the file tells them apart."""
     built = Build(tmp_path, CONTRACT)
-    elsewhere = tmp_path / "other/tests/server/tiny_kv_pool.py"
-    elsewhere.parent.mkdir(parents=True)
-    elsewhere.write_text(CONTRACT)
-    file = built.engine / "tests/server/tiny_sessions.py" if "contract" in other else elsewhere
+    file = {
+        "tiny_sessions": built.engine / "tests/server/tiny_sessions.py",
+        "same name elsewhere": built.engine / "tests/other/tiny_kv_pool.py",
+        "another engine": tmp_path / "other/tests/server/tiny_kv_pool.py",
+    }[other]
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(CONTRACT)
     tests = built.build / "server/CTestTestfile.cmake"
     own = f"{built.engine}/tests/server/tiny_kv_pool.py"
     assert own in tests.read_text()
