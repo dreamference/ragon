@@ -58,6 +58,20 @@ if TYPE_CHECKING:
     from rich.table import Table
 
 
+def _context_tokens(text: str) -> int:
+    """`--max-context`: a whole number of tokens from the catalogue's smallest up, for either engine.
+
+    Zero and negative numbers are refused: 0 dropped the engine's context option, and -1 reached
+    the engine as it stands.
+    """
+    from dreamference.hardware.gpu_platform import MIN_CONTEXT
+
+    tokens = int(text)
+    if tokens < MIN_CONTEXT:
+        raise argparse.ArgumentTypeError(f"{tokens} is below the smallest context, {MIN_CONTEXT}")
+    return tokens
+
+
 @functools.cache
 def rich_console() -> "Console":
     """Rich's console for styled terminal output, made at its first use.
@@ -2173,7 +2187,7 @@ class DreamferenceCLIController:
         )
         start_server_parser.add_argument(
             "--max-context",
-            type=int,
+            type=_context_tokens,
             default=None,
             help="Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
         )

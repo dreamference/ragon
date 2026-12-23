@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { remedies } from "./pages/server/startFailure";
 import { connectAdmin } from "./production";
 
 // The inputs of `server.start` on a node from before `maxContext` and `noDraft`. Such a node refuses
@@ -50,5 +51,30 @@ describe("a start on a node older than the start-failure retries", () => {
     const { sent, hash, expected } = await started({ port: 8000, noDraft: true });
     expect(sent.noDraft).toBe(true);
     expect(hash).toBe(expected);
+  });
+});
+
+describe("a retry through a primary older than the start-failure retries", () => {
+  const attempt = { failedPort: 8000, failedContext: 65_536, failedSettings: {}, minContext: 256 };
+  const offeredBy = (inputs: Record<string, string>) =>
+    (["memory", "gpu", "port"] as const).map(cause => remedies(cause, attempt, Object.keys(inputs)).map(item => item.key));
+
+  it("is offered only with inputs that primary knows", () => {
+    expect(offeredBy(OLDER_NODE)).toEqual([[], [], ["other-port"]]);
+    expect(offeredBy({ ...OLDER_NODE, maxContext: "int:256..4194304?", noDraft: "bool?" }))
+      .toEqual([["smaller-context", "no-drafter"], ["no-drafter"], ["other-port"]]);
+  });
+
+  // The page does not present `server.start` on a real node yet, so an action it does present shows the reading.
+  it("knows a primary's inputs from the catalogue that primary sent", async () => {
+    const acceptedBy = async (restart: Record<string, unknown>) => {
+      const transport = await connectAdmin(async message => ({ status: 200, body: message.type === "admin/nodes"
+        ? { primary: "n1", nodes: [{ id: "n1", name: "One", state: "online" }] }
+        : message.type === "admin/catalogue" ? { actions: { "services.restart": { risk: "risky", ...restart } } } : {} }), true);
+      return transport.catalogue("n1").find(action => action.id === "services.restart")?.accepts;
+    };
+    expect(await acceptedBy({ inputs: { service: "pick:node.services" } })).toEqual(["service"]);
+    expect(await acceptedBy({ inputs: { service: "pick:node.services", later: "bool?" } })).toEqual(["service", "later"]);
+    expect(await acceptedBy({})).toEqual([]);
   });
 });

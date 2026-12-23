@@ -93,7 +93,7 @@ def failed_start(monkeypatch, tmp_path):
         lambda argv, **kw: "",
     )
 
-    def make(text, state="failed", inputs=None):
+    def make(text, state="failed", inputs=None, **more):
         record = AdminJobs.create(
             "11111111-1111-4111-8111-111111111111",
             "server.start",
@@ -101,7 +101,7 @@ def failed_start(monkeypatch, tmp_path):
             {"id": "a", "username": "a"},
         )
         (AdminJobs.job_dir(record["id"]) / "log.txt").write_text(text)
-        record.update(state=state)
+        record.update(state=state, **more)
         AdminJobs.write(record)
         return record
 
@@ -381,9 +381,6 @@ def test_start_server_sizes_the_recipes_context_when_asked_for_more(monkeypatch,
     assert seen["plan_recipe"] == ordinary
     said = capsys.readouterr().out
     assert f"context limit is {ordinary['max_model_len']:,} tokens" in said
-    # The recovery offers a context below the one that ran, not below the one asked for.
-    context = start_failure.attempted_context(said, 4_194_304)
-    assert context == ordinary["max_model_len"]
 
 
 def test_start_server_without_the_retry_inputs_changes_nothing(monkeypatch):
@@ -397,7 +394,7 @@ def test_failed_context_survives_an_unavailable_events_probe(failed_start, monke
     def offline(*args, **kwargs):
         raise subprocess.TimeoutExpired("docker", 5)
 
-    failed_start("out of memory", inputs={"maxContext": 8192})
+    failed_start("out of memory", inputs={"maxContext": 8192}, context=8192)
     monkeypatch.setattr(start_failure, "docker_events", offline)
     assert _logs() == {
         "failure": "memory",
@@ -437,12 +434,164 @@ def test_skip_a_replaced_log(failed_start, tmp_path):
     assert "failure" not in _logs()
 
 
-def test_default_start_uses_the_effective_engine_plan(failed_start):
-    failed_start(
-        "Not enough memory to start ragon-serve.\n"
-        "   Plan: 8 GB (ragon-serve's plan: 1 sessions x 8,192 tokens, batch 1)"
+@pytest.mark.parametrize("recorded", [None, True, 0, -1, 255, 4_194_305, "8192", 8192.0])
+def test_a_record_without_a_context_offers_no_larger_one(failed_start, recorded):
+    # Neither the request nor a plan the log happens to show stands in for it.
+    said = "ragon-serve's plan: 1 sessions x 8,192 tokens, batch 1\nout of memory"
+    failed_start(said, inputs={"maxContext": 4_194_304}, context=recorded)
+    fields = _logs()
+    assert fields["failure"] == "memory" and "failed_context" not in fields
+    old = failed_start(said, inputs={"maxContext": 4_194_304})
+    assert "context" not in old and "failed_context" not in _logs()
+
+
+def _failed_job(monkeypatch, inputs, noise="", plan_context=262_144):
+    """Runs a `server.start` job for real up to its launch, which prints `noise` and runs out of memory."""
+    from dreamference.admin.catalogue import load_catalogue
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_ragon_serve_engine import _stub_start
+
+    monkeypatch.setattr("dreamference.hardware.download_recipe_companions", lambda *a, **k: True)
+    build = VLLMServerManager.build_launch_command
+    commands: list[list[str]] = []
+
+    def start(args):
+        mgr = VLLMServerManager()
+        plan = {"sessions": 3, "batch": 3, "planned_bytes": 82_400_000_000}
+        _stub_start(monkeypatch, mgr, {"plan": {**plan, "max_context": plan_context}})
+
+        def launch(**kwargs):
+            commands.append(build(mgr, **kwargs))
+            print(noise + "out of memory")
+            raise SystemExit(1)
+
+        monkeypatch.setattr(mgr, "build_launch_command", launch)
+        mgr.start_server(
+            model=DEFAULT_MODEL_ALIAS,
+            background=True,
+            engine=args.engine,
+            max_context=args.max_context,
+            no_draft=args.no_draft,
+        )
+
+    monkeypatch.setattr(DreamferenceCLIController, "run_cli", lambda args: start(args))
+    # A start still waits for the root ticket path: only that gate is opened, the rest of the vet runs.
+    monkeypatch.setitem(load_catalogue()["actions"]["server.start"], "root", "none")
+    record = AdminJobs.create(
+        "11111111-1111-4111-8111-111111111111",
+        "server.start",
+        AdminJobs._canonical(load_catalogue()["actions"], "server.start", inputs),
+        {"id": "a", "username": "a"},
     )
-    assert _logs()["failed_context"] == 8192
+    assert AdminRunner.execute_job(record["id"]) == 1
+    assert len(commands) == 1, AdminJobs.read(record["id"]).get("result")
+    return commands
+
+
+@pytest.mark.parametrize(
+    ("engine", "flag"), [("ragon", "--max-context"), ("sglang", "--context-length")]
+)
+@pytest.mark.parametrize("asked", [None, 8192, 4_194_304])
+def test_the_job_record_keeps_the_context_the_engine_was_given(
+    failed_start, monkeypatch, engine, flag, asked
+):
+    inputs = {"engine": engine, **({"maxContext": asked} if asked else {})}
+    noise = "loading model weights\n" * (start_failure.TAIL_BYTES // 20 + 2)
+    (command,) = _failed_job(monkeypatch, inputs, noise)
+    fields = _logs()
+    assert fields["failure"] == "memory"
+    assert fields["failed_context"] == int(_context(command, flag))
+    assert fields["failed_context"] < 4_194_304
+
+
+def test_the_job_record_keeps_the_engines_own_smaller_plan(failed_start, monkeypatch):
+    _failed_job(monkeypatch, {"engine": "ragon"}, plan_context=65_536)
+    assert _logs()["failed_context"] == 65_536
+
+
+def test_a_context_that_cannot_be_recorded_does_not_stop_the_start(failed_start, monkeypatch):
+    real = AdminJobs.write.__func__
+
+    def write(cls, record):
+        if "context" in record:
+            raise OSError("disk full")
+        return real(cls, record)
+
+    monkeypatch.setattr(AdminJobs, "write", classmethod(write))
+    assert len(_failed_job(monkeypatch, {"engine": "ragon"})) == 1
+    fields = _logs()
+    assert fields["failure"] == "memory" and "failed_context" not in fields
+
+
+@pytest.mark.parametrize("engine", ["ragon", "sglang"])
+@pytest.mark.parametrize("bad", ["0", "-1", "255"])
+def test_the_command_line_refuses_a_context_no_engine_serves(engine, bad, capsys):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    parser = DreamferenceCLIController.build_parser()
+    start = ["server", "start", "--engine", engine, "--max-context"]
+    with pytest.raises(SystemExit):
+        parser.parse_args([*start, bad])
+    assert "below the smallest context, 256" in capsys.readouterr().err
+    assert parser.parse_args([*start, "256"]).max_context == 256
+
+
+def test_the_command_line_and_the_catalogue_share_the_smallest_context():
+    from dreamference.admin.catalogue import load_catalogue
+
+    kind = load_catalogue()["actions"]["server.start"]["inputs"]["maxContext"]
+    assert kind == f"int:{start_failure.MIN_CONTEXT}..{start_failure.MAX_CONTEXT}?"
+
+
+@pytest.mark.parametrize("engine", ["ragon", "sglang"])
+@pytest.mark.parametrize("bad", [0, -1])
+def test_no_launch_command_is_built_for_a_context_that_is_not_positive(engine, bad):
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    with (
+        mock.patch.object(VLLMServerManager, "is_docker_available", return_value=True),
+        pytest.raises(ValueError, match="cannot be served"),
+    ):
+        VLLMServerManager().build_launch_command(
+            model=DEFAULT_MODEL_ALIAS, engine=engine, max_model_len=bad
+        )
+
+
+@pytest.mark.parametrize(
+    ("platform", "asked"), [("strix", 32_767), ("strix", 256), ("other", 0), ("other", -1)]
+)
+def test_a_start_below_the_machines_smallest_context_starts_nothing(monkeypatch, platform, asked):
+    from dreamference.hardware import gpu_platform
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    name = gpu_platform.PLATFORM_STRIX_HALO_LINUX if platform == "strix" else platform
+    monkeypatch.setattr(gpu_platform, "current_platform", lambda: name)
+    mgr = VLLMServerManager()
+    monkeypatch.setattr(mgr, "is_docker_available", lambda: pytest.fail("went on"))
+    with pytest.raises(SystemExit) as stop:
+        mgr.start_server(max_context=asked)
+    assert "Nothing was started" in str(stop.value)
+    assert start_failure.classify(str(stop.value)) is None
+
+
+def test_long_process_lines_do_not_push_a_refusal_out_of_the_tail(monkeypatch, capsys):
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server import vllm_server_manager as module
+    from tests.test_ragon_serve_engine import _stub_start
+
+    mgr = module.VLLMServerManager()
+    _stub_start(monkeypatch, mgr, {})
+    monkeypatch.setattr(module, "platform_ragon_plan", lambda *a, **k: (0, 0, 0))
+    listing = "\n".join("9 u 1 1 " + "x" * 4000 + " out of memory" for _ in range(12))
+    monkeypatch.setattr(module.subprocess, "check_output", lambda *a, **k: listing)
+    with pytest.raises(SystemExit):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine="ragon")
+    said = capsys.readouterr().out
+    assert "Not enough GPU memory for one ragon-serve session." in said
+    assert start_failure.classify(said) is None
 
 
 def test_event_probe_discards_oversized_output():

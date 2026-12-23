@@ -65,6 +65,8 @@ STRIX_STORE_RESERVE_BYTES: Final[int] = 20 * 2**30
 STRIX_PAGE_BYTES: Final[int] = 4 * 2**20
 STRIX_PAGE_OVERHEAD_BYTES: Final[int] = 54 * 2**10
 STRIX_MIN_CONTEXT: Final[int] = 32768
+# The smallest context any start may ask for, as the Admin catalogue's `maxContext` has it.
+MIN_CONTEXT: Final[int] = 256
 KV_PAGE_TOKENS: Final[int] = 64
 
 
@@ -370,6 +372,11 @@ def strix_stuck_gpu_memory(memory: StrixHaloMemory, engine_running: bool) -> str
 def strix_usable_gpu_gb() -> float:
     """The GPU's reserved memory (`mem_info_vram_total`) in GB (10^9); 0.0 when no card reports it."""
     return read_strix_memory().vram_total / 1e9
+
+
+def smallest_context() -> int:
+    """The smallest context, in tokens, a start on this machine may ask for."""
+    return STRIX_MIN_CONTEXT if current_platform() == PLATFORM_STRIX_HALO_LINUX else MIN_CONTEXT
 
 
 def strix_paged_plan(

@@ -111,6 +111,8 @@ RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
 # When the record was made, in nanoseconds: two jobs of one second share the same `started`.
 CREATED_FIELD: Final[str] = "created_ns"
+# The context (tokens) a `server.start` settled on, written while it runs.
+CONTEXT_FIELD: Final[str] = "context"
 BUNDLE_FILE: Final[str] = "bundle.tar.gz"
 BUNDLE_CAP_BYTES: Final[int] = 16 * 1024 * 1024
 SHA256_HEX_LEN: Final[int] = 64
