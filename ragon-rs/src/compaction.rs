@@ -287,10 +287,18 @@ pub fn drop_limit(args: &[OsString], config: &str, window: u64) -> u64 {
 
 /// The Dreamference config file as a table; empty when there is none or it does not parse.
 pub(crate) fn dreamference_settings() -> toml::Table {
-    crate::config_file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .unwrap_or_default()
+    settings_from(crate::config_file().as_deref()).unwrap_or_default()
+}
+
+/// The table in `path`: empty when there is no file, `None` when it cannot be read or parsed. A
+/// switch that is on by default stays off on `None`, because the file may hold the line that turns
+/// it off.
+pub(crate) fn settings_from(path: Option<&Path>) -> Option<toml::Table> {
+    let Some(path) = path else { return Some(toml::Table::new()) };
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.parse().ok(),
+        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then(toml::Table::new),
+    }
 }
 
 /// Whether `key` is set on the command line (`-c key=…` in any of its spellings) or at the top of

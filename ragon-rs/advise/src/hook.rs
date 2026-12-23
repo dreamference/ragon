@@ -133,9 +133,10 @@ impl Env {
         env
     }
 
-    /// Account for discovery and setup in the same budget as the network call.
+    /// Account for discovery and setup in the same budget as the network call. On unless the user
+    /// sets `[features] advisor_time_limit` to anything but `true`.
     pub fn set_time_limit(&mut self, settings: &toml::Table, started: Instant) {
-        let enabled = settings.get("features").and_then(|f| f.get("advisor_time_limit")).and_then(toml::Value::as_bool) == Some(true);
+        let enabled = settings.get("features").and_then(|f| f.get("advisor_time_limit")).is_none_or(|v| v.as_bool() == Some(true));
         self.deadline = enabled.then(|| started + self.wait.min(TIME_LIMIT));
     }
 

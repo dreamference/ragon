@@ -784,8 +784,21 @@ fn advisor_time_limit_refusal_is_one_notice_without_a_queue_retry() {
 }
 
 #[test]
-fn advisor_time_limit_off_and_missing_keep_the_legacy_wait_and_silence() {
-    for config in ["", "[features]\nadvisor_time_limit = false", "[features]\nadvisor_time_limit = 'true'"] {
+fn advisor_time_limit_is_on_when_the_config_does_not_name_it() {
+    for config in ["", "[features]\nother = false"] {
+        let stub = Stub::start(Mode::Busy, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_secs(1200);
+        set_limit(&mut b, config);
+        assert_eq!(b.env.hook_timeout_secs(), 120, "{config:?}");
+        assert_notice(hook(&b, Event::Stop, &turn_lines(), false));
+        assert_eq!(stub.completions(), 1);
+    }
+}
+
+#[test]
+fn advisor_time_limit_off_keeps_the_legacy_wait_and_silence() {
+    for config in ["[features]\nadvisor_time_limit = false", "[features]\nadvisor_time_limit = 'true'"] {
         let stub = Stub::start(Mode::Busy, vec![]);
         let mut b = session_box(&stub);
         b.env.wait = Duration::from_secs(1200);

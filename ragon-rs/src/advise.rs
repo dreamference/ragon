@@ -28,8 +28,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     let config = std::env::var("RAGON_ADVISOR_NODE").ok();
     if consults {
-        let settings = crate::compaction::dreamference_settings();
-        env.set_time_limit(&settings, started);
+        let settings = limit_wait(&mut env, limit_config().as_deref(), started);
         env.set_short_context(&settings);
         env.set_effort_rule(&settings);
         bind_trusted_record(&mut env, &discover(), config.as_deref());
@@ -183,6 +182,22 @@ fn session_advisor(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn
     resolve_and_remember(&discover(), env, config)
 }
 
+/// The config that decides the time limit. [`crate::config_file`] leaves out one it cannot look at, so
+/// the user's own path stands in: [`limit_wait`] then tells a missing file from an unreadable one.
+fn limit_config() -> Option<std::path::PathBuf> {
+    crate::config_file().or_else(ragon_airgapped::user_config_file)
+}
+
+/// Sets the advisor's time limit from the Dreamference config at `config` and returns its settings. A
+/// config that cannot be read keeps the wait without a limit: it may hold the line that turns it off.
+fn limit_wait(env: &mut ragon_advise::Env, config: Option<&Path>, started: std::time::Instant) -> toml::Table {
+    let settings = crate::compaction::settings_from(config);
+    if let Some(settings) = &settings {
+        env.set_time_limit(settings, started);
+    }
+    settings.unwrap_or_default()
+}
+
 /// Registers the advisor hooks for the session about to start (spec section 2: "the main session's
 /// launcher registers the hooks") and exports the resolved node's name as `RAGON_ADVISOR_NODE` to
 /// Codex and so to the hooks. Its address is not exported: a consult takes the address, the pin and
@@ -191,7 +206,7 @@ fn session_advisor(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn
 pub fn register(codex_home: &Path, interactive: bool, airgap: bool) {
     let mut env = ragon_advise::Env::from_process();
     env.airgap = airgap;
-    env.set_time_limit(&crate::compaction::dreamference_settings(), std::time::Instant::now());
+    limit_wait(&mut env, limit_config().as_deref(), std::time::Instant::now());
     let config_node = std::env::var("RAGON_ADVISOR_NODE").ok();
     let found = session_advisor(&env, config_node.as_deref(), &discover);
     let hooks = resolve::hook_registration(found.as_ref().map(|(resolved, _)| resolved), env.level, "ragon", env.hook_timeout_secs());
@@ -249,6 +264,33 @@ pub fn with_advisor_hooks(
 mod tests {
     use super::*;
     use crate::node::Node;
+
+    #[test]
+    fn a_config_that_cannot_be_read_keeps_the_wait_without_a_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let limited = |path: Option<&Path>| {
+            let mut env = ragon_advise::Env::from_process();
+            env.wait = std::time::Duration::from_secs(1200);
+            limit_wait(&mut env, path, std::time::Instant::now());
+            env.hook_timeout_secs() == 120
+        };
+        assert!(limited(None), "no config");
+        assert!(limited(Some(&config)), "a config that is not there");
+        for (bytes, expected) in [
+            (&b"[features]\nother = true\n"[..], true),
+            (b"\xef\xbb\xbf[features]\nadvisor_time_limit = false\n", false),
+            (b"[features]\nadvisor_time_limit = false\n[", false),
+            (b"[features]\nadvisor_time_limit = true\n[", false),
+            (b"[features]\nother = true\n# \xff", false),
+        ] {
+            std::fs::write(&config, bytes).unwrap();
+            assert_eq!(limited(Some(&config)), expected, "{}", String::from_utf8_lossy(bytes));
+        }
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(!limited(Some(&config)), "a folder cannot be read");
+    }
 
     fn record(home: &Path, id: &str, name: &str, address: &str, advisor: bool) -> PairedAdvisor {
         PairedAdvisor {
