@@ -600,6 +600,34 @@ def test_a_large_diff_stays_when_its_report_is_taken_after_the_machine_was_off(p
     assert not kept.exists()
 
 
+@pytest.mark.parametrize("first_pass", ["before", "after"])
+def test_a_large_diff_stays_its_seven_days_when_the_full_history_drops_its_task(
+    primary, monkeypatch, first_pass
+):
+    """The member's newest task pushes the record out, before or after a pass saw it ended (#1468)."""
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    began, days = time.time(), [6.9]
+    primary.consumer.clock = primary.tasks.clock = lambda: began + days[0] * DAY_S
+    assert primary.record(task_id)["status"] == "failed"
+    kept = primary.state / "cloud-diffs" / f"{task_id}.diff"
+    if first_pass == "before":
+        days[0] = 7.0
+        primary.consumer.tick()
+    monkeypatch.setattr(mgc, "TASKS_PER_USER", 1)
+    primary.send()
+    assert task_id not in primary.tasks.load()["tasks"]
+    for days[0] in (7.1, 13.8):
+        primary.consumer.tick()
+        assert kept.is_file(), "the diff went before its seven days"
+    # From the handover when a pass saw it, else from the first pass after it (day 7.1).
+    days[0] = 13.95 if first_pass == "before" else 14.15
+    primary.consumer.tick()
+    assert list(kept.parent.iterdir()) == []
+
+
 def test_a_large_diff_that_cannot_be_kept_as_a_file_keeps_its_checkout(primary, monkeypatch):
     task_id = primary.send()
     (primary.folder / "diff").write_text(LONG_DIFF)

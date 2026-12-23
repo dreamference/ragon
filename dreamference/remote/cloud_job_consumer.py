@@ -712,9 +712,9 @@ class CloudJobConsumer:
         with self._locked() as held:
             if not held:
                 return {"started": 0, "delivered": 0}
-            # First: a report that this pass delivers still waits here, and its diff's time starts now.
-            KeptDiffs(self.state_dir).prune(self.clock(), REPORT_KEEP_S, self._report_waits)
             delivered = self.flush_reports()
+            # After the delivery: a diff's days start with the pass that handed its report over.
+            KeptDiffs(self.state_dir).prune(self.clock(), REPORT_KEEP_S, self._report_waits)
             self.recover()
             started = self.claim_spool()
             return {"started": started, "delivered": delivered}

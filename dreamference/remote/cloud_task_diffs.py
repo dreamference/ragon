@@ -16,6 +16,8 @@ from dreamference.vllm_server.model_gate_cloud import FINAL, CloudTasks
 
 DIFFS_DIR: Final[str] = "cloud-diffs"
 DIFF_SUFFIX: Final[str] = ".diff"
+# An empty file beside a diff; its time is when the task's user could first see where the diff is.
+SHOWN_SUFFIX: Final[str] = ".shown"
 
 
 class KeptDiffs:
@@ -51,10 +53,10 @@ class KeptDiffs:
         return True
 
     def prune(self, now: float, keep_s: float, waits: Callable[[str], bool]) -> None:
-        """Remove the files whose task has ended for its user longer ago than they are kept.
+        """Remove the files that their task's user has been able to find for longer than they are kept.
 
-        While a report still waits here its user cannot see where the diff is, so the file's time
-        starts again at each pass.
+        That time is written beside the diff when a pass first sees it: the gate's own record of the
+        task can go at any moment, as the oldest of a full history (tracker #1468).
 
         Args:
             now: The time of this pass.
@@ -66,7 +68,7 @@ class KeptDiffs:
             return
         try:
             for name in dir_names(dfd):
-                self._prune_one(dfd, name, (now, now - keep_s), waits)
+                self._prune_one(dfd, name, (now, keep_s), waits)
         except OSError:
             return  # the next pass tries again
         finally:
@@ -75,20 +77,42 @@ class KeptDiffs:
     def _prune_one(
         self, dfd: int, name: str, times: tuple[float, float], waits: Callable[[str], bool]
     ) -> None:
-        now, before = times
+        now, keep_s = times
         # A file of which something cannot be told now stays for the next pass.
         with contextlib.suppress(OSError, ValueError):
-            if waits(name.removesuffix(DIFF_SUFFIX)):
-                os.utime(name, (now, now), dir_fd=dfd, follow_symlinks=False)
-            elif self._over(dfd, name, before):
+            if name.endswith(DIFF_SUFFIX):
+                self._prune_diff(dfd, name.removesuffix(DIFF_SUFFIX), times, waits)
+            elif self._left_over(dfd, name, now - keep_s):
                 unlink_at(dfd, name)
 
-    def _over(self, dfd: int, name: str, before: float) -> bool:
-        """Whether a file was written, and its task shown as ended by the gate, before a time.
+    def _prune_diff(
+        self, dfd: int, task_id: str, times: tuple[float, float], waits: Callable[[str], bool]
+    ) -> None:
+        now, keep_s = times
+        shown = task_id + SHOWN_SUFFIX
+        try:
+            since = os.stat(shown, dir_fd=dfd, follow_symlinks=False).st_mtime
+        except FileNotFoundError:
+            if waits(task_id):
+                return
+            since = self._ended(task_id, now)
+            write_at(dfd, shown, b"")
+            os.utime(shown, (since, since), dir_fd=dfd, follow_symlinks=False)
+        if since < now - keep_s:
+            unlink_at(dfd, task_id + DIFF_SUFFIX)
+            unlink_at(dfd, shown)
+
+    def _ended(self, task_id: str, now: float) -> float:
+        """When the gate's record showed a task as ended; now, when there is no such record.
 
         Asked after `waits`: the gate stores a report before it removes it.
         """
-        if os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime >= before:
-            return False
-        task = CloudTasks(str(self.state_dir)).load()["tasks"].get(name.removesuffix(DIFF_SUFFIX))
-        return not task or task["status"] not in FINAL or float(task["updated_at"]) < before
+        task = CloudTasks(str(self.state_dir)).load()["tasks"].get(task_id)
+        return float(task["updated_at"]) if task and task["status"] in FINAL else now
+
+    @staticmethod
+    def _left_over(dfd: int, name: str, before: float) -> bool:
+        """Whether a file that is no diff is one an interrupted write or removal left."""
+        if name.endswith(SHOWN_SUFFIX):
+            return name.removesuffix(SHOWN_SUFFIX) + DIFF_SUFFIX not in dir_names(dfd)
+        return os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime < before
