@@ -354,6 +354,12 @@ fn automation(fx: &Fixture, kind: AutomationKind, prompt: &str, mode: RunMode) -
     fx.store.create(&file, Some(&sidecar)).unwrap()
 }
 
+/// A run's time limit and the waits measured against it. The runner's own steps count too, and on
+/// Windows (file scans, a 15 ms clock tick) they alone can take the few hundred milliseconds.
+fn ms(limit: u64) -> Duration {
+    Duration::from_millis(if cfg!(windows) { limit * 5 } else { limit })
+}
+
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
     let (transport, log) = spawn_stub(stub);
     let connected = Arc::new(Mutex::new(false));
@@ -466,7 +472,7 @@ fn requirements_forbidding_never_send_no_policy_and_the_run_waits() {
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
     let mut stub = Stub::new(Turn::Approval);
     stub.requirements = json!({"allowedApprovalPolicies": ["on-request", "untrusted"]});
-    let (rec, log, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(400)));
+    let (rec, log, _) = go(&fx, &auto, stub, false, Some(ms(400)));
     let thread = sent(&log, "thread/start").unwrap();
     assert!(thread.get("approvalPolicy").is_none(), "{thread}");
     assert!(thread.get("sandbox").is_none());
@@ -492,11 +498,11 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
                     return true;
                 }
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(ms(10));
         }
         false
     });
-    let (_, _, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(700)));
+    let (_, _, _) = go(&fx, &auto, stub, false, Some(ms(700)));
     assert!(watcher.join().unwrap(), "the record never showed needs_approval");
 }
 
@@ -504,7 +510,7 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
 fn under_never_an_approval_that_arrives_anyway_is_refused() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(Duration::from_millis(300)));
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(300)));
     let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
     assert!(refused);
 }
@@ -516,8 +522,8 @@ fn a_run_that_waits_for_a_seat_is_not_ended_by_its_time_limit() {
     for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
         let fx = fixture();
         let auto = automation(&fx, kind, "p", RunMode::Local);
-        let queued = Stub::new(Turn::Queued(Duration::from_millis(900)));
-        let (rec, log, _) = go(&fx, &auto, queued, false, Some(Duration::from_millis(600)));
+        let queued = Stub::new(Turn::Queued(ms(900)));
+        let (rec, log, _) = go(&fx, &auto, queued, false, Some(ms(600)));
         assert_eq!(rec.state, RunState::Done, "{kind:?}: {rec:?}");
         assert_eq!(rec.final_message.as_deref(), Some("Late but done"), "{kind:?}");
         assert!(sent(&log, "turn/interrupt").is_none(), "{kind:?}");
@@ -529,7 +535,7 @@ fn a_run_that_works_past_its_time_limit_is_ended() {
     for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
         let fx = fixture();
         let auto = automation(&fx, kind, "p", RunMode::Local);
-        let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Stuck), false, Some(Duration::from_millis(600)));
+        let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Stuck), false, Some(ms(600)));
         assert_eq!(rec.state, RunState::TimedOut, "{kind:?}: {rec:?}");
         assert_eq!(rec.error.as_deref(), Some("time limit reached"), "{kind:?}");
         assert!(sent(&log, "turn/interrupt").is_some(), "{kind:?}");
@@ -1349,7 +1355,7 @@ fn an_approval_asked_in_a_heartbeat_is_declined_at_once() {
     let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
     let mut stub = Stub::new(Turn::Approval);
     stub.resume_approval = json!("on-request");
-    let (rec, log, _) = go(&fx, &beat, stub, false, Some(Duration::from_millis(600)));
+    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
     assert_eq!(rec.error.as_deref(), Some("time limit reached"), "it never waited for a person: {rec:?}");
     let log = log.lock().unwrap();
     let answer = log.iter().find(|m| m["id"] == 900).expect("the request was answered");
@@ -1364,7 +1370,7 @@ fn a_heartbeat_changes_no_policy_when_never_is_forbidden_or_already_set() {
     let mut stub = Stub::new(Turn::Approval);
     stub.resume_approval = json!("on-request");
     stub.requirements = json!({"allowedApprovalPolicies": ["on-request"]});
-    let (rec, log, _) = go(&fx, &beat, stub, false, Some(Duration::from_millis(600)));
+    let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
     assert_eq!(rec.error.as_deref(), Some("needs approval at the time limit"));
     assert_eq!(rec.approval_policy.as_deref(), Some("on-request"));
     assert!(policies_sent(&log).is_empty());
@@ -2278,6 +2284,7 @@ fn a_large_screenshot_does_not_fail_the_run_or_lose_its_denials() {
 // DK-6: scheduled desk tasks are ordinary automations with the same undo snapshot as a live task.
 
 #[test]
+#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn a_scheduled_desk_task_produces_its_file_and_its_undo_snapshot() {
     use ragon_desk::undo::{SnapshotStore, UndoTarget};
     let disabled = fixture();
@@ -2329,6 +2336,7 @@ fn a_desk_run_that_cannot_be_snapshotted_does_not_start() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn a_saturated_task_history_cannot_start_a_desk_run() {
     let fx = Fixture { desk_work: true, ..fixture() };
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
@@ -2346,6 +2354,7 @@ fn a_saturated_task_history_cannot_start_a_desk_run() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn desk_exclusions_are_published_before_thread_start() {
     let fx = Fixture { desk_work: true, ..fixture() };
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
@@ -2360,6 +2369,7 @@ fn desk_exclusions_are_published_before_thread_start() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn too_many_undo_exclusions_stop_the_run_before_work() {
     let fx = Fixture { desk_work: true, ..fixture() };
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
