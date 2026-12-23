@@ -29,6 +29,7 @@ from test_model_gate_session_ws import (
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server import model_gate_relay as relay
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -1328,7 +1329,10 @@ async def linked_relay(c, monkeypatch):
 
 
 def relay_switch(node, enabled):
-    (node["state"] / "config.toml").write_text(f"[features]\nremote_sessions = {enabled}\n")
+    """The value a server start stages, beside a file in the gate's state that says the reverse."""
+    (node["state"] / FEATURE_FILE).write_text(f'{{"remote_sessions": {enabled}}}')
+    other = "false" if enabled == "true" else "true"
+    (node["state"] / "config.toml").write_text(f"[features]\nremote_sessions = {other}\n")
 
 
 async def relay_account(c, method, path, document=None, bearer=CONTROLLER, dest="P"):
@@ -1342,6 +1346,9 @@ def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypat
         async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, _):
             if switch is not None:
                 relay_switch(c.nodes["P"], switch)
+            else:  # Only the old file, which no server start writes.
+                old = c.nodes["P"]["state"] / "config.toml"
+                old.write_text("[features]\nremote_sessions = true\n")
             relay_switch(c.nodes["S"], "true")
             with monkeypatch.context() as pairing:
                 code = "ab_CD" * 6 + "_z"

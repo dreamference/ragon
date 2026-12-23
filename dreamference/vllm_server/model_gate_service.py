@@ -1691,7 +1691,7 @@ class ModelGateService:
         Without placement data only a node that names itself as its own primary counts: a missing
         or malformed record, and a node with no primary yet, prove nothing.
         """
-        if not self.control.enabled(self.state_dir):
+        if not self.remote_sessions_on():
             return False
         if config is not None:
             return config.role == gate_placement.PRIMARY
