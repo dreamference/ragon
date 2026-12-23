@@ -572,6 +572,7 @@ fn status_and_the_session_agree_on_a_snap_browser() {
         managed_setting: BrowserSetting::User,
         airgapped: false,
         contains_when_airgapped: false,
+        airgap_layers_damaged: false,
         unattended: false,
         node: false,
         screen: true,

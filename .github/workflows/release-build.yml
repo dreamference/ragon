@@ -1603,10 +1603,13 @@ jobs:
           if grep -Eq '^ +[0-9]+ (skipped|failed|did not run)' stop-revert.log; then exit 1; fi
 
 
+  desktop-remote-awake:
+    uses: ./.github/workflows/desktop-remote-awake.yml
+
   # A reusable workflow may succeed with skipped children. Check the planned jobs, including
   # every matrix leg, against this attempt before either caller can accept the build.
   required-jobs:
-    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows]
+    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac, desktop-stop-revert-mac, desktop-stop-revert-windows, desktop-remote-awake]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
