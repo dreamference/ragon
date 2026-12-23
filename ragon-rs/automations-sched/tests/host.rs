@@ -886,3 +886,186 @@ fn a_node_of_a_primary_starts_no_automation_and_still_works_off_its_night_window
     assert!(refused(&cron, &night(NightRole::Template)), "a nightly template queues new work");
     assert!(!refused(&cron, &night(NightRole::Window)), "the window finishes the tasks the node holds");
 }
+
+/// `ragon-admin node agent-run` as a script: it writes down what it is asked and what it is told.
+#[cfg(target_os = "linux")]
+fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_automations::AutomationFile, impl Fn() -> String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("log");
+    let script = |name: &str, text: String| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.into_os_string()
+    };
+    let told = format!("said=closed; read -r said; echo \"told $said\" >> '{}'", log.display());
+    let admin = script("admin", format!("echo \"$*\" >> '{}'\n{}", log.display(), answer.replace("TOLD", &told)));
+    let runner = script("runner", format!("echo ran >> '{}'\nsleep 0.2", log.display()));
+    let machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_runner(vec![runner]).with_night_admin(vec![admin]);
+    let file = ragon_automations::AutomationFile::new(
+        ragon_automations::AutomationCreate {
+            id: Some("watch".to_string()),
+            kind: ragon_automations::AutomationKind::Cron,
+            name: "watch".to_string(),
+            prompt: "Look.".to_string(),
+            status: ragon_automations::AutomationStatus::Active,
+            rrule: "RRULE:FREQ=DAILY".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        0,
+    )
+    .unwrap();
+    (dir, machine, file, move || std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_queue_is_held_until_the_runner_exists_and_then_told_so() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let (_dir, mut machine, file, log) = place_rig("echo start\nTOLD");
+    assert_eq!(machine.place("run-1"), Place::Start);
+    assert_eq!(log(), "node agent-run --start=run-1\n", "told nothing before the start");
+    let record = ragon_automations::RunRecord::starting("run-1", "watch", 0, 0, None);
+    machine.start(&file, &Default::default(), &record).unwrap();
+    assert!(log().contains("told started"), "{}", log());
+    assert_eq!(machine.running(false), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_place_that_is_not_used_is_given_back() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let (_dir, mut machine, _file, log) = place_rig("echo start\nTOLD");
+    assert_eq!(machine.place("run-1"), Place::Start);
+    machine.refresh();
+    assert!(log().ends_with("told \n"), "the pipe is closed without a word: {}", log());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_machine_says_wait_and_a_helper_that_fails_starts_nothing() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let (_dir, mut machine, _file, log) = place_rig("[ \"$3\" = --leave=run-1 ] || echo wait");
+    assert_eq!(machine.place("run-1"), Place::Wait);
+    machine.leave("run-1");
+    assert_eq!(log(), "node agent-run --start=run-1\nnode agent-run --leave=run-1\n");
+    let (_dir, mut machine, _file, _log) = place_rig("exit 2");
+    assert!(matches!(machine.place("run-1"), Place::Unknown(_)));
+}
+
+#[test]
+fn a_client_without_ragon_admin_has_no_queue() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path("");
+    assert_eq!(machine.place("run-1"), Place::Start);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ragon_admin_that_is_only_on_the_path_keeps_the_queue() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let folder = dir.path().join("opt/bin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let admin = folder.join("ragon-admin");
+    std::fs::write(&admin, "#!/bin/sh\necho wait\n").unwrap();
+    std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([dir.path().join("empty"), folder]).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    assert_eq!(machine.place("run-1"), Place::Wait);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_on_the_path_that_cannot_run_does_not_hide_the_ragon_admin_behind_it() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let folders = ["first", "second"].map(|name| dir.path().join(name));
+    for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
+        std::fs::create_dir_all(folder).unwrap();
+        let admin = folder.join("ragon-admin");
+        std::fs::write(&admin, "#!/bin/sh\necho wait\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let path = std::env::join_paths(&folders).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    assert_eq!(machine.place("run-1"), Place::Wait);
+}
+
+/// Starts a Night Window with a `ragon-admin` that cannot run in `first` and one that can in `second`,
+/// both under the home folder, and returns what the second one was asked.
+#[cfg(unix)]
+fn night_window_with_two_admins(first: &str, second: &str) -> String {
+    use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
+    use ragon_automations_sched::engine::Machine;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("log");
+    let folders = [first, second].map(|name| dir.path().join(name));
+    for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
+        std::fs::create_dir_all(folder).unwrap();
+        let admin = folder.join("ragon-admin");
+        std::fs::write(&admin, format!("#!/bin/sh\necho \"$*\" > '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(host::runner_is_executable(&admin), mode == 0o755);
+    }
+    let path = std::env::join_paths(&folders).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("night-shift".to_string()),
+            kind: AutomationKind::Cron,
+            name: "Night Shift".to_string(),
+            prompt: "Run the queue.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=DAILY;BYHOUR=1;BYMINUTE=0".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        0,
+    )
+    .unwrap();
+    let window = Sidecar { kind: Some(SidecarKind::Night), role: Some(NightRole::Window), ..Sidecar::default() };
+    machine.start(&file, &window, &RunRecord::starting("run-1", "night-shift", 0, 0, None)).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while machine.running(true) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        machine.refresh();
+    }
+    std::fs::read_to_string(&log).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_night_window_takes_the_first_ragon_admin_on_the_path_that_can_run() {
+    assert_eq!(night_window_with_two_admins("first", "second"), "night run\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ragon_admin_of_the_home_folder_that_cannot_run_does_not_hide_one_that_can() {
+    assert_eq!(night_window_with_two_admins(".local/bin", "second"), "night run\n");
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_machine_that_is_no_primary_starts_its_automations_as_before() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let absent = dir.path().join("ragon-admin").into_os_string();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_night_admin(vec![absent]);
+    assert_eq!(machine.place("run-1"), Place::Start);
+}

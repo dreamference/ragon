@@ -115,6 +115,10 @@ request over a limit waits for two minutes at most.
 
 ### Agent runs
 
-**Admin → Settings → Server** has the field `maxAgentRuns`, for runs that start without a person at the
-keyboard. No feature of this version uses it yet, so changing it has no effect. Night Shift has
-[its own settings](../night-shift/overview.md).
+**Admin → Settings → Server** has the field `maxAgentRuns`: how many runs that start without a person at
+the keyboard may run on the primary at the same time. These are cloud tasks and automations. Runs over
+the limit wait and start in the order in which they came. A cloud task that finds no place within a day
+ends as an error. 0 leaves the number to the free memory, which can also hold runs back below your limit.
+A lower limit stops no run; it counts from the next start.
+
+Night Shift has [its own settings](../night-shift/overview.md), but its running tasks count here too.

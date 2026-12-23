@@ -224,6 +224,7 @@ _ARG_WAIT: Final[str] = "wait"
 _ARG_UPGRADE: Final[str] = "upgrade"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
+_ARG_AGENT_RUN: Final[str] = "agent-run"
 _ARG_SETUP: Final[str] = "setup"
 _ARG_SWE_BENCH_CMD: Final[str] = "swe-bench"
 _ARG_SYNC_MODEL: Final[str] = "sync-model"
@@ -3172,6 +3173,10 @@ class DreamferenceCLIController:
         push_authorize.add_argument("--follow-primary", action="store_true", help=argparse.SUPPRESS)
         push_authorize.add_argument("--revoke-push", metavar="TAG", help=argparse.SUPPRESS)
         node_subparsers.add_parser(_ARG_ADMIN_HOP, help=argparse.SUPPRESS)
+        agent_run = node_subparsers.add_parser(_ARG_AGENT_RUN, help=argparse.SUPPRESS)
+        asked = agent_run.add_mutually_exclusive_group(required=True)
+        asked.add_argument("--start", metavar="RUN_ID", help=argparse.SUPPRESS)
+        asked.add_argument("--leave", metavar="RUN_ID", help=argparse.SUPPRESS)
         node_serve_parser = node_subparsers.add_parser(
             "serve-job",
             help="(Run by sshd as a paired key's forced command) carry out one node operation",
@@ -3776,6 +3781,15 @@ class DreamferenceCLIController:
         else:
             print(json.dumps(doc, indent=2))
         return code
+
+    @staticmethod
+    def _run_agent_run(start: str | None, leave: str | None) -> int:
+        """Answer the automation scheduler about one run's place; standard output is its protocol."""
+        from dreamference.node.agent_runs.automation_place import AutomationPlace
+
+        if leave is not None:
+            return AutomationPlace.leave(leave)
+        return AutomationPlace.ask(start or "", sys.stdin, lambda word: print(word, flush=True))
 
     @staticmethod
     def _run_cloud_env_cli(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -5438,6 +5452,9 @@ class DreamferenceCLIController:
             from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
             sys.exit(NodeAdminRuntime.run(sys.stdin, sys.stdout))
+
+        if args.command == _ARG_NODE and args.node_command == _ARG_AGENT_RUN:
+            sys.exit(cls._run_agent_run(args.start, args.leave))
 
         # Loopback and the model server never go through a proxy a shell left set, for every request
         # made here and every process started from here (specs/DREAMFERENCE_RAGON_EGRESS.md §11).

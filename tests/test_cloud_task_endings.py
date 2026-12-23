@@ -373,7 +373,7 @@ def test_a_result_goes_into_the_room_its_claim_kept_when_the_disk_is_full(primar
 
 def test_a_result_that_waits_for_room_is_taken_after_the_tasks_time(primary):
     task_id = primary.send()
-    (primary.state / cjc.REPORTS_DIR).mkdir(mode=0o700)
+    assert primary.consumer.tick()["started"] == 1  # one that still waits for a place has a day
     path = primary.state / cjc.REPORTS_DIR / f"{task_id}.json"
     path.write_text("{}")
     primary.tasks.clock = lambda: time.time() + 2 * mgc.JOB_LIMIT_S
