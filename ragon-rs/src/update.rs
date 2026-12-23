@@ -3798,7 +3798,7 @@ mod tests {
             .env("RAGON_RELEASE_REPO", "fixture/ragon")
             .env("GH_TOKEN", "synthetic-release-credential")
             .env_remove("GITHUB_TOKEN")
-            .env_remove("RAGON_STANDIN_RELEASE_API")
+            .env("RAGON_STANDIN_RELEASE_API", format!("{proxy}/"))
             .env_remove("HTTP_PROXY")
             .env_remove("http_proxy")
             .env_remove("https_proxy")
@@ -3826,7 +3826,10 @@ mod tests {
             "update::tests::update_release_ignores_the_installers_release_api",
             || {
                 assert!(std::env::var_os("RAGON_RELEASE_API").is_some());
-                assert_eq!(api_base(), GITHUB_API);
+                // The test build's own address counts only with its feature, which no release has.
+                let standin = std::env::var("RAGON_STANDIN_RELEASE_API").unwrap();
+                let expected = if cfg!(feature = "standin-release") { standin.as_str() } else { GITHUB_API };
+                assert_eq!(api_base(), expected);
             },
         );
     }

@@ -3,9 +3,9 @@
 //! This test executable doubles as the installed `ragon` launcher (like `node_update_command_host`):
 //! copied into a disposable client installation directory as `bin/ragon`, it answers `--version` and
 //! dispatches `update` to the real `ragon_launcher::update::run()` (compiled with `standin-release`).
-//! `RAGON_RELEASE_API` points it at the loopback server, and the feature adds a stand-in trusted key
-//! file (`RAGON_STANDIN_RELEASE_KEYS`); every
-//! HTTP fetch, SSHSIG Ed25519 signature check, per-target SHA-256 manifest verification, `.deb`
+//! `RAGON_STANDIN_RELEASE_API` points it at the loopback server and `RAGON_STANDIN_RELEASE_KEYS` adds
+//! a stand-in trusted key file; only that feature reads either. Every HTTP fetch, SSHSIG Ed25519
+//! signature check, per-target SHA-256 manifest verification, `.deb`
 //! check, atomic binary swap, and `~/.local/bin` link runs through the production code path.
 //!
 //! Run in the Codex export with:
@@ -40,7 +40,7 @@ mod linux {
 
     const V1: &str = "0.9.1";
     const V2: &str = "0.9.2";
-    const API_ENV: &str = "RAGON_RELEASE_API";
+    const API_ENV: &str = "RAGON_STANDIN_RELEASE_API";
 
     pub fn entry() {
         let mut args = std::env::args().skip(1);
