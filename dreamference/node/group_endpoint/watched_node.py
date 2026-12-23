@@ -23,6 +23,8 @@ class WatchedNode:
         hung: Set while it answers its checks but its engine has not for 30 s, for `ForwardNode.hung`.
             It stays the same one.
         room: Its seats and longest request while it is in the pool, else None.
+        passed: The version and the build it passed its self-test with, when they are known.
+        changed: Its last report named others, so it is held out until it is tested again.
         wake: Set to check it now.
         task: What checks it.
     """
@@ -36,5 +38,7 @@ class WatchedNode:
     lost: asyncio.Event = field(default_factory=asyncio.Event)
     hung: asyncio.Event = field(default_factory=asyncio.Event)
     room: tuple[int, int] | None = None
+    passed: tuple[str, str] | None = None
+    changed: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None

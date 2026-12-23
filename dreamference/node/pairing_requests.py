@@ -399,12 +399,14 @@ class PairingRequests:
         if status != HTTPStatus.OK:
             return status, {}
         from dreamference.node.node_certificate import NodeCertificate
+        from dreamference.node.node_pool_check import NodePoolCheck
 
         # Signed only now that membership is confirmed. Without one the node is still paired, and
         # the primary's daily renewal gives it one.
         signed = NodeCertificate.answer_request(row["node_id"], fields.get(CERTIFICATE_REQUEST))
         # Asked again for its answer: the node shows the person who pairs that nothing renews.
         warning = NodeCertificate.prepare()
+        NodePoolCheck.paired(row["node_id"])
         answer = {"status": PAIRING_COMPLETED, "id": row["id"], **signed}
         return status, {**answer, "warning": warning} if warning else answer
 
@@ -418,8 +420,10 @@ class PairingRequests:
         if verified and not NodePairing.verify_approved_peer(record, host_key):
             return HTTPStatus.CONFLICT
         from dreamference.node.node_certificate import NodeCertificate
+        from dreamference.node.node_pool_check import NodePoolCheck
 
         NodeCertificate.prepare()
+        NodePoolCheck.expect(row["node_id"])
         return self._commit_completion(fields, record if verified else None, host_key)
 
     @staticmethod

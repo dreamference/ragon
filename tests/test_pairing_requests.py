@@ -27,6 +27,7 @@ from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, Accounts
 from dreamference.config import config_path_resolver
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -41,17 +42,21 @@ from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import KEY_RESTRICTIONS, PAIRING_PROBE_PREFIX, NodePairing
+from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import ROLE_SINGLE, NodeSettings
 from dreamference.node.pairing_completion import PairingCompletion
 from dreamference.node.pairing_proof import PairingProof
 from dreamference.node.pairing_requests import GRANT_TTL_S, PairingRequests
+from dreamference.vllm_server import model_gate
 
 
 @pytest.fixture(autouse=True)
-def certificate_timer(monkeypatch):
-    """The daily renewal starts no systemd unit here; test_cluster_certificates.py proves it."""
+def certificate_timer(monkeypatch, tmp_path):
+    """No timer starts a systemd unit here; test_cluster_certificates.py proves that they do."""
     monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodePoolTimer, "look_now", classmethod(lambda cls: True))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
 
 
 def test_pairing_requests_imports_without_accounts() -> None:
@@ -767,6 +772,7 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
     reachable, signed, installed, renewals = [False, True], [], [], []
 
     def sign(node_id, request):
+        assert DoorNodeList.read()["new"] == [node_id], "marked before anything can stop it"
         signed.append((node_id, request, NodePairing.record_path(node_id).is_file()))
         return {"certificate": "a certificate", "trust": "a trust"}
 
@@ -800,6 +806,7 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
     assert installed == [("a certificate", "a trust")]
     # Before the membership, and again for what the answer has to say.
     assert renewals == [False, True]
+    assert DoorNodeList.read()["new"] == [pair.secondary_id], "its self-test is due"
 
 
 @pytest.mark.parametrize("fault", ["renewal-not-started", "node-cannot-write"])

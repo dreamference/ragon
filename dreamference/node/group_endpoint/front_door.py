@@ -306,9 +306,15 @@ class FrontDoor:
         for node_id in before.keys() - listed.keys():
             self._states.remove(node_id)
         for node_id, node in listed.items():
+            was = before.get(node_id)
+            verdict = (node.tested, node.problem, node.passed)
+            known = was is not None and (was.tested, was.problem, was.passed) == verdict
+            judged = node.tested or bool(node.problem)
+            if was is not None and not known and not judged:  # removed and paired again
+                self._states.remove(node_id)
             self._states.add(node_id, node.host, node.port, tested=node.tested)
-            if node_id in before and node.tested and not before[node_id].tested:
-                self._states.tested(node_id)
+            if judged and not known:
+                self._states.tested(node_id, node.problem, node.passed)
 
     async def _reading(self) -> None:
         while True:
