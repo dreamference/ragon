@@ -21,6 +21,7 @@ import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
+import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
 import type { RemoteHostAction } from "../../shared/remote-sessions";
@@ -66,6 +67,9 @@ export class AppServer {
   private busy = new BusyTracker();
   private marker: string | null = null;
   private observer: ServerObserver | null = null;
+  /** The traces of the turns the windows send; null while `[features] telemetry` is off. Read when the server starts. */
+  private traces: TurnTraces | null = null;
+  private producer: Producer | null = null;
   /** Whether a window has finished the protocol's handshake (`initialized` sent) with this server. */
   private initialized = false;
   /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
@@ -80,7 +84,7 @@ export class AppServer {
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), approve_for_me: this.approvalReviewAvailable(home) };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), approve_for_me: this.approvalReviewAvailable(home), ...this.telemetry() };
     const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
@@ -133,11 +137,25 @@ export class AppServer {
     this.initialized = false;
     this.lastExit = null;
     this.busy = new BusyTracker();
+    this.startTraces(home);
     // The launcher writes the label only after it has asked the node (later than this call returns): drop the last start's.
     if (home) clearSlowerMode(home);
     child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
-    return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home) };
+    return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: true, ask_root: this.askRootFor(home), ...this.telemetry() };
+  }
+
+  /** Says to the page that turns are traced, and nothing while they are not. */
+  private telemetry(): { telemetry?: true } {
+    return this.traces ? { telemetry: true } : {};
+  }
+
+  private startTraces(home: string | null): void {
+    this.producer?.close();
+    const dir = telemetryOn(home) ? telemetryDir() : null;
+    const producer = dir ? new Producer(endpoint(dir, "app")) : null;
+    this.producer = producer;
+    this.traces = producer ? new TurnTraces((span) => producer.emit(span)) : null;
   }
 
   private approvalReviewAvailable(home: string | null): boolean {
@@ -241,6 +259,7 @@ export class AppServer {
         break;
       case "notification": {
         const params = (value as { params?: unknown }).params;
+        this.traces?.notification(kind.method, params);
         // A request the server resolved (answered in another window, or ended with its turn) takes no answer any more.
         if (kind.method === "serverRequest/resolved" && typeof params === "object" && params !== null && "requestId" in params) {
           this.pending.delete(JSON.stringify((params as { requestId: unknown }).requestId));
@@ -258,6 +277,7 @@ export class AppServer {
         break;
       }
       case "response": {
+        this.traces?.response(value);
         // A thread that works in an Ask folder: once the server names it, so is the folder.
         const key = JSON.stringify((value as { id?: unknown }).id);
         const folder = this.openers.get(key);
@@ -286,6 +306,7 @@ export class AppServer {
 
   private exited(code: number | null): void {
     this.lastExit = code ?? -1;
+    this.traces?.disconnected();
     this.child = null;
     this.approvalReviewAdvertised = false;
     this.approvalReviewHandshake = null;
@@ -310,8 +331,9 @@ export class AppServer {
   /**
    * Sends one protocol message: a request, the `initialized` notification, or an answer to a
    * server request. A named prompt's text is read before vetting, since composing runs `ragon`.
+   * `waitedMs` is how long the page held it (a thread that had to load first), for the turn's trace.
    */
-  async send(message: unknown): Promise<void> {
+  async send(message: unknown, waitedMs?: unknown): Promise<void> {
     const home = codexHome();
     const launch = this.launch;
     if (!this.child || !launch) throw new Error("the agent's server is not running");
@@ -368,7 +390,13 @@ export class AppServer {
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
     }
-    if (!child.write(vetted)) throw new Error("the agent's server is not running");
+    // A trace the page named is never taken: this process gives the turn its own (OBSERVABILITY O2).
+    delete vetted.trace;
+    this.traces?.begin(vetted, waitedMs);
+    if (!child.write(vetted)) {
+      this.traces?.unsent(vetted.id);
+      throw new Error("the agent's server is not running");
+    }
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
   }
 

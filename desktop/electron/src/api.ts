@@ -36,7 +36,8 @@ export type FromView =
   | { type: "ssh-project/close" }
   | RemoteSessionMessage
   | { type: "work/start" }
-  | { type: "work/send"; message: unknown }
+  /** `waited_ms`: how long the page held a turn before it sent it; only while `Started.telemetry` is true. */
+  | { type: "work/send"; message: unknown; waited_ms?: number }
   | { type: "work/stop" }
   /**
    * The window's own account (account.ts, login.ts), every field named by policy.json's
@@ -303,6 +304,8 @@ export interface Started {
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
+  /** Turns are traced on this machine (`[features] telemetry`): the page says how long it held one. */
+  telemetry?: true;
 }
 
 /** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */

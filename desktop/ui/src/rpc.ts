@@ -59,7 +59,8 @@ export type ResponseOf<M extends Method> = M extends keyof Responses ? Responses
 
 /** How messages reach the server: the bridge in the app, a scripted stand-in in tests. */
 export interface Transport {
-  send(message: object): Promise<void>;
+  /** `waitedMs`: for a turn, how long ago the page asked for it (a thread may have to load first). */
+  send(message: object, waitedMs?: number): Promise<void>;
 }
 
 /** An error the server answered with. */
@@ -95,8 +96,9 @@ export class RpcClient {
 
   /** Sends a request and resolves with the server's answer. */
   request<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {
+    const at = performance.now();
     const before = this.beforeRequest(method, params);
-    const sent = before ? before.then(() => this.send(method, params)) : this.send(method, params);
+    const sent = before ? before.then(() => this.send(method, params, at)) : this.send(method, params, at);
     return sent.then((result) => {
       this.afterResponse(method, result);
       return result;
@@ -118,11 +120,12 @@ export class RpcClient {
     await this.request("thread/backgroundTerminals/clean", { threadId });
   }
 
-  private send<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {
+  private send<M extends Method>(method: M, params: ParamsOf<M>, at: number): Promise<ResponseOf<M>> {
     const id = this.nextId++;
     return new Promise<ResponseOf<M>>((resolve, reject) => {
       this.waiting.set(key(id), { resolve: resolve as (value: unknown) => void, reject });
-      this.transport.send({ id, method, params }).catch((error: unknown) => {
+      const message = { id, method, params };
+      (method === "turn/start" ? this.transport.send(message, performance.now() - at) : this.transport.send(message)).catch((error: unknown) => {
         this.waiting.delete(key(id));
         reject(error instanceof Error ? error : new Error(String(error)));
       });
