@@ -1,9 +1,9 @@
-// The pictures on docs/apps/desktop/{review,desk,browser,automations}.md (#927), taken from the PACKAGED app with its
-// real `ragon app-server`: only the model server and the scratch projects are ours, and every name in them is made up.
+// The pictures on docs/apps/desktop/{review,desk,browser,automations}.md (#927) and docs/get-started/first-task.md (#922),
+// taken from the PACKAGED app with its real `ragon app-server`: only the model server and the scratch projects are ours, and every name in them is made up.
 // Not a check: it runs only when RAGON_DOCS_PICTURES names a folder for the PNGs, and a person looks at them before they
 // go to docs/assets/desktop/. It does refuse a picture that shows this computer's user or host name.
 //   RAGON_DOCS_PICTURES=/tmp/pictures xvfb-run -a npx playwright test -c e2e/playwright.config.ts docs-pictures
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -72,7 +72,15 @@ async function openChat(page: Page, chat: SeededChat): Promise<void> {
   await holdTurn(stub!.url, chat);
   await page.reload();
   await workMode(page);
-  await page.locator(".thread", { hasText: chat.title }).click({ timeout: 60_000 });
+  await page.locator(".thread", { hasText: chat.title.slice(0, 40) }).click({ timeout: 60_000 });
+}
+
+/** Opens the Review pane beside the chat, on the changes that are not staged. */
+async function openReview(page: Page): Promise<Locator> {
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  const pane = page.getByRole("complementary", { name: "Review" });
+  await pane.getByRole("navigation", { name: "Scope" }).getByRole("button", { name: "Unstaged" }).click();
+  return pane;
 }
 
 const ROUTE = `"""Distances on a trail map."""
@@ -111,15 +119,47 @@ test("review", async () => {
   );
   await openChat(page, chat);
   expect(fs.readFileSync(path.join(chat.repo, "trails/route.py"), "utf8")).toContain("zip(points, points[1:])");
-  await page.getByRole("button", { name: "Review", exact: true }).click();
-  const pane = page.getByRole("complementary", { name: "Review" });
-  await pane.getByRole("navigation", { name: "Scope" }).getByRole("button", { name: "Unstaged" }).click();
+  const pane = await openReview(page);
   await expect(pane.locator(".file-name")).toHaveText([/route\.py/]);
   const line = pane.locator(".diff-line, tr, [class*=line]").filter({ hasText: "zip(points, points[1:])" }).last();
   await line.hover();
   await line.getByRole("button", { name: "Comment on this line" }).click();
   await pane.getByRole("textbox", { name: "Comment", exact: true }).fill("Add a test for a trail with one point.");
   await save(page, "review");
+});
+
+test("first-task", async () => {
+  // The request is the one the page tells the reader to send.
+  const text = fs.readFileSync(path.join(__dirname, "..", "..", "..", "docs", "get-started", "first-task.md"), "utf8");
+  const task = text.match(/^> (.+)$/m)![1];
+  let chat!: SeededChat;
+  const page = await start(
+    (request) => {
+      const done = (request.input as { type?: string }[]).filter((item) => item.type?.endsWith("call_output")).length;
+      if (done === 0) return shellCallItem(request, { command: "python3 -m unittest" })!;
+      if (done === 1) return patchItem("call-2", ["*** Update File: README.md", "@@", " Distances and times for the walks from the station.", "+", "+## Run the tests", "+", "+```bash", "+python3 -m unittest", "+```"]);
+      return "The README had no command for running the tests. I ran `python3 -m unittest`: one test ran and passed. I added a short section with that command to `README.md` and left the edit unstaged.";
+    },
+    (home) => {
+      const repo = project(home, "trail-map", {
+        "README.md": "# Trail map\n\nDistances and times for the walks from the station.\n",
+        "trails.py": "def minutes(km):\n    return round(km * 15)\n",
+        "test_trails.py": "import unittest\n\nfrom trails import minutes\n\n\nclass Minutes(unittest.TestCase):\n    def test_four_kilometres_take_an_hour(self):\n        self.assertEqual(minutes(4), 60)\n",
+        ".gitignore": "__pycache__/\n",
+      });
+      chat = { repo, title: task, home };
+    },
+  );
+  await openChat(page, chat);
+  await expect(page.getByText("left the edit unstaged").first()).toBeVisible({ timeout: 60_000 });
+  // What the picture says happened did happen: the tests ran and passed, and the README is the only changed file.
+  const outputs = stub!.requests.flatMap((request) => request.input as { type?: string }[]).filter((item) => item.type?.endsWith("call_output"));
+  expect(JSON.stringify(outputs)).toContain("Ran 1 test");
+  expect(execFileSync("git", ["-C", chat.repo, "status", "--short"], { encoding: "utf8" })).toBe(" M README.md\n");
+  const pane = await openReview(page);
+  await expect(pane.locator(".file-name")).toHaveText([/README\.md/]);
+  await expect(pane.getByText("## Run the tests")).toBeVisible();
+  await save(page, "first-task");
 });
 
 test("desk", async () => {
