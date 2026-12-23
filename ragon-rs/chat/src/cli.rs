@@ -501,19 +501,24 @@ pub fn check_primary_role(
     home: &Path,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), String> {
+    check_primary_role_in(args, Some(home), ragon_node_locator::this_service_home().as_deref(), browse)
+}
+
+/// [`check_primary_role`] with the node service's home given.
+pub fn check_primary_role_in(
+    args: &[String],
+    home: Option<&Path>,
+    service: Option<&Path>,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), String> {
     if !is_bridge_command(args) {
         return Ok(());
     }
     let node_home = matrix_node_home(args)?;
-    match ragon_node_locator::node_role(node_home.as_deref().unwrap_or(home)) {
-        ragon_node_locator::NodeRole::Single | ragon_node_locator::NodeRole::Primary => Ok(()),
-        ragon_node_locator::NodeRole::Secondary { primary_id } => {
-            let name = browse(&primary_id)
-                .and_then(|raw| ragon_node_locator::clean_display_node_name(&raw))
-                .unwrap_or_else(|| ragon_node_locator::short_node_id(&primary_id));
-            let command = format!("ragon chat {}", args.join(" "));
-            Err(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
-        }
+    let command = format!("ragon chat {}", args.join(" "));
+    match ragon_node_locator::bridge_refusal(node_home.as_deref().or(home), service, &command, browse) {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
     }
 }
 

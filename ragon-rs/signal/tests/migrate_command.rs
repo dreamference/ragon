@@ -81,7 +81,7 @@ esac
         std::env::set_var("HOME", &home);
         std::env::set_var("CODEX_HOME", home.join(".ragon"));
     }
-    let invocation = Invocation { bridge: None, bridge_commands: false, host: Host { root } };
+    let invocation = Invocation { bridge: None, bridge_commands: false, host: Host { root }, home: None, service_home: None };
     let migrate = |extra: &[&str]| {
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(&stdin);

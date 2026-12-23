@@ -1872,7 +1872,7 @@ mod tests {
             }
         }
         let names: Vec<&str> = policy.desktop_account.keys().map(String::as_str).collect();
-        assert_eq!(names, ["account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
+        assert_eq!(names, ["account/adminSignIn", "account/adminState", "account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
     }
 
     #[test]

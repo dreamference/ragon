@@ -26,7 +26,7 @@ pub struct Adopt<'a> {
 
 /// The set-up command: say what it does and that it is unproven, ask the person at the terminal, and
 /// return the exit code. There is no way to answer beforehand.
-pub fn set_up<H: Host>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) -> i32 {
+pub fn set_up<H: Host + ?Sized>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) -> i32 {
     let (line, code) = match ask_and_adopt(engine, adopt, io) {
         // The other outcomes belong to the boot job.
         Ok(_) => (cli::PREPARED.into(), 0),
@@ -36,7 +36,11 @@ pub fn set_up<H: Host>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) -> i3
     code
 }
 
-fn ask_and_adopt<H: Host>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) -> Result<Outcome> {
+fn ask_and_adopt<H: Host + ?Sized>(
+    engine: &mut Engine<H>,
+    adopt: &Adopt,
+    io: &mut Io,
+) -> Result<Outcome> {
     // Before the question: nobody should agree to what cannot be done.
     engine.may_adopt()?;
     if !io.terminal {
@@ -59,7 +63,7 @@ fn ask_and_adopt<H: Host>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) ->
     engine.adopt(adopt)
 }
 
-impl<H: Host> Engine<'_, H> {
+impl<H: Host + ?Sized> Engine<'_, H> {
     /// Set rollback up for the version at the old paths. Ends in [`Outcome::Restart`]; the boot job
     /// finishes it with [`Engine::resume`]. An error leaves the machine as it was.
     pub fn adopt(&mut self, adopt: &Adopt) -> Result<Outcome> {

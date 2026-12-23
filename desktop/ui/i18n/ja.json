@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Admin のロックを解除",
   "admin.shell.en.idleUnlocking": "ロック解除中…",
   "admin.shell.en.idleUnlockFailed": "パスワードが受け付けられませんでした。",
+  "admin.shell.en.companyAccount": "企業アカウントでは、アプリの Admin はまだ開けません。",
   "admin.shell.unavailableArea.title": "エリアを利用できません",
   "admin.shell.unavailableArea.offline": "選択したノードはオフラインです。",
   "admin.shell.unavailableArea.reconnect": "続行するにはノードをオンラインに戻すか、別の対象を選択してください。",

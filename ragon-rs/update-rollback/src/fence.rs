@@ -148,7 +148,7 @@ mod tests {
                 client: Some(base.join("Ragon/bin")),
                 ..Installed::default()
             };
-            let mut layout = Layout::mac(&folders, &installed);
+            let mut layout = Layout::unix(&folders, &installed);
             #[cfg(unix)]
             {
                 fs::create_dir_all(base.join("engines/1")).unwrap();

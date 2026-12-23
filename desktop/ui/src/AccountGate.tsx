@@ -395,7 +395,7 @@ export function AccountMenu(props: { state: AccountState; view: Extract<AccountV
       </button>
       {open ? (
         <span className="menu avatar-menu" role="menu" aria-label={say(text, "AccountLabel")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)} onClick={() => setOpen(false)}>
-          <span className="menu-line account-line" role="presentation">{chipText(props.state, props.view)}</span>
+          <span className="menu-line account-line" role="presentation" data-account-user={props.view.user}>{chipText(props.state, props.view)}</span>
           <button role="menuitem" onClick={props.onSettings}>Settings<span className="menu-key">{props.settingsKey}</span></button>
           {props.onToggleTheme ? <button role="menuitem" onClick={props.onToggleTheme}>{props.shownTheme === "dark" ? "Light theme" : "Dark theme"}</button> : null}
           <button role="menuitem" disabled={props.busy} onClick={props.onSignOut}>Log out</button>

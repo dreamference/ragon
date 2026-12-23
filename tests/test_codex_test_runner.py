@@ -5,6 +5,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 
@@ -108,6 +109,9 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["DREAMFERENCE_VLLM_HOST"] == "http://127.0.0.1:9"
     assert "CODEX_HOME" not in environment and "DREAMFERENCE_CONFIG_PATH" not in environment
     assert environment["DREAMFERENCE_RAGON_DOCS"] == "0"
+    # ragon-rs/web/tests/admin_emergency_real_cli.rs runs this checkout's `ragon-admin`.
+    assert environment["RAGON_ADMIN_PYTHON"] == sys.executable
+    assert environment["RAGON_ADMIN_REPO"] == runner_module.REPO_ROOT
     assert "RUST_BACKTRACE" not in environment and environment["RUST_LIB_BACKTRACE"] == "0"
     assert environment["PATH"].startswith("/tools")
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
@@ -369,12 +373,14 @@ def test_insta_never_rewrites_snapshots_in_an_ordinary_run(monkeypatch):
 
 
 def test_the_shipped_test_patches_touch_only_test_files():
+    # Read by Codex's tests alone: the schema they compare, and nextest's own settings.
+    test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")
     for name in (entry.name for entry in pathlib.Path(runner_module.TEST_PATCHES_DIR).iterdir()):
         with (pathlib.Path(runner_module.TEST_PATCHES_DIR) / name).open(encoding="utf-8") as handle:
             paths = re.findall(r"^\+\+\+ b/(\S+)", handle.read(), flags=re.M)
         assert paths, name
         for path in paths:
-            assert "/tests/" in path or path.endswith("tests.rs"), path
+            assert "/tests/" in path or path.endswith("tests.rs") or path in test_data, path
 
 
 def test_project_markers_in_the_temporary_root_are_reported(tmp_path, monkeypatch):

@@ -36,6 +36,12 @@ Start with [the three checks](#start-with-these-checks), then pick your case.
 
     Check the overlay, the relay box and the device's own connection.
 
+-   **[A node of a cluster gets no requests](manage-cluster.md#states)**
+
+    ---
+
+    What each state on Admin's Nodes page means, and what to do about it.
+
 -   **[A health check is not `ok`](monitoring.md#where-to-look-when-a-check-is-not-ok)**
 
     ---

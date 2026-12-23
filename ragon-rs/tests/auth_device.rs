@@ -191,9 +191,10 @@ async fn the_signin_rpc_requires_replacement_before_storing_the_account() {
 #[test]
 async fn the_signin_rpc_names_an_unreachable_primary() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let gate = format!("http://{}", free.local_addr().unwrap());
-    drop(free);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
     unsafe { std::env::set_var("CODEX_APP_SERVER_LOGIN_ISSUER", &gate) };
     let home = tempdir("down");
     assert_eq!(signin_rpc::sign_in(&home, false, "ann", "x").await.unwrap_err().code, UNREACHABLE);

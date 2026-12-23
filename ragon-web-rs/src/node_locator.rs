@@ -1113,6 +1113,52 @@ pub fn node_role(home: &Path) -> NodeRole {
     }
 }
 
+/// The home of a Windows node's service, `%ProgramData%\Ragon\web` (`C:\ProgramData` when unset),
+/// where that node keeps its role; an administrator's profile has no copy. `None` on other systems.
+pub fn service_home(windows: bool, program_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let program_data = program_data.filter(|dir| !dir.is_empty()).unwrap_or_else(|| r"C:\ProgramData".into());
+    windows.then(|| windows_state_dir(Some(program_data))).flatten().map(|dir| dir.join("web"))
+}
+
+/// [`service_home`] of this machine.
+pub fn this_service_home() -> Option<PathBuf> {
+    service_home(cfg!(windows), std::env::var_os("ProgramData"))
+}
+
+/// The one line a paired node prints instead of turning a phone bridge on: bridges run only on the
+/// primary (FrontDoor R48, A38). `None` on a single box and on the primary. `command` is what to run
+/// there; `browse` finds the primary's name by its id. Every bridge asks here.
+pub fn bridge_refusal(
+    home: Option<&Path>,
+    service: Option<&Path>,
+    command: &str,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Option<String> {
+    // Either place saying this box is paired is enough, also when the caller has no profile.
+    let primary_id = [home, service].into_iter().flatten().find_map(|home| match node_role(home) {
+        NodeRole::Secondary { primary_id } => Some(primary_id),
+        NodeRole::Single | NodeRole::Primary => None,
+    })?;
+    let name = browse(&primary_id)
+        .and_then(|raw| clean_display_node_name(&raw))
+        .unwrap_or_else(|| short_node_id(&primary_id));
+    Some(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
+}
+
+/// [`bridge_refusal`] for the words after `ragon signal`: `setup` and `start` turn the bridge on;
+/// every other command still works on a node.
+pub fn signal_refusal(
+    home: Option<&Path>,
+    service: Option<&Path>,
+    args: &[String],
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Option<String> {
+    if !matches!(args.first().map(String::as_str), Some("setup" | "start")) {
+        return None;
+    }
+    bridge_refusal(home, service, &format!("ragon signal {}", args.join(" ")), browse)
+}
+
 /// Short display form of a node id (`node-` + 8 hex characters) when no browse answers.
 /// Never echoes a host name, IP address, or non-hex identifier.
 pub fn short_node_id(node_id: &str) -> String {
@@ -2235,6 +2281,13 @@ mod tests {
         let _ = std::fs::write(&path, "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\n");
         assert!(is_node_at(&path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_windows_node_service_home_is_under_program_data() {
+        assert_eq!(service_home(false, Some("D:/PD".into())), None);
+        assert_eq!(service_home(true, Some("D:/PD".into())), Some(PathBuf::from("D:/PD").join("Ragon").join("web")));
+        assert!(service_home(true, None).unwrap().starts_with(r"C:\ProgramData"));
     }
 
     #[test]

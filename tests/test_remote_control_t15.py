@@ -40,6 +40,7 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.accounts.accounts_control_watch import AccountsControlWatch
 from dreamference.audit.admin_audit import AdminAudit
 from dreamference.vllm_server import model_gate_router as router
+from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import SERVER_CERT, SERVER_KEY, ModelGateTls
 
@@ -1072,9 +1073,7 @@ async def prove_paired_host(binary, tmp_path, enabled):
     model = await MockModel(text="pairedhostmarker").start()
     primary = await Primary(tmp_path).start(model.port)
     if enabled:
-        (Path(primary.gate.state_dir) / "config.toml").write_text(
-            "[features]\nremote_sessions = true\n"
-        )
+        (Path(primary.gate.state_dir) / FEATURE_FILE).write_text('{"remote_sessions": true}')
     home = tmp_path / "controller"
     env = paired_client_environment(home, primary)
     address = f"wss://localhost:{primary.port}/"
