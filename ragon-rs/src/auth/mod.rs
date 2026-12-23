@@ -499,7 +499,7 @@ pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) 
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
         pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
         pin::Outcome::Pinned(path) => {
-            pin::import_into_trust_store(codex_home, presented, &info.node_id);
+            pin::import_into_trust_store(presented, &info.node_id);
             hint_trust_ca(info, &path);
             Ok(path)
         }
@@ -518,7 +518,7 @@ fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) 
 /// The store cannot be written.
 pub fn trust_replaced(codex_home: &Path, replaced: &pin::Replaced) -> anyhow::Result<()> {
     replaced.trust(codex_home)?;
-    pin::import_into_trust_store(codex_home, &replaced.presented, &replaced.node_id);
+    pin::import_into_trust_store(&replaced.presented, &replaced.node_id);
     if let Some(former) = &replaced.former {
         crate::node::follow_replaced(codex_home, former, &replaced.node_id, &replaced.node_name)?;
     }
