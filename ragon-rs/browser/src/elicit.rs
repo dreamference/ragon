@@ -1269,6 +1269,16 @@ impl Elicitor {
             id
         };
 
+        let mut params = params;
+        if self.phone.is_some() {
+            // The bridge runs on this node. Give it the same expiry, including time spent
+            // getting the question to the phone.
+            let expires_at = std::time::SystemTime::now() + self.timeout;
+            if let Ok(since_epoch) = expires_at.duration_since(std::time::UNIX_EPOCH) {
+                params["_meta"] = json!({ "ragonApprovalExpiresAtMs": since_epoch.as_millis() as u64 });
+            }
+        }
+        let deadline = Instant::now() + self.timeout;
         let request = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -1280,7 +1290,6 @@ impl Elicitor {
             return Err(DenyReason::Cancelled);
         }
 
-        let deadline = Instant::now() + self.timeout;
         let outcome = {
             let mut state = self.inner.0.lock().unwrap();
             loop {
