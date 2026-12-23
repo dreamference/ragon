@@ -5252,7 +5252,13 @@ class DreamferenceCLIController:
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if args.command == _ARG_SERVER and args.server_command == _ARG_START:
             # Before the log makes its files, and the sandbox check below may ask for sudo.
-            VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+            try:
+                VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+            except Exception:
+                # The refusal is a SystemExit; a check that fails itself is logged like any run.
+                if log_startup:
+                    setup_logging("admin")
+                raise
         if log_startup:
             setup_logging("admin")
         if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
