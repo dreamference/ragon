@@ -43,8 +43,7 @@ and kept to ASCII so 5.1 reads it the same whatever the code page
 names (SHA256SUMS and SHA256SUMS.sig among them), checked exactly as a download is; -Version names
 the release when the folder does not (a node's engine zip carries it).
 
-Windows node installs use native components by default. Set RAGON_ENABLE_WSL=1 to opt in
-to the WSL distribution on releases that provide it (also for -WhatIf and after a restart).
+Windows node installs use native components, without WSL.
 
 With [features] node_pairing_v2 = true in the user's .config\dreamference\config.toml,
 an interactive node install offers to configure and start an already installed, initialized
@@ -301,6 +300,10 @@ function Invoke-NodeTool([string]$Tool, [string[]]$Arguments) {
 # tests/windows/install-wsl.tests.ps1 drives them with recorders; -WhatIf goes through the same
 # plan and runs no hook that changes anything.
 
+# No release carries the distribution yet (its build has no pins), so asking for it is refused at the
+# entry point, before anything is read or changed. tests/windows/node-proof.ps1 sets this to $true in
+# its own copy to keep the part below proven.
+$WslOffered = $false
 $WslDistro = "Ragon"
 $WslFeatures = @("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform")
 # The sum of the sidecar caps (C3) is read from the model registry's platform entry once it carries
@@ -1456,6 +1459,10 @@ if ($UndoSsh -and ($Uninstall -or $RemoveData -or $WhatIf)) { Fail "Use -UndoSsh
 
 if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
     Fail "-WhatIf previews a node install: use it with -Role node, without -Uninstall."
+}
+
+if ($env:RAGON_ENABLE_WSL -eq "1" -and -not $WslOffered -and $Role -eq "node" -and -not ($Uninstall -or $UndoSsh)) {
+    Fail "this release has no WSL distribution, so RAGON_ENABLE_WSL=1 cannot be used and nothing was changed. The node installs without WSL: run Remove-Item Env:RAGON_ENABLE_WSL, then the same command again."
 }
 
 if ($WhatIf) {
