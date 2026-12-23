@@ -215,6 +215,8 @@ struct Desktop<'a> {
     home: Option<PathBuf>,
     /// The user's `Applications` folder, where the macOS app is installed.
     applications: Option<PathBuf>,
+    /// The folder of the `ragon` command; the record of the app is beside it.
+    install_dir: Option<PathBuf>,
     /// The issuer named in the environment, ahead of the configured node.
     issuer: Option<String>,
     /// The model server's host, when neither the environment nor `config.toml` names a node.
@@ -239,6 +241,10 @@ pub async fn open(args: &[String]) -> i32 {
             .ok()
             .map(|home| home.as_path().to_path_buf()),
         applications: home_dir().map(|home| home.join("Applications")),
+        install_dir: std::env::current_exe()
+            .and_then(|exe| exe.canonicalize())
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf)),
         issuer: crate::auth::signin_rpc::issuer(),
         host: &crate::configured_vllm_host,
         find_primary: Arc::new(crate::remote_default::primary_gate),
@@ -424,15 +430,48 @@ fn primary_installers(gate: &str) -> anyhow::Result<reqwest::Url> {
     Ok(installer_url(gate)?.join(PRIMARY_INSTALLERS)?)
 }
 
+/// How often one download of an explicit installer URL may be sent to another address. GitHub
+/// sends a release file on once, to its asset host.
+const INSTALLER_REDIRECTS: usize = 5;
+
+/// How long one request for an installer file may take, its body included.
+const INSTALLER_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Gets one file of the installer distribution. `explicit` is Ragon's home when the user named the
+/// URL: only then are redirects followed, each address checked as the first one was. The files
+/// are trusted by the release's signature and checksum, not by the address they come from.
 async fn installer_response(
     client: &reqwest::Client,
-    url: reqwest::Url,
+    mut url: reqwest::Url,
+    explicit: Option<&Path>,
 ) -> anyhow::Result<reqwest::Response> {
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)?;
+    async fn get(client: &reqwest::Client, url: &reqwest::Url) -> reqwest::Result<reqwest::Response> {
+        let response = client.get(url.clone()).send().await;
+        response.map_err(reqwest::Error::without_url)
+    }
+    let mut response = get(client, &url).await?;
+    let mut redirects = 0;
+    while let Some(home) = explicit
+        && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+    {
+        redirects += 1;
+        anyhow::ensure!(
+            redirects <= INSTALLER_REDIRECTS,
+            "the installer distribution redirects more than {INSTALLER_REDIRECTS} times"
+        );
+        let next = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|location| url.join(location.to_str().ok()?).ok())
+            .context("the installer distribution redirects to no valid address")?;
+        let next = installer_url(next.as_str()).context("the installer distribution redirects")?;
+        anyhow::ensure!(
+            next.scheme() == "https" || url.scheme() == "http",
+            "the installer distribution redirects from HTTPS to HTTP"
+        );
+        response = get(&installer_client(&next, home, None, INSTALLER_TIMEOUT)?, &next).await?;
+        url = next;
+    }
     if !response.status().is_success() {
         bail!(
             "the installer distribution returned HTTP {}",
@@ -445,7 +484,7 @@ async fn installer_response(
 async fn installer_file(
     client: &reqwest::Client,
     distro: reqwest::Url,
-    direct: bool,
+    explicit: Option<&Path>,
     os: &str,
     arch: &str,
     keys: &[[u8; 32]],
@@ -456,7 +495,7 @@ async fn installer_file(
     use std::io::Write;
 
     let metadata = async |name| {
-        let mut response = installer_response(client, distro.join(name)?).await?;
+        let mut response = installer_response(client, distro.join(name)?, explicit).await?;
         let mut content = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -475,7 +514,7 @@ async fn installer_file(
     let signed = metadata(signature::SIGNATURE_ASSET).await?;
     signature::verify_release(&sums, std::str::from_utf8(&signed)?, None, keys)?;
     let checksums = update::parse_sums(std::str::from_utf8(&sums)?);
-    let name = if direct {
+    let name = if explicit.is_some() {
         let name = distro.path().rsplit('/').next().unwrap_or_default();
         update::desktop_app_asset([name], os, arch)
     } else {
@@ -492,8 +531,8 @@ async fn installer_file(
     let digest = checksums
         .get(&name)
         .context("installer is missing from the signed checksums")?;
-    let url = if direct { distro } else { distro.join(&name)? };
-    let mut response = installer_response(client, url).await?;
+    let url = if explicit.is_some() { distro } else { distro.join(&name)? };
+    let mut response = installer_response(client, url, explicit).await?;
     let path = work.join(name);
     let mut out = std::io::BufWriter::new(std::fs::File::create(&path)?);
     let mut hash = Sha256::new();
@@ -608,11 +647,11 @@ async fn install_desktop(
         "downloads are disabled while /airgapped is on"
     );
     let explicit = override_url.map(installer_url).transpose()?;
-    let direct = explicit.is_some();
     let home = desktop
         .home
         .as_deref()
         .context("Ragon's home directory is unavailable")?;
+    let explicit_home = explicit.is_some().then_some(home);
     std::fs::create_dir_all(home)?;
     let _lock = crate::update::acquire_destination_lock(home)?;
     if let Some(existing) = (desktop.find_app)(true) {
@@ -634,12 +673,12 @@ async fn install_desktop(
             .map(|gate| crate::reachable_gate(&gate));
         primary_distribution(gate.as_deref(), home, &desktop.find_primary).await?
     };
-    let client = installer_client(&url, home, pin.as_deref(), Duration::from_secs(300))?;
+    let client = installer_client(&url, home, pin.as_deref(), INSTALLER_TIMEOUT)?;
     let work = tempfile::tempdir()?;
     let installer = installer_file(
         &client,
         url,
-        direct,
+        explicit_home,
         desktop.os,
         desktop.arch,
         &(desktop.release_keys)()?,
@@ -655,10 +694,44 @@ async fn install_desktop(
         std::fs::create_dir_all(applications)?;
         let app = applications.join(MAC_APP);
         crate::update::install_app_from_dmg(&installer, work.path(), &app, desktop.run_tool)?;
+        record_app(desktop.install_dir.as_deref(), &app, &installer);
         Ok(app.join(MAC_EXECUTABLE))
     } else {
         (desktop.run_setup)(&installer)?;
-        (desktop.find_app)(true).context("the installer finished but Ragon.exe could not be found")
+        let executable = (desktop.find_app)(true)
+            .context("the installer finished but Ragon.exe could not be found")?;
+        if let Some(folder) = executable.parent() {
+            record_app(desktop.install_dir.as_deref(), folder, &installer);
+        }
+        Ok(executable)
+    }
+}
+
+/// Writes the record by which `ragon update` updates the app at `path`, as the one-line installers
+/// do. The app is installed by now, so a record that cannot be written is a warning.
+fn record_app(install_dir: Option<&Path>, path: &Path, installer: &Path) {
+    use crate::update;
+    let written = install_dir
+        .context("the folder of the ragon command is unknown")
+        .and_then(|dir| {
+            let version = installer
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(update::desktop_app_version)
+                .context("the installer's name has no version")?;
+            let file = dir
+                .parent()
+                .context("the folder of the ragon command has no parent")?
+                .join(update::APP_RECORD);
+            let record = update::AppRecord {
+                path: path.to_path_buf(),
+                version: format!("v{version}"),
+            };
+            std::fs::write(&file, update::format_app_record(&record))
+                .with_context(|| format!("could not write {}", file.display()))
+        });
+    if let Err(error) = written {
+        eprintln!("⚠️  `ragon update` will not update the desktop app: {error:#}");
     }
 }
 
@@ -1000,6 +1073,19 @@ mod tests {
     #[cfg(unix)]
     type Requests = Arc<std::sync::Mutex<Vec<String>>>;
 
+    /// A file of a [`node`] with this prefix is a 302 to the address after it.
+    #[cfg(unix)]
+    const REDIRECT: &str = "redirect to ";
+
+    /// `files`, each answered by a 302 to the same path under `target`.
+    #[cfg(unix)]
+    fn redirected(files: &[(String, String)], target: &str) -> Vec<(String, String)> {
+        files
+            .iter()
+            .map(|(path, _)| (path.clone(), format!("{REDIRECT}{target}{path}")))
+            .collect()
+    }
+
     #[cfg(unix)]
     async fn answer(
         stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1027,6 +1113,10 @@ mod tests {
             .iter()
             .find(|(path, _)| *path == request)
             .map_or(("404 Not Found", ""), |(_, body)| ("200 OK", body.as_str()));
+        let (status, body) = match body.strip_prefix(REDIRECT) {
+            Some(location) => (format!("302 Found\r\nLocation: {location}"), ""),
+            None => (status.to_string(), body),
+        };
         let head = format!(
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -1099,6 +1189,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("home")).unwrap();
             std::fs::create_dir_all(dir.path().join("test project")).unwrap();
+            std::fs::create_dir_all(dir.path().join("ragon/bin")).unwrap();
             std::fs::write(
                 dir.path().join("home/config.toml"),
                 format!("chatgpt_base_url = \"{gate}/backend-api/\"\n[features]\nremote_sessions = {switch}\n"),
@@ -1134,6 +1225,10 @@ mod tests {
             self.dir.path().join("Applications")
         }
 
+        fn install_dir(&self) -> PathBuf {
+            self.dir.path().join("ragon/bin")
+        }
+
         /// `ragon app <options> <the project>`: the exit code.
         async fn open(&self, options: &[&str]) -> i32 {
             let project = self.dir.path().join("test project").display().to_string();
@@ -1156,6 +1251,7 @@ mod tests {
                 arch: self.arch,
                 home: Some(self.dir.path().join("home")),
                 applications: Some(self.applications()),
+                install_dir: Some(self.install_dir()),
                 issuer: None,
                 host: &|| None,
                 find_primary: Arc::new(move |id: &str| {
@@ -1297,6 +1393,97 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    async fn desktop_installer_explicit_url_follows_a_releases_redirects() {
+        for (os, arch, installer) in INSTALLERS {
+            let files = release("/override/");
+            let (assets, served) = node(None, files.clone()).await;
+            let (site, asked) = node(None, redirected(&files, &assets)).await;
+            let machine = Machine::new(os, arch, true, &site);
+            let url = format!("{site}/override/{installer}");
+            assert_eq!(machine.open(&["--download-url", &url]).await, 0, "{os}");
+            assert_eq!(machine.installs(), [installer]);
+            let three = ["SHA256SUMS", "SHA256SUMS.sig", installer].map(|name| format!("/override/{name}"));
+            assert_eq!(*asked.lock().unwrap(), three);
+            assert_eq!(*served.lock().unwrap(), three);
+            machine.assert_project_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_refuses_a_redirect_to_plain_http_and_a_redirect_loop() {
+        for (os, arch, installer) in INSTALLERS {
+            let files = release("/override/");
+            let (site, asked) =
+                node(None, redirected(&files, "http://release.example")).await;
+            let machine = Machine::new(os, arch, true, &site);
+            let url = format!("{site}/override/{installer}");
+            assert_eq!(machine.open(&["--download-url", &url]).await, 1, "{os}");
+            assert_eq!(asked.lock().unwrap().len(), 1);
+            let error = installer_response(
+                &reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap(),
+                installer_url(&url).unwrap(),
+                Some(machine.dir.path()),
+            )
+            .await
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("needs HTTPS"), "{error:#}");
+
+            let (looping, asked) =
+                node(None, vec![("/override/SHA256SUMS".into(), format!("{REDIRECT}SHA256SUMS"))]).await;
+            let url = format!("{looping}/override/{installer}");
+            assert_eq!(machine.open(&["--download-url", &url]).await, 1, "{os}");
+            assert_eq!(asked.lock().unwrap().len(), 1 + INSTALLER_REDIRECTS);
+
+            assert!(machine.installs().is_empty());
+            assert!(crate::update::installed_app(&machine.install_dir()).is_none());
+            machine.assert_nothing_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_refuses_a_redirect_of_the_primary() {
+        for (os, arch, _) in INSTALLERS {
+            let files = release(PRIMARY_INSTALLERS);
+            let (other, served) = node(None, files.clone()).await;
+            let (primary, asked) = node(None, redirected(&files, &other)).await;
+            let machine = Machine::new(os, arch, true, &primary);
+            assert_eq!(machine.open(&[]).await, 1, "{os}");
+            assert!(asked_for_an_installer(&asked));
+            assert!(served.lock().unwrap().is_empty());
+            machine.assert_nothing_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_records_the_app_for_ragon_update() {
+        for (os, arch, _) in INSTALLERS {
+            let (primary, _) = node(None, release(PRIMARY_INSTALLERS)).await;
+            let machine = Machine::new(os, arch, true, &primary);
+            assert_eq!(machine.open(&[]).await, 0, "{os}");
+            let (_, record) = crate::update::installed_app(&machine.install_dir()).expect(os);
+            let app = match os {
+                "macos" => machine.applications().join(MAC_APP),
+                _ => machine.dir.path().join("Programs"),
+            };
+            assert_eq!((record.path, record.version.as_str()), (app, "v0.9.12"));
+
+            // An app whose record cannot be written is still installed and opened.
+            let machine = Machine::new(os, arch, true, &primary);
+            std::fs::create_dir(machine.dir.path().join("ragon/desktop-app")).unwrap();
+            assert_eq!(machine.open(&[]).await, 0, "{os}");
+            machine.assert_project_opened();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     async fn desktop_installer_existing_app_opens_the_project_without_a_download() {
         for (os, arch, _) in INSTALLERS {
             let (gate, asked) = node(None, release(PRIMARY_INSTALLERS)).await;
@@ -1388,7 +1575,7 @@ mod tests {
             Some(installer_file(
                 &http,
                 default,
-                false,
+                None,
                 "macos",
                 "aarch64",
                 &keys,
@@ -1404,7 +1591,7 @@ mod tests {
         let path = installer_file(
             &http,
             explicit,
-            true,
+            Some(work.path()),
             "windows",
             "x86_64",
             &keys,
