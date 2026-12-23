@@ -7,7 +7,8 @@
 //! stores goes through [`Host`]; [`machine`] is the real one.
 //!
 //! The launcher reads the record: `ragon update --rollback` answers from it, and `ragon update` asks
-//! [`before_update`] first. [`Engine::adopt`] creates the first record; only the set-up command
+//! [`before_update`] first. On Linux it updates a machine that is set up through
+//! [`Engine::stage_update`] and [`Engine::install`]. [`Engine::adopt`] creates the first record; only the set-up command
 //! ([`set_up`]) calls it. Without a record an update works as it did before and a rollback is refused.
 
 mod adopt;
@@ -28,9 +29,9 @@ pub mod rescue;
 mod sddl;
 
 pub use adopt::{Adopt, set_up};
-pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Update, WATCHDOG_WINDOW_S};
+pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
-pub use outside::{UpdateLock, before_update};
+pub use outside::{UpdateLock, before_update, is_set_up};
 pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,

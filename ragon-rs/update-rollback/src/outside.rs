@@ -35,6 +35,12 @@ pub fn before_update(layout: &Layout) -> Result<Option<UpdateLock>> {
     Ok(Some(UpdateLock { _lock: lock }))
 }
 
+/// Whether updates of this installation go through the record. A record in any other state than a settled
+/// one is for [`before_update`] to refuse.
+pub fn is_set_up(layout: &Layout) -> Result<bool> {
+    Ok(Record::read(layout)?.is_some_and(|record| settled(record).is_ok()))
+}
+
 fn never_set_up(layout: &Layout) -> Result<()> {
     match Record::read(layout)? {
         None => Ok(()),
