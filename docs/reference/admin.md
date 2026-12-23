@@ -1228,6 +1228,14 @@ Show the cluster's door: its name, port 443 and the old model port.
 | `--name` | (On the primary) give the cluster this name, for example office, and open the door. |
 | `--yes` | Never wait for a password. |
 
+#### `ragon-admin node check`
+
+(On the primary) find the paired nodes, test those that are due, and show their state.
+
+| Option | Description |
+|---|---|
+| `--send-model` | Copy this primary's model to one node and start it there instead. |
+
 #### `ragon-admin node job-exec`
 
 (Run inside a job's systemd unit) carry out one job.

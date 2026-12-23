@@ -431,6 +431,7 @@ class ModelGate:
             if cls.probe(f"http://127.0.0.1:{port}", timeout=1.0) is not None:
                 cls.start_accounts()
                 cls.start_app_server(port)
+                cls.follow_nodes()
                 return True
             cls.sleep(0.25)
         logs = subprocess.run(
@@ -808,6 +809,13 @@ class ModelGate:
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }
+
+    @staticmethod
+    def follow_nodes() -> None:
+        """Has the nodes of a primary looked at, also when they were paired before this release."""
+        from dreamference.node.node_pool_check import NodePoolCheck
+
+        NodePoolCheck.follow_nodes()
 
     @classmethod
     def write_node_info(cls) -> None:

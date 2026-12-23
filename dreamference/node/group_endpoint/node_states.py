@@ -61,6 +61,8 @@ CERTIFICATE_REFUSED: Final[str] = "refused"
 OWN: Final[str] = "primary-"
 # The role of a certificate that this machine shows as a node, not as the primary.
 NODE_ROLE: Final[str] = "node"
+# The node runs another version or build than the one it passed its self-test with.
+CHANGED: Final[str] = "changed"
 
 
 class NodeStates:
@@ -129,13 +131,34 @@ class NodeStates:
         for node in self._nodes.values():
             self._stop(node)
 
-    def tested(self, node_id: str, problem: str = "") -> None:
-        """A node's self-test passed, or it is held out for a problem (R41, R42)."""
+    def tested(
+        self, node_id: str, problem: str = "", passed: tuple[str, str] | None = None
+    ) -> None:
+        """A node's self-test passed, or it is held out for a problem (R41, R42).
+
+        Args:
+            node_id: The node.
+            problem: Why it is held out; empty when it passed.
+            passed: The version and the build it passed with. While its reports name others, it is
+                held out.
+        """
         node = self._nodes.get(node_id)
         if node is not None:
             word = node.state.word
             node.state.tested(problem)
+            node.passed, node.changed = passed, False
+            self._compare(node)
             self._apply(node, word)
+
+    @staticmethod
+    def _compare(node: WatchedNode) -> None:
+        """Hold a node out while it is not what was tested, and only then."""
+        if node.passed is None or node.report is None:
+            return
+        changed = (node.report.version, node.report.build) != node.passed
+        if changed != node.changed:
+            node.changed = changed
+            node.state.tested(CHANGED if changed else "")
 
     def request_failed(self, node_id: str, kind: str) -> None:
         """A forwarded request failed on a node.
@@ -245,6 +268,7 @@ class NodeStates:
             node.state.missed(NOT_A_REPORT, self._clock())
             return
         node.report = report
+        self._compare(node)
         hold = str(report.hold.get("kind")) if report.hold else ""
         if report.state == SERVING:
             node.state.good(hold)
