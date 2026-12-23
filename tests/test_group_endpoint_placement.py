@@ -6,7 +6,14 @@ The random event sequences are in ``test_group_endpoint_placement_random.py``.
 import pytest
 
 from dreamference.node.group_endpoint.conversation_start import ConversationStart
-from dreamference.node.group_endpoint.placement import HOME, LEAST_LOADED, PRIMARY, Placement
+from dreamference.node.group_endpoint.forked_session import ForkedSession
+from dreamference.node.group_endpoint.placement import (
+    HOME,
+    LEAST_LOADED,
+    PARENT,
+    PRIMARY,
+    Placement,
+)
 from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.sent_request import SentRequest
@@ -61,6 +68,50 @@ def test_a_session_returns_to_its_home_also_when_it_is_the_most_loaded_node() ->
     assert door.send(session="s")[1:] == ("a", HOME)
     assert door.send(session="s")[1:] == ("a", HOME)
     assert door.send(session="t")[1:] == ("b", LEAST_LOADED)
+
+
+def test_a_fork_goes_to_its_parents_node_while_that_has_a_seat() -> None:
+    door = Door(a=5, b=4)
+    door.send(session="s")
+    assert door.send(session="s")[1:] == ("a", HOME)
+    assert door.send(session="new")[1:] == ("b", LEAST_LOADED)
+    # The parent's node is the busier one.
+    assert door.send(session=ForkedSession("f", "s"))[1:] == ("a", PARENT)
+    assert door.send(session=ForkedSession("f", "s"))[1:] == ("a", HOME), (
+        "it is a session of its own now"
+    )
+    # Another user's session of that name is no parent.
+    assert door.send("v", ForkedSession("g", "s"))[1:] == ("b", LEAST_LOADED)
+
+
+def test_a_fork_of_a_session_on_a_full_node_goes_elsewhere_at_once_and_stays_there() -> None:
+    door = Door(a=1)
+    parent, *_ = door.send(session="s")
+    door.ready("b", 2)
+    assert door.send(session=ForkedSession("f", "s"))[1:] == ("b", LEAST_LOADED)
+    door.policy.end(parent)
+    assert door.send(session=ForkedSession("f", "s"))[1:] == ("b", HOME)
+
+
+def test_a_fork_whose_parents_node_cannot_take_it_is_placed_like_a_new_session() -> None:
+    door = Door(b=3)
+    door.ready("a", 3, max_length=10)
+    assert door.send(session="s")[1] == "a"
+    assert door.send(session=ForkedSession("long", "s"), length=11)[1:] == ("b", LEAST_LOADED)
+    failed, node, _ = door.send(session=ForkedSession("f", "s"))
+    assert node == "a"
+    assert door.policy.retry(failed) == sent((failed, "b", LEAST_LOADED))
+    door.policy.node_out("a")
+    assert door.send(session=ForkedSession("g", "s"))[1:] == ("b", LEAST_LOADED)
+    waiting = door.ask(session=ForkedSession("h", "unknown"))
+    assert door.policy.end(failed) == sent((waiting, "b", LEAST_LOADED))
+
+
+def test_a_fork_of_a_session_on_the_primary_stays_there() -> None:
+    door = Door(p=2)
+    door.send(session="s")
+    door.ready("a", 2)
+    assert door.send(session=ForkedSession("f", "s"))[1:] == ("p", PARENT)
 
 
 def test_a_home_on_the_primary_beats_a_free_back_end_node() -> None:
