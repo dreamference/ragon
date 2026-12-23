@@ -1,4 +1,4 @@
-"""The group endpoint: one address for a group of nodes (specs/DREAMFERENCE_SINGLE_ENDPOINT.md)."""
+"""The FrontDoor: the primary is the one address of a cluster (specs/DREAMFERENCE_FRONTDOOR.md)."""
 
 from dreamference.node.group_endpoint.load import load_header, load_snapshot
 from dreamference.node.group_endpoint.placement import Placement
