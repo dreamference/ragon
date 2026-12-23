@@ -55,7 +55,7 @@ LOGIN_JS = Path(__file__).resolve().parent.parent / "ragon-rs" / "web" / "static
 REDIRECT = "location.href = r.body.authorization_url;"
 FAULTS = {
     "no-redirect": (REDIRECT, "void r.body.authorization_url;".ljust(len(REDIRECT))),
-    "no-handoff": ('post("/auth/enterprise/session")', 'post("/auth/enterprise/sessiox")'),
+    "no-handoff": ('post("/auth/enterprise/session",', 'post("/auth/enterprise/sessiox",'),
 }
 
 

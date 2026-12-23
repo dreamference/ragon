@@ -47,7 +47,11 @@ CALLBACK_PATH: Final[str] = "/internal/enterprise/callback"
 HANDOFF_PATH: Final[str] = "/internal/enterprise/handoff"
 REDIRECT_PATH: Final[str] = "/auth/enterprise/callback"
 # Where a finished sign-in may send the browser; nothing else is accepted.
-RETURN_TARGETS: Final[tuple[str, ...]] = ("/signin?company=1", "/device?company=1")
+RETURN_TARGETS: Final[tuple[str, ...]] = (
+    "/signin?company=1",
+    "/device?company=1",
+    "/?company=1",
+)
 CLIENT_ID_WEB: Final[str] = "ragon-web"
 MACHINE: Final[str] = "browser"
 CANCELLED: Final[str] = "access_denied"
