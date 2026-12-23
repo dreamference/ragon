@@ -8,6 +8,7 @@
 //! - the node's hooks (Unix, in process): each state reported once, a killed sidecar restarted
 //!   without touching the engine, both stopped with the supervisor;
 //! - the tool-call canary passes against the stand-in's streamed call.
+//! - what the engine prints is in no file while telemetry is on, and in engine.log while it is off;
 //! - a panic in the loop of a node that runs jobs ends it (the job runner told to stop), the engine
 //!   stopped and the panic's place written to supervisor.log.
 //!
@@ -184,6 +185,61 @@ fn a_refusing_engine_is_not_restarted() {
 
 /// Windows: the supervisor is killed outright (TerminateProcess, no stop request) and the engine,
 /// in the supervisor's Job Object, dies with it.
+/// Tracker #181: an engine without a container that prints the prompt, the code and the file of the
+/// shared vectors. With telemetry on no file of the node has a word of them, across a restart of the
+/// engine, and engine.log has the size of each line; off, the default, engine.log is the text.
+#[test]
+fn what_the_engine_prints_is_kept_as_sizes_while_telemetry_is_on() {
+    const TEXT: &str = "O-A1 synthetic prompt marigold O-A1 synthetic code maple O-A1 synthetic file sequoia";
+    fn files(dir: &Path) -> Vec<(PathBuf, String)> {
+        let entries = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path());
+        entries
+            .flat_map(|path| match path.is_dir() {
+                true => files(&path),
+                false => vec![(path.clone(), String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned())],
+            })
+            .collect()
+    }
+    for on in [true, false] {
+        // Short: the writer's sockets are below it, and a socket's path has a limit.
+        let root = std::env::temp_dir().join(format!("rse-{on}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("node");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        let port = free_port();
+        let mut sup = Command::new(SUPERVISOR)
+            .args(["server", "run", "--state-dir"])
+            .arg(&dir)
+            .args(["--port", &port.to_string()])
+            .args(engine_args(port, &["--print", TEXT]))
+            .env("CODEX_HOME", &root)
+            .env("XDG_STATE_HOME", root.join("s"))
+            .env("LOCALAPPDATA", root.join("s"))
+            .spawn()
+            .unwrap();
+        wait_until(30, "healthy", || healthy_pid(&dir).is_some());
+        let first = healthy_pid(&dir).unwrap();
+        kill_pid(first);
+        wait_until(30, "a second engine", || healthy_pid(&dir).is_some_and(|pid| pid != first));
+        let log = || std::fs::read_to_string(dir.join("engine.log")).unwrap_or_default();
+        let line = format!("child output bytes={}", "out ".len() + TEXT.len());
+        // Two streams of two engines.
+        let kept = if on { line.as_str() } else { TEXT };
+        wait_until(10, "both engines' lines", || log().matches(kept).count() == 4);
+        std::fs::write(dir.join("stop"), b"").unwrap();
+        wait_until(15, "the supervisor's end", || sup.try_wait().unwrap().is_some());
+        for (path, text) in files(&root) {
+            for word in ["marigold", "maple", "sequoia"] {
+                let own = !on && path.ends_with("engine.log");
+                assert_eq!(text.contains(word), own, "{word} in {}: {text}", path.display());
+            }
+        }
+        assert_eq!(log().contains("child output bytes="), on, "{}", log());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_killed_supervisor_takes_the_engine_with_it() {
