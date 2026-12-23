@@ -22,6 +22,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 READ_OPERATION: Final[str] = "certificate-read"
@@ -178,6 +179,7 @@ class NodeCertificateReceiver:
         ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
         if certificate:
             (folder / PENDING_KEY).unlink(missing_ok=True)
+        NodePrimaryOnly.apply()
 
     @staticmethod
     def remove() -> None:

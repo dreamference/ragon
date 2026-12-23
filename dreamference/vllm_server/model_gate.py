@@ -830,13 +830,15 @@ class ModelGate:
 
         Returns:
             dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name` and `issuer`, and
-            `secondary` (a primary is pinned), which the gate's credential check reads, and
+            `secondary` (a primary is pinned), which the gate's credential check reads,
+            `follows_name` (that primary's name, on a node that accepts only it), and
             `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
         """
         from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.node.node_settings import NodeSettings
 
         node_id = NodeIdentity.read()
@@ -852,6 +854,8 @@ class ModelGate:
             "issuer": AccountsService.issuer(name) if primary else None,
             "accounts": NodeSettings.accounts_enabled(),
             "secondary": NodeSettings.pinned_primary() is not None,
+            # What a refused client reads; a browse of the network, so only where it is needed.
+            **({"follows_name": NodeSettings.primary_name()} if NodePrimaryOnly.on() else {}),
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }
