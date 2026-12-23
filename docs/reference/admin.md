@@ -1215,6 +1215,14 @@ Show the cluster's certificates and how long they last.
 | `--renew` | (On the primary) issue or renew what is due. |
 | `--replace-primary` | (On the primary) revoke its certificate and make a new one, for a copied key. |
 
+#### `ragon-admin node check`
+
+(On the primary) find the paired nodes, test those that are due, and show their state.
+
+| Option | Description |
+|---|---|
+| `--send-model` | Copy this primary's model to one node and start it there instead. |
+
 #### `ragon-admin node job-exec`
 
 (Run inside a job's systemd unit) carry out one job.

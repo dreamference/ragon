@@ -887,8 +887,10 @@ class NodePairing:
     def _certify(record: dict[str, Any]) -> None:
         """Gives the node its cluster certificate over the new pairing (FRONTDOOR R39)."""
         from dreamference.node.node_certificate import NodeCertificate
+        from dreamference.node.node_pool_check import NodePoolCheck
 
         NodeCertificate.after_pairing(record)
+        NodePoolCheck.paired(str(record["node"]))
 
     @classmethod
     def add_by_login(cls, address: str, user: str | None = None, ssh_port: int = 22) -> bool:

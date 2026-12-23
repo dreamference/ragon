@@ -3005,6 +3005,15 @@ class DreamferenceCLIController:
             action="store_true",
             help="(On the primary) revoke its certificate and make a new one, for a copied key",
         )
+        node_check = node_subparsers.add_parser(
+            _ARG_CHECK,
+            help="(On the primary) find the paired nodes, test those that are due, and show their state",
+        )
+        node_check.add_argument(
+            "--send-model",
+            metavar="NODE_ID",
+            help="Copy this primary's model to one node and start it there instead",
+        )
         node_subparsers.add_parser("askpass", help=argparse.SUPPRESS)
         node_job_exec_parser = node_subparsers.add_parser(
             "job-exec", help="(Run inside a job's systemd unit) carry out one job"
@@ -5669,6 +5678,10 @@ class DreamferenceCLIController:
                 sys.exit(
                     NodeCertificate.run(renew=args.renew, replace_primary=args.replace_primary)
                 )
+            if args.node_command == _ARG_CHECK:
+                from dreamference.node.node_pool_check import NodePoolCheck
+
+                sys.exit(NodePoolCheck.run(send_model=args.send_model))
             from dreamference.node import NodePairing, NodeRemote, NodeServe
 
             if args.node_command == _ARG_STATUS:

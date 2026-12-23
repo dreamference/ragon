@@ -17982,6 +17982,18 @@
    "action": null
   },
   {
+   "path": "node check",
+   "help": "(On the primary) find the paired nodes, test those that are due, and show their state",
+   "options": [
+    {
+     "name": "--send-model",
+     "dest": "send_model",
+     "help": "Copy this primary's model to one node and start it there instead"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node job-exec",
    "help": "(Run inside a job's systemd unit) carry out one job",
    "options": [
