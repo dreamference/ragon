@@ -496,10 +496,11 @@ pub fn log_panics_to(log: PathBuf) -> PanicLog {
 }
 
 /// Appends one line to a log in the state directory: a service's standard error goes nowhere.
+/// One write for the whole line: threads that log at the same moment never mix their lines.
 fn append_log(log: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
-        let _ = writeln!(f, "server run: {line}");
+        let _ = f.write_all(format!("server run: {line}\n").as_bytes());
     }
 }
 
@@ -1843,6 +1844,26 @@ mod tests {
         let before = std::fs::read_to_string(&log).unwrap();
         let _ = std::thread::spawn(|| panic!("after the guard")).join();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), before, "a dropped guard stops logging");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lines_written_at_the_same_moment_stay_whole() {
+        let dir = std::env::temp_dir().join(format!("ragon-cli-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join(SUPERVISOR_LOG);
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let log = &log;
+                s.spawn(move || (0..200).for_each(|n| append_log(log, &format!("writer {t} line {n} end"))));
+            }
+        });
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1600);
+        for line in text.lines() {
+            assert!(line.starts_with("server run: writer ") && line.ends_with(" end") && line.matches("server run").count() == 1, "{line}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
