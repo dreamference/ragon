@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "নোড অনুমোদিত হয়েছে। অডিট রসিদ {receipt}।",
   "admin.nodes.pairingText.stale": "এই অনুরোধের মেয়াদ শেষ হয়েছে বা এটি আগেই অনুমোদিত হয়েছে।",
   "admin.nodes.pairingText.denied": "আপনার অ্যাডমিন সেশন এই অনুরোধ অনুমোদন করতে পারেনি।",
+  "admin.nodes.pairingText.unread": "পেয়ার করার অনুরোধগুলো পড়া যায়নি। আবার চেষ্টা করতে অনুরোধ রিফ্রেশ করুন।",
   "admin.nodes.pairingText.failed": "পেয়ার করার অনুরোধ আপডেট করা যায়নি। অবস্থা দেখতে অনুরোধ রিফ্রেশ করুন।"
 }

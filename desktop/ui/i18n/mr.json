@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "नोड मंजूर झाला. ऑडिट पावती {receipt}.",
   "admin.nodes.pairingText.stale": "या विनंतीची मुदत संपली आहे किंवा ती आधीच मंजूर झाली आहे.",
   "admin.nodes.pairingText.denied": "तुमच्या Admin सत्राला ही विनंती मंजूर करता आली नाही.",
+  "admin.nodes.pairingText.unread": "जोडण्याच्या विनंत्या वाचता आल्या नाहीत. पुन्हा प्रयत्न करण्यासाठी विनंत्या ताज्या करा.",
   "admin.nodes.pairingText.failed": "जोडण्याची विनंती अद्ययावत करता आली नाही. स्थिती तपासण्यासाठी विनंत्या ताज्या करा."
 }

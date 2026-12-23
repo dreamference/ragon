@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "An amince da node. Rasidin bincike {receipt}.",
   "admin.nodes.pairingText.stale": "Wannan buƙatar ta ƙare ko an riga an amince da ita.",
   "admin.nodes.pairingText.denied": "Zaman Gudanarwarka bai iya amincewa da wannan buƙatar ba.",
+  "admin.nodes.pairingText.unread": "Ba a iya karanta buƙatun haɗawa ba. Sabunta buƙatu don sake gwadawa.",
   "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta."
 }
