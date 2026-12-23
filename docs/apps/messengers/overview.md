@@ -55,4 +55,4 @@ messenger_groups = true
 After changing the switch, restart the bridge. Use `ragon chat wecom off` or
 `ragon chat kakao relay off` to remove the corresponding setup.
 
-At `/airgapped on`, Signal, Telegram, Discord, KakaoTalk and WeChat pause. A Telegram message still waiting for Telegram's rate limit is then withheld, and the chat gets one line about it; a waiting Matrix message is sent, because Matrix stays on the node. A private Matrix homeserver on the node can keep working. You can also use the [Web UI](../web.md) from your phone.
+At `/airgapped on`, Signal, Telegram, Discord, KakaoTalk and WeChat pause. A Telegram or Discord message still waiting for that messenger's rate limit is then withheld, and the chat gets one line about it; a waiting Matrix message is sent, because Matrix stays on the node. A private Matrix homeserver on the node can keep working. You can also use the [Web UI](../web.md) from your phone.
