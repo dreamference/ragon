@@ -44,6 +44,10 @@ TOKEN_S: Final[int] = 600
 ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
 PENDING: Final[str] = "sent; the daily run confirms that the node holds it"
+NO_TIMER: Final[str] = (
+    "The daily renewal of the certificates is not running; "
+    "start it with: ragon-admin node certificates --renew"
+)
 # A node that takes longer counts as offline, so it does not hold up the others.
 NODE_TIMEOUT_S: Final[int] = 60
 FAILURES: Final = (ClusterAuthorityError, ClusterTlsError, OSError, ValueError)
@@ -58,17 +62,22 @@ class NodeCertificate:
         return NodeSettings.auth_primary() and not NodeSettings.pinned_primary()
 
     @classmethod
-    def prepare(cls) -> None:
+    def prepare(cls) -> str:
         """Starts the daily renewal; called before a pairing is saved.
 
         From then on a node that did not get its certificate, for whatever reason, gets it later.
+
+        Returns:
+            str: Empty, or what the person who pairs has to be told: the renewal does not run.
         """
         if not cls.is_primary():
-            return
+            return ""
         from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 
-        if not ClusterCertificateTimer.install():
-            sys.stderr.write("⚠️  The daily renewal of the certificates could not be started.\n")
+        if ClusterCertificateTimer.install():
+            return ""
+        sys.stderr.write(f"⚠️  {NO_TIMER}\n")
+        return NO_TIMER
 
     @classmethod
     def after_pairing(cls, record: dict[str, Any]) -> None:
@@ -130,7 +139,7 @@ class NodeCertificate:
             trust = cls.ensure_primary()
             certificate = ClusterAuthority.sign_node(node_id, request)
             # The answer may be lost, so nothing is claimed until the node itself shows it.
-            cls._note(node_id, None, cls._list_number(trust), PENDING)
+            cls._note(node_id, None, None, PENDING)
         except FAILURES as error:
             cls._note(node_id, None, None, str(error))
             return {}
@@ -252,8 +261,8 @@ class NodeCertificate:
 
         Returns:
             list[str]: What needs a person: the authority or the primary's certificate failed, or
-            a node could not be reached and its certificate ends within `ALERT_DAYS` or it has
-            not the latest revocations.
+            a node could not be reached and its certificate ends within `ALERT_DAYS` or it is
+            not known to have the latest revocations.
         """
         try:
             current = cls._list_number(cls.ensure_primary())
@@ -264,8 +273,9 @@ class NodeCertificate:
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record)
             end, number = before["not_after"], before["list_number"]
-            if problem and number is not None and number < current:
-                alerts.append(f"{record['name']}: it still accepts what was revoked: {problem}")
+            # No number: nothing shows that the node ever got a list.
+            if problem and (number is None or number < current):
+                alerts.append(f"{record['name']}: it has not got the latest revocations: {problem}")
             elif problem and end is not None and end - time.time() < ALERT_DAYS * DAY_S:
                 alerts.append(f"{record['name']}: {problem}")
         return alerts
