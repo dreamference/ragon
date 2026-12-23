@@ -2,8 +2,7 @@ name: Desktop native keep-awake
 
 on:
   workflow_call:
-  push:
-    branches: [r12/1312-early]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -43,7 +42,7 @@ jobs:
           node node_modules/electron/cli.js e2e/remote-awake-native.cjs \
             "$build_dir/remote-awake.js" "$build_dir/bridge.js"
       - name: Check that the native assertions reject regressions
-        if: github.ref == 'refs/heads/r12/1312-early'
+        if: github.workflow == 'Desktop native keep-awake'
         env:
           RAGON_NATIVE_AWAKE_PROFILE: ${{ runner.temp }}/remote-awake-profile
         run: |
