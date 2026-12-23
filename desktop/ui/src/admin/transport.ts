@@ -141,6 +141,8 @@ export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
   inputs: Record<string, { label: string; kind: string | string[]; choiceLabel?(value: string): string }>;
   cuts?: boolean;
+  /** The inputs the connected primary's catalogue lists for this action. It refuses a request that names any other. */
+  accepts?: readonly string[];
   catalogueForm?: {
     unavailable?: string;
     validate(inputs: Inputs, picks: (list: string) => string[]): string | null;

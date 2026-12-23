@@ -1919,7 +1919,8 @@ class AdminRunner:
             )
             job_token = cls._job_id.set(job_id)
             try:
-                return cls._run_queued_action(action, inputs)
+                with cls._context_kept(job_id, action):
+                    return cls._run_queued_action(action, inputs)
             finally:
                 cls._job_id.reset(job_token)
                 cls._step_up.reset(step_token)
@@ -1932,6 +1933,34 @@ class AdminRunner:
         )
         status = cls.run_job(job_id, work, private_output=private_output)
         return cls._finish_executed_job(job_id, status)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _context_kept(job_id: str, action: str) -> Iterator[None]:
+        """While a `server.start` runs, writes the context it settles on into its job record.
+
+        Written at once, not at the end: a start short of memory may be killed before its end.
+        """
+        if action != SERVER_START_ACTION:
+            yield
+            return
+        from dreamference.admin.jobs import CONTEXT_FIELD
+        from dreamference.vllm_server.vllm_server_manager import CONTEXT_SINK
+
+        def keep(tokens: int) -> None:
+            def change(record: dict[str, Any]) -> bool:
+                record[CONTEXT_FIELD] = tokens
+                return True
+
+            # Without it the page offers no smaller context; that is no reason to stop the start.
+            with contextlib.suppress(OSError):
+                AdminJobs.update(job_id, change)
+
+        token = CONTEXT_SINK.set(keep)
+        try:
+            yield
+        finally:
+            CONTEXT_SINK.reset(token)
 
     @classmethod
     def _finish_executed_job(cls, job_id: str, status: int) -> int:
@@ -2858,7 +2887,7 @@ class AdminRunner:
         settings a retry repeats leave here; an attempt those cannot describe gets no settings.
         """
         from dreamference.admin import start_failure
-        from dreamference.admin.jobs import STATE_FAILED, AdminJobs
+        from dreamference.admin.jobs import CONTEXT_FIELD, STATE_FAILED, AdminJobs
         from dreamference.config.ports import DEFAULT_MODEL_PORT
         from dreamference.hardware import gpu_platform
 
@@ -2879,17 +2908,13 @@ class AdminRunner:
         cause = start_failure.classify(text)
         if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
             return {}
-        context = start_failure.attempted_context(text, inputs.get("maxContext"))
+        context = start_failure.attempted_context(record.get(CONTEXT_FIELD))
         settings = start_failure.retry_settings(inputs)
         return {
             "failure": cause,
             "failed_port": attempted,
             **({"failed_context": context} if context is not None else {}),
-            "min_context": (
-                gpu_platform.STRIX_MIN_CONTEXT
-                if gpu_platform.current_platform() == gpu_platform.PLATFORM_STRIX_HALO_LINUX
-                else start_failure.MIN_CONTEXT
-            ),
+            "min_context": gpu_platform.smallest_context(),
             **({"failed_settings": settings} if settings is not None else {}),
         }
 

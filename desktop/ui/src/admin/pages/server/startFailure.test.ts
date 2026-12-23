@@ -7,10 +7,15 @@ import { SERVER_ROOT_ACTIONS } from "../../nodeCommands";
 import { mockPrimary, type AdminTransport, type Request, type Session } from "../../transport";
 import { currentFailure, serverLogsOf } from "./ServerPage";
 import { StartRecovery } from "./StartRecovery";
-import { otherPort, remedies, smallerContext, startFailureOf } from "./startFailure";
+import { otherPort, remedies as offered, smallerContext, startFailureOf } from "./startFailure";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// What a primary of this release lists for `server.start`, as far as a retry goes; an older one lacks the last two.
+const olderPrimary = ["port", "engine", "noGate"];
+const thisPrimary = [...olderPrimary, "maxContext", "noDraft"];
+const remedies = (...[failure, attempt, accepts = thisPrimary]: Parameters<typeof offered>) => offered(failure, attempt, accepts);
 
 describe("R3 start-failure recovery", () => {
   it("reads only the three cause names from server.logs", () => {
@@ -46,6 +51,17 @@ describe("R3 start-failure recovery", () => {
     expect(inputsOf("port", at(8000))).toEqual([{ port: 8001 }]);
     expect(inputsOf("gpu", at(8000))).toEqual([{ noDraft: true, port: 8000 }]);
     expect(inputsOf(undefined, at(8000))).toEqual([]);
+  });
+
+  it("offers only retries the connected primary accepts whole", () => {
+    expect(inputsOf("memory", at(8000, 65_536), olderPrimary)).toEqual([]);
+    expect(inputsOf("gpu", at(8000), olderPrimary)).toEqual([]);
+    expect(inputsOf("port", at(8000), olderPrimary)).toEqual([{ port: 8001 }]);
+    expect(inputsOf("port", at(8000, 65_536, { engine: "sglang", noGate: true }), olderPrimary)).toEqual([{ engine: "sglang", noGate: true, port: 8001 }]);
+    // The changed input is known, a repeated one is not.
+    expect(inputsOf("port", at(8000, 65_536, { maxContext: 65_536 }), olderPrimary)).toEqual([]);
+    expect(inputsOf("memory", at(8000, 65_536), [...olderPrimary, "maxContext"])).toEqual([{ maxContext: 32_768, port: 8000 }]);
+    expect(offered("port", at(8000))).toEqual([]);
   });
 
   it("repeats the failed attempt's settings in every retry", () => {
@@ -105,7 +121,7 @@ describe("R3 start-failure recovery", () => {
   it("offers the buttons only after a failure and only when the node can start", () => {
     const transport = mockPrimary();
     const node = transport.nodes[0];
-    const start = transport.catalogue(node.id).find(action => action.id === "server.start");
+    const start = { ...transport.catalogue(node.id).find(action => action.id === "server.start")!, accepts: thisPrimary };
     const show = (failure: "memory" | "port" | "gpu" | undefined, action: typeof start | null = start) => render(h(StartRecovery, {
       failure, attempt: at(8000, 8192), start: action ?? undefined, node, session: admin, transport, openJob: () => {},
     }));
@@ -117,12 +133,13 @@ describe("R3 start-failure recovery", () => {
     expect(memory).toContain("Start without the drafter");
     expect(show("port")).toContain("Start on port 8001");
     expect(show("gpu")).toContain("the GPU is taken");
+    expect(show("memory", { ...start, accepts: olderPrimary })).toBe("");
   });
 
   it("shows each retry as the whole command to type, with its effect and no button, while the web server refuses a start", () => {
     const transport = mockPrimary();
     const node = transport.nodes[0];
-    const start = transport.catalogue(node.id).find(action => action.id === "server.start")!;
+    const start = { ...transport.catalogue(node.id).find(action => action.id === "server.start")!, accepts: thisPrimary };
     const settings = { engine: "sglang", noGate: true };
     const html = render(h(StartRecovery, {
       failure: "memory", attempt: at(8001, 65_536, settings), start, node, session: admin, transport, openJob: () => {},
@@ -147,7 +164,7 @@ describe("R3 start-failure recovery", () => {
       stepUp: async request => { proofs.push(request); return "confirmed"; },
     };
     const node = base.nodes[0];
-    const start = base.catalogue(node.id).find(action => action.id === "server.start")!;
+    const start = { ...base.catalogue(node.id).find(action => action.id === "server.start")!, accepts: thisPrimary };
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     const show = (attempt: Parameters<typeof StartRecovery>[0]["attempt"]) => act(() => root.render(h(StartRecovery, {
