@@ -12,7 +12,7 @@
 // app-server`, `LOG_FORMAT=json`, `RUST_LOG=warn`, the resources folder on PATH (for a bundled
 // `rg`); never the Codex app's analytics flag.
 
-import { command } from "./platform";
+import { command, withPathFirst } from "./platform";
 import fs from "node:fs";
 import { parse } from "smol-toml";
 import path from "node:path";
@@ -107,9 +107,9 @@ export class AppServer {
     if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), update_version: this.updateVersion, approve_for_me: this.approvalReviewAvailable(home), ...this.telemetry() };
     const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
-    const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
+    const inherited = this.resourcesPath ? withPathFirst(process.env, this.resourcesPath) : process.env;
+    const env: NodeJS.ProcessEnv = { ...inherited, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     env.RAGON_DESKTOP_APPROVAL_REVIEW = approvalReviewConfig(home) ? "1" : "0";
-    if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
     const remoteSessions = remoteSessionsEnabled(home);
     delete env.RAGON_DESKTOP_REMOTE;
     if (remoteSessions) {
