@@ -384,13 +384,21 @@ class ModelGateAuth:
         if status == HTTP_OK and isinstance(body, dict):
             subject = body.get("sub")
             if isinstance(subject, str) and subject.strip() and subject.isprintable():
-                name = body.get("preferred_username") or body.get("email") or body.get("name")
-                user = {"name": str(name or subject), "sub": subject, "claims": claims}
+                user = self.person(subject, body, claims)
         elif status != HTTP_UNAUTHORIZED:
             raise OSError(f"accounts service answered {status}")
         if keep:
             self.remember(digest, now, user)
         return user
+
+    @classmethod
+    def person(
+        cls, subject: str, body: dict[str, Any], claims: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """A credential's user, with `key` for an API key: the reference its usage is counted by."""
+        name = body.get("preferred_username") or body.get("email") or body.get("name")
+        user = {"name": str(name or subject), "sub": subject, "claims": claims}
+        return user | {"key": body["key_ref"]} if body.get("key_ref") else user
 
     def remember(self, digest: str, now: float, user: dict[str, Any] | None) -> None:
         """Stores one answer, dropping the oldest when the cache is full."""
@@ -413,7 +421,7 @@ class ModelGateAuth:
 
         Returns:
             dict[str, Any]: `verdict` (`serve` or `refuse`), `user` (a name, `-` for none), and
-            `sub` for a validated credential, or `body` and `status` for a refusal.
+            `sub` for a validated credential (with `key`, an API key's reference), or `body` and `status` for a refusal.
         """
         if not self.gated(method, path):
             return {"verdict": SERVE, "user": None, "credentialed": False}
@@ -439,7 +447,13 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
+        return {
+            "verdict": SERVE,
+            "user": user["name"],
+            "sub": user["sub"],
+            "credentialed": True,
+            **({"key": user["key"]} if user.get("key") else {}),
+        }
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

@@ -1,4 +1,6 @@
-"""Web search and fetch for the model gate's Messages API (RAGON_CLAUDE_API §5.4, CL-45).
+"""Web search, fetch and the air-gap level for the model gate's Messages API.
+
+(RAGON_CLAUDE_API §5.4, CL-45, and §8, CL-50.)
 
 The gate runs in a container without `ragon-search`, `ragon-fetch` or the air-gap level, so this
 user service runs them for it. It listens on a Unix socket in the folder only this user and the
@@ -31,6 +33,7 @@ MOST_RESULTS: Final[int] = 50
 
 SEARCH: Final[str] = "web_search"
 FETCH: Final[str] = "web_fetch"
+LEVEL: Final[str] = "level"
 EMPTY: Final[str] = "empty query"
 
 UNAVAILABLE: Final[str] = "unavailable"
@@ -142,13 +145,15 @@ class GateWebService:
         """The answer to one request.
 
         Args:
-            asked: `{"tool": "web_search", "query", "max_results"}` or
-                `{"tool": "web_fetch", "url", "max_chars"}`.
+            asked: `{"tool": "web_search", "query", "max_results"}`,
+                `{"tool": "web_fetch", "url", "max_chars"}` or `{"tool": "level"}`.
 
         Returns:
             dict[str, Any]: What the program printed, or `error_code` (the API's) and `message`.
         """
         record = asked if isinstance(asked, dict) else {}
+        if record.get("tool") == LEVEL:
+            return {LEVEL: WebTools.airgapped_level()}
         query, url = record.get("query"), record.get("url")
         if record.get("tool") == SEARCH and isinstance(query, str):
             most = record.get("max_results")
@@ -204,12 +209,14 @@ class GateWebService:
     async def serve(cls, path: Path) -> asyncio.Server:
         """Listens on `path`, open to this user only."""
         turn = asyncio.Semaphore(AT_ONCE)
+        quick = asyncio.Semaphore(AT_ONCE)  # The level never waits for a slow page.
 
         async def one(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             try:
                 line = await asyncio.wait_for(reader.readline(), REQUEST_TIMEOUT_S)
                 asked = json.loads(line)
-                async with turn:
+                level = isinstance(asked, dict) and asked.get("tool") == LEVEL
+                async with quick if level else turn:
                     told = await asyncio.to_thread(cls.answer, asked)
                 writer.write(json.dumps(told).encode("utf-8") + b"\n")
                 await writer.drain()

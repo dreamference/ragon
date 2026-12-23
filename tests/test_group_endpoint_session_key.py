@@ -76,3 +76,42 @@ def test_leading_hash_ignores_bytes_past_the_window():
     a = {"messages": [{"role": "user", "content": "x" * 9000 + "a"}]}
     b = {"messages": [{"role": "user", "content": "x" * 9000 + "b"}]}
     assert key(body=a) == key(body=b)
+
+
+def claude(headers=None, body=None):
+    return session_key(headers or {}, body or {}, "u", messages_api=True)
+
+
+def test_a_claude_code_session_keeps_its_key_whatever_it_asks_next():
+    header = {"X-Claude-Code-Session-Id": "s1"}
+    first = {"metadata": {"user_id": "a"}, "messages": [{"role": "user", "content": "hi"}]}
+    then = {"metadata": {"user_id": "b"}, "messages": [{"role": "user", "content": "compacted"}]}
+    assert claude(header, first) == claude(header, then) != claude({}, first)
+    assert claude(header) != claude({"X-Claude-Code-Session-Id": "s2"})
+    assert session_key(header, {}, "u", messages_api=True) != session_key(
+        header, {}, "v", messages_api=True
+    )
+
+
+def test_without_the_header_the_metadata_then_the_first_words_name_the_session():
+    said = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+    named = {"metadata": {"user_id": "a"}, "messages": said}
+    assert claude(body=named) == claude(body={"metadata": {"user_id": "a"}})
+    plain = {"system": [{"type": "text", "text": "S"}], "messages": said}
+    later = {**plain, "messages": [*said, {"role": "assistant", "content": "a"}]}
+    assert claude(body=plain) == claude(body=later) != claude(body={**plain, "system": "T"})
+
+
+def test_the_other_routes_do_not_read_what_only_the_messages_api_has():
+    extra = {"metadata": {"user_id": "a"}, "system": "S"}
+    assert key({"X-Claude-Code-Session-Id": "s1"}, {**CHAT, **extra}) == key(body=CHAT)
+
+
+def test_a_claude_code_session_stays_on_one_node_of_a_group():
+    from dreamference.node.group_endpoint.sticky_table import StickyTable
+
+    table = StickyTable()
+    header = {"x-claude-code-session-id": "s1"}
+    table.put("u", claude(header, {"messages": []}), "node-b")
+    assert table.get("u", claude(header, CHAT)) == "node-b"
+    assert table.get("u", claude({"x-claude-code-session-id": "s2"}, CHAT)) is None

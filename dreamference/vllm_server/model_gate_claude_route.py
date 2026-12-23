@@ -25,20 +25,25 @@ try:
     claude = importlib.import_module("dreamference.vllm_server.model_gate_claude")
     claude_stream = importlib.import_module("dreamference.vllm_server.model_gate_claude_stream")
     claude_web = importlib.import_module("dreamference.vllm_server.model_gate_claude_web")
+    claude_access = importlib.import_module("dreamference.vllm_server.model_gate_claude_access")
     gate_pdf = importlib.import_module("dreamference.vllm_server.model_gate_pdf")
     gate_compat = importlib.import_module("dreamference.vllm_server.model_gate_compat")
     gate_adapters = importlib.import_module("dreamference.vllm_server.model_gate_adapters")
+    gate_auth = importlib.import_module("dreamference.vllm_server.model_gate_auth")
 except ImportError:
     claude = importlib.import_module("model_gate_claude")
     claude_stream = importlib.import_module("model_gate_claude_stream")
     claude_web = importlib.import_module("model_gate_claude_web")
+    claude_access = importlib.import_module("model_gate_claude_access")
     gate_pdf = importlib.import_module("model_gate_pdf")
     gate_compat = importlib.import_module("model_gate_compat")
     gate_adapters = importlib.import_module("model_gate_adapters")
+    gate_auth = importlib.import_module("model_gate_auth")
 Claude = claude.ModelGateClaude
 ClaudeError = claude.ClaudeError
 ClaudeStream = claude_stream.ModelGateClaudeStream
 ClaudeWeb = claude_web.ModelGateClaudeWeb
+ClaudeAccess = claude_access.ModelGateClaudeAccess
 
 MODEL_INFO_PATH: Final[str] = "/model_info"
 SEES_IMAGES: Final[str] = "has_image_understanding"
@@ -104,6 +109,7 @@ class ClaudeCall:
     subject: str | None = None
     status: int = HTTP_OK
     body_read: bool = False
+    counted: bool = False  # as one request of its key
     stream: Any = None  # the `ModelGateClaudeStream` of a streamed answer
     streaming: bool = False  # its head and first event are sent
 
@@ -169,10 +175,16 @@ class ModelGateClaudeRoute:
 
     async def serve(self, call: ClaudeCall) -> dict[str, Any] | None:
         """The answer's body; None when the client left before it, or its answer was streamed."""
+        if barred := await ClaudeAccess.barred(self.gate.state_dir, call.peer):
+            self.gate.log(f"refused {call.method} {call.path} from {call.peer} (air gap)")
+            raise ClaudeError(claude.PERMISSION, barred)
         if not self.gate.allows(call.state, call.peer, call.method, call.path):
             sentence = self.gate.refusal(call.state)["error"]["message"]
             self.gate.log(f"refused {call.method} {call.path} ({call.state.get('run')})")
             raise ClaudeError(claude.PERMISSION, sentence)
+        if ClaudeAccess.needs_https(self.gate, call):
+            self.gate.log(f"refused plain {call.method} {call.path} from {call.peer}")
+            raise ClaudeError(claude.PERMISSION, claude_access.PLAIN)
         await self.sign_in(call)
         if not call.path.startswith(claude.MESSAGES_PATH):
             return await self.models(call)
@@ -184,12 +196,19 @@ class ModelGateClaudeRoute:
         return await self.messages(call)
 
     async def sign_in(self, call: ClaudeCall) -> None:
-        """The gate's own credential check, refused in the API's shape."""
-        outcome = await self.gate.auth.check(call.head, call.method, call.path, call.headers)
+        """The gate's own credential check, refused in the API's shape (CL-31).
+
+        Accounts that cannot be reached are the node's trouble, not the credential's: a client
+        tries again after an `overloaded_error` (CL-30).
+        """
+        headers = ClaudeAccess.for_check(call.headers)
+        outcome = await self.gate.auth.check(call.head, call.method, call.path, headers)
         if outcome["verdict"] != SERVE:
             kind = self.gate.auth.client_kind(call.headers)
             self.gate.log(f"auth refused {call.method} {call.path} kind={kind} from {call.peer}")
-            raise ClaudeError(claude.AUTHENTICATION, outcome["body"]["error"]["message"])
+            sentence = outcome["body"]["error"]["message"]
+            unreachable = sentence == gate_auth.UNREACHABLE_BODY["error"]["message"]
+            raise ClaudeError(claude.OVERLOADED if unreachable else claude.AUTHENTICATION, sentence)
         call.user, call.subject = self.gate.note_caller(
             outcome, (call.method, call.path, call.peer, call.headers)
         )
@@ -489,7 +508,10 @@ class ModelGateClaudeRoute:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(*self.gate.upstream), CONNECT_TIMEOUT_S
         )
-        tap = self.gate.usage_tap(POST, CHAT_PATH, call.headers)
+        tap = self.gate.answer_tap(POST, CHAT_PATH, call.headers)
+        if tap is not None and call.counted:
+            tap["requests"] = 0  # A later answer of the engine for the same request.
+        call.counted = True
         try:
             writer.write(wire)
             await writer.drain()
@@ -498,7 +520,7 @@ class ModelGateClaudeRoute:
             writer.close()
             if tap is not None and call.user not in ("", NO_USER):
                 tap["user"] = call.user
-            self.gate.log_usage(tap)
+            self.gate.end_tap(tap)
 
     @classmethod
     async def read_head(cls, reader: asyncio.StreamReader) -> tuple[int, list[tuple[bytes, bytes]]]:
