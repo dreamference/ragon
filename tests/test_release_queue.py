@@ -202,6 +202,64 @@ class ReleaseQueueAuditTests(unittest.TestCase):
             check=False,
         )
 
+    def check_known_bugs(self, base, target, incoming, result):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "check-known-bugs", base, target, incoming, result],
+            cwd=self.repo,
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_known_bug_check_refuses_an_entry_restored_by_union(self):
+        register = self.repo / "tests/known_bugs.txt"
+        register.parent.mkdir()
+        (self.repo / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
+        old = "7 tests/sample.py::test_old\n"
+        new = "7 tests/sample.py::test_new\n"
+        added = "8 tests/sample.py::test_other\n"
+        register.write_text(old, encoding="utf-8")
+        self.git("add", ".gitattributes", "tests")
+        self.git("commit", "-m", "Register the marked test")
+        base = self.git("rev-parse", "HEAD")
+
+        self.git("switch", "-c", "rename")
+        register.write_text(new, encoding="utf-8")
+        self.git("commit", "-am", "Rename the marked test")
+        rename = self.git("rev-parse", "HEAD")
+
+        self.git("switch", "-c", "append", base)
+        register.write_text(old + added, encoding="utf-8")
+        self.git("commit", "-am", "Register another marked test")
+        append = self.git("rev-parse", "HEAD")
+
+        for operation, target, incoming in (
+            ("cherry-pick", append, rename),
+            ("cherry-pick", rename, append),
+            ("merge", append, rename),
+            ("merge", rename, append),
+        ):
+            with self.subTest(operation=operation, target=target):
+                self.git("switch", "--detach", target)
+                self.git(operation, incoming)
+                self.assertIn(old, register.read_text(encoding="utf-8"))
+                bad = self.check_known_bugs(base, target, incoming, "HEAD")
+                self.assertEqual(bad.returncode, 1, bad.stderr)
+                self.assertIn("restored a removed known-bug entry", bad.stderr)
+
+                register.write_text(new + added, encoding="utf-8")
+                self.git("add", "tests")
+                clean = self.check_known_bugs(base, target, incoming, self.git("write-tree"))
+                self.assertEqual(clean.returncode, 0, clean.stderr)
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", "tests")
+
+    def test_known_bug_check_refuses_an_unreadable_result(self):
+        result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Could not verify the release queue input.", result.stderr)
+
     def test_audit_rejects_personal_author_committer_and_trailer(self):
         self.assertEqual(self.audit(self.base).returncode, 1)
         self.git("commit", "--quiet", "--allow-empty", "-m", "Green", "-m", "Ragon-Tokens: 0")
