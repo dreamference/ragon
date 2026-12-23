@@ -1207,7 +1207,14 @@ fn action_sidecar_status(home: &Path, action: &str) -> Value {
 }
 
 fn action_airgap_status(home: &Path) -> Value {
-    let level = node_airgap_level(home);
+    air_gap_status(home, telemetry_export::runs)
+}
+
+/// `export_runs`: an export still runs, in an environment of its own that overrides the setting.
+fn air_gap_status(home: &Path, export_runs: impl Fn(&Path) -> bool) -> Value {
+    let configured = node_airgap_level(home);
+    let overridden = configured == "on" && export_runs(home);
+    let level = if overridden { "off".to_string() } else { configured.clone() };
     let env_held = std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
         .ok()
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
@@ -1218,7 +1225,10 @@ fn action_airgap_status(home: &Path) -> Value {
     .map(|id| sidecar_card(home, id))
     .collect();
     ok_answer(
-        if level == "on" {
+        if overridden {
+            "Air-gap is set to on, but it is not in force: a telemetry export still runs on this node, \
+             because the environment it was started in says off."
+        } else if level == "on" {
             "Air-gap is on for this node."
         } else {
             "Air-gap is off for this node."
@@ -1226,7 +1236,7 @@ fn action_airgap_status(home: &Path) -> Value {
         json!({
             "node": read_node_id(home),
             "level": level,
-            "configured": level,
+            "configured": configured,
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
             "writable": true,
@@ -1240,7 +1250,8 @@ fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
     set_air_gap(home, inputs, telemetry_export::ended)
 }
 
-/// `export_ended` is asked once the policy says "on": the change is confirmed after the export ended.
+/// `export_ended` is asked once the policy says "on": the change is confirmed after the export ended
+/// and the next one has answered that it reads the air gap as on.
 fn set_air_gap(home: &Path, inputs: &Value, export_ended: impl Fn(&Path) -> Result<(), String>) -> Value {
     let Some(wanted) = inputs
         .get("level")
@@ -1275,7 +1286,7 @@ fn set_air_gap(home: &Path, inputs: &Value, export_ended: impl Fn(&Path) -> Resu
         && let Err(why) = export_ended(home)
     {
         return refused(
-            &format!("Air-gap is on, but the telemetry export did not confirm that it stopped: {why}."),
+            &format!("The air-gap setting is saved, but Air-gap is not confirmed as on: {why}."),
             "export",
         );
     }
@@ -2848,7 +2859,15 @@ mod tests {
         };
         let answer = set_air_gap(home.path(), &json!({ "level": "on" }), running);
         assert_eq!((&answer["ok"], &answer["refused"]), (&json!(false), &json!("export")), "{answer}");
+        assert_eq!(
+            answer["summary"],
+            "The air-gap setting is saved, but Air-gap is not confirmed as on: the export has not ended."
+        );
         assert!(std::fs::read_to_string(&policy).unwrap().contains("\"on\""), "the air gap stays on");
+        let status = air_gap_status(home.path(), |_| true);
+        assert_eq!((&status["fields"]["level"], &status["fields"]["configured"]), (&json!("off"), &json!("on")));
+        assert!(status["summary"].as_str().unwrap().contains("not in force"), "{status}");
+        assert_eq!(air_gap_status(home.path(), |_| false)["fields"]["level"], "on");
         assert_eq!(set_air_gap(home.path(), &json!({ "level": "on" }), |_| Ok(()))["ok"], true);
         // Off lets the export go on by itself: there is nothing to wait for.
         assert_eq!(set_air_gap(home.path(), &json!({ "level": "off" }), running)["ok"], true);

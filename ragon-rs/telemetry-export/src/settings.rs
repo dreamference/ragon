@@ -14,6 +14,9 @@ pub const FILE: &str = "settings.json";
 pub const STATUS_FILE: &str = "status.json";
 /// Holds the approval whose collector answered with another address than the approved ones.
 pub const MOVED_FILE: &str = "moved";
+/// `ended` asks here how the next export reads the air gap, and a waiting `run` answers beside it.
+pub const ASKED_FILE: &str = "air-gap-asked";
+pub const ANSWER_FILE: &str = "air-gap-answer.json";
 /// Locked by the process that may connect, for as long as it may. The system lets go when it ends.
 const RUNNING_FILE: &str = "running.lock";
 
@@ -25,6 +28,12 @@ pub fn running(dir: &Path) -> io::Result<std::fs::File> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(dir.join(RUNNING_FILE))
 }
+
+/// Whether an export that may connect runs now.
+pub fn is_running(dir: &Path) -> bool {
+    dir.join(RUNNING_FILE).exists() && running(dir).is_ok_and(|lock| lock.try_lock().is_err())
+}
+
 const MAX_BYTES: u64 = 256 * 1024;
 
 /// `https://host[:port]` and nothing else.
