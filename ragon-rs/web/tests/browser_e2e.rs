@@ -4,6 +4,9 @@
 //! `scripts/qa/web_browser_e2e_drive.mjs` judges what the accounts service and the server hold
 //! afterwards. Nothing in the path is a stand-in.
 //!
+//! The Ask dictation test records through the real page, `ragon app-server` and native speech
+//! sidecar; only the speech inference backend is a stand-in.
+//!
 //! It needs a built Chromium and the `playwright` node module, so it is `#[ignore]`d in a plain
 //! `cargo test` and run with `--ignored` by the "Test the web pages in a real browser" step of
 //! `.github/workflows/release-build.yml`; once asked for, a missing piece
@@ -44,7 +47,7 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// The accounts service of the run, killed when the run ends.
+/// A service process of the run, killed when the run ends.
 struct Accounts(Child);
 
 impl Drop for Accounts {
@@ -361,6 +364,87 @@ async fn company_signin_started_at_the_device_page_returns_to_the_device_form() 
     for name in ["71 a new company identity", "71 choosing the name returns", "71 a returning company identity", "71 first sign-in", "71 returning sign-in"] {
         assert!(checks.iter().any(|(n, ok, _)| *ok && n.starts_with(name)), "no passing check {name}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium, playwright and a built ragon: run by the release check with --ignored"]
+async fn browser_ask_dictation_puts_the_speech_transcript_in_the_composer() {
+    let modules = env("RAGON_BROWSER_E2E_MODULES").expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let ragon = built_ragon();
+    let fixtures = repo_root().join("ragon-rs/web/tests");
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let home = dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let runtime = tempfile::Builder::new().prefix("runtime").tempdir_in(dir).unwrap();
+    let store = dir.join("accounts.db");
+    let users = seed(dir, &store);
+    let accounts_port = free_port();
+    let _accounts = start_accounts(dir, &store, accounts_port);
+
+    let mut speech = Accounts(Command::new(python())
+        .arg(fixtures.join("browser_speech.py"))
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the native speech sidecar"));
+    let mut ready = String::new();
+    std::io::BufReader::new(speech.0.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+    let speech_port: u16 = ready.trim().parse().expect("the speech sidecar reports its bound port");
+
+    // Ask shows its composer only once a real `ragon app-server` has answered.
+    let model = start_mock_ask_model().await;
+    let codex_home = home.join(".ragon");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let web_port = listener.local_addr().unwrap().port();
+    let base = Config::for_test(dir, codex_home.clone(), web_port);
+    let served = Server::new(Config {
+        accounts_addr: format!("127.0.0.1:{accounts_port}"),
+        accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+        speech_addr: format!("127.0.0.1:{speech_port}"),
+        user_config: Some(home.join(".config/dreamference/config.toml")),
+        launch: ragon_web_server::app_server::Launch {
+            ragon,
+            env: vec![
+                ("HOME".to_string(), home.display().to_string()),
+                ("CODEX_HOME".to_string(), codex_home.display().to_string()),
+                ("XDG_RUNTIME_DIR".to_string(), runtime.path().display().to_string()),
+                ("XDG_CONFIG_HOME".to_string(), home.join(".config").display().to_string()),
+                ("DREAMFERENCE_VLLM_HOST".to_string(), format!("http://127.0.0.1:{}", model.port)),
+                ("RAGON_ACCOUNTS_URL".to_string(), format!("http://127.0.0.1:{accounts_port}")),
+            ],
+            log: base.state_dir.join("app-server.log"),
+        },
+        ..base
+    }).unwrap();
+    std::fs::write(
+        served.config.state_dir.join(server::SERVED_ACCOUNT),
+        json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
+    ).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(served, vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let config = json!({
+        "url": format!("http://127.0.0.1:{web_port}"),
+        "modules": modules,
+        "user": users["ann"],
+    });
+    let status = tokio::task::spawn_blocking(move || {
+        let mut driver = Accounts(Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+            .arg(fixtures.join("browser_speech.mjs"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("start the Chromium dictation driver"));
+        writeln!(driver.0.stdin.take().unwrap(), "{config}").unwrap();
+        driver.0.wait().expect("wait for the Chromium dictation driver")
+    }).await.unwrap();
+    let _ = stop.send(());
+    serving.await.unwrap().expect("stop ragon web");
+    assert!(status.success(), "Chromium dictation driver failed: {status}");
 }
 
 fn built_ragon() -> PathBuf {
