@@ -9,6 +9,8 @@
 //   the password goes only into that request's body on the child's stdin, never into an argument,
 //   a log line or an answer, and the error codes -32001, -32002 and -32003 reach the panel as the
 //   server gave them;
+// - trusts the primary that replaced the remembered one on the user's yes, through the launcher that
+//   keeps the pins (`ragon login --reset-pin`), and stops the child, which holds the old certificate;
 // - signs out with the child's `account/logout`, else `ragon logout` when no child runs;
 // - follows a sign-out made in another window (or a terminal). The desktop app has one server whose
 //   `account/logout` reaches every window; the editor runs one child per window (§3.1), and a child
@@ -24,7 +26,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { accountState, runRagon, signOut, type AccountState, type Run } from "../../../desktop/electron/src/account";
+import { accountState, runRagon, signOut, trustPrimary, type AccountState, type Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { signIn, type Requester, type SignInResult } from "../../../desktop/shared/login";
 import { stringsFor } from "./strings";
@@ -44,6 +46,8 @@ export interface AccountHost {
   run?: Run;
   /** The environment `ragon` runs in; the extension host's own by default. */
   env?: NodeJS.ProcessEnv;
+  /** Stops the panel's child: the panel starts another, which trusts what the user just trusted. */
+  stopServer?(): void;
   /** Tells the panel to read its account state again (as `account/updated` does); after a change made elsewhere. */
   refresh?(): void;
 }
@@ -212,6 +216,11 @@ export class AccountGate {
           const result = await signIn(this.host.server, accepted.mode as "signIn" | "create", accepted.username as string, accepted.password as string);
           if (result.ok) this.known = { signedIn: true, user: result.username };
           return result;
+        }
+        case "account/trustPrimary": {
+          const answer = await trustPrimary(this.host.ragon(), accepted.certificate as string, this.host.locale(), run, env);
+          if (answer.ok) this.host.stopServer?.();
+          return answer;
         }
         case "account/signOut": {
           this.signingOut = true;

@@ -10,5 +10,6 @@ export const pairingText = localized({
   approved: (receipt: string) => msg("Node approved. Audit receipt {receipt}.", { receipt }),
   stale: "This request expired or was already approved.",
   denied: "Your admin session could not approve this request.",
+  unread: "The pairing requests could not be read. Refresh requests to try again.",
   failed: "The pairing request could not be updated. Refresh requests to check its status.",
 });

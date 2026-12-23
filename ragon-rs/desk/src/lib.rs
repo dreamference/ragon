@@ -20,6 +20,15 @@ use std::process::Command;
 
 pub use env::{Env, SumsVerifier};
 
+/// Reads the desk switch from the primary user's configuration.
+pub fn desk_work_enabled(home: &Path) -> bool {
+    std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
+        .ok()
+        .and_then(|text| text.trim_start_matches('\u{feff}').parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("desk_work")?.as_bool())
+        == Some(true)
+}
+
 /// Runs a desk subcommand with the arguments following `ragon desk`. A download from the release is
 /// refused here: it needs the signature check, which only the launcher can supply
 /// ([`run_with`]).

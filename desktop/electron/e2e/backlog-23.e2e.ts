@@ -19,7 +19,7 @@ test("B23: Settings › Appearance offers a bundled readable font, used at once 
     await settings.getByText("Advanced", { exact: true }).click();
     await settings.getByLabel(/A font made for reading/).check();
     await expect.poll(() => (readPrefs(home).appearance as { fontUi?: string } | undefined)?.fontUi).toContain("Atkinson Hyperlegible");
-    await expect(settings.getByRole("textbox", { name: "Interface font" })).toHaveValue(/Atkinson Hyperlegible/);
+    await expect(settings.getByRole("combobox", { name: "Interface font" })).toHaveValue(/Atkinson Hyperlegible/);
     await page.keyboard.press("Escape");
     const font = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
     expect(font).toContain("Atkinson Hyperlegible");

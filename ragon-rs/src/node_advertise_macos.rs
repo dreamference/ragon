@@ -25,6 +25,18 @@ pub struct Advertisement {
     pub remote: Option<String>,
     /// The forge's role (`record` or `mirror`) and HTTP port; None when the forge is off.
     pub forge: Option<(String, u16)>,
+    /// Whether the machine is a node of another machine's cluster: a client does not list it.
+    pub follows: bool,
+}
+
+impl Advertisement {
+    /// The advertisement with the machine's place in its cluster, from the node's settings under
+    /// `home` (the service's home; pairing does not write the primary there yet). A machine that
+    /// follows no primary says nothing: it works alone, as before.
+    pub fn in_cluster(self, home: &std::path::Path) -> Advertisement {
+        let role = ragon_node_locator::node_role(home);
+        Advertisement { follows: matches!(role, ragon_node_locator::NodeRole::Secondary { .. }), ..self }
+    }
 }
 
 /// The node record's TXT entries in `NodeServiceFile.render`'s order.
@@ -46,6 +58,9 @@ pub fn txt_records(ad: &Advertisement) -> Vec<(String, String)> {
     }
     if let Some(remote) = ad.remote.as_deref().filter(|r| !r.is_empty()) {
         out.push(("remote".to_string(), remote.to_string()));
+    }
+    if ad.follows {
+        out.push(("role".to_string(), "node".to_string()));
     }
     out
 }
@@ -189,7 +204,11 @@ mod tests {
             main: true,
             remote: Some(v["remote"].as_str().unwrap().into()),
             forge: None,
+            follows: false,
         };
+        let member = &v["member"];
+        let of_a_cluster = txt_records(&Advertisement { follows: true, ..ad.clone() });
+        assert_eq!(of_a_cluster.last(), Some(&("role".to_string(), member["role"].as_str().unwrap().to_string())));
         let records = txt_records(&ad);
         let keys: Vec<&str> = records.iter().map(|(k, _)| k.as_str()).collect();
         let want: Vec<&str> = v["keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();

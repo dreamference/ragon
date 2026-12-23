@@ -9,7 +9,7 @@ BUILD = (ROOT / ".github" / "workflows" / "release-build.yml").read_text(encodin
 TEST = (ROOT / "ragon-rs" / "web" / "tests" / "browser_e2e.rs").read_text(encoding="utf-8")
 PUBLIC = (ROOT / "ragon-rs" / "web" / "tests" / "public_browser.rs").read_text(encoding="utf-8")
 EMERGENCY = (ROOT / "ragon-rs" / "web" / "tests" / "admin_emergency.rs").read_text(encoding="utf-8")
-RUN = "--test browser_e2e --test public_browser --test admin_emergency -- --ignored"
+RUN = "--test browser_e2e --test public_browser --test admin_emergency --test public_deny_cli -- --ignored"
 
 
 def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromium():

@@ -6,7 +6,7 @@
 //! writer that already runs; the restart does. So the first generation becomes the installed one only
 //! after a restart, and only if the old paths still hold what was copied.
 
-use crate::engine::{Engine, OFF, Outcome, seconds};
+use crate::engine::{Engine, OFF, Outcome};
 use crate::files;
 use crate::record::{FORMAT, Generation, Record, State, check_id};
 use crate::{Host, Launch, Result};
@@ -63,6 +63,7 @@ impl<H: Host> Engine<'_, H> {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            watchdog: None,
         };
         // Before the first guard: a guard that finds no record starts nothing.
         self.write(&record)?;
@@ -109,7 +110,7 @@ impl<H: Host> Engine<'_, H> {
         }
         record.state = State::Stable;
         record.boot = None;
-        record.activated = seconds();
+        record.activated = self.host.now().unwrap_or(0);
         record.result = "set up".into();
         self.write(&record)?;
         self.clean_up(&mut record);

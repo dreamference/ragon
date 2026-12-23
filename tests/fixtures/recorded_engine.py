@@ -1,8 +1,8 @@
 """A back end that plays recorded chat answers to the gate, for the tests of the Claude routes.
 
-It answers `GET /v1/models` with one model and `POST /v1/chat/completions` with the next queued
-answer, else a plain one, in the shapes ragon-serve and SGLang send. Every request it got is kept
-in `seen` as (path, headers, body).
+It answers `GET /v1/models` with one model, `POST /tokenize` with a count of the words, and
+`POST /v1/chat/completions` with the next queued answer, else a plain one, in the shapes ragon-serve
+and SGLang send. Every request it got is kept in `seen` as (path, headers, body).
 """
 
 import json
@@ -98,6 +98,15 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/responses" and self.server.responses is not None:
             self.answer_response(body)
             return
+        if self.path == "/tokenize":
+            if self.server.tokenize != 200:
+                self.reply(self.server.tokenize, {"error": {"message": "no route"}})
+            elif isinstance(body, dict) and body.get("messages"):
+                count = len(json.dumps(body["messages"]).split())
+                self.reply(200, {"tokens": [1] * count, "count": count, "max_model_len": WINDOW})
+            else:
+                self.reply(400, {"error": {"message": "messages or prompt is required"}})
+            return
         if self.path != "/v1/chat/completions":
             self.reply(404, {"error": {"message": "no route"}})
             return
@@ -192,6 +201,7 @@ class RecordedEngine:
             True  # False: a model without images; None: an engine that does not say
         )
         self.server.owner = "ragon-engine"
+        self.server.tokenize = 200  # 404: a build of the engine without the route
         self.server.responses = None  # (body) -> output items, for a test of /v1/responses
         self.server.chat = None  # (body) -> chunks, in place of the queue
         self.server.left = threading.Event()
@@ -210,6 +220,11 @@ class RecordedEngine:
     def generated(self):
         """The bodies of the generation requests, oldest first."""
         return [body for path, _, body in self.server.seen if path == "/v1/chat/completions"]
+
+    @property
+    def counted(self):
+        """The bodies of the token count requests, oldest first; the gate's empty ones left out."""
+        return [body for path, _, body in self.server.seen if path == "/tokenize" and body]
 
     @property
     def seen(self):

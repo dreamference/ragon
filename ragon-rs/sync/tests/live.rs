@@ -452,9 +452,29 @@ mod real_app_server {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
     }
 
+    /// What the approved command prints. The command's own text does not hold it, so finding it in a
+    /// tool output proves that the command ran.
+    const APPROVED_OUTPUT: &str = "approved-by-phone";
+    const APPROVED_COMMAND: &str = "printf 'approved-by-%s' phone";
+
+    /// The tool calls whose output, as the model received it, is the approved command's.
+    fn approved_calls(request: &Value) -> std::collections::BTreeSet<String> {
+        request["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["type"].as_str().is_some_and(|kind| kind.ends_with("call_output")))
+            .filter(|item| item["output"].to_string().contains(APPROVED_OUTPUT))
+            .filter_map(|item| item["call_id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     /// Finds the built `ragon` binary: `RAGON_REAL_BIN` / `RAGON_BIN`, else the workspace export's
-    /// sibling `codex`/`ragon` next to this test binary, else `PATH`. Fails under release gates if missing.
+    /// sibling `codex`/`ragon` next to this test binary, else `PATH`. Under a release gate an installed
+    /// `ragon` from `PATH` is not taken, and a missing build fails.
     fn real_ragon() -> Option<PathBuf> {
+        let required = std::env::var("RAGON_REQUIRE_REAL").is_ok_and(|v| v == "1")
+            || std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
         for var in ["RAGON_REAL_BIN", "RAGON_BIN"] {
             if let Ok(raw) = std::env::var(var) {
                 let trimmed = raw.trim();
@@ -473,6 +493,7 @@ mod real_app_server {
                 }
             }
         }
+        assert!(!required, "RAGON_REQUIRE_REAL/RAGON_RELEASE_GATE is set, but no built ragon binary was found");
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
                 let candidate = dir.join("ragon");
@@ -481,9 +502,6 @@ mod real_app_server {
                 }
             }
         }
-        let required = std::env::var("RAGON_REQUIRE_REAL").is_ok_and(|v| v == "1")
-            || std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
-        assert!(!required, "RAGON_REQUIRE_REAL/RAGON_RELEASE_GATE is set, but no built ragon binary was found");
         None
     }
 
@@ -541,7 +559,7 @@ mod real_app_server {
                 (
                     "exec_command",
                     json!({
-                        "cmd": "echo approved-by-phone",
+                        "cmd": APPROVED_COMMAND,
                         "sandbox_permissions": "require_escalated",
                         "justification": "Phone approval round trip"
                     }),
@@ -550,7 +568,7 @@ mod real_app_server {
                 (
                     "shell_command",
                     json!({
-                        "command": "echo approved-by-phone",
+                        "command": APPROVED_COMMAND,
                         "sandbox_permissions": "require_escalated",
                         "justification": "Phone approval round trip"
                     }),
@@ -1027,10 +1045,8 @@ mod real_app_server {
             recorded.iter().any(|r| r.to_string().contains("needs-approval from phone")),
             "MockModel never saw the phone's prompt"
         );
-        assert!(
-            recorded.iter().any(|r| r.to_string().contains("approved-by-phone")),
-            "MockModel never received the approved command's output"
-        );
+        let approved = recorded.last().map(approved_calls).unwrap_or_default();
+        assert_eq!(approved.len(), 2, "both approved commands must have run and answered the model: {approved:?}");
 
         pub_task.abort();
         poll_task.abort();

@@ -30,6 +30,12 @@ pub struct Machine {
     pub closed: bool,
     pub fence: std::result::Result<(), String>,
     pub boots: u32,
+    /// The clock; `None` when it cannot be trusted.
+    pub now: Option<u64>,
+    /// The clock moves on by this while a record with this state is written.
+    pub slow: Option<(State, u64)>,
+    /// The versions run without a model.
+    pub no_model: bool,
     pub sick: BTreeSet<String>,
     pub running: Option<String>,
     pub open: bool,
@@ -140,6 +146,9 @@ impl Machine {
             guards: Ok(()),
             fence: Ok(()),
             boots: 1,
+            now: Some(1_000_000),
+            slow: None,
+            no_model: false,
             sick: BTreeSet::new(),
             running: None,
             open: false,
@@ -263,6 +272,22 @@ impl Machine {
         };
         let plan = engine.plan()?;
         engine.rollback(&plan, "test")
+    }
+
+    /// What the watchdog asks for the installed version.
+    pub fn watchdog(&mut self, enabled: bool) -> Result<Outcome> {
+        let update = self.record().installed.number().unwrap();
+        self.watchdog_for(update, enabled)
+    }
+
+    pub fn watchdog_for(&mut self, update: u64, enabled: bool) -> Result<Outcome> {
+        let layout = self.layout.clone();
+        Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        }
+        .rollback_for_watchdog(update)
     }
 
     pub fn resume(&mut self) -> Result<Outcome> {
@@ -515,7 +540,7 @@ impl Host for Machine {
         vec!["ragon-web".into(), "ragon-engine".into()]
     }
     fn model_loads(&self, launch: &Launch) -> bool {
-        !launch.models.is_empty()
+        !self.no_model && !launch.models.is_empty()
     }
     fn needs_administrator(&self) -> bool {
         true
@@ -547,6 +572,9 @@ impl Host for Machine {
         } else {
             Err("the old paths are open".into())
         }
+    }
+    fn now(&self) -> Option<u64> {
+        self.now
     }
     fn boot(&self) -> Result<String> {
         Ok(self.boots.to_string())
@@ -614,6 +642,9 @@ impl Host for Machine {
     fn write_record(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.effect("record");
         atomic_write(path, bytes)?;
+        if let Some((_, delay)) = self.slow.filter(|(state, _)| self.record().state == *state) {
+            self.now = self.now.map(|now| now + delay);
+        }
         self.effect("recorded");
         Ok(())
     }

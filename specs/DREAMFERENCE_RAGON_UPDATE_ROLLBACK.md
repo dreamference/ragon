@@ -1,6 +1,6 @@
 # Update rollback: back to the previous version
 
-**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`, that no installed program uses yet; its guards, fence and restart are stand-ins. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has a design for R1 that is not reviewed yet; R2 and R3 are open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
+**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`, that no installed program uses yet; its guards, fence and restart are stand-ins. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has designs for R1 and R3 that are not reviewed yet; R2 is open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
 
 A rollback returns an installation to the version it ran before the last update, without a network. It covers Spark, Mac, Windows and AMD Linux.
 
@@ -25,7 +25,7 @@ A rollback returns an installation to the version it ran before the last update,
 
 | Install | Kept by an update today | Way back today |
 |---|---|---|
-| Linux, Admin update | copies of `ragon` and most of its sibling programs, suffix `.rollback` (`dreamference/admin/update_power_actions.py`; `ragon-node-monitor` is not among them) | Admin action `update.rollback` copies them back. It does not restart or check a service, and does not cover the Python environment or the engine |
+| Linux, Admin update | copies of `ragon` and its sibling programs, suffix `.rollback` (`dreamference/admin/update_power_actions.py`) | Admin action `update.rollback` copies them back, and so does the accounts service's next start, or the next update, after an update that was cut off (RQ-30.2 of the Admin mode spec). It does not restart or check a service, and does not cover the Python environment or the engine |
 | Linux, `ragon update` | nothing | none |
 | Mac node | `bin/ragon.previous` and the previous `engine-<version>` folder (`ragon-rs/src/mac_node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
 | Windows node | the `previous` tree (`ragon-rs/src/node_update.rs`) | automatic when the new version is not healthy; no command afterwards |
@@ -90,7 +90,15 @@ A client-only install uses a subfolder per user id in both places.
 
 **Fleet.** The runner is `ragon-rescue` on the primary. The order is the reverse of the recorded update. All nodes are reserved before the first one changes. Each node operation has one ID, sent on every attempt, and its result is part of the node's commit. At each dispatch, including on resume after reservation, the receiving node revalidates the currently paired peer and the confirming administrator's current permission before admitting the operation. A reservation or past preflight grants no continuing authority. A failed check, running job, lost node or revoked pairing or permission stops the rollout at that node: the nodes before it stay on the older version, and the page lists both groups. Late reservations are open: §8, R2.
 
-**Watchdog.** It has no person to ask. The rules of [the watchdog spec](DREAMFERENCE_PRIMARY_WATCHDOG.md) W6 stand in for the confirmation. Its deadline is open: §8, R3.
+**Watchdog.** It has no person to ask. The rules of [the watchdog spec](DREAMFERENCE_PRIMARY_WATCHDOG.md) W6 stand in for the confirmation. `ragon-rescue` runs its rollback too, and refuses it under the update lock unless all of this holds:
+
+- the installed version is the update that the watchdog names, and its services fail their checks now
+- the time since its activation is known, and is at most 30 minutes
+- no automatic rollback of this update was tried before
+- neither version would load the model (owner point 5)
+- everything that a person's rollback needs: the switch, the shared lock, a sealed `previous`, room, guards
+
+Every other case changes nothing and alerts. How the deadline is kept: §7, "The watchdog's deadline (R3)".
 
 ## 6. What is never rolled back
 
@@ -111,8 +119,8 @@ Stores known today, **not a complete list; #216 completes it:** `accounts.db`, t
 |---|---|---|
 | STABLE G | G | nothing to do |
 | RESERVED G→T, for a fleet rollout | G | stays reserved. **Open: R2** |
-| CLAIMED G→T | G | STABLE G. A watchdog attempt is spent. **Open: R3** |
-| HELD G→T | nothing | an update returns to G; a rollback starts again at HELD, once |
+| CLAIMED G→T | G | STABLE G. A watchdog attempt is spent, with an alert |
+| HELD G→T | nothing | an update returns to G; a rollback starts again at HELD, once. A watchdog rollback whose start was not confirmed returns to G, with an alert |
 | CHECKING G→T | only T, only from `ragon-rescue`, closed to work | as HELD |
 | STABLE T, the commit | T, open to work | the clean-up is finished |
 | ADOPTING G, once per machine | G, at the old paths | before the restart: LEAVING; after it: the last check of the set-up |
@@ -143,7 +151,17 @@ Uninstalling an adopted machine has to undo the guards and the fence too; #219 c
 
 **Failed check.** An update returns to G. A rollback returns to G if G was healthy at the start; otherwise T stays with the result `unhealthy`, an alert is sent, and nothing more is tried.
 
-**The record holds** a format number, state, both generations, activation time, `previous`, operation ID, who asked, retry count, result, and for the watchdog the incident and its time reading. The field names are fixed with R1 to R3, not before.
+**The watchdog's deadline (R3).** The one admission is the write of HELD. A time inside a record is always older than the record, so no stored time can show that the write itself was in time. So:
+
+1. Before CLAIMED, under the locks and after every other check, read the clock. After the deadline nothing is written. The time read is stored, and the attempt counts as spent from here on, until another update is committed.
+2. Write HELD. Before anything is stopped, read the clock again. After the deadline the claim is dropped: G stays, still running, with an alert.
+3. Only then hold and stop the services.
+
+Recovery reads no clock. CHECKING, or HELD with a retry, was written after step 2, so it proves an admission in time, and the rollback is finished as usual, even after the deadline. A first HELD proves nothing, so it returns to G. The price: a power loss between HELD and CHECKING ends the only automatic attempt. A person can still roll back.
+
+The deadline is the full second 30:00, counted from the stored activation time. A clock that cannot be trusted, an activation at an unknown time, and a clock that went back all count as an unknown time.
+
+**The record holds** a format number, state, both generations, activation time, `previous`, operation ID, who asked, retry count, result, and for the watchdog the time it read and whether its attempt is running or spent. The incident stays in the watchdog's own ledger. The attempt belongs to the installed update, so a new incident gives no second one. The field names are fixed with R1 to R3, not before.
 
 **Older updaters.** 0.9.11 takes no shared lock. After the switch is on, its paths are fenced: the immutable flag on Linux and Mac, a deny rule that includes administrators on Windows. No update, rollback or recovery lifts that fence. Rollback is refused, and updates work as today, where the file system or the rights do not allow the fence, where a source checkout or a second 0.9.11 Python package is present, or where the app is installed and #217 cannot prove its opener.
 
@@ -155,9 +173,9 @@ From the review of revision 4. Each item states what a solution must do, not how
 |---|---|---|---|---|
 | **R1** | **Adoption recovery.** While the switch is being turned on, power can fail after the old paths have moved but before the fence and the restart settings are complete. At the next boot an unconverted service or a Docker container can start before `ragon-rescue` has checked the layout, and an old updater can write the plugin mirror or app outside `.install.lock` while files are restored | put a durable barrier against both starts and old writers in place **before** adoption, or its undo, changes a live path. **Design: §7, "Setting rollback up".** Neither changes a live path at all; G counts only behind guards, fence and a restart. It needs a review, and assumes the default of owner point 7 | turning the switch on, on every platform (#216, #217) | #216 and #217 with a stop at every step; #219 with real power loss at those points |
 | **R2** | **Fleet abort order.** A RESERVE request can arrive after recovery has released its rollout. The node then stays reserved with no runner | make the abort durable and repeatable, so that a node rejects every later RESERVE of the same rollout | rollback of more than one node (#218) | #218: abort first, then the delayed RESERVE; also abort twice, and a node restart between them |
-| **R3** | **Watchdog deadline.** If the time reading equals the deadline and power fails before HELD is stored, only an expired CLAIMED is left. So the record that permits the rollback can first become durable after minute 30, which W6 and #198 forbid | have one durable admission point inside the window. The alternative is the owner's approval of a different deadline. **Recommended: keep the deadline** | automatic rollback by the watchdog (#198) | #198: before, at and one tick after 30:00, with a crash before and after each write |
+| **R3** | **Watchdog deadline.** If the time reading equals the deadline and power fails before HELD is stored, only an expired CLAIMED is left. So the record that permits the rollback can first become durable after minute 30, which W6 and #198 forbid | have one durable admission point inside the window. The alternative is the owner's approval of a different deadline. **Design: §7, "The watchdog's deadline (R3)".** It keeps the deadline. It needs a review | automatic rollback by the watchdog (#198) | #198: before, at and one tick after 30:00, with a crash before and after each write |
 
-Until the design of R1 is reviewed and proven by #219 the switch cannot be turned on outside a fixture. Until R2 is closed the button offers one node. Until R3 is closed the watchdog only alerts.
+Until the design of R1 is reviewed and proven by #219 the switch cannot be turned on outside a fixture. Until R2 is closed the button offers one node. Until the design of R3 is reviewed the watchdog only alerts on an installed machine.
 
 ## 9. Owner points
 
@@ -212,4 +230,4 @@ Fixtures use a stand-in for the fence and the restart; the real ones are proven 
 - E4. Power loss at the points of R1 and at the post-adoption hold and checking points in B4. On real reboot, show that manually started services, automatic service starts and independently configured container starts cannot bypass the guard during recovery, including when the boot job fails to run.
 - E5. `ragon-rescue --rollback` with a broken launcher.
 
-**#198, watchdog:** R3, and an unknown time, a held lock, a missing previous version or a rollback that would load the model each only alert.
+**#198, watchdog:** one second before, at and one second after 30:00, with power loss before and after each write; a write that ends too late; the incident survives; and an unknown time, a held lock, a missing previous version or a rollback that would load the model each only alert.

@@ -4,7 +4,7 @@
 .settings-sidebar h2 { margin: 6px 12px 2px; font-size: 18px; font-weight: 600; }
 .settings-home { margin-bottom: 4px; }
 .settings-search { position: relative; display: block; flex: none; margin: 4px 0 8px; }
-.settings-search .icon-svg { position: absolute; top: 10px; inset-inline-start: 12px; color: var(--muted); pointer-events: none; }
+.settings-search > .icon-svg { position: absolute; top: 10px; inset-inline-start: 12px; color: var(--muted); pointer-events: none; }
 .settings-search input { width: 100%; height: 36px; box-sizing: border-box; padding: 0 12px; padding-inline-start: 36px; border-radius: 18px; }
 .settings-nav { display: flex; flex-direction: column; gap: 10px; }
 /* The list scrolls by itself, so the last pages stay in reach in a low window. */
@@ -14,11 +14,17 @@
 .settings-group-name { margin: 6px 10px 2px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .settings-view .settings-page { overflow-y: auto; padding: clamp(24px, calc(14vh - var(--title-row, 0px)), calc(126px - var(--title-row, 0px))) max(32px, calc((100% - 727px) / 2)) 48px; width: 100%; box-sizing: border-box; }
 .ssh-add-dialog { width: min(420px, calc(100vw - 32px)); padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); }
+.text-dialog { width: min(560px, calc(100vw - 32px)); }
+.text-dialog textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; font-size: 13px; }
 .ssh-add-dialog::backdrop { background: var(--scrim); }
 /* One shape for every setting (U43-U61): title and a line of description at the left, the control at the right. */
 .setting-card { margin: 0 0 16px; padding: 0; border: 0; min-width: 0; }
 .setting-card-title { margin: 0 0 12px; padding: 0; font-size: 14px; font-weight: 500; line-height: 21px; color: var(--text); }
-.setting-card:has(> .setting-card-title) { margin-top: 36px; }
+.setting-card:has(> .setting-card-title, > .card-head) { margin-top: 36px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.card-head > .setting-card-title { margin: 0; }
+.card-head > button.icon { justify-content: center; width: 28px; height: 28px; margin-block: -4px; padding: 0; border-radius: 12.5px; }
+.setting-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 12px 16px; }
 /* The line between two rows stands 16px in from the card's edges. */
 .setting-row + .setting-row, .setting-rows > .status-text, .status-text + .setting-row { background: linear-gradient(var(--line), var(--line)) center top / calc(100% - 32px) 1px no-repeat; }
@@ -69,6 +75,11 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--focus-rin
 .segmented .mode-thumbnail:hover:not(.selected) .theme-tile { border-color: var(--faint); }
 /* What few people change waits behind one quiet word. */
 .setting-more > summary { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 12px; border-radius: 6px; list-style: none; font-size: 14px; color: var(--muted); cursor: pointer; }
+/* The same inside a card, under the row it belongs to. */
+.setting-more.in-card { padding: 0 16px 12px; }
+.setting-more.in-card > summary { margin: 0; font-size: 12px; }
+.setting-more.in-card > .setting-note { margin: 8px 0 4px; }
+.setting-more.in-card > ul { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.54; }
 .setting-more > summary::-webkit-details-marker { display: none; }
 .setting-more > summary:hover { color: var(--text); }
 .setting-more > summary .icon-svg { transition: transform var(--motion-fast) ease; }
@@ -86,8 +97,11 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--focus-rin
 /* The line under a page's title, with the page's own action at the right where it has one. */
 .settings-page h3:first-child + p { margin: -12px 0 24px; font-size: 14px; line-height: 24px; color: var(--muted); }
 .page-subtitle { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin: -12px 0 24px; }
-.page-subtitle p { margin: 0; font-size: 14px; line-height: 24px; }
+.page-subtitle p { margin: 0; font-size: 14px; line-height: 24px; color: var(--muted); }
 .page-subtitle button { flex: none; }
+/* A way out of the page, quieter than a button. */
+.page-subtitle .quiet-link { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0; border: none; background: none; box-shadow: none; font-size: 13px; color: var(--muted); }
+.page-subtitle .quiet-link:hover { background: none; color: var(--text); }
 /* Profile: the person at the centre of the page, the statistics under them. */
 .profile-page > * { max-width: 560px; margin-inline: auto; }
 .profile-head { display: flex; flex-direction: column; align-items: center; margin-block: 32px 24px; text-align: center; }
@@ -97,6 +111,8 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--focus-rin
 /* The statistics: one strip as wide as the page's cards, each number over what it counts. */
 .profile-page > .stat-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); max-width: none; min-height: 60px; margin-block: 0 16px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); border-radius: 20px; background: var(--raised); overflow: hidden; }
 .stat-strip > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 2px; margin-inline-start: -1px; padding: 12px 10px; text-align: center; font-size: 13px; background: linear-gradient(var(--line), var(--line)) left center / 1px 36px no-repeat; }
+.profile-page > .profile-empty { max-width: none; padding: 40px 24px; border-radius: 20px; background: light-dark(var(--panel), var(--raised)); text-align: center; color: var(--muted); }
+.profile-empty p { margin: 8px 0 0; font-size: 13px; }
 .stat-strip dt { color: var(--muted); }
 .stat-strip dd { margin: 0; font-weight: 500; }
 /* The pet's looks: picture cards, three to a row where there is room; the radio stays for the keyboard. */
@@ -108,14 +124,16 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--focus-rin
 .pet-look input { position: absolute; opacity: 0; pointer-events: none; }
 .pet-picture { display: flex; align-items: center; justify-content: center; height: 130px; color: var(--muted); }
 .pet-name { font-size: 13px; font-weight: 500; }
-.shortcut-search { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
-.shortcut-search input[type="search"] { flex: 1; }
+.shortcut-search { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.shortcut-find { flex: 1; margin: 0; }
+.shortcut-find input { padding-inline-end: 44px; }
+.shortcut-find > button { position: absolute; top: 4px; inset-inline-end: 6px; height: 28px; border-radius: 14px; }
+.shortcut-find > button.icon { justify-content: center; width: 28px; padding: 0; }
 .shortcut-table tr.planned td:first-child { color: var(--muted); }
 /* Hosts taken off the SSH list, each with its way back. */
 .ssh-removed { list-style: none; margin: 0; padding: 4px 16px 8px; border-top: 1px solid var(--line); color: var(--muted); }
 .ssh-removed li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
 .ssh-removed span { min-width: 0; overflow-wrap: anywhere; }
-.shortcut-group th { text-align: start; padding: 14px 16px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .planned-note { color: var(--faint); font-size: 12px; }
 .shortcut-actions { text-align: right; white-space: nowrap; }
 button.recording { border-color: var(--accent); background: var(--accent-soft); font-size: 12px; }

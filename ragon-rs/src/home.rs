@@ -51,7 +51,9 @@ const CARRY_OVER_DB_PREFIXES: &[&str] =
 ///
 /// An explicit `CODEX_HOME` is respected, so tests and users can still choose a folder.
 pub fn use_ragon_home(command: clap::Command) {
-    use_ragon_home_for_argv(command, std::env::args_os(), &crate::chat::browse_primary_name);
+    let argv: Vec<_> = std::env::args_os().collect();
+    crate::uninstall::exit_if_requested(&command, &argv);
+    use_ragon_home_for_argv(command, argv, &crate::chat::browse_primary_name);
 }
 
 pub(crate) fn use_ragon_home_for_argv(

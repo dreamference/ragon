@@ -166,7 +166,7 @@ def look(values: list[Any], path: str) -> str:
         if step.startswith("="):
             said = [value if isinstance(value, str) else json.dumps(value) for value in values]
             return "present" if step[1:] in said else "absent"
-        if step in ("<Message>", "<ModelInfo>"):
+        if step in ("<Message>", "<MessageTokensCount>", "<ModelInfo>"):
             continue
         if values and all(value is None for value in values):
             return "null"
@@ -265,9 +265,10 @@ class Conformance:
         headers = VERSION if headers is None else headers
         key = (method, path, json.dumps(body), json.dumps(headers))
         if key not in self.replies:
-            before = len(self.gate.engine.generated)
+            engine = self.gate.engine
+            before = len(engine.generated), len(engine.counted)
             status, got, answer = self.send(method, path, body, headers)
-            asked = self.gate.engine.generated[before:]
+            asked = [*engine.generated[before[0] :], *engine.counted[before[1] :]]
             self.replies[key] = Reply(status, got, answer, asked[-1] if asked else None)
         return self.replies[key]
 
@@ -293,6 +294,8 @@ class Conformance:
         """A request field: served, mapped, ignored, silent (neither named nor used), refused."""
         path = row.scope.partition(" ")[2]
         headers = {"anthropic-version": rule.version}
+        if "$signature" in rule.block:
+            groups = groups | {"signature": self.signature}
         sent, plain = self.fields(rule, groups)
         reply = self.ask("POST", path, ASK | sent, headers)
         if reply.status != 200:
@@ -371,7 +374,8 @@ class Conformance:
         """A route the node lacks: `not_found` when its error names it in the API's shape."""
         method, _, path = row.scope.partition(" ")
         path = re.sub(r"\{\w+\}", "x1", path.replace("{model_id}", MODEL))
-        reply = self.ask(method, path, None if method == "GET" else {})
+        body = ASK if row.place == "count_tokens" else {}
+        reply = self.ask(method, path, None if method == "GET" else body)
         kind, said = self.error_of(reply.body)
         if (reply.status, kind) == (404, "not_found_error") and path.partition("?")[0] in said:
             return "not_found"
@@ -388,11 +392,24 @@ class Conformance:
             self.said = self.make_answers()
         return self.said
 
+    @property
+    def signature(self) -> str:
+        """The signature the node gave the thinking of its own answer."""
+        thoughts = (
+            block["signature"]
+            for message in self.answers.messages
+            for block in message["content"]
+            if block["type"] == "thinking"
+        )
+        return next(thoughts)
+
     def see_body(self, rule: Rule, row: Row, groups: dict[str, str]) -> str:
         """A field of an answer: present, null, no or absent."""
         path = row.scope.partition(" ")[2].partition("?")[0]
         if row.place in ("models", "model"):
             return look([self.ask("GET", path.replace("{model_id}", MODEL)).body], row.plain)
+        if row.place == "count_tokens":
+            return look([self.ask("POST", path, ASK).body], row.plain)
         if row.place == "HTTP error":
             return look([body for _, body in self.answers.errors], row.plain)
         streamed = "<Raw" in row.plain
@@ -433,7 +450,7 @@ class Conformance:
         self.take(said, ASK | {"stream": True})
         self.take(said, ASK | {"model": "unknown"})
         self.take(said, ASK | {"max_tokens": 0})
-        for status in (500, 503):
+        for status in (429, 500, 503, 504):
             self.gate.engine.queue({"error": {"message": "words"}}, status)
             self.take(said, ASK)
         for name, record in self.refusing_states():

@@ -11,6 +11,8 @@
 #   refused   an invalid_request_error with the words of `says`
 #   not_found a not_found_error that names the route
 #   present, null, no, absent   an answer's field, event, error or header
+# `target` is `works|partly` where the token count rows say less than the message rows.
+#
 # A gap has `today`, what the node does until it is closed, and `why`: the tracker issue that closes
 # it, `table` where the row itself looks wrong, or `no issue`. Both verdicts pass, so closing a gap
 # breaks nothing. The two web result rules have it for what the branch of 912 does today.
@@ -57,42 +59,43 @@ WebSearchTool20260318 = "web_search_20260318"
 # -- the Messages request: top-level fields --------------------------------------------------------
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "messages(\\.<UserMessageParam>(\\.(content|role))?)?"
-target = "works"
+target = "works|partly"
 expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "other"}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "messages\\.<AssistantMessageParam>(\\.(content|role))?"
-target = "works"
+target = "works|partly"
 expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "messages\\.<SystemMessageParam>(\\.(content(\\.(text|type))?|role))?"
-target = "works"
+target = "works|partly"
 expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "text", "text": "b"}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "messages\\.<SystemMessageParam>\\.clear_at(\\.=(?P<value>\\w+))?"
-target = "works"
+target = "works|partly"
 expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}]}'
-today = "silent"
+name = "clear_at"
+today = "ignored"
 why = "no issue"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "messages\\.<SystemMessageParam>\\.output_config(\\..*)?"
 target = "partly"
@@ -100,19 +103,17 @@ expect = ["served", "mapped", "ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "output_config": {"effort": "low"}}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}]}'
 name = "output_config"
-today = "silent"
-why = "915"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<SystemMessageParam>\.content\.<TextBlockParam>(\.(text|type))?'
-target = "works"
+target = "works|partly"
 expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "text", "text": "b"}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<SystemMessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
 target = "partly|not supported"
@@ -124,7 +125,7 @@ today = "refused"
 why = "no issue"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "messages\\.<SystemMessageParam>\\.content\\.(?P<name>cache_control|citations)(\\..*)?"
 target = "not supported"
@@ -133,15 +134,15 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "c
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "system(\\.(text|type))?"
-target = "works"
+target = "works|partly"
 expect = ["served"]
 send = '{"system": [{"type": "text", "text": "b"}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "system\\.(?P<name>cache_control|citations)(\\..*)?"
 target = "not supported"
@@ -150,7 +151,7 @@ send = '{"system": [{"type": "text", "text": "b", "$name": {"type": "x"}}]}'
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "max_tokens"
 target = "partly"
@@ -158,7 +159,7 @@ expect = ["served"]
 send = '{"max_tokens": 5}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "model"
 target = "partly"
@@ -167,7 +168,7 @@ send = '{"model": "ragon"}'
 name = "model"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "model\\.=(?P<value>.*)"
 target = "partly"
@@ -176,7 +177,7 @@ send = '{"model": "$value"}'
 name = "model"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "stream"
 target = "works"
@@ -184,7 +185,7 @@ expect = ["served"]
 send = '{"stream": true}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "stop_sequences"
 target = "works"
@@ -192,7 +193,7 @@ expect = ["served"]
 send = '{"stop_sequences": ["END"]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "metadata(\\..*)?"
 target = "partly"
@@ -203,7 +204,7 @@ today = "ignored"
 why = "911"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "service_tier(\\.=(auto|standard_only))?"
 target = "partly"
@@ -212,7 +213,7 @@ send = '{"service_tier": "auto"}'
 name = "service_tier"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "output_config(\\.format(\\.(schema|type))?)?"
 target = "partly"
@@ -221,18 +222,16 @@ send = '{"output_config": {"format": {"type": "json_schema", "schema": {"type": 
 name = "output_config.format"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "output_config\\.effort(\\.=(?P<value>\\w+))?"
 target = "partly"
 expect = ["mapped"]
 send = '{"output_config": {"effort": "low"}}'
 name = "output_config.effort"
-today = "ignored"
-why = "915"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "output_config\\.task_budget(\\..*)?"
 target = "partly"
@@ -241,27 +240,45 @@ send = '{"output_config": {"task_budget": {"type": "tokens", "total": 9}}}'
 name = "output_config.task_budget"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "thinking\\.<ThinkingConfig(?P<config>\\w+)>\\.display\\.=omitted"
+target = "not supported"
+expect = ["ignored"]
+send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"}}'
+name = "thinking"
+today = "mapped"
+why = "table"
+
+[[rule]]
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "thinking\\.<ThinkingConfig(?P<config>\\w+)>\\.display(\\..*)?"
 target = "not supported"
 expect = ["ignored"]
-send = '{"thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"}}'
-name = "thinking"
+send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "summarized"}}'
+name = "thinking.display"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "thinking\\.<ThinkingConfig\\w+>\\.block_binding(\\..*)?"
+target = "partly"
+expect = ["ignored"]
+send = '{"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}'
+name = "thinking.block_binding"
+
+[[rule]]
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "thinking(\\..*)?"
 target = "partly"
 expect = ["mapped"]
-send = '{"thinking": {"type": "enabled", "budget_tokens": 1024}}'
+send = '{"max_tokens": 2048, "thinking": {"type": "enabled", "budget_tokens": 1024}}'
 name = "thinking"
-today = "ignored"
-why = "915"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = "(?P<name>billing_policy|cache_control|compaction|container|context_management|diagnostics|fallback_credit_token|fallbacks|inference_geo|mcp_servers|output_format|speed|thread)(\\..*)?"
 target = "not supported"
@@ -272,7 +289,7 @@ name = "$name"
 # -- the Messages request: blocks of a turn -------------------------------------------------------
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<TextBlockParam>\.(?P<name>cache_control|citations)(\..*)?'
 target = "not supported"
@@ -281,15 +298,15 @@ block = '{"type": "text", "text": "b", "$name": {"type": "x"}}'
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<TextBlockParam>(\.(text|type))?'
-target = "works"
+target = "works|partly"
 expect = ["served"]
 block = '{"type": "text", "text": "b"}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.(?P<name>cache_control|citations|context)(\..*)?'
 target = "not supported"
@@ -298,7 +315,7 @@ block = '{"type": "document", "source": {"type": "text", "media_type": "text/pla
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.title'
 target = "partly"
@@ -308,7 +325,7 @@ bare = '{"type": "document", "source": {"type": "text", "media_type": "text/plai
 name = "title"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>(\.(type|source))?(\.<PlainTextSource>(\..*)?)?'
 target = "partly"
@@ -317,7 +334,7 @@ block = '{"type": "document", "source": {"type": "text", "media_type": "text/pla
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<Base64PDFSource>(\..*)?'
 target = "partly"
@@ -326,7 +343,7 @@ block = '{"type": "document", "source": {"type": "base64", "media_type": "applic
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<URLPDFSource>(\..*)?'
 target = "partly"
@@ -335,7 +352,7 @@ block = '{"type": "document", "source": {"type": "url", "url": "https://example.
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<FileDocumentSource>(\..*)?'
 target = "not supported"
@@ -344,7 +361,7 @@ block = '{"type": "document", "source": {"type": "file", "file_id": "f"}}'
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.cache_control(\..*)?'
 target = "not supported"
@@ -353,7 +370,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 name = "cache_control"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.transformations(\..*)?'
 target = "partly"
@@ -362,7 +379,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 name = "transformations"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
 target = "partly"
@@ -371,7 +388,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 says = "takes images as base64 data only, not by url"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<FileImageSource>(\..*)?'
 target = "not supported"
@@ -380,7 +397,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 says = "takes images as base64 data only, not by file"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
@@ -389,7 +406,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<TextBlockParam>\.(?P<name>cache_control|citations)(\..*)?'
 target = "not supported"
@@ -398,7 +415,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<TextBlockParam>(\.(text|type))?'
 target = "works|partly"
@@ -407,7 +424,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>(\.(content|type))?'
 target = "partly"
@@ -416,7 +433,7 @@ block = '{"type": "document", "source": {"type": "content", "content": [{"type":
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<SearchResultBlockParam>(\.content)?\.(?P<name>cache_control|citations)(\..*)?'
 target = "not supported"
@@ -425,16 +442,16 @@ block = '{"type": "search_result", "source": "s", "title": "t", "content": [{"ty
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<SearchResultBlockParam>(\.(content(\.(text|type))?|source|title|type))?'
-target = "works"
+target = "works|partly"
 expect = ["mapped"]
 block = '{"type": "search_result", "source": "s", "title": "t", "content": [{"type": "text", "text": "b"}]}'
 name = "search_result"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.(?P<name>cache_control)(\..*)?'
 target = "not supported"
@@ -443,7 +460,7 @@ block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.transformations(\..*)?'
 target = "partly"
@@ -452,7 +469,7 @@ block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png
 name = "transformations"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<Base64ImageSource>\.media_type\.=(?P<value>.*)'
 target = "partly"
@@ -460,7 +477,7 @@ expect = ["served"]
 block = '{"type": "image", "source": {"type": "base64", "media_type": "$value", "data": "eA=="}}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>(\.(type|source))?(\.<Base64ImageSource>(\.\w+)?)?'
 target = "partly"
@@ -468,7 +485,7 @@ expect = ["served"]
 block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
 target = "partly"
@@ -477,7 +494,7 @@ block = '{"type": "image", "source": {"type": "url", "url": "https://example.com
 says = "takes images as base64 data only, not by url"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<FileImageSource>(\..*)?'
 target = "not supported"
@@ -486,7 +503,7 @@ block = '{"type": "image", "source": {"type": "file", "file_id": "f"}}'
 says = "takes images as base64 data only, not by file"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly|not supported"
@@ -495,7 +512,7 @@ block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png
 says = "an image block is not supported in this turn"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>\.cache_control(\..*)?'
 target = "not supported"
@@ -504,7 +521,7 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant",
 name = "cache_control"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>\.caller(\..*)?'
 target = "partly"
@@ -512,11 +529,9 @@ expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}, "caller": {"type": "direct"}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 name = "caller"
-today = "silent"
-why = "no issue"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>\.toolset_name'
 target = "partly"
@@ -524,11 +539,9 @@ expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}, "toolset_name": "s"}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 name = "toolset_name"
-today = "silent"
-why = "no issue"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<ToolUseBlockParam>(\.(id|input|name|type))?'
 target = "partly"
@@ -536,7 +549,7 @@ expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.cache_control(\..*)?'
 target = "not supported"
@@ -545,7 +558,7 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant",
 name = "cache_control"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.is_error'
 target = "partly"
@@ -554,7 +567,7 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant",
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.status(\..*)?'
 target = "partly"
@@ -562,11 +575,9 @@ expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b", "status": "failed"}]}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 name = "status"
-today = "silent"
-why = "no issue"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.toolset_name'
 target = "partly"
@@ -574,11 +585,9 @@ expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b", "toolset_name": "s"}]}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 name = "toolset_name"
-today = "silent"
-why = "no issue"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>(\.(content|tool_use_id|type))?'
 target = "partly"
@@ -586,7 +595,7 @@ expect = ["served"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "b"}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<TextBlockParam>(\.(text|type))?'
 target = "works|partly"
@@ -595,7 +604,7 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant",
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<SearchResultBlockParam>(\..*)?'
 target = "works|partly"
@@ -605,7 +614,7 @@ without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistan
 name = "search_result"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
@@ -614,7 +623,7 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant",
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>(\.source\.<ContentBlockSource>\.content\.<TextBlockParam>)?\.(?P<name>cache_control|citations|context)(\..*)?'
 target = "not supported"
@@ -624,7 +633,7 @@ without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistan
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<FileDocumentSource>(\..*)?'
 target = "not supported"
@@ -634,7 +643,7 @@ without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistan
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<URLPDFSource>(\..*)?'
 target = "partly"
@@ -644,7 +653,7 @@ without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistan
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>(\..*)?'
 target = "partly|works"
@@ -654,7 +663,7 @@ without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistan
 name = "document"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
@@ -663,7 +672,7 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant",
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(?P<type>\w+)>(\..*)?'
 target = "partly|not supported"
@@ -673,18 +682,34 @@ without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistan
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
-case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>(Redacted)?ThinkingBlockParam)>(\..*)?'
+case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<(?P<type>(Redacted)?ThinkingBlockParam)>(\..*)?'
 target = "partly"
-expect = ["served"]
+expect = ["refused"]
 block = '{"type": "$type"}'
-name = "$type"
-today = "ignored"
-why = "915"
+says = "may only be in an assistant message"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<(?P<type>RedactedThinkingBlockParam)>(\..*)?'
+target = "partly"
+expect = ["ignored"]
+block = '{"type": "$type", "data": "x"}'
+name = "$type"
+
+# `$signature` is the one the node gave the same text in an answer.
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ThinkingBlockParam>(\..*)?'
+target = "partly"
+expect = ["served"]
+block = '{"type": "thinking", "thinking": "b", "signature": "$signature"}'
+
+[[rule]]
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<WebSearchToolResultBlockParam>(\..*)?'
 target = "not supported"
@@ -696,7 +721,7 @@ today = "served"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<WebSearchToolResultBlockParam>(\..*)?'
 target = "partly"
@@ -708,7 +733,7 @@ today = "ignored"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<WebFetchToolResultBlockParam>(\..*)?'
 target = "not supported"
@@ -720,7 +745,7 @@ today = "served"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<AssistantMessageParam>\.content\.<WebFetchToolResultBlockParam>(\..*)?'
 target = "partly"
@@ -732,7 +757,7 @@ today = "ignored"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>ServerToolUseBlockParam|Web(Search|Fetch)ToolResultBlockParam)>(\..*)?'
 target = "partly"
@@ -743,7 +768,7 @@ today = "ignored"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
 target = "partly|not supported"
@@ -752,7 +777,7 @@ block = '{"type": "$type"}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(?P<type>\w+)>(\..*)?'
 target = "works"
@@ -765,7 +790,7 @@ why = "table"
 # -- the Messages request: tools -------------------------------------------------------------------
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<Tool>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
 target = "not supported|partly"
@@ -774,7 +799,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}, "$name": tr
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<Tool>\.input_examples'
 target = "partly"
@@ -783,7 +808,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}, "input_exam
 name = "input_examples"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools(\.<Tool>(\.(name|type|input_schema(\..*)?))?)?'
 target = "partly"
@@ -791,7 +816,7 @@ expect = ["served"]
 send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<Tool>\.(?P<name>description|strict)'
 target = "partly"
@@ -800,7 +825,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}, "strict": t
 without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}]}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolBash)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
 target = "not supported|partly"
@@ -809,7 +834,7 @@ send = '{"tools": [{"type": "$type", "name": "bash", "$name": true}]}'
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolBash)\w*)>\.input_examples'
 target = "partly"
@@ -818,7 +843,7 @@ send = '{"tools": [{"type": "$type", "name": "bash", "input_examples": [{}]}]}'
 name = "input_examples"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolBash)\w*)>(\..*)?'
 target = "partly"
@@ -827,7 +852,7 @@ send = '{"tools": [{"type": "$type", "name": "bash"}]}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor2024|ToolTextEditor20250124)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
 target = "not supported|partly"
@@ -836,7 +861,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_editor", "$name": true
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor2024|ToolTextEditor20250124)\w*)>\.input_examples'
 target = "partly"
@@ -845,7 +870,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_editor", "input_exampl
 name = "input_examples"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor2024|ToolTextEditor20250124)\w*)>(\..*)?'
 target = "partly"
@@ -854,7 +879,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_editor"}]}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
 target = "not supported|partly"
@@ -863,7 +888,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool", "$na
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>\.input_examples'
 target = "partly"
@@ -872,7 +897,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool", "inp
 name = "input_examples"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>\.max_characters'
 target = "partly"
@@ -881,7 +906,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool", "max
 name = "max_characters"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(ToolTextEditor)\w*)>(\..*)?'
 target = "partly"
@@ -890,7 +915,7 @@ send = '{"tools": [{"type": "$type", "name": "str_replace_based_edit_tool"}]}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(MemoryTool)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
 target = "not supported|partly"
@@ -899,7 +924,7 @@ send = '{"tools": [{"type": "$type", "name": "memory", "$name": true}]}'
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(MemoryTool)\w*)>\.input_examples'
 target = "partly"
@@ -908,7 +933,7 @@ send = '{"tools": [{"type": "$type", "name": "memory", "input_examples": [{}]}]}
 name = "input_examples"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(MemoryTool)\w*)>(\..*)?'
 target = "partly"
@@ -917,7 +942,7 @@ send = '{"tools": [{"type": "$type", "name": "memory"}]}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(WaitTool)\w*)>\.(?P<name>allowed_callers|cache_control|defer_loading|eager_input_streaming)(\..*)?'
 target = "not supported|partly"
@@ -926,7 +951,7 @@ send = '{"tools": [{"type": "$type", "name": "wait", "$name": true}]}'
 name = "$name"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>(WaitTool)\w*)>(\..*)?'
 target = "partly"
@@ -935,7 +960,7 @@ send = '{"tools": [{"type": "$type", "name": "wait"}]}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>WebSearchTool\w+)>(\..*)?'
 target = "not supported"
@@ -944,7 +969,7 @@ send = '{"tools": [{"type": "$type", "name": "web_search", "cache_control": {"ty
 name = "cache_control|$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>WebSearchTool\w+)>(\..*)?'
 target = "partly"
@@ -955,7 +980,7 @@ today = "ignored"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>WebFetchTool\w+)>(\..*)?'
 target = "not supported"
@@ -964,7 +989,7 @@ send = '{"tools": [{"type": "$type", "name": "web_fetch", "cache_control": {"typ
 name = "cache_control|$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>WebFetchTool\w+)>(\..*)?'
 target = "partly"
@@ -975,7 +1000,7 @@ today = "ignored"
 why = "912"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tools\.<(?P<type>\w+)>(\..*)?'
 target = "partly|not supported"
@@ -984,7 +1009,7 @@ send = '{"tools": [{"type": "$type"}]}'
 name = "$type"
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tool_choice\.<ToolChoice\w+>\.disable_parallel_tool_use'
 target = "partly"
@@ -993,7 +1018,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_cho
 without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any"}}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tool_choice\.<ToolChoiceAuto>(\.type)?'
 target = "partly"
@@ -1002,7 +1027,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_cho
 without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any"}}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tool_choice(\.<ToolChoiceAny>(\.type)?)?'
 target = "partly"
@@ -1011,7 +1036,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_cho
 without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto"}}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tool_choice\.<ToolChoiceNone>(\.type)?'
 target = "partly"
@@ -1020,7 +1045,7 @@ send = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_cho
 without = '{"tools": [{"name": "n", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto"}}'
 
 [[rule]]
-scope = "messages"
+scope = "(messages|count_tokens)"
 kind = "body"
 case = 'tool_choice\.<ToolChoiceTool>(\.(type|name))?'
 target = "partly"
@@ -1116,8 +1141,6 @@ target = "not supported"
 expect = ["ignored"]
 see = "header"
 send = '{"anthropic-beta": "$name"}'
-today = "answered"
-why = "915"
 
 [[rule]]
 scope = "(messages|models?|count_tokens|HTTP|anthropic-python|anthropic-typescript|claude-.*)"
@@ -1176,8 +1199,6 @@ case = "x-should-retry"
 target = "partly"
 expect = ["present"]
 see = "answer header"
-today = "absent"
-why = "915"
 
 [[rule]]
 scope = "HTTP"
@@ -1192,12 +1213,20 @@ see = "answer header"
 [[rule]]
 scope = "HTTP"
 kind = "error|error-type"
+case = "(429:)?rate_limit_error"
+target = "not supported"
+expect = ["absent"]
+see = "error"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "HTTP"
+kind = "error|error-type"
 case = "(504:)?timeout_error"
 target = "partly"
 expect = ["present"]
 see = "error"
-today = "absent"
-why = "915"
 
 [[rule]]
 scope = "HTTP"
@@ -1215,7 +1244,7 @@ target = "partly"
 expect = ["present"]
 see = "error"
 today = "absent"
-why = "915"
+why = "no issue"
 
 [[rule]]
 scope = "(messages|models?|count_tokens|HTTP)"
@@ -1233,7 +1262,7 @@ target = "partly"
 expect = ["present"]
 see = "body"
 today = "absent"
-why = "915"
+why = "no issue"
 
 [[rule]]
 scope = "HTTP error"
@@ -1252,8 +1281,6 @@ case = "signature_delta|thinking_delta"
 target = "partly"
 expect = ["present"]
 see = "event"
-today = "absent"
-why = "915"
 
 [[rule]]
 scope = "signature_delta|thinking_delta"
@@ -1262,8 +1289,6 @@ case = ".*"
 target = "partly"
 expect = ["present"]
 see = "event"
-today = "absent"
-why = "915"
 
 [[rule]]
 scope = "messages"
@@ -1328,12 +1353,38 @@ see = "event"
 [[rule]]
 scope = "messages"
 kind = "response"
-case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<(Redacted)?ThinkingBlock>(\..*)?'
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<ThinkingBlock>(\..*)?'
+target = "partly"
+expect = ["present"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.(<RawContentBlockStartEvent>\.content_block|(<RawMessageStartEvent>\.message\.)?content)\.<RedactedThinkingBlock>(\..*)?'
+target = "partly"
+expect = ["absent"]
+see = "body"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<ThinkingDelta>\.estimated_tokens'
 target = "partly"
 expect = ["present"]
 see = "body"
 today = "absent"
-why = "915"
+why = "no issue"
+
+[[rule]]
+scope = "messages"
+kind = "response"
+case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<SignatureDelta>(\..*)?'
+target = "not supported"
+expect = ["absent"]
+see = "body"
+today = "present"
+why = "table"
 
 [[rule]]
 scope = "messages"
@@ -1342,8 +1393,6 @@ case = '<Message>\.<RawContentBlockDeltaEvent>\.delta\.<(Thinking|Signature)Delt
 target = "works|partly"
 expect = ["present"]
 see = "body"
-today = "absent"
-why = "915"
 
 [[rule]]
 scope = "messages"
@@ -1353,7 +1402,7 @@ target = "partly"
 expect = ["present"]
 see = "body"
 today = "absent"
-why = "915"
+why = "no issue"
 
 [[rule]]
 scope = "messages"
@@ -1578,23 +1627,37 @@ see = "route"
 
 [[rule]]
 scope = "count_tokens"
-kind = "route|body|response|error"
+kind = "route"
 case = ".*"
 target = "works|partly"
 expect = ["answered"]
 see = "route"
-today = "not_found"
-why = "915"
 
 [[rule]]
 scope = "count_tokens"
-kind = "route|body|response|error"
-case = ".*"
+kind = "response"
+case = "<MessageTokensCount>"
 target = "not supported"
-expect = ["ignored", "absent"]
-see = "route"
-today = "not_found"
-why = "915"
+expect = ["absent"]
+see = "body"
+today = "present"
+why = "table"
+
+[[rule]]
+scope = "count_tokens"
+kind = "response"
+case = '<MessageTokensCount>(\.input_tokens)?'
+target = "works|partly"
+expect = ["present"]
+see = "body"
+
+[[rule]]
+scope = "count_tokens"
+kind = "response"
+case = '<MessageTokensCount>\.context_management(\..*)?'
+target = "not supported"
+expect = ["absent"]
+see = "body"
 
 [[rule]]
 scope = "route"
@@ -1603,5 +1666,3 @@ case = ".*"
 target = "not supported"
 expect = ["not_found"]
 see = "route"
-today = "another shape"
-why = "915"

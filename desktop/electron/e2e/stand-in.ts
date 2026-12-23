@@ -110,15 +110,32 @@ const fs = require("fs");
 fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 // Airgapped on while the test has left a file saying so (links.e2e.ts).
 // ragon desk shell-path <folder>: nothing printed, as the launcher answers for a code project (the PATH is left alone).
-// ragon desk undo -C <folder> --list | --change <n>: over the folder's own list; a snapshot here is one file's text.
+// The folder’s Undo list: each stand-in snapshot stores one file’s text.
 if (process.argv[2] === "desk" && process.argv[3] === "undo") {
   const folder = process.argv[5];
   const file = require("path").join(process.env.CODEX_HOME, "desk", "undo", require("crypto").createHash("sha256").update(folder).digest("hex"), "snapshots.json");
   const list = JSON.parse(fs.readFileSync(file, "utf8"));
   if (process.argv[6] === "--list") { console.log(JSON.stringify(list)); process.exit(0); }
-  const picked = list.find((entry) => entry.id === Number(process.argv[7]));
+  const task = process.argv[7];
+  const scoped = process.argv[6] === "--latest-for-task";
+  let picked;
+  if (scoped) {
+    let newest = Infinity;
+    for (const entry of list.slice().reverse()) {
+      if (entry.task_id !== task) break;
+      if (entry.id > newest) continue;
+      if (entry.stepped_to) { newest = entry.stepped_to; continue; }
+      if (fs.readFileSync(require("path").join(folder, entry.file), "utf8") !== entry.content) {
+        picked = entry;
+        break;
+      }
+    }
+  } else {
+    picked = list.find((entry) => entry.id === Number(task));
+  }
+  if (!picked) { console.error("There is no saved change to undo."); process.exit(1); }
   const place = require("path").join(folder, picked.file);
-  const saved = { ...picked, id: list.length + 1, kind: "before_undo", task_start: false, content: fs.readFileSync(place, "utf8") };
+  const saved = { ...picked, id: list.at(-1).id + 1, kind: "before_undo", task_start: false, content: fs.readFileSync(place, "utf8"), stepped_to: scoped ? picked.id : undefined };
   fs.writeFileSync(place, picked.content);
   fs.writeFileSync(file, JSON.stringify([...list, saved]));
   console.log(JSON.stringify({ restored: { id: picked.id }, saved_present: { id: saved.id } }));

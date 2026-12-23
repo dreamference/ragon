@@ -29,6 +29,7 @@ from dreamference.node.join_transport import (
     PAIRING_STATUS_PATH,
 )
 from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_settings import (
@@ -104,7 +105,7 @@ class SecondaryPairing:
     def _choose(cls, primaries: list[dict[str, str]]) -> tuple[str, int, str | None] | None:
         for index, advert in enumerate(primaries, 1):
             # Service names are network data. Do not allow terminal control characters.
-            label = "".join(char for char in advert["name"] if char.isprintable())
+            label = "".join(char for char in NodeBrowser.title(advert) if char.isprintable())
             address = "".join(char for char in advert["address"] if char.isprintable())
             sys.stdout.write(f"  {index}. {label} ({address})\n")
         while True:

@@ -1208,7 +1208,24 @@ class ModelMatrixRegistry:
         Returns:
             list[dict[str, Any]]: The applicable assets (`repo`, `revision`, `flag`), possibly empty.
         """
-        overrides = cls.get_launch_overrides(model_key, engine)
+        return cls.assets_of(cls.get_launch_overrides(model_key, engine))
+
+    @staticmethod
+    def without_drafter(recipe: dict[str, Any]) -> dict[str, Any]:
+        """Copies a recipe without its drafter and the drafter's own assets (the sparse head)."""
+        cut = dict(recipe)
+        cut.pop("speculative_config", None)
+        if cut.get("engine_assets"):
+            cut["engine_assets"] = [
+                asset
+                for asset in cut["engine_assets"]
+                if asset.get("feature") != QWEN38_SPARSE_HEAD_ASSET["feature"]
+            ]
+        return cut
+
+    @classmethod
+    def assets_of(cls, overrides: dict[str, Any]) -> list[dict[str, Any]]:
+        """The engine assets a given (possibly cut) recipe reads, as `get_engine_assets` decides."""
         engine = cls.engine_of(overrides)
         features = set(overrides.get("engine_features") or [])
         return [

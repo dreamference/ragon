@@ -611,6 +611,18 @@ def _same(left: object, right: object) -> bool:
     return type(left) is type(right) and left == right
 
 
+def forced_power(action: object, inputs: object) -> bool:
+    """Whether this is a reboot or shutdown the admin forced (RQ-30.2).
+
+    It ends every job with the machine, so a node's change lock (§5.2) does not hold it.
+    """
+    return (
+        action in ("node.reboot", "node.shutdown")
+        and isinstance(inputs, Mapping)
+        and inputs.get("force") is True
+    )
+
+
 def effective(
     action: str, inputs: Mapping[str, Any], section: Section | None = None
 ) -> dict[str, Any]:

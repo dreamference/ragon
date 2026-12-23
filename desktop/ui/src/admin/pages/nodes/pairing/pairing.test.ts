@@ -1,9 +1,14 @@
-import { createElement as h } from "react";
+// @vitest-environment happy-dom
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { connectAdmin, webAdminMessage } from "../../../production";
-import { PairingQueue } from "./PairingPanel";
+import { PairingPanel, PairingQueue } from "./PairingPanel";
 import type { PendingPairing } from "./api";
+import { pairingText as text } from "./text";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const id = "a".repeat(32);
 const code = "ABCD-EFGH-JKMN-PQRS";
@@ -96,4 +101,34 @@ it("reads the web page's queue from the v1 route of the primary", async () => {
   await webAdminMessage(queueMessage);
   expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api/admin/v1/nodes/${primary}/pairing-requests`,
     expect.objectContaining({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" }));
+});
+
+/** The mounted panel over a queue whose answer each test can change between reads. */
+async function mounted(first: Reply) {
+  const reply = { ...first };
+  const { api } = await fixture(reply);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(h(PairingPanel, { api })));
+  return { host, reply, unmount: () => { act(() => root.unmount()); host.remove(); } };
+}
+
+it("says that the first read failed and shows the queue once a refresh reads it", async () => {
+  const { host, reply, unmount } = await mounted({ status: 502, body: { error: { code: "target_unavailable" } } });
+  expect(host.querySelector("[role=status]")?.textContent).toBe(text.unread);
+  const refresh = host.querySelector("button")!;
+  await act(async () => refresh.click());
+  expect(host.querySelector("[role=status]")?.textContent).toBe(text.unread);
+  Object.assign(reply, { status: 200, body: { items: [pending] } });
+  await act(async () => refresh.click());
+  expect(host.querySelector("[role=status]")?.textContent).toBe("");
+  expect(host.textContent).toContain(code);
+  expect(refresh.isConnected).toBe(true);
+  unmount();
+});
+
+it.each([404, 403])("stays hidden when the first read answers %i", async status => {
+  const { host, unmount } = await mounted({ status, body: disabled.body });
+  expect(host.innerHTML).toBe("");
+  unmount();
 });

@@ -92,6 +92,19 @@ const scenarios = {
     } finally {
       await context.close();
     }
+    // Without a sign-in the callback page asks once more, then stays: it never loops.
+    const stranger = await browser.newContext({ baseURL: cfg.url });
+    try {
+      const page = await stranger.newPage();
+      const asked = [];
+      page.on("request", r => { if (r.isNavigationRequest()) asked.push(r.url()); });
+      await page.goto("/forge/user/oauth2/ragon/callback?state=stranger&code=sample");
+      await page.waitForTimeout(2000);
+      check("7 a signed-out callback asks exactly once more and stays", asked.length === 2 &&
+        (await page.textContent("p")).includes("Sign in to Ragon in this browser"), asked.length);
+    } finally {
+      await stranger.close();
+    }
   },
 
   // Row 54: the Account page's own form, a wrong then the right password.

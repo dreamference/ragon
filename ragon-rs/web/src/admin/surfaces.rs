@@ -2039,7 +2039,8 @@ pub(super) async fn node_resource(
             no_store(answer(StatusCode::OK, paged))
         }
         // The primary's accounts service owns the switch, the live check of the admin's session and
-        // the approval's own audit line; a switch that is off answers 404 `unknown_url` here too.
+        // the approval's own audit line; a switch that is off answers 404 `unknown_url` here too, and
+        // the dashboard's read of a queue that does not exist leaves no line.
         "pairingRequests" | "approvePairing" => {
             if caller.owner || caller.key.is_some() {
                 return refuse(StatusCode::FORBIDDEN, "scope_refused");
@@ -2082,7 +2083,9 @@ pub(super) async fn node_resource(
             let upstream = match answered {
                 Ok((_, upstream)) => upstream,
                 Err(refused) => {
-                    record("failed");
+                    if approving || refused.status() != StatusCode::NOT_FOUND {
+                        record("failed");
+                    }
                     return refused;
                 }
             };
@@ -2101,7 +2104,8 @@ pub(super) async fn node_resource(
                             "id": row["id"].as_str()?,
                             "nodeId": row["node_id"].as_str()?,
                             "code": row["code"].as_str()?,
-                            "expires": row["expires"].as_u64()?,
+                            // The service keeps fractions of a second; the published schema is whole ones.
+                            "expires": row["expires"].as_f64()? as u64,
                         }))
                     })
                     .collect()

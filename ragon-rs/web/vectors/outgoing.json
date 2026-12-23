@@ -1869,11 +1869,11 @@
       "accept": false
     },
     {
-      "name": "an answers-only link sends initialize with who it is and nothing else (no capabilities)",
+      "name": "an answers-only link sends initialize with who it is and the capabilities the server sets, not its own",
       "profile": "answers",
       "message": {"method": "initialize", "params": {"clientInfo": {"name": "bridge", "title": null, "version": "1", "extra": "x"}, "capabilities": {"experimentalApi": true, "optOutNotificationMethods": ["thread/started"]}}, "id": 1020},
       "accept": true,
-      "out": {"id": 1020, "method": "initialize", "params": {"clientInfo": {"name": "bridge", "title": null, "version": "1"}}}
+      "out": {"id": 1020, "method": "initialize", "params": {"clientInfo": {"name": "bridge", "title": null, "version": "1"}, "capabilities": {"experimentalApi": true}}}
     },
     {
       "name": "an answers-only link sends the initialized notification",

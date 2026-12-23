@@ -976,6 +976,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const seeded = capabilityFromNode(node);
       if (seeded) nodeSources.set(node.id, seeded);
     }
+    available = available.map(action => ({ ...action, accepts: Object.keys(object(actions[action.id]).inputs ?? {}) }));
     // A locked box answers 423 to any Admin read: one list of the primary's operations tells at load.
     const hasOperations =
       nextCatalogue.messages !== null &&

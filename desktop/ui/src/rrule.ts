@@ -388,13 +388,8 @@ export function formatUtcIso(ms: number): string {
 
 function applySetPos<T>(items: T[], bySetPos: number[] | null): T[] {
   if (!bySetPos || bySetPos.length === 0) return items;
-  const out: T[] = [];
-  const len = items.length;
-  for (const pos of bySetPos) {
-    const idx = pos > 0 ? pos - 1 : len + pos;
-    if (idx >= 0 && idx < len) out.push(items[idx]);
-  }
-  return out;
+  const picked = new Set(bySetPos.map((pos) => (pos > 0 ? pos - 1 : items.length + pos)));
+  return items.filter((_, idx) => picked.has(idx));
 }
 
 function expandTimesOnDay(
@@ -423,7 +418,10 @@ function matchingMonthDays(year: number, month: number, parsed: ParsedRrule, anc
       const resolved = md > 0 ? md : dim + 1 + md;
       if (resolved >= 1 && resolved <= dim) set.add(resolved);
     }
-    days = [...set].sort((a, b) => a - b);
+    // BYDAY beside BYMONTHDAY narrows it (Friday the 13th): only days that match both.
+    days = [...set]
+      .filter((d) => !parsed.byDay?.length || parsed.byDay.some((spec) => spec.day === weekdayCodeOf(year, month, d)))
+      .sort((a, b) => a - b);
   } else if (parsed.byDay && parsed.byDay.length > 0) {
     const set = new Set<number>();
     for (const spec of parsed.byDay) {
@@ -443,6 +441,32 @@ function matchingMonthDays(year: number, month: number, parsed: ParsedRrule, anc
     days = anchorDay <= dim ? [anchorDay] : [];
   }
   return days;
+}
+
+/** The local dates of one year of a YEARLY rule, as the runner's `yearly_dates` expands them. */
+function matchingYearDates(year: number, parsed: ParsedRrule, anchor: LocalDateTime): { month: number; day: number }[] {
+  const inMonths = (months: number[]) =>
+    months.flatMap((month) => matchingMonthDays(year, month, parsed, anchor.day).map((day) => ({ month, day })));
+  if (parsed.byMonth) return inMonths(parsed.byMonth);
+  const allMonths = Array.from({ length: 12 }, (_, idx) => idx + 1);
+  if (parsed.byMonthDay?.length) return inMonths(allMonths);
+  if (!parsed.byDay?.length) return inMonths([anchor.month]);
+  // BYDAY alone counts its weekdays, and the ordinals, over the whole year.
+  const jan1 = dayEpochDays(year, 1, 1);
+  const total = isLeapYear(year) ? 366 : 365;
+  const picked = new Set<number>();
+  for (const spec of parsed.byDay) {
+    const first = (WEEKDAY_CODES.indexOf(spec.day) - weekdayIndex(year, 1, 1) + 7) % 7;
+    const matching: number[] = [];
+    for (let offset = first; offset < total; offset += 7) matching.push(offset);
+    if (spec.ordinal === null) {
+      for (const offset of matching) picked.add(offset);
+    } else {
+      const idx = spec.ordinal > 0 ? spec.ordinal - 1 : matching.length + spec.ordinal;
+      if (idx >= 0 && idx < matching.length) picked.add(matching[idx]);
+    }
+  }
+  return [...picked].sort((a, b) => a - b).map((offset) => fromEpochDays(jan1 + offset));
 }
 
 /**
@@ -505,11 +529,13 @@ export function previewRrule(options: {
   let lastEmitted = -Infinity;
 
   const acceptPeriodCandidates = (periodInstants: number[]): boolean => {
-    const ordered = applySetPos(periodInstants, parsed.bySetPos);
+    const inOrder = [...new Set(periodInstants)].sort((a, b) => a - b);
+    const ordered = applySetPos(inOrder, parsed.bySetPos);
     for (const ts of ordered) {
       if (ts < anchorMs) continue;
       if (parsed.untilMs !== null && ts > parsed.untilMs) return true;
-      if (ts === lastEmitted) continue;
+      // Two local times of one spring-forward gap can fall on the same instant.
+      if (ts <= lastEmitted) continue;
       lastEmitted = ts;
       totalCounted += 1;
       if (ts > options.afterMs) {
@@ -541,21 +567,24 @@ export function previewRrule(options: {
       if (acceptPeriodCandidates([ts])) break;
     }
   } else if (parsed.freq === "HOURLY") {
-    const stepMs = interval * 3600_000;
-    const baseHourMs = Math.floor(anchorMs / 3600_000) * 3600_000;
+    // The hours are those of the wall clock, as in the runner: cut in UTC they would be half an
+    // hour off in a zone such as Asia/Kolkata. `localHours` counts wall-clock hours since 1970.
+    const localHours = (l: LocalDateTime) => dayEpochDays(l.year, l.month, l.day) * 24 + l.hour;
+    const baseHour = localHours(anchorLocal);
     let startStep = 0;
-    if (parsed.count === null && options.afterMs > baseHourMs) {
-      startStep = Math.max(0, Math.floor((options.afterMs - baseHourMs) / stepMs) - 2);
+    if (parsed.count === null && options.afterMs > anchorMs) {
+      const afterHour = localHours(utcToLocal(options.afterMs, effectiveTz));
+      startStep = Math.max(0, Math.floor((afterHour - baseHour) / interval) - 2);
     }
     const mins = parsed.byMinute ?? [anchorLocal.minute];
     for (let i = startStep; i < startStep + maxIterations; i++) {
-      const hourStart = baseHourMs + i * stepMs;
-      const loc = utcToLocal(hourStart, effectiveTz);
+      const slot = baseHour + i * interval;
+      const loc = { ...fromEpochDays(Math.floor(slot / 24)), hour: ((slot % 24) + 24) % 24 };
       if (parsed.byMonth && !parsed.byMonth.includes(loc.month)) continue;
       if (parsed.byMonthDay && !matchingMonthDays(loc.year, loc.month, parsed, anchorLocal.day).includes(loc.day)) continue;
       if (parsed.byDay && !parsed.byDay.some((d) => d.day === weekdayCodeOf(loc.year, loc.month, loc.day))) continue;
       if (parsed.byHour && !parsed.byHour.includes(loc.hour)) continue;
-      const candidates = mins.map((m) => hourStart + m * 60_000);
+      const candidates = expandTimesOnDay(loc.year, loc.month, loc.day, [loc.hour], mins, effectiveTz);
       if (acceptPeriodCandidates(candidates)) break;
     }
   } else if (parsed.freq === "DAILY") {
@@ -634,14 +663,8 @@ export function previewRrule(options: {
   } else if (parsed.freq === "YEARLY") {
     for (let yStep = 0; yStep < 500; yStep++) {
       const year = anchorLocal.year + yStep * interval;
-      const months = parsed.byMonth ?? [anchorLocal.month];
-      const periodCandidates: number[] = [];
-      for (const month of months) {
-        const days = matchingMonthDays(year, month, parsed, anchorLocal.day);
-        for (const d of days) {
-          periodCandidates.push(...expandTimesOnDay(year, month, d, defaultHours, defaultMinutes, effectiveTz));
-        }
-      }
+      const periodCandidates = matchingYearDates(year, parsed, anchorLocal).flatMap(({ month, day }) =>
+        expandTimesOnDay(year, month, day, defaultHours, defaultMinutes, effectiveTz));
       if (acceptPeriodCandidates(periodCandidates)) break;
     }
   }

@@ -49,7 +49,7 @@ class PublicWebAdmin:
         if current is None:
             if self.switch.closed_marker.is_file():
                 print("`/airgapped on` closed the public page.")
-            print("The public page is off. `ragon-admin web public enable --name N` turns it on.")
+            print("The public page is off. `ragon-admin web public enable` turns it on.")
             return EXIT_OK
         name, staging = current
         report = self.certificate.report(name, staging=staging)

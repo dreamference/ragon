@@ -397,10 +397,13 @@ fn run_sampler(args: Vec<String>) -> i32 {
                     }
                     items.extend(open);
                 }
-                if let Some(reporter) = reporter.as_mut().filter(|_| !items.is_empty())
-                    && let Err(e) = reporter.observe(now(), &items, enabled)
-                {
-                    eprintln!("health snapshot not written: {e}");
+                if let Some(reporter) = reporter.as_mut().filter(|_| !items.is_empty()) {
+                    if enabled {
+                        reporter.identify(now(), &host);
+                    }
+                    if let Err(e) = reporter.observe(now(), &items, enabled) {
+                        eprintln!("health snapshot not written: {e}");
+                    }
                 }
             }
             Err(e) => eprintln!("sample not stored: {e}"),
