@@ -558,6 +558,7 @@ class ModelGateClaudeRoute:
                 async with nodes.opened(asked) as answer:
                     yield answer
                 return
+            nodes.goes_direct((POST, CHAT_PATH, call.headers), call.subject, call.peer)
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(*self.gate.upstream), CONNECT_TIMEOUT_S
         )
