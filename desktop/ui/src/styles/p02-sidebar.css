@@ -1,4 +1,6 @@
 /* The sidebar. */
+/* A window under 900px gives the chats beside the page less room. */
+@media (max-width: 900px) { :root { --sidebar: 283px; } }
 .work { display: grid; grid-template-columns: var(--sidebar) 1fr; height: 100%; height: calc(100dvh - var(--title-row, 0px)); }
 /* The window's height, never more: opening the terminal's bottom panel made the page 924 px tall in an
    860 px window and pushed the sidebar's Settings out of sight. The row is the window's; what is

@@ -69,9 +69,9 @@ describe("the look", () => {
   it("keeps every token of §3.6 on :root, with the specified radii and durations", () => {
     const root = block(":root");
     for (const token of SPEC_TOKENS) expect(root.has(token), token).toBe(true);
-    expect(root.get("--radius-sm")).toBe("8px");
+    expect(root.get("--radius-sm")).toBe("10px");
     expect(root.get("--radius-md")).toBe("12px");
-    expect(root.get("--radius-lg")).toBe("16px");
+    expect(root.get("--radius-lg")).toBe("20px");
     expect(root.get("--motion-fast")).toBe("150ms");
     expect(root.get("--motion-slow")).toBe("300ms");
     expect(root.get("--accent")).toBe("#0abab5");
@@ -162,6 +162,41 @@ describe("the look", () => {
     expect(rules).toMatch(/\.work\.sidebar-hidden \.page-hero-actions \{ display: flex; \}/);
     expect(rules.match(/\.page-hero-actions \{/g)).toHaveLength(3);
     expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.page-hero-actions \{ display: flex; \} \}/);
+  });
+
+  it("tints lines, hover and selection with the ink, veils lightly, and keeps corners to one set (tracker #963)", () => {
+    const [light, dark] = [block(":root"), block(':root[data-theme="dark"]')];
+    expect(["--line", "--line-strong", "--hover", "--selected", "--scrim"].map((token) => light.get(token)))
+      .toEqual(["#ebebeb", "#e0e0e1", "rgba(26, 28, 31, 0.055)", "rgba(26, 28, 31, 0.1)", "rgba(0, 0, 0, 0.14)"]);
+    expect(dark.get("--scrim")).toBe("rgba(0, 0, 0, 0.25)");
+    expect(rules).toMatch(/\.composer-card \{[^}]*background: light-dark\(var\(--raised\), #363636\);[^}]*0 0 0 1px light-dark\([^;]*, #3e3e3e\)/);
+    expect(rules).toMatch(/@media \(max-width: 900px\) \{ :root \{ --sidebar: 283px; \} \}/);
+    const heights = new Set([...rules.matchAll(/line-height: (1\.\d+)/g)].map((match) => match[1]));
+    expect([...heights].sort()).toEqual(["1.3", "1.38", "1.43", "1.5", "1.54"]);
+  });
+
+  it("rings the focused control in blue inside its edge, and an accent button outside it (tracker #963)", () => {
+    for (const root of [":root", ':root[data-theme="dark"]']) expect(block(root).get("--focus-ring")).toBe("#3a83f7");
+    expect(rules).toMatch(/button:focus-visible, a:focus-visible, summary:focus-visible \{ outline: 2px solid var\(--focus-ring\); outline-offset: -2px; \}/);
+    expect(rules).toMatch(/button\.primary:focus-visible \{ outline-offset: 2px; \}/);
+    expect(rules).toMatch(/::selection \{ background: color-mix\(in srgb, var\(--focus-ring\) 28%, transparent\); \}/);
+  });
+
+  it("gives the icon buttons a clear edge and no padding of their own, and buttons a plain 150 ms ease (tracker #963)", () => {
+    expect(rules).toMatch(/button\.icon \{[^}]*border: 1px solid transparent;[^}]*line-height: 1;/);
+    for (const row of ["\\.title-row button\\.icon", "\\.composer-actions button\\.icon", "\\.sidebar-toggle, \\.nav-button"]) expect(rules).toMatch(new RegExp(`\\n${row} \\{[^}]*width: 28px;[^}]*padding: 0;`));
+    expect(rules).toMatch(/\nbutton \{[^}]*transition: background-color var\(--motion-fast\) ease,/);
+  });
+
+  it("brings menus and dialogs in with a fade, only where motion is wanted (tracker #963)", () => {
+    expect(rules).toMatch(/@keyframes surface-in \{ from \{ opacity: 0; translate: 0 4px; \} \}/);
+    expect(rules).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{ :is\(\.menu, \.picker, \.completions, \.dialog, \.admin-dialog\) \{ animation: surface-in var\(--motion-fast\) ease; \} \}/);
+  });
+
+  it("centres a Settings page's 727px column, with white cards and filled keys (tracker #963)", () => {
+    expect(rules).toMatch(/\.settings-view \.settings-page \{(?![^}]*max-width)[^}]*calc\(126px - var\(--title-row, 0px\)\)\) max\(32px, calc\(\(100% - 727px\) \/ 2\)\) 48px;/);
+    expect(rules).toMatch(/\.settings-page h3:first-child \{[^}]*font-weight: 500; line-height: 33\.6px; \}/);
+    expect(rules).toMatch(/\.key-chip kbd \{ border-radius: 8px; box-shadow: none; \}/);
   });
 
   it("fuses the start row to the box as one tray, and draws the home titles large and regular (tracker #972)", () => {

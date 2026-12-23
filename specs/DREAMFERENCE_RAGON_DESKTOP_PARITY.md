@@ -463,7 +463,7 @@ The vendor's product surface, read from its public design language rather than i
 |---|---|---|
 | UI font | `Roboto, "Hanken Grotesk", system-ui, sans-serif` (Roboto is rarely installed on Linux, so this is `system-ui` in practice) | `-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, "Hanken Grotesk", sans-serif`: the system's own face on macOS and Windows, as the vendor's app uses, and **Inter** (OFL) everywhere else. `system-ui` is left out, since on Linux it is whatever the desktop configured (DejaVu Sans or Ubuntu here), so Inter is what Linux shows. Bundled as variable woff2 (Latin and Latin Extended) under `desktop/ui/src/fonts/` with its licence (the CSP already allows `font-src 'self'`; no remote font ever) |
 | Code font | `"Roboto Mono", "DM Mono", ui-monospace, monospace` 12.5 px | `ui-monospace, "SF Mono", Menlo, Consolas, "JetBrains Mono", "Roboto Mono", monospace` 13 px; **JetBrains Mono** (OFL) bundled |
-| Base size and leading | 14 px, browser default leading | 14 px UI, 15 px message text, line height 1.55–1.65 for prose and 1.4 for dense UI |
+| Base size and leading | 14 px, browser default leading | 14 px UI, 15 px message text, line height 1.54 for prose and 1.43 for the UI |
 | Weights | 600 for titles | 400 body, 500 labels and navigation, 600 emphasis; never 700 |
 | Headings in messages | browser defaults | 20 / 17 / 15 px at 600, tight leading, tracking normal |
 | Labels | 12 px uppercase, 0.04 em (project headers) | 12 px at 500 in sentence case with a folder icon, as the vendor's project groups show; the threads beneath indented to the name |
@@ -471,7 +471,7 @@ The vendor's product surface, read from its public design language rather than i
 
 ### 3.2 Shape, surfaces and borders
 
-- **Radii:** 8 px on controls and list rows, 12 px on inputs and cards, 16 px on the composer card and dialogs, 9999 px on chips. Today's 6 px become 8.
+- **Radii:** 10 px on controls, 12.5 px on list rows, 12 px on cards, 20 px on dialogs and menus, 22 px on the composer card, 9999 px on chips.
 - **Borders:** hairline (`--line`), used for the sidebar edge, the composer card and tables; **turn separators go away** (today `.turn` has a bottom border): whitespace separates turns, 20 px.
 - **Surfaces:** canvas white; sidebar a near-white panel (`--panel`); the composer card white with a hairline and a soft shadow only when focused; the user's message a soft tinted bubble (`--accent-soft`, 16 px radius, max-width 80%, right-aligned) and the agent's text plain on the canvas; code blocks and command output on `--panel` with 8 px radius.
 - **Layout:** sidebar 260 px (today 280) collapsible to 0 (Ctrl+B); the thread column centred with a 760 px maximum width for text, full width for diffs and tables; the composer pinned at the bottom inside the column; tabs and the bottom panel as in §2.1.
@@ -479,7 +479,7 @@ The vendor's product surface, read from its public design language rather than i
 
 ### 3.3 Motion
 
-150–220 ms for hover and selection, 280–360 ms for layout changes (sidebar, split view), `cubic-bezier(0.16, 1, 0.3, 1)`; fade and short translate only; `prefers-reduced-motion` turns transitions off.
+150–220 ms for hover and selection, 280–360 ms for layout changes (sidebar, split view), `cubic-bezier(0.16, 1, 0.3, 1)`; fade and short translate only (menus and dialogs come in with one, 150 ms); `prefers-reduced-motion` turns transitions off.
 
 ### 3.4 Icons
 
@@ -511,12 +511,12 @@ Electron stays stock 42.x pinned (ELECTRON spec): no custom Chromium, no `--no-s
 ```
 --font-ui, --font-code, --size-base
 --canvas, --panel, --text, --muted, --line, --accent, --accent-soft, --danger, --add, --del
---radius-sm 8px, --radius-md 12px, --radius-lg 16px
---motion-fast 180ms, --motion-slow 320ms
+--radius-sm 10px, --radius-md 12px, --radius-lg 20px
+--motion-fast 150ms, --motion-slow 300ms
 --size-prose 15px, --raised, --code-bg, --faint, --line-strong, --hover, --selected, --on-accent,
---focus-ring, --add-text, --del-text, --notice, --shadow, --shadow-focus, --scrim, --scrollbar,
+--focus-ring, --link, --add-text, --del-text, --notice, --shadow, --shadow-focus, --scrim, --scrollbar,
 --accent-text, --on-danger, --syn-* (file tabs' highlighting; dark mode, 2020-10-20),
---mark-* (the empty state's mark), --radius-pill, --ease, --column 760px, --sidebar 260px
+--mark-* (the empty state's mark), --radius-pill, --ease, --column 736px, --sidebar 333px (283px in a window up to 900px wide)
 ```
 
 Two themes (item 11, built). Light is `:root` (`color-scheme: light`). Dark is one block, `:root[data-theme="dark"]`, redefining every colour token except `--accent` (`color-scheme: dark`), in the parity target's dark manner: neutral greys, the sidebar (`--panel` `#181818`) darker than the thread (`--canvas` `#212121`), raised cards and menus lighter (`--raised` `#2f2f2f`), near-white ink (`#ececec`), the user's bubble a dark tint of the accent, diffs on dark green and red with light green and red signs, GitHub-dark-like syntax colours; Tiffany Blue stays the accent. The same body is repeated under `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }`, so a browser shows the system's theme before any script runs (`styles.test.ts` holds the two bodies equal). The choice is the window preference `theme` (System, Light, Dark): in the desktop app it is `nativeTheme.themeSource`, each window opens with the theme's canvas as its background, its overlay's symbols in the theme's colour and the theme in an argument the preload sets as `html[data-theme]` before the first paint, and a change reaches every window as a `theme` message; on `ragon web` `bridge.js` sets it before the first paint from `localStorage` or the system's. Text meets WCAG AA in both themes (`contrast.test.ts` over every text-on-surface pair), which added `--accent-text` (the accent darkened for text, `#00756f` in light) and `--on-danger`, made `--on-accent` dark ink (white on `#0abab5` is 2.4:1), and darkened the light theme's `--muted`, `--faint` and `--syn-comment`.
