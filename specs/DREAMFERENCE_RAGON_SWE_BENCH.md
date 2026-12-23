@@ -124,7 +124,7 @@ Steps:
    - **Test files stay in the patch.** The harness applies `model_patch` and then the instance's `test_patch`; a model patch that edits the same test files can make `test_patch` fail to apply, and the instance is then unresolved. Stripping test hunks would hide that, and the reference agent (mini-SWE-agent) does not strip them, so neither does this. The report counts such instances separately (§6.3).
 6. **Record and remove.** Append the prediction, write the instance state (`done`, `empty`, `stalled`, `timeout`, `error`), remove the container.
 
-**Limits per instance:** `task_timeout` wall clock (default 45 min, nudges included), enforced by the runner with SIGTERM and then SIGKILL to the container; and the compaction limit above, which keeps one instance inside the KV budget parallelism was computed from.
+**Limits per instance:** `task_timeout` wall clock (default 45 min, nudges included), enforced by the runner with SIGTERM and then SIGKILL to the container (it also ends a turn whose model server went away: `ragon exec` itself waits without a limit, `DREAMFERENCE_RAGON_NETWORK_WAIT=0`); and the compaction limit above, which keeps one instance inside the KV budget parallelism was computed from.
 
 ### 5.2. Network
 
