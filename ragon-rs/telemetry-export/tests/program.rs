@@ -279,6 +279,25 @@ fn ended_returns_only_when_no_export_runs() {
     assert!(ended().status.success());
 }
 
+/// Ruling 3 of #185: "off" is said after the export that ran has let go.
+#[test]
+fn disable_returns_only_when_no_export_runs() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    let dir = home.settings().unwrap().parent().unwrap().to_path_buf();
+    let running = ragon_telemetry_export::settings::running(&dir).unwrap();
+    running.try_lock().unwrap();
+    let mut disable = home.command("disable").spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        disable.try_wait().unwrap().is_none(),
+        "it said that sending has stopped while an export still held its lock"
+    );
+    assert_eq!(home.settings(), None);
+    running.unlock().unwrap();
+    assert!(disable.wait().unwrap().success());
+}
+
 /// Ruling 5 of #185: the reader waits for a line before the generation is there, and that line may
 /// be the only one for hours.
 #[test]
