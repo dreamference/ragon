@@ -413,3 +413,8 @@ def test_a_new_key_names_the_address_other_tools_use(
     assert made["ok"] is True, made
     assert "https://lab.local/v1" in made["summary"]
     assert made["once"]["key"] not in made["summary"]
+    # Another machine has the name: whoever went there would send it the key.
+    monkeypatch.setattr(ClusterDoorSetup, "client_address", classmethod(lambda _cls: None))
+    made = primary_env.run("node.user.key", {"name": "ann", "keyName": "two"}, step_up=True)
+    assert made["ok"] is True and "/v1" not in made["summary"], made
+    assert "another machine has this cluster's name" in made["summary"]

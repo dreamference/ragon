@@ -16,6 +16,7 @@ import pytest
 from dreamference.accounts import AccountsAdmin, AccountsService, AccountsStore
 from dreamference.node.cluster_door_setup import SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_name import ClusterName
+from dreamference.node.cluster_name_publisher import TAKEN, ClusterNamePublisher
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate_auth import AUTH_FILE, CACHE_TTL_S
@@ -158,3 +159,14 @@ def test_the_address_follows_the_clusters_name_and_the_door(listening, monkeypat
     listening[SOCKET_UNIT] = "active"
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda _cls: "other"))
     assert ClusterDoorSetup.client_address() == old
+
+
+def test_a_name_that_another_primary_has_is_no_address_for_a_key(store, listening, capsys):
+    ClusterNamePublisher().report(HOST, TAKEN, "another machine answers there")
+    assert ClusterDoorSetup.client_address() is None
+    assert admin(store, "key", "ann") == 0
+    out = capsys.readouterr().out
+    assert re.search("shown once", out) and f"The name {HOST} is taken" in out
+    assert "/v1" not in out and "curl" not in out and "OPENAI" not in out and "ragon-ca" not in out
+    ClusterNamePublisher().report("other.local", TAKEN)
+    assert ClusterDoorSetup.client_address() == f"https://{HOST}", "an old name's state"

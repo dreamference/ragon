@@ -574,6 +574,12 @@ class AccountsAdmin:
         from dreamference.vllm_server.model_gate_service import CA_PATH
 
         node = ClusterDoorSetup.client_address()
+        if node is None:
+            return (
+                f"✅ Key (shown once): {key}\n\n⚠️  {ClusterDoorSetup.taken()}\n"
+                "   Do not use the key at that name. Solve this first, then make a new key to get "
+                "the set-up lines."
+            )
         return (
             f"✅ Key (shown once): {key}\n\n"
             f'model_provider = "ragon"\n[model_providers.ragon]\nname = "Ragon"\n'
