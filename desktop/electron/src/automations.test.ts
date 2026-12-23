@@ -296,6 +296,45 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  // Tracker #1296: `ragon web` starts its scheduler on Linux only, and nothing else on a Mac or on Windows runs one.
+  describe.each(["darwin", "win32"] as const)("where nothing runs a schedule (%s)", (platform) => {
+    const DAILY = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
+    const on = async <T>(run: () => Promise<T>): Promise<T> => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { ...real, value: platform });
+      try {
+        return await run();
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
+    };
+
+    it.fails("refuses a new automation and writes nothing (bug #1296)", async () => {
+      const { home, codexHome, cleanup } = tempHome();
+      try {
+        for (const status of ["ACTIVE", "PAUSED"]) {
+          await expect(on(() => automationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, status }))).rejects.toThrow(/run on Linux only/);
+        }
+        expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it.fails("keeps showing the ones already saved, and says that they do not run (bug #1296)", async () => {
+      const { home, codexHome, cleanup } = tempHome();
+      try {
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", { ...DAILY, id: "daily" });
+        expect(await on(() => automationsRequest(codexHome, home, "GET", "/api/automations"))).toMatchObject({
+          automations: [{ id: "daily", file: { name: "Daily" } }],
+          not_run_here: expect.stringContaining("run on Linux only"),
+        });
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
   it.skipIf(!hasOpenSsl)("never answers a run's action from the local store", async () => {
     const { home, codexHome, cleanup } = tempHome();
     fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
