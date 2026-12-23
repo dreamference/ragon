@@ -973,7 +973,7 @@ accessible names, so the checks survive restyling.
   "Memories"; Personalization holds the headings "Memory" and "Custom instructions" in that order.
 - **R34** (D49) Settings › Keyboard shortcuts lists by action: a search field that stays at the top
   with a record-keys button, the Number shortcuts choice only if Q3 brings the C66 mode now (R16, §6),
-  and per row the action, a sentence on what it does and the keys as chips, one to a line, each
+  a card to every group, and per row the action, a sentence on what it does and the keys as chips, one to a line, each
   with edit and delete as 28px icon buttons, several keys per row (C51-top, C66, C67). *Check (e2e):* typing "sidebar" in
   `getByRole("searchbox", { name: "Search shortcuts" })` leaves only rows whose action names the
   sidebar; "Record keys" then Ctrl+Shift+S leaves the "Toggle Sidebar" row; a key chip has buttons
