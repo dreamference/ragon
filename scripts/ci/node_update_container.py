@@ -24,8 +24,18 @@ PREVIOUS_WHEEL_SHA256: Final = "b03117b4018e150d558b14aaa7c4cc56abf0de5aeb9de31b
 ROOT: Final = Path(__file__).resolve().parents[2]
 
 
-def build_updaters(scratch: Path, key: Path) -> tuple[Path, Path]:
-    """Build matching previous-version launchers in the disposable Codex export."""
+def prior_launcher_version(candidate: str) -> str:
+    """The version the node's old launcher is built as: `ragon update` must see `candidate` as newer.
+
+    A dry run numbers its build from setup.py (0.9.0-dev.84), below the previous release, and the
+    updater rightly refuses to go back. Its old launcher is build 0 of the same numbering.
+    """
+    base, dev, _ = candidate.partition("-dev.")
+    return f"{base}-dev.0" if dev else PREVIOUS_VERSION
+
+
+def build_updaters(scratch: Path, key: Path, version: str) -> tuple[Path, Path]:
+    """Build matching launchers of the older `version` in the disposable Codex export."""
     cache = Path(BUILD_CACHE_DIR)
     export = cache / "src"
     launcher = export / "codex-rs" / "ragon"
@@ -46,7 +56,7 @@ def build_updaters(scratch: Path, key: Path) -> tuple[Path, Path]:
         **v8,
         **RELEASE_PROFILE_OVERRIDES,
         "RAGON_WEB_UI_DIST": str(ROOT / "desktop/ui/dist"),
-        "RAGON_VERSION": PREVIOUS_VERSION,
+        "RAGON_VERSION": version,
     }
     env.pop("CARGO_TARGET_DIR", None)
     target = cache / "target"
@@ -128,13 +138,15 @@ def main() -> None:
             raise RuntimeError(f"Unexpected candidate identity: {version}")
         key = scratch / "release"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        normal, control = build_updaters(scratch, key)
+        launcher_version = prior_launcher_version(candidate_version)
+        normal, control = build_updaters(scratch, key, launcher_version)
         image = build_prior_node_image(scratch, env)
         try:
             env.update(
                 RAGON_REQUIRE_UPDATE_CONTAINER="1",
                 RAGON_E2E_UPDATE_BIN=str(normal),
                 RAGON_E2E_UPDATE_BIN_NO_MIGRATION=str(control),
+                RAGON_E2E_UPDATE_BIN_VERSION=launcher_version,
                 RAGON_E2E_UPDATE_KEY=str(key),
                 RAGON_E2E_NODE_IMAGE=image,
                 RAGON_E2E_NODE_VERSION=PREVIOUS_VERSION,
