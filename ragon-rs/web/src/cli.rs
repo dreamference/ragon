@@ -1172,6 +1172,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 1;
         }
     };
+    server.primary.follow(&environment.home);
     crate::admin::runtime::install(&server, &environment.home);
     if let Some(dir) = node_dir.clone() {
         server.set_supervised(dir);
@@ -1314,10 +1315,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = match secondary {
-        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
-        None => server::serve_with(server, listeners, tls, shutdown).await,
-    };
+    let result = server::serve_with(server, listeners, tls, shutdown).await;
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {

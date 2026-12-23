@@ -23,7 +23,7 @@ Phone messengers have their own setup. For answers inside Signal or another chat
 
 ## Several nodes: the page is on the primary
 
-With several nodes, the primary serves the web UI and stores the project folders created from it. When a member can find the primary, opening the member's web address redirects you to the primary. [Accounts](../nodes/accounts.md) explains what the primary does.
+With several nodes, the primary serves the web UI and stores the project folders created from it. When a member can find the primary, opening the member's web address redirects you to the primary. A member that joined the cluster with a certificate serves its web UI to nobody else: a page opens on the primary, and a program that still calls the member gets an error that names the primary. [Accounts](../nodes/accounts.md) explains what the primary does.
 
 ## Sign-in and settings
 

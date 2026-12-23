@@ -2295,6 +2295,45 @@ def test_the_forge_is_published_again_when_the_advertised_addresses_change(monke
     assert restarts == [1] and "addresses changed" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("role", "certificate", "reachable"),
+    [("mirror", True, False), ("mirror", False, True), ("record", True, True)],
+)
+def test_a_paired_nodes_mirror_leaves_the_network_at_the_next_tick(
+    monkeypatch, tmp_path, capsys, role, certificate, reachable
+):
+    from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+    from dreamference.node.node_settings import NodeSettings
+
+    address = f"{LAN}.50.10"
+    folder = tmp_path / "cluster-tls"
+    folder.mkdir()
+    primary = [None]
+    monkeypatch.setattr(ClusterTls, "directory", classmethod(lambda cls: folder))
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda cls: primary[0]))
+    monkeypatch.setattr(NodeSettings, "advertised", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "gx10-1a2b"))
+    monkeypatch.setattr(ForgeService, "record_address", classmethod(lambda cls: None))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeBind, "lan_addresses", classmethod(lambda cls, *a, **k: [address]))
+    restarts = []
+    monkeypatch.setattr(
+        ForgeService, "restart", classmethod(lambda cls: restarts.append(1) or True)
+    )
+    ForgeSettings.update_state(role=role, record_node="n-1")
+    assert f"{address}:3200:3000" in ForgeService.run_arguments()
+
+    primary[0] = "n-1"
+    if certificate:
+        (folder / NODE_FILE).write_text("certificate")
+        (folder / TRUST_FILE).write_text("roots")
+    assert ForgeService.rebind() is not reachable
+    assert bool(restarts) is not reachable
+    assert ("loopback only" in capsys.readouterr().out) is not reachable
+    published = [part for part in ForgeService.run_arguments() if part.endswith(":3200:3000")]
+    assert published == ["127.0.0.1:3200:3000"] + ([f"{address}:3200:3000"] if reachable else [])
+
+
 @pytest.mark.parametrize("flip", [False, True])
 def test_the_records_address_does_not_depend_on_the_order_avahi_lists_it_in(monkeypatch, flip):
     from dreamference.node.node_browser import NodeBrowser
