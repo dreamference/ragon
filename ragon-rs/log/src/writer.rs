@@ -2,6 +2,7 @@
 //! returns; the thread formats, samples and writes. A full queue drops and counts; no log call
 //! blocks on a file or a pipe.
 
+use crate::content::ContentFree;
 use crate::format::{Field, Formatter, Kind, Value};
 use crate::LogLevelSpec;
 use crate::level::Level;
@@ -61,6 +62,7 @@ fn is_container() -> bool {
 impl Logger {
     /// Starts the writer for `component` with the sink §3.1 names: journald, else stderr in a
     /// container, else the file. The level comes from `RAGON_LOG`, then `log.env`, then `info`.
+    /// With `[features] telemetry` on, read here once, its lines hold no content.
     pub fn init(component: &str) -> Result<Logger, String> {
         let table = components();
         if !table.contains(&component) {
@@ -78,14 +80,26 @@ impl Logger {
         } else {
             Box::new(FileSink::new(&default_log_dir(), component, Rotation::default()))
         };
+        if crate::telemetry::default_config().is_some_and(|config| crate::telemetry::enabled_in(&config)) {
+            return Ok(Self::without_content(component, level, sink));
+        }
         Ok(Self::with_sink(component, level, Env::from_system(), salt, sink))
     }
 
     /// Starts a writer on any sink (tests, and callers that choose their own).
     pub fn with_sink(component: &str, level: Option<Level>, env: Env, salt: Vec<u8>, sink: Box<dyn Sink>) -> Logger {
+        Self::start(component, level, Formatter::new(env, &salt), sink)
+    }
+
+    /// Starts a writer whose lines hold no text from outside, checked again in front of the sink.
+    pub fn without_content(component: &str, level: Option<Level>, sink: Box<dyn Sink>) -> Logger {
+        let formatter = Formatter::new(Env::default(), b"").without_content();
+        Self::start(component, level, formatter, Box::new(ContentFree::new(component, sink)))
+    }
+
+    fn start(component: &str, level: Option<Level>, formatter: Formatter, sink: Box<dyn Sink>) -> Logger {
         let (tx, rx) = sync_channel(QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));
-        let formatter = Formatter::new(env, &salt);
         let sampler = Sampler::new(level.unwrap_or(Level::Info));
         let component = component.to_string();
         let counter = dropped.clone();
