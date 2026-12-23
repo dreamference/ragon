@@ -320,13 +320,16 @@ def test_the_model_list_says_that_the_node_searches(node):
     assert not tools["code_execution"]["supported"]
 
 
-def test_with_the_switch_off_there_is_no_route_and_no_service(monkeypatch, tmp_path):
+def test_with_the_switch_off_there_is_no_route_and_no_service(monkeypatch, units):
+    unit, asked = units
+    monkeypatch.setattr(NodeSettings, "claude_api", classmethod(lambda cls: False))
     node = Node(monkeypatch, switched_on=False)
     try:
         status, _, _ = node.gate.ask(tools=[SEARCH])
         assert status == 404
         assert node.engine.generated == [] and node.ran("ragon-search") == []
-        assert not node.socket.exists()
+        assert model_gate.ModelGate.start_web() is False
+        assert not unit.exists() and asked == [] and not node.socket.exists()
     finally:
         node.close()
 
