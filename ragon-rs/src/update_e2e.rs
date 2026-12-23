@@ -29,6 +29,18 @@ struct Served {
 }
 
 fn serve(tag: &str, prerelease: bool, signer: &SigningKey, tamper: bool) -> Served {
+    serve_with(tag, prerelease, signer, tamper.then_some(CODE_MODE_HOST), None)
+}
+
+/// [`serve`] with a desktop app, `(asset name, bytes)`. The asset whose name starts with `tampered`
+/// is served with other bytes than the signed ones.
+fn serve_with(
+    tag: &str,
+    prerelease: bool,
+    signer: &SigningKey,
+    tampered: Option<&str>,
+    app: Option<(String, Vec<u8>)>,
+) -> Served {
     let target = target().expect("a supported test machine");
     let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
     let mut per_target = String::new();
@@ -38,14 +50,18 @@ fn serve(tag: &str, prerelease: bool, signer: &SigningKey, tamper: bool) -> Serv
     ] {
         let archive = gz(&body);
         per_target.push_str(&format!("{}  {name}-{target}.gz\n", hex_sha256(&archive)));
-        let shipped = if tamper && name == CODE_MODE_HOST { gz(b"something else") } else { archive };
-        assets.push((format!("{name}-{target}.gz"), shipped));
+        assets.push((format!("{name}-{target}.gz"), archive));
     }
     assets.push((format!("ragon-{target}.sha256sums"), per_target.clone().into_bytes()));
+    assets.extend(app);
     let sums: String = assets
         .iter()
         .map(|(name, body)| format!("{}  {name}\n", hex_sha256(body)))
         .collect();
+    if let Some(tampered) = tampered {
+        let asset = assets.iter_mut().find(|(name, _)| name.starts_with(tampered)).expect("an asset to tamper with");
+        asset.1 = gz(b"something else");
+    }
     let signature = sign(sums.as_bytes(), signer, release_signature::RELEASE_NAMESPACE);
     assets.push((release_signature::SUMS_ASSET.into(), sums.into_bytes()));
     assets.push((release_signature::SIGNATURE_ASSET.into(), signature.into_bytes()));
@@ -547,5 +563,96 @@ mod through_the_record {
         assert_eq!(here.layout.state, node.at("state").join(&user));
         assert_eq!(here.layout.generations, node.at("generations").join(user));
         assert!(here.layout.old.iter().all(|old| old.name != "venv"));
+    }
+}
+
+/// The desktop app of a Mac client: a real disk image, mounted and copied by the system's own tools.
+#[cfg(target_os = "macos")]
+mod mac_app {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const NEW: &str = "0.9.11";
+
+    /// A `Ragon.app` in `dir` whose program prints its version.
+    fn app_in(dir: &Path, version: &str) -> PathBuf {
+        let app = dir.join("Ragon.app");
+        let programs = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join("Ragon"), program(&format!("Ragon {version}"))).unwrap();
+        std::fs::set_permissions(programs.join("Ragon"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(app.join("Contents").join(version), "a file only this release has").unwrap();
+        app
+    }
+
+    fn app_version(app: &Path) -> String {
+        let output = Command::new(app.join("Contents/MacOS/Ragon")).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    /// The release's disk image under the name this Mac's updater looks for.
+    fn disk_image(version: &str) -> (String, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("image");
+        app_in(&folder, version);
+        let image = dir.path().join("Ragon.dmg");
+        let made = Command::new("hdiutil")
+            .args(["create", "-quiet", "-volname", "Ragon", "-format", "UDZO", "-srcfolder"])
+            .args([&folder, &image])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "hdiutil create: {}", String::from_utf8_lossy(&made.stderr));
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        (format!("Ragon-{version}-{arch}.dmg"), std::fs::read(image).unwrap())
+    }
+
+    /// Release 0.9.10 as the installer leaves it on a Mac: `ragon`, the app and the app's record.
+    fn installed_client() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        assert!(!app_is_running(), "quit Ragon first: its app is not updated while it runs");
+        let (root, bin) = installed_old();
+        let applications = root.path().join("Applications");
+        let app = app_in(&applications, OLD);
+        let record = AppRecord { path: app.clone(), version: format!("v{OLD}") };
+        std::fs::write(root.path().join(APP_RECORD), format_app_record(&record)).unwrap();
+        (root, bin, app)
+    }
+
+    fn recorded_version(root: &Path) -> String {
+        parse_app_record(&std::fs::read_to_string(root.join(APP_RECORD)).unwrap()).unwrap().version
+    }
+
+    #[test]
+    fn a_release_replaces_ragon_and_the_app_from_its_disk_image() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let release = serve_with(&format!("v{NEW}"), false, &key, None, Some(disk_image(NEW)));
+        let (root, bin, app) = installed_client();
+        update(&release, &bin, &key, false).expect("the release installs");
+        assert_eq!(version_of(&bin), NEW);
+        assert_eq!(app_version(&app), format!("Ragon {NEW}"));
+        assert!(!app.join("Contents").join(OLD).exists(), "the old app was replaced, not written over");
+        assert_eq!(recorded_version(root.path()), format!("v{NEW}"));
+        let left: Vec<_> = std::fs::read_dir(app.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["Ragon.app"], "no half of the swap stays beside the app");
+        // Removing the work folder fails while the image is still mounted in it.
+        assert!(!bin.join(".update-work").exists(), "the disk image was detached");
+    }
+
+    #[test]
+    fn a_tampered_release_changes_neither_ragon_nor_the_app() {
+        let (trusted, attacker) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[8; 32]));
+        for (signer, tampered, refusal) in [
+            (&trusted, Some("Ragon-"), "does not match its checksum"),
+            (&trusted, Some("ragon-"), "does not match its checksum"),
+            (&attacker, None, "does not trust"),
+        ] {
+            let release = serve_with(&format!("v{NEW}"), false, signer, tampered, Some(disk_image(NEW)));
+            let (root, bin, app) = installed_client();
+            let error = format!("{:#}", update(&release, &bin, &trusted, false).unwrap_err());
+            assert!(error.contains(refusal), "{tampered:?}: {error}");
+            assert_eq!(version_of(&bin), OLD, "{tampered:?}");
+            assert_eq!(app_version(&app), format!("Ragon {OLD}"), "{tampered:?}");
+            assert_eq!(recorded_version(root.path()), format!("v{OLD}"), "{tampered:?}");
+        }
     }
 }
