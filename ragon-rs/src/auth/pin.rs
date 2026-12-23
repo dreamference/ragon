@@ -503,6 +503,18 @@ mod bundle_tests {
         assert!(!path(home.path(), "other").exists());
     }
 
+    /// A certificate over the pin limit is refused before anything is stored: a stored one can never be
+    /// read again, and every later contact with that node then fails.
+    #[test]
+    #[ignore = "bug #1290"]
+    fn an_oversized_certificate_is_refused_before_it_is_stored() {
+        let home = tempfile::tempdir().unwrap();
+        let large = format!("A{}", "\n".repeat(64 << 10));
+        let _ = check_or_pin(home.path(), "id", &large);
+        let stored = read_file(&path(home.path(), "id"));
+        assert!(stored.is_ok(), "an oversized certificate was stored and cannot be read: {stored:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_or_a_folder_in_a_pins_place_is_not_read() {
