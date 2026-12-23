@@ -345,6 +345,17 @@ pub(crate) fn browser_airgap_layers(codex_home: &Path) -> io::Result<bool> {
     Ok(user.features.browser_airgap_layers.unwrap_or(false))
 }
 
+/// Whether that setting is there and is no boolean, which leaves the layers off.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn browser_airgap_layers_damaged(codex_home: &Path) -> bool {
+    read_document::<toml::Table>(&codex_home.join("config.toml")).is_ok_and(|document| {
+        document
+            .get("features")
+            .and_then(|features| features.get("browser_airgap_layers"))
+            .is_some_and(|value| !value.is_bool())
+    })
+}
+
 /// The other spelling of a domain origin: the host with its one trailing dot removed, or with
 /// one added. `None` for an IP literal.
 pub(crate) fn dot_twin(origin: &str) -> Option<String> {
