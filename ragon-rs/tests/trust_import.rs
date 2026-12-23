@@ -1,0 +1,47 @@
+//! What the system's own trust command receives when a primary's certificate is imported.
+//! Alone in its program: it sets `HOME` and `PATH`.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
+use std::os::unix::fs::PermissionsExt;
+
+use ragon_launcher::auth::{pin, trust_replaced};
+
+/// The pin is replaced, and then removed, between the check and the command's own read. The command
+/// still gets the certificate the user said yes to.
+#[test]
+fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let tools = dir.path().join("tools");
+    let received = dir.path().join("received");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&tools).unwrap();
+    let codex_home = home.join(".ragon");
+    let held = pin::path(&codex_home, "n1");
+    let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    // SAFETY: the only test of this program, before it starts a thread.
+    unsafe {
+        std::env::set_var("HOME", &home);
+        std::env::set_var("PATH", path);
+    }
+    for (meanwhile, body) in [("printf another >", "FIRST"), ("rm -f", "SECOND")] {
+        let tool = tools.join(if cfg!(target_os = "linux") { "certutil" } else { "security" });
+        let script = format!("#!/bin/sh\n{meanwhile} '{}'\nfor file; do :; done\ncat \"$file\" > '{}'\n", held.display(), received.display());
+        std::fs::write(&tool, script).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let presented = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+        let replaced =
+            pin::Replaced { host: "ragon.local".into(), node_id: "n1".into(), node_name: "box".into(), former: None, presented: presented.clone() };
+        trust_replaced(&codex_home, &replaced).unwrap();
+        assert_ne!(std::fs::read_to_string(&held).ok().as_ref(), Some(&presented), "the stand-in changed the pin");
+        assert_eq!(std::fs::read_to_string(&received).unwrap(), presented, "after: {meanwhile}");
+        std::fs::remove_file(&received).unwrap();
+    }
+}

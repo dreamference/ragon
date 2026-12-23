@@ -385,20 +385,35 @@ pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
     home.join(".local").join("share").join("ca-certificates").join(format!("ragon-{name}.crt"))
 }
 
-/// Adds the pinned CA to the user's trust store, best effort: a missing tool, a refusal or a pin
-/// that is not read only means a browser warns, so nothing here stops a start.
-pub fn import_into_trust_store(pem: &Path, node_id: &str) {
+/// Adds the CA `pem`, the certificate that was just checked and pinned for `node_id`, to the user's
+/// trust store, best effort: a missing tool or a refusal only means a browser warns, so nothing here
+/// stops a start. It takes the certificate and not the pin's path: a pin that is reset or replaced
+/// meanwhile never decides what is trusted.
+pub fn import_into_trust_store(pem: &str, node_id: &str) {
     let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return };
-    let Ok(Some(held)) = read_file(pem) else { return };
-    let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    if cfg!(target_os = "linux") {
-        let copy = user_certificate_copy(&home, &name);
-        let _ = write_private(&copy, &held);
-    }
-    for command in trust_commands(std::env::consts::OS, &home, pem, &name) {
-        let Some((program, args)) = command.split_first() else { continue };
+    let _ = import_certificate(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
         let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
+    });
+}
+
+/// [`import_into_trust_store`] on `os`, each command given to `run`. The commands read a private
+/// file that holds `pem` and is gone afterwards.
+fn import_certificate(os: &str, home: &Path, pem: &str, node_id: &str, run: &mut dyn FnMut(&str, &[String])) -> std::io::Result<()> {
+    use std::io::Write;
+    let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    if os == "linux" {
+        let _ = write_private(&user_certificate_copy(home, &name), pem.as_bytes());
     }
+    let mut file = tempfile::Builder::new().prefix("ragon-ca-").suffix(".pem").tempfile()?;
+    file.write_all(pem.as_bytes())?;
+    // Closed before a command opens it: Windows tools refuse a file that is still open for writing.
+    let file = file.into_temp_path();
+    for command in trust_commands(os, home, &file, &name) {
+        if let Some((program, args)) = command.split_first() {
+            run(program, args);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -498,6 +513,34 @@ mod bundle_tests {
         assert!(reset(root, "id"));
         assert!(!gate.exists() && !web.exists());
         assert!(!reset(root, "id"));
+    }
+
+    /// Every system's command reads the certificate it was given, whole, from a file of its own that
+    /// is not the pin and does not stay behind.
+    #[test]
+    fn an_import_reads_the_checked_certificate_on_every_system() {
+        for os in ["linux", "macos", "windows"] {
+            let home = tempfile::tempdir().unwrap();
+            let pin = path(home.path(), "id");
+            check_or_pin(home.path(), "id", "checked").unwrap();
+            let mut read = Vec::new();
+            import_certificate(os, home.path(), "checked", "id", &mut |_, args| {
+                std::fs::write(&pin, "another").unwrap();
+                let file = PathBuf::from(args.last().unwrap());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+                }
+                read.push((std::fs::read_to_string(&file).unwrap(), file));
+            })
+            .unwrap();
+            let [(given, file)] = read.as_slice() else { panic!("{os}: {read:?}") };
+            assert_eq!(given, "checked", "{os}");
+            assert!(*file != pin && !file.exists(), "{os}");
+            let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
+            assert_eq!(copy.as_deref(), (os == "linux").then_some("checked"), "{os}");
+        }
     }
 
     /// A held pin that cannot be read whole is an error: neither a match nor a first contact.
