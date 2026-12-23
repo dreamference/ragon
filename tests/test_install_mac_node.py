@@ -819,6 +819,10 @@ case "$*" in
     '-f -setremotelogin off') next=off ;;
     *) exit 2 ;;
 esac
+if [ "${FAKE_SSH_DENIED:-0}" = 1 ]; then
+    echo "setremotelogin: Turning Remote Login on or off requires Full Disk Access privileges." >&2
+    exit 1
+fi
 [ "${FAKE_SSH_NO_CHANGE:-0}" = 1 ] || echo "$next" > "$HOME/remote-login-state"
 """
     )
@@ -943,7 +947,10 @@ def test_mac_remote_login_preserves_state(tmp_path, release_server, remote_login
     assert not calls.exists()
 
 
-def test_mac_remote_login_detects_a_service_control_noop(tmp_path, release_server, remote_login):
+@pytest.mark.parametrize("refusal", ["FAKE_SSH_DENIED", "FAKE_SSH_NO_CHANGE"])
+def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
+    tmp_path, release_server, remote_login, refusal
+):
     state, calls = remote_login
     write_pairing_switch(tmp_path, "true")
     result = installed(
@@ -951,10 +958,13 @@ def test_mac_remote_login_detects_a_service_control_noop(tmp_path, release_serve
         release_server,
         "--no-model",
         terminal_input="y\n",
-        FAKE_SSH_NO_CHANGE="1",
+        **{refusal: "1"},
     )
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "Remote Login (SSH) could not be verified as enabled" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    (line,) = [x for x in result.stdout.splitlines() if "could not be confirmed" in x]
+    assert line.startswith("  👉 Remote Login (SSH)"), line
+    assert "System Settings > General > Sharing > Remote Login" in line
+    assert "❌" not in result.stdout and "🎉 Done." in result.stdout
     assert state.read_text() == "off\n"
     assert calls.read_text().splitlines() == ["-setremotelogin on"]
     result = undo_remote_login(tmp_path, release_server, "y\n")

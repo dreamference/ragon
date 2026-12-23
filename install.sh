@@ -145,8 +145,9 @@ usage() {
     fi
 }
 
-# What the summary lists: `step done|failed|off|available <text>`. A step is done or failed; `off`
-# is only ever an opt-out given on the command line, `available` only the system updates.
+# What the summary lists: `step done|failed|off|available|todo <text>`. A step is done or failed; `off`
+# is only ever an opt-out given on the command line, `available` only the system updates, `todo` a
+# setting the user makes by hand: the install itself is complete, so the exit status stays 0.
 STEPS=()
 step() { STEPS+=("$1|$2"); }
 
@@ -436,7 +437,9 @@ mac_offer_remote_login() {
         if mac_change_remote_login on; then
             step done "Remote Login (SSH) enabled. Undo locally with bash install.sh --role node --undo-remote-login, or use $MAC_SSH_SETTINGS."
         else
-            step failed "Remote Login (SSH) could not be verified as enabled. See $LOG or use $MAC_SSH_SETTINGS."
+            # The node is installed and works. macOS refuses the change from a terminal without Full
+            # Disk Access, so this is a setting left to the user, not a failed install.
+            step todo "Remote Login (SSH) could not be confirmed as switched on. To pair this Mac, switch it on in $MAC_SSH_SETTINGS (details: $LOG)."
         fi
     fi
 }
@@ -1861,6 +1864,7 @@ if [ "$ROLE" = "node" ]; then
             failed)    say "  ❌ $text"; FAILED=1 ;;
             off)       say "  ⚪ $text" ;;
             available) say "  📦 $text" ;;
+            todo)      say "  👉 $text" ;;
         esac
     done
     if [ "${REBOOT:-0}" = 1 ]; then

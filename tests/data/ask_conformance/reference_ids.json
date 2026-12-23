@@ -290,6 +290,7 @@
   "node.drain",
   "node.primary",
   "node.remove",
+  "node.remove.localOnly",
   "node.remove.name",
   "node.remove.wipe",
   "node.undrain",

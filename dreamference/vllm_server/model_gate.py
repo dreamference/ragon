@@ -77,6 +77,8 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
     )
 )
 PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
+# The managed settings of an account's remote sessions, copied too.
+MANAGED_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_managed.py")
 # Exec-server registration and rendezvous (V23), copied too.
 EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(f"model_gate_exec_{part}.py")
@@ -333,6 +335,7 @@ class ModelGate:
             PLACEMENT_SOURCE,
             *CONTROL_SOURCES,
             PAUSE_SOURCE,
+            MANAGED_SOURCE,
             CLOUD_SOURCE,
             *EXEC_REGISTRY_SOURCES,
             *CLAUDE_SOURCES,

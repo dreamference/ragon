@@ -382,11 +382,11 @@ async fn call_accounts(
         bytes,
     )
     .await?;
-    let parsed: Value = if raw.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
-    };
+    accounts_answer(status, wait, serde_json::from_slice(&raw).unwrap_or_else(|_| json!({})))
+}
+
+/// The accounts service's answer; one that is no success becomes the refusal the browser gets.
+fn accounts_answer(status: StatusCode, wait: Option<HeaderValue>, parsed: Value) -> Result<(StatusCode, Value), Response> {
     if !status.is_success() {
         let mut refused = upstream_error_response(status, parsed);
         if let Some(value) = wait {
@@ -395,6 +395,31 @@ async fn call_accounts(
         return Err(refused);
     }
     Ok((status, parsed))
+}
+
+/// A browser's refresh grant: sent and answered as the session it belongs to says
+/// (`Login::browser_presents`, `Login::browser_answered`).
+async fn refresh_browser(server: &Arc<Server>, headers: &HeaderMap, refresh: &str, peer: Option<SocketAddr>) -> Response {
+    let secret = auth::cookie(header_str(headers, header::COOKIE), server::HANDOFF_COOKIE);
+    let renewal = server.login.browser_presents(refresh, secret);
+    let sent = renewal.as_ref().map_or(refresh, |renewal| renewal.token()).to_string();
+    let encoded = web_login::form_encode(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", sent.as_str()),
+        ("client_id", web_login::CLIENT_ID),
+    ]);
+    let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
+    let forwarded = account::forward(server, Method::POST, "/oauth/token", None, Some(&ct), None, peer, Bytes::from(encoded)).await;
+    let (status, wait, raw) = match forwarded {
+        Ok((status, _, _, wait, raw)) => (status, wait, raw),
+        Err(unreached) => return unreached,
+    };
+    let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
+    let (status, told) = server.login.browser_answered(renewal, status.as_u16(), parsed).await;
+    match accounts_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wait, told) {
+        Ok((_, set)) => no_store(answer(StatusCode::OK, credential_set(&set))),
+        Err(refused) => refused,
+    }
 }
 
 /// The Ask box keeps a conversation and its pending review for one Admin session only (ADMIN_UI
@@ -521,9 +546,7 @@ pub(super) async fn pre_admit(
                     if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
                         && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
                     {
-                        let tls = head.extensions.get::<ConnectInfo<crate::tls::Peer>>().is_some_and(|p| p.0.tls);
-                        let front = server.public_host(header_str(&head.headers, header::HOST));
-                        let secure = if tls || front { "; Secure" } else { "" };
+                        let secure = server.secure_cookie(&head.headers, &head.extensions);
                         let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
                         if let Ok(value) = HeaderValue::from_str(&value) {
                             response.headers_mut().insert(header::SET_COOKIE, value);
@@ -551,30 +574,7 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
-            let sent = server.login.current_refresh(refresh);
-            let encoded = web_login::form_encode(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", sent.as_str()),
-                ("client_id", web_login::CLIENT_ID),
-            ]);
-            let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
-            match call_accounts(
-                server,
-                Method::POST,
-                "/oauth/token",
-                None,
-                Some(ct),
-                peer,
-                Bytes::from(encoded),
-            )
-            .await
-            {
-                Ok((_, upstream)) => {
-                    server.login.browser_answered(refresh, &upstream);
-                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
-                }
-                Err(r) => r,
-            }
+            refresh_browser(server, &head.headers, refresh, peer).await
         }
         "attachSession" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))
@@ -601,6 +601,7 @@ pub(super) async fn pre_admit(
                     );
                 }
             };
+            let mark = server.login.mark();
             let identity = match server.verify_served(token).await {
                 Some(identity) => identity,
                 None => match server.login.verify(token).await {
@@ -621,8 +622,10 @@ pub(super) async fn pre_admit(
                     }
                 },
             };
-            let told = server.attach_login(&head.headers, token, refresh, identity.clone());
-            no_store(answer(
+            let Some((told, cookie)) = server.attach_login(mark, &head.headers, &head.extensions, token, refresh, identity.clone()) else {
+                return err(StatusCode::CONFLICT, "session_changed", server::SESSION_CHANGED);
+            };
+            let mut response = no_store(answer(
                 StatusCode::OK,
                 json!({
                     "state": "attached",
@@ -630,7 +633,11 @@ pub(super) async fn pre_admit(
                     "role": identity.role,
                     "app_servers": told,
                 }),
-            ))
+            ));
+            if let Some(cookie) = cookie {
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
+            }
+            response
         }
         "signOut" => {
             // Whatever the accounts service answers, this session's Ask conversation ends here.
@@ -962,7 +969,6 @@ async fn account_surface(
                     "grant_type is required.",
                 );
             };
-            let mut presented: Option<String> = None;
             let encoded = match grant_type {
                 "password" => {
                     let (Some(u), Some(p)) = (
@@ -1000,12 +1006,7 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
-                    presented = Some(rt.to_string());
-                    web_login::form_encode(&[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", server.login.current_refresh(rt).as_str()),
-                        ("client_id", web_login::CLIENT_ID),
-                    ])
+                    return refresh_browser(server, &head.headers, rt, peer).await;
                 }
                 _ => {
                     return err(
@@ -1027,12 +1028,7 @@ async fn account_surface(
             )
             .await
             {
-                Ok((_, upstream)) => {
-                    if let Some(presented) = &presented {
-                        server.login.browser_answered(presented, &upstream);
-                    }
-                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
-                }
+                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
                 Err(r) => r,
             }
         }
@@ -1514,12 +1510,18 @@ async fn account_bearer_surface(
             no_store(answer(StatusCode::OK, paged))
         }
         "newBinding" => {
-            // The accounts service needs the chat kind (accounts_bindings.py `check_kind`).
-            let fields = match parse_json_only(&head.headers, &head.uri, body, &["kind"]).await {
+            // The accounts service needs the chat kind (accounts_bindings.py `check_kind`), and
+            // checks the password before it gives a Signal pairing code.
+            let allowed = &["kind", "password"];
+            let fields = match parse_json_only(&head.headers, &head.uri, body, allowed).await {
                 Ok(v) => v,
                 Err(r) => return r,
             };
             let kind = fields.get("kind").and_then(Value::as_str).unwrap_or("");
+            let mut request = json!({ "chat_kind": kind });
+            if let Some(password) = fields.get("password").and_then(Value::as_str) {
+                request["password"] = json!(password);
+            }
             let (_, upstream) = match call_accounts(
                 server,
                 Method::POST,
@@ -1527,7 +1529,7 @@ async fn account_bearer_surface(
                 auth_hv,
                 json_ct(),
                 peer,
-                Bytes::from(json!({ "chat_kind": kind }).to_string()),
+                Bytes::from(request.to_string()),
             )
             .await
             {

@@ -21,10 +21,7 @@
 import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import appConfig from "../app.json";
-import { dataFolder } from "../src/data-folder";
-import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, type DrivenApp } from "./debug-port";
-import { homeEnv } from "./node-bin";
+import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, welcomed, type DrivenApp } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
@@ -43,13 +40,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
 
   let app: DrivenApp | null = null;
   try {
-    app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, (home) => {
-      // Onboarding has its own specs and would cover the account menu after sign-in.
-      const data = dataFolder(process.platform, homeEnv(home), appConfig.identifier);
-      if (!data) throw new Error("could not locate the app's scratch profile");
-      fs.mkdirSync(data, { recursive: true });
-      fs.writeFileSync(path.join(data, "prefs.json"), JSON.stringify({ welcomed: true }));
-    });
+    app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, welcomed);
     const page = app.page;
     // A fresh profile gets the first-run page over the window; put it away as a person does. It can also flash up
     // before the account is read and give way to the sign-in face by itself: then its button is gone, not late.
@@ -67,7 +58,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     const expectSignedIn = async () => {
       await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
       await accountButton.click();
-      await expect(page.locator(".avatar-menu .account-line")).toContainText(user, { timeout: 60_000 });
+      await expect(page.locator(".avatar-menu .account-name")).toContainText(user, { timeout: 60_000 });
       await expect(logOut).toBeVisible();
       await page.keyboard.press("Escape");
     };

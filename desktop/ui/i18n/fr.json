@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "Tâche",
   "admin.shell.catalogueText.fields.join": "Autoriser la jonction",
   "admin.shell.catalogueText.fields.kind": "Type",
+  "admin.shell.catalogueText.fields.localOnly": "Nettoyer uniquement sur le nœud principal",
   "admin.shell.catalogueText.fields.maxChars": "Nombre maximal de caractères",
   "admin.shell.catalogueText.fields.mesh": "Maillage",
   "admin.shell.catalogueText.fields.model": "Modèle",

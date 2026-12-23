@@ -130,6 +130,16 @@ describe("the look", () => {
   it("gives everything under the desktop app's title row the height that is left (tracker #972)", () => {
     expect(rules).toMatch(/html\[data-host="electron"\]:has\(\.title-row\) \{ --title-row: 36px; \}/);
     for (const part of [/\.work \{[^}]*/, /\.work > \.page \{[^}]*/, /\.thread-pane \{ height[^}]*/]) expect(rules.match(part)?.[0], String(part)).toContain("calc(100dvh - var(--title-row, 0px))");
+    // The views over the whole window start under the row (tracker #1148), in a narrow window too.
+    for (const view of ["output-view", "welcome-page"]) {
+      const covers = [...rules.matchAll(new RegExp(`\\.${view} \\{[^}]*position: fixed;[^}]*`, "g"))].map((match) => match[0]);
+      expect(covers.length, view).toBeGreaterThan(0);
+      for (const rule of covers) {
+        expect(rule).toContain("inset: var(--title-row, 0px) 0 0;");
+        expect(rule).not.toMatch(/height: 100dvh/);
+      }
+    }
+    expect(rules).toMatch(/html\[data-host="electron"\] \.output-view-bar \{ padding-right: max\(14px, calc\(var\(--window-controls\) \+ 12px\)\); \}/);
   });
 
   it("draws the rail, the menus, the palette and the dialogs by the second list of measures (tracker #960)", () => {

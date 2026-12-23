@@ -28,13 +28,37 @@ ragon chat wecom group list
 
 Type `yes` after reading the group visibility notice. Name each member who may start or stop tasks,
 including yourself if you want to use the bot in the group. A direct pairing alone gives no group
-access. Ragon automatically declines approval requests from group tasks. Use a direct conversation
-for tasks that need approval.
+access. A WeCom group has no folder, so Ragon declines every approval request there. Use a direct
+conversation for tasks that need approval.
 
 Group messages use their own conversation. Each change to the allow-list or named members is
 recorded in the group administration log, which contains IDs and actions. To remove one
 member, use `ragon chat wecom group members remove <chatid> <userid>`. To remove the group, use
 `ragon chat wecom group remove <chatid>`.
+
+## Give a group a folder
+
+Without a folder, the owner and the named members get answers in a group and Ragon reads and changes
+no files there. To let them start work, give the group one repository of the node's forge:
+
+```text
+ragon chat <messenger> group folder set <group> <organization>/<repository>
+ragon chat <messenger> group folder show <group>
+ragon chat <messenger> group folder clear <group>
+```
+
+`folder set` needs Ragon's web server running, repositories turned on for that messenger (`bridges`
+under `[chat_repos]`), and a group you have allowed. Ragon makes a checkout of the repository for this
+group. Tasks run only in that checkout, with the same sandbox as other work. It takes a repository and
+not a path, so a group never works in one of your own folders.
+
+Telegram, Discord and WeCom groups cannot have a folder: those companies' servers read the messages,
+and Ragon sends no code there. Use the app for repository work.
+
+- The group sees the answer. It is not offered files.
+- Ragon declines a task's approval requests. Use a direct conversation for work that needs one.
+- Changing or clearing the folder starts a new conversation. The checkout and its files stay on the
+  node.
 
 ## Read what happened in a group
 
