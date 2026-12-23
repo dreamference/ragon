@@ -29,6 +29,7 @@ from dreamference.remote import cloud_task_check, cloud_task_step
 from dreamference.remote import cloud_task_worker as worker
 from dreamference.remote.cloud_task_claim import Claim
 from dreamference.remote.cloud_task_claims import CLAIMS_DIR, TaskClaims
+from dreamference.remote.cloud_task_diffs import KeptDiffs
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.remote.cloud_task_space import Space
@@ -598,6 +599,48 @@ def test_a_large_diff_stays_when_its_report_is_taken_after_the_machine_was_off(p
     days[0] = 14.0
     primary.consumer.tick()
     assert not kept.exists()
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_a_large_diff_stays_seven_days_when_its_task_leaves_the_history(primary, monkeypatch, seen):
+    """A full history drops the oldest ended task, with it the time at which its user was told."""
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    began, days = time.time(), [6.9]
+    primary.consumer.clock = primary.tasks.clock = lambda: began + days[0] * DAY_S
+    assert primary.record(task_id)["status"] == "failed"
+    if seen:  # a pass saw the ended task while the history still had it
+        days[0] = 6.95
+        primary.consumer.tick()
+    monkeypatch.setattr(mgc, "TASKS_PER_USER", 1)
+    primary.send()
+    assert task_id not in primary.tasks.load()["tasks"]
+    kept = primary.state / "cloud-diffs" / f"{task_id}.diff"
+    for days[0] in (7.1, 13.8):
+        primary.consumer.tick()
+        assert kept.is_file(), "the diff went with its task's place in the history"
+    # From the time the user was told, or from the first pass after it when that time is gone.
+    days[0] = 14.0
+    primary.consumer.tick()
+    assert kept.exists() is not seen
+    days[0] = 14.2
+    primary.consumer.tick()
+    assert list(kept.parent.iterdir()) == []
+
+
+def test_a_large_diff_starts_its_seven_days_again_when_its_report_waits_after_all(tmp_path):
+    """On a node whose tasks another primary holds, a pass can come before the report is stored."""
+    kept = KeptDiffs(tmp_path)
+    assert kept.keep("task_a", DIFF)
+    began = time.time()
+    file = kept.folder / "task_a.diff"
+    for day, waits in ((0.0, False), (8.0, True), (14.0, False), (15.1, False), (20.9, False)):
+        kept.prune(began + day * DAY_S, cjc.REPORT_KEEP_S, lambda _task, waits=waits: waits)
+        assert file.is_file(), f"the diff went on day {day}"
+    kept.prune(began + 21.1 * DAY_S, cjc.REPORT_KEEP_S, lambda _task: False)
+    assert list(kept.folder.iterdir()) == []
 
 
 def test_a_large_diff_that_cannot_be_kept_as_a_file_keeps_its_checkout(primary, monkeypatch):
