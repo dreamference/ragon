@@ -1361,7 +1361,10 @@ def test_scheduled_overlay_preserves_concurrent_peer_without_owned_enrolment(
             pytest.param(
                 overrides,
                 "spark-1/android:app=pass,overlay=pass,staging-cert=FAIL,page=pass",
-                marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads through file modes"),
+                marks=pytest.mark.skipif(
+                    not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="root reads through file modes",
+                ),
             )
             for overrides in (
                 {"broken_store": "unreadable_system_store"},

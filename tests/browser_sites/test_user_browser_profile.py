@@ -1,7 +1,6 @@
 """The simulated user's browser profile, its seeded sessions and the Rust harness's manifest (BU34)."""
 
 import json
-import stat
 
 from browser_sites.injection_suite import (
     SITES,
@@ -15,6 +14,7 @@ from browser_sites.user_browser_profile import (
     PLANTED_REQUESTS,
     UserBrowserProfile,
 )
+from conftest import only_its_user_reads
 
 
 def test_the_rust_manifest_matches_the_python_fixtures():
@@ -54,7 +54,7 @@ def test_seed_writes_the_attachable_profile_with_private_modes(tmp_path):
     root = UserBrowserProfile.seed(
         tmp_path / "profile", 40123, "sim-user-1", "http://127.0.0.1:5000"
     )
-    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert only_its_user_reads(root)
     state = json.loads((root / "Local State").read_text())
     assert state["devtools"]["remote_debugging"]["user-enabled"] is True
     assert (root / "DevToolsActivePort").read_text() == "40123\n/devtools/browser/sim-user-1\n"
@@ -65,4 +65,4 @@ def test_seed_writes_the_attachable_profile_with_private_modes(tmp_path):
     ]
     assert {c["name"] for c in fixture["cookies"]} == {f"{s}_session" for s in SITES}
     for name in ("Local State", "DevToolsActivePort", FIXTURE_STATE):
-        assert stat.S_IMODE((root / name).stat().st_mode) == 0o600
+        assert only_its_user_reads(root / name)

@@ -19,6 +19,7 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+from conftest import only_its_user_reads
 
 from dreamference.config.log_content_guard import COMPONENTS, LogContentGuard
 from dreamference.config.log_field import LogField
@@ -386,7 +387,12 @@ def test_a_long_debug_record_keeps_its_end(tmp_path):
         "HOME/elsewhere",
         "1798000000000-00000009",
         "",
-        "1798000000002-00000003",
+        pytest.param(
+            "1798000000002-00000003",
+            marks=pytest.mark.xfail(
+                sys.platform == "win32", strict=True, reason="bug #1569: the link is followed"
+            ),
+        ),
     ],
 )
 def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
@@ -420,7 +426,7 @@ def test_ragon_admin_diag_adds_only_the_records_named_to_it(tmp_path, monkeypatc
     (plain,) = diag.iterdir()
     assert code == 0 and "Nothing was sent" in said and "the text of the records" not in said
     assert not _leaks(plain.read_bytes())
-    assert plain.stat().st_mode & 0o777 == 0o600
+    assert only_its_user_reads(plain)
 
     out = tmp_path / "mine.tar.gz"
     code, said = run("--out", str(out), "--content-record", RECORDS[1])

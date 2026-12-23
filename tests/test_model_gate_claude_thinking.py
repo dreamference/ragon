@@ -5,11 +5,11 @@ RAGON_CLAUDE_API §4.1, §6 and §7: a real gate with a recorded engine behind i
 
 import base64
 import json
-import stat
 import sys
 from pathlib import Path
 
 import pytest
+from conftest import only_its_user_reads
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, REPLY, chunks, completion
@@ -240,7 +240,7 @@ def test_the_keys_outlive_the_gate_and_only_its_user_reads_them(tmp_path):
     (tmp_path / "runtime").mkdir()
     signature = ThinkingKeys(str(tmp_path)).sign("a")
     (file,) = (tmp_path / "runtime").iterdir()
-    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert only_its_user_reads(file)
     later = ThinkingKeys(str(tmp_path))
     assert later.verifies("a", signature)
     assert not later.verifies("b", signature)
@@ -328,7 +328,7 @@ def test_a_spoiled_hand_over_changes_nothing(tmp_path):
     primary, node, _ = pair(tmp_path)
     handed = primary.for_node([])
     assert node.adopt(handed)
-    assert stat.S_IMODE(node.path(GROUP_FILE).stat().st_mode) == 0o600
+    assert only_its_user_reads(node.path(GROUP_FILE))
     kept = node.path(GROUP_FILE).read_text()
     (row,) = json.loads(base64.b64decode(handed))
     many = [{**row, "id": f"{number:08x}"} for number in range(9)]
