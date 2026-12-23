@@ -638,6 +638,7 @@
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
 /tests/test_group_endpoint_forward.py            @dreamference/nodes
+/tests/test_group_endpoint_waited_out.py         @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_parallel_server.py        @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security

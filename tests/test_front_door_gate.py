@@ -22,6 +22,7 @@ from dreamference.node.node_certificate import NodeCertificate
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
+from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -264,6 +265,29 @@ def test_the_gate_of_a_primary_uses_its_nodes(machines):
     front.start()
     assert front.turn("s3") in "ab", "a gate that starts again knows no home"
     assert front.turn("s1") in "ab"
+
+
+def test_the_gate_counts_the_sessions_of_a_user(machines):
+    front, a, b = machines
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
+    body = {"model": "m", "input": "hi", "stream": True}
+    a.engine.free.clear()
+    b.engine.free.clear()
+
+    def running():
+        return a.engine.running + b.engine.running
+
+    with front.send(body, "session-id: g1", "thread-id: t1"):
+        front.until(lambda: running() == 1)
+        with front.send(body, "session-id: g2", "thread-id: t2") as waits:
+            with front.send(body, "session-id: g1", "thread-id: sub-agent"):
+                front.until(lambda: running() == 2)
+                time.sleep(0.3)
+                assert running() == 2 and front.engine.bodies == [], "a node has free seats"
+            a.engine.free.set()
+            b.engine.free.set()
+            answer = b"".join(iter(lambda: waits.recv(65536), b""))
+            assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
 
 
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
