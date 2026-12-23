@@ -15,6 +15,9 @@ vi.mock("./bridge", async (original) => ({
   preview: { available: () => true, clear: vi.fn() },
   recall: { available: () => true },
   memoryFiles: { available: () => true, list: vi.fn(async () => [{ name: "memory_summary.md", about: "the summary", text: "- Prefers tabs.", cut: false }]), save: vi.fn() },
+  worktrees: { list: vi.fn(async () => []) },
+  writePersonal: vi.fn(async () => {}),
+  openConfig: vi.fn(async () => {}),
   nodes: { list: vi.fn(async () => ({ thisMachine: "client", nodes: [], rememberedAway: null, hint: null })), use: vi.fn() },
   statusText: vi.fn(async () => "Signal: not set up"),
   remoteAwakeAvailable: vi.fn(async () => false),
@@ -110,10 +113,10 @@ describe("every Settings group is the one card", () => {
 
   it("Personalization saves with a plain button, and Configuration says under its title what it is (tracker #965)", async () => {
     await show("personalization");
-    expect([...main().querySelectorAll("button")].filter((button) => button.textContent === "Save").length).toBeGreaterThan(1);
+    expect([...main().querySelectorAll("button")].filter((button) => button.textContent === "Save").length).toBeGreaterThan(0);
     expect(main().querySelector("button.primary")).toBeNull();
     await show("configuration");
-    expect(main().querySelector("h3 + p")?.textContent).toBe("What a new chat starts from, shared with ragon.");
+    expect(main().querySelector(".page-subtitle > p")?.textContent).toBe("What a new chat starts from, shared with ragon.");
   });
 
   it("Hooks has its line under the title and reads the hooks again on Reload hooks (tracker #965)", async () => {
@@ -146,6 +149,9 @@ describe("every Settings group is the one card", () => {
     expect([...sidebar.querySelectorAll(".key-line")].map(names)).toEqual([["Edit", "Reset", "Add a key", "Delete"], ["Edit", "Delete"]]);
     expect(names(row("Search chats").querySelector(".key-line")!)).toEqual(["Reset", "Set a key"]);
     expect(main().querySelector("table .link-button")).toBeNull();
+    // A card to every group, and recording inside the search field (tracker #969).
+    expect([...main().querySelectorAll("fieldset > h4")].map((title) => title.textContent)).toEqual(["General", "Chats", "Input", "Workspace"]);
+    expect(main().querySelector('.shortcut-find > button[aria-label="Record keys"] svg')).not.toBeNull();
     act(() => sidebar.querySelectorAll<HTMLButtonElement>('button[aria-label="Delete"]')[1].click());
     expect(props.onChange).toHaveBeenCalledWith({ keyOverrides: { toggleSidebar: ["Ctrl+B"], searchChats: [] } });
     act(() => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Add a key"]')!.click());
@@ -156,6 +162,76 @@ describe("every Settings group is the one card", () => {
   it("the notes under Personalization's settings name no path (tracker #968)", async () => {
     await show("personalization");
     for (const note of main().querySelectorAll(".setting-note")) expect(note.textContent).not.toMatch(/~\/|\/home\//);
+  });
+
+  const press = (name: string) => act(async () => (main().querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`) ?? [...main().querySelectorAll("button")].find((button) => button.textContent === name)!).click());
+  const choose = (element: HTMLSelectElement | HTMLTextAreaElement, value: string, event: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event(event, { bubbles: true }));
+  });
+
+  it("a font is chosen from a short list, another by its name (tracker #969)", async () => {
+    const props = await show("appearance");
+    const font = main().querySelector<HTMLSelectElement>('select[aria-label="Interface font"]')!;
+    expect([...font.options].map((option) => option.textContent)).toEqual(["System", "Inter", "Atkinson Hyperlegible", "Other…"]);
+    expect(main().querySelector('input[aria-label="Interface font, by name"]')).toBeNull();
+    await choose(font, "Inter, sans-serif", "change");
+    expect(props.onChange).toHaveBeenLastCalledWith({ appearance: { fontUi: "Inter, sans-serif" } });
+    await show("appearance", { prefs: { ...DEFAULT_PREFS, appearance: { fontUi: "Fira Sans" } } });
+    expect(main().querySelector<HTMLInputElement>('input[aria-label="Interface font, by name"]')?.value).toBe("Fira Sans");
+    expect(font.value).toBe("other");
+  });
+
+  it("the words and the instructions are written in a dialog, dropped only when asked (tracker #969)", async () => {
+    const props = await show("voice", { prefs: { ...DEFAULT_PREFS, dictationWords: ["Ragon"] } });
+    expect(main().querySelector("textarea")).toBeNull();
+    expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["Dictation", "Dictionary"]);
+    expect(main().querySelector(".setting-control > kbd")?.textContent).toBe("Ctrl+Shift+V");
+    await press("Manage the words");
+    await choose(main().querySelector("dialog textarea")!, "Ragon\nNVFP4\n", "input");
+    const asked = vi.fn(() => false);
+    vi.stubGlobal("confirm", asked);
+    await press("Cancel");
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(main().querySelector("dialog")).not.toBeNull();
+    vi.unstubAllGlobals();
+    await act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());
+    expect(props.onChange).toHaveBeenCalledWith({ dictationWords: ["Ragon", "NVFP4"] });
+    expect(main().querySelector("dialog")).toBeNull();
+    await show("personalization");
+    await press("Edit the personal instructions");
+    await choose(main().querySelector("dialog textarea")!, "Small commits.", "input");
+    await act(async () => [...main().querySelectorAll<HTMLButtonElement>("dialog button")].find((button) => button.textContent === "Save")!.click());
+    expect(bridge.writePersonal).toHaveBeenCalledWith("Small commits.");
+    expect(main().textContent).toContain("Saved. New chats read it.");
+  });
+
+  it("Worktrees lists what Ragon made for the projects, by name, and reads it again on Refresh (tracker #969)", async () => {
+    vi.mocked(bridge.worktrees.list).mockImplementation(async (folder) => {
+      if (folder === "/work/gone") throw new Error("no repository");
+      return [{ root: "/wt/a1", cwd: "/wt/a1", sourceRoot: "/work/site", sourceCwd: "/work/site", headSha: "0123456789ab", branch: null, modified: 1 }, { root: "/wt/b2", cwd: "/wt/b2", sourceRoot: "/work/site", sourceCwd: "/work/site", headSha: "ffff", branch: "fix-nav", modified: 2 }];
+    });
+    await show("worktrees", { projectFolders: ["/work/site", "/work/gone", "/work/site/docs"] });
+    const list = main().querySelector('fieldset[aria-label="Your worktrees"]')!;
+    expect([...list.querySelectorAll(".setting-row")].map((row) => row.textContent)).toEqual(["fix-navFrom site", "At 01234567From site"]);
+    vi.mocked(bridge.worktrees.list).mockResolvedValue([]);
+    await press("Refresh");
+    expect(list.querySelector(".empty")?.textContent).toBe("No worktrees yet.");
+    expect(main().querySelector('input[aria-label="Worktree root"]')).toBeNull();
+    await press("Change the worktree root");
+    expect(main().querySelector('input[aria-label="Worktree root"]')).not.toBeNull();
+  });
+
+  it("Notifications shows no half-loaded line, and what a terminal does is folded away (tracker #969)", async () => {
+    let answer = (_text: string) => {};
+    vi.mocked(bridge.statusText).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await show("notifications");
+    expect(main().querySelector(".status-text")).toBeNull();
+    expect(main().textContent).not.toMatch(/Looking…|Refresh/);
+    await act(async () => answer("Signal: not set up"));
+    expect(main().querySelector(".status-text")?.textContent).toBe("Signal: not set up");
+    expect(main().querySelector("details:not([open]) code")?.textContent).toBe("ragon signal setup");
+    expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["On this computer", "Messenger bridges"]);
   });
 
   it("with memories off the three switches under it wait", async () => {
@@ -183,11 +259,18 @@ describe("the Settings navigation, the profile and the pet", () => {
     expect(main().querySelector(".info-rows")).toBeNull();
     // Five numbers in one strip, each named (tracker #968).
     expect([...main().querySelectorAll(".stat-strip > div")].map((cell) => [cell.querySelector("dd")?.textContent, cell.querySelector("dt")?.textContent])).toEqual([
-      ["3", "Sessions, on 2 days"], ["48,210", "Tokens, all time"], ["None yet", "Busiest day"], ["1 day", "Streak now, 2 days at the longest"], ["None yet", "Longest session"],
+      ["3", "Sessions, on 2 days"], ["48,210", "Tokens, all time"], ["–", "Busiest day"], ["1 day", "Streak now, 2 days at the longest"], ["–", "Longest session"],
     ]);
     await show("profile", { profile: null });
     expect(main().querySelector("h3")?.textContent).toBe("Profile");
     expect(main().querySelector(".profile-handle")).toBeNull();
+  });
+
+  it("Profile with nothing to count shows a picture and a sentence, not a row of zeros (tracker #969)", async () => {
+    vi.mocked(bridge.insights).mockResolvedValueOnce({ sessions: 0, days: 0, lifetimeTokens: 0, peakDay: null, currentStreak: 0, longestStreak: 0, longestSession: null });
+    await show("profile", { profile: null });
+    expect(main().querySelector(".stat-strip")).toBeNull();
+    expect(main().querySelector(".profile-empty > svg")).not.toBeNull();
   });
 
   it("Profile keeps its head when there are no session files", async () => {

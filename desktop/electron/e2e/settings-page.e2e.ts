@@ -46,7 +46,7 @@ test("R29: General holds the file and terminal destinations and a Notifications 
     await expect(nav.getByRole("button", { name: "Project and terminal" })).toHaveCount(0);
     // Owner answer 12: the notices have a page of their own, with the messenger bridges.
     await nav.getByRole("button", { name: "Notifications", exact: true }).click();
-    const group = settings.getByRole("group", { name: "Notifications" });
+    const group = settings.getByRole("group", { name: "On this computer" });
     await expect(group.getByRole("combobox", { name: "Turn completion notifications" })).toBeVisible();
     await expect(settings.getByRole("group", { name: "Messenger bridges" })).toBeVisible();
     await nav.getByRole("button", { name: "Connections", exact: true }).click();
@@ -121,7 +121,7 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await search.fill("");
     await settings.getByRole("button", { name: "Record keys" }).click();
     await page.keyboard.press("ControlOrMeta+Shift+S");
-    const row = settings.locator("tbody tr:not(.shortcut-group)");
+    const row = settings.locator("tbody tr");
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("Toggle sidebar");
     await search.fill("sidebar");
