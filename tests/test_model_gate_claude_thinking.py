@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, REPLY, chunks, completion
-from test_model_gate_claude import ASK, NEW, OLD, Gate
+from test_model_gate_claude import ASK, KEY, NEW, OLD, Gate
 from test_model_gate_claude_stream import WEATHER, assembled, call, stream
 
 from dreamference.vllm_server import model_gate_claude_betas as betas
@@ -347,10 +347,10 @@ def test_an_engine_in_trouble_is_asked_again_and_not_called_unable(gate):
 
 @pytest.mark.parametrize("path", ["/v1/messages", COUNT])
 def test_a_version_must_be_a_known_one(gate, path):
-    status, _, body = gate.call("POST", path, ASK, {"anthropic-version": "2024-02-30"})
+    status, _, body = gate.call("POST", path, ASK, OLD | {"anthropic-version": "2024-02-30"})
     assert (status, body["error"]["type"]) == (400, "invalid_request_error")
     assert "anthropic-version" in body["error"]["message"]
-    for headers in (OLD, NEW, {}):
+    for headers in (OLD, NEW, {"x-api-key": KEY}):
         assert gate.call("POST", path, ASK, headers)[0] == 200
 
 

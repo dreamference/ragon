@@ -649,7 +649,8 @@ def test_a_messages_session_keeps_its_node_and_one_without_a_name_has_none(messa
     first.engine.free.set()
     assert turn("RAWNAME1", stream=True) == home
     assert turn("RAWNAME2") == second.engine.model
-    assert front.engine.bodies == []
+    # The primary's engine was only looked at, for whether it counts tokens.
+    assert {head.split()[1] for head in front.engine.heads} <= {"/tokenize"}
 
     seen = "".join(first.engine.heads + second.engine.heads)
     seen += b"".join(first.engine.bodies + second.engine.bodies).decode()

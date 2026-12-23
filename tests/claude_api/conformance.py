@@ -27,6 +27,9 @@ TESTS: Final = Path(__file__).resolve().parents[1]
 FIXTURES: Final = TESTS / "fixtures" / "gate_ca0"
 RULES: Final = Path(__file__).with_name("cases.toml")
 VERSION: Final = {"anthropic-version": "2023-06-01"}
+KEY: Final = {"x-api-key": "sk-ragon-test"}  # which `test_model_gate_claude.Gate` knows
+SIGNED: Final = VERSION | KEY
+WRONG_KEY: Final = "sk-ragon-wrong"  # which the suite's gate knows to be refused
 ASK: Final = {"model": MODEL, "max_tokens": 64, "messages": [{"role": "user", "content": "ping"}]}
 WEATHER: Final = {"name": "weather", "input_schema": {"type": "object"}}
 SERVED_SCOPES: Final = {
@@ -41,9 +44,9 @@ CLIENT_VALUES: Final = {
     "accept-encoding": "gzip, deflate",
     "anthropic-beta": "effort-2025-11-24",
     "anthropic-version": "2026-10-21",
-    "authorization": "Bearer sk-ragon-test",
+    "authorization": f"Bearer {WRONG_KEY}",
     "content-type": "application/json",
-    "x-api-key": "sk-ragon-test",
+    "x-api-key": WRONG_KEY,
 }
 # What may be seen for each target of the table.
 ALLOWED: Final[dict[str, set[str]]] = {
@@ -262,7 +265,7 @@ class Conformance:
 
     def ask(self, method: str, path: str, body: Any = None, headers: Any = None) -> Reply:
         """One request, or the answer it had before."""
-        headers = VERSION if headers is None else headers
+        headers = SIGNED if headers is None else headers
         key = (method, path, json.dumps(body), json.dumps(headers))
         if key not in self.replies:
             engine = self.gate.engine
@@ -293,7 +296,7 @@ class Conformance:
     def see_field(self, rule: Rule, row: Row, groups: dict[str, str]) -> str:
         """A request field: served, mapped, ignored, silent (neither named nor used), refused."""
         path = row.scope.partition(" ")[2]
-        headers = {"anthropic-version": rule.version}
+        headers = {"anthropic-version": rule.version} | KEY
         if "$signature" in rule.block:
             groups = groups | {"signature": self.signature}
         sent, plain = self.fields(rule, groups)
@@ -340,7 +343,7 @@ class Conformance:
 
     def see_header(self, rule: Rule, row: Row, groups: dict[str, str]) -> str:
         """A request header: answered, or named, or refused."""
-        headers = VERSION | json.loads(Template(rule.send).substitute(groups))
+        headers = SIGNED | json.loads(Template(rule.send).substitute(groups))
         reply = self.ask("POST", "/v1/messages", ASK, headers)
         if reply.status != 200:
             return self.refusal(rule, reply)
@@ -355,7 +358,7 @@ class Conformance:
         method, path = (
             ("GET", "/v1/models") if row.place in ("models", "model") else ("POST", "/v1/messages")
         )
-        reply = self.ask(method, path, None if method == "GET" else ASK, VERSION | {name: said})
+        reply = self.ask(method, path, None if method == "GET" else ASK, SIGNED | {name: said})
         if (reply.status, self.error_of(reply.body)[0]) == (401, "authentication_error"):
             return "checked"
         return "answered" if reply.status == 200 else self.refusal(rule, reply)
@@ -460,6 +463,7 @@ class Conformance:
                 self.take(said, ASK)
             finally:
                 file.unlink()
+        self.take(said, ASK, VERSION)  # no credential
         said.errors.append(self.too_large())
         return said
 
@@ -480,13 +484,12 @@ class Conformance:
 
     @staticmethod
     def refusing_states() -> Iterator[tuple[str, dict[str, Any]]]:
-        """The gate's own state files under which it refuses: a benchmark run, sign-in needed."""
+        """The gate's own state files under which it refuses: a benchmark run."""
         yield "run.json", {"run": "r", "heartbeat": time.time(), "networks": ["10.200.0.0/16"]}
-        yield "auth.json", {"enforce": True}
 
-    def take(self, said: Answers, body: dict[str, Any]) -> None:
+    def take(self, said: Answers, body: dict[str, Any], signed: dict[str, str] = SIGNED) -> None:
         """Sends one request and keeps what came back."""
-        status, headers, answer = self.send("POST", "/v1/messages", body, VERSION)
+        status, headers, answer = self.send("POST", "/v1/messages", body, signed)
         said.headers |= set(headers)
         if isinstance(answer, list):
             said.events += answer
@@ -498,6 +501,7 @@ class Conformance:
     def too_large(self) -> tuple[int, dict[str, Any]]:
         """The answer to a body over the API's limit, which is announced and never sent."""
         head = b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
+        head += "".join(f"{name}: {value}\r\n" for name, value in KEY.items()).encode()
         with socket.create_connection(("127.0.0.1", self.gate.port), timeout=10) as client:
             client.sendall(head + b"Content-Length: 33554433\r\n\r\n")
             with client.makefile("rb") as file:
