@@ -41,11 +41,13 @@ The file is in `plugin/build/distributions`. Choose **Install Plugin from Disk**
 
 1. Open a project, then open the **Ragon** tool window on the right. It says **Connected to** and the path of the Ragon it found.
 2. Check the line above the message box. It shows what goes with your message: the active file, selection, open tabs and problems. Clear **Editor context** to send only your text.
-3. Type a message and choose **Send**. Answers appear in a plain log of Ragon's messages, not as a formatted chat.
+3. Type a message and choose **Send**. Answers appear in a plain log, between the technical messages Ragon sends to the editor, not as a formatted chat.
 
 ## Review and undo changes
 
 When Ragon asks to change files, choose **Open diff**, then **Accept** or **Decline**. Save or revert your own unsaved edits in those files first. A command request shows the command and its folder.
+
+![A proposed change to cart.py in the IntelliJ IDEA diff view, beside the Ragon tool window with Open diff, Accept and Decline.](assets/ide/jetbrains.png){ width="1280" height="800" loading="lazy" }
 
 **Review changes** asks Ragon to review the uncommitted changes in your project. **Undo turn's changes** takes back the file changes of the last turn that made any, and names any file it left alone, such as one you have edited since.
 
