@@ -258,6 +258,51 @@ class ReleaseQueueAuditTests(unittest.TestCase):
                     self.assertEqual(clean.returncode, 0, clean.stderr)
                     self.git("restore", "--source=HEAD", "--staged", "--worktree", "tests")
 
+    def test_known_bug_check_accepts_a_mark_renewed_after_the_fix(self):
+        register = self.repo / "tests/known_bugs.txt"
+        register.parent.mkdir()
+        row = "7 tests/sample.py::test_old\n"
+        keep = "8 tests/sample.py::test_keep\n"
+
+        def commit(text, message):
+            register.write_text(text, encoding="utf-8")
+            self.git("add", "tests")
+            self.git("commit", "-m", message)
+            return self.git("rev-parse", "HEAD")
+
+        base = commit(row + keep, "Register the marked tests")
+        self.git("switch", "-c", "released", base)
+        released = commit(keep, "Fix the bug and drop its row")
+        self.git("switch", "-c", "stale", base)
+        stale = commit(row + keep + "9 tests/sample.py::test_more\n", "Register another test")
+        self.git("switch", "-c", "renewed", base)
+        self.git("commit", "--allow-empty", "-m", "Work before the fix")
+        self.git("cherry-pick", released)
+        fixed = self.git("rev-parse", "HEAD")
+        renewed = commit(row + keep, "Mark the test again for a regression")
+
+        self.git("switch", "-c", "replayed", renewed)
+        self.git("rebase", "--onto", released, base)
+        self.assertIn(row, register.read_text(encoding="utf-8"))
+        cases = (
+            ("renewed by the incoming side", released, renewed, 0),
+            ("renewed by the target", renewed, released, 0),
+            ("fixed on both sides", released, fixed, 1),
+            ("never renewed", released, stale, 1),
+        )
+        for name, target, incoming, code in cases:
+            with self.subTest(name):
+                got = self.check_known_bugs(base, target, incoming, "HEAD")
+                self.assertEqual(got.returncode, code, got.stderr)
+
+        # The newest edit counts: a renewed row that was fixed again is stale when a merge revives it.
+        self.git("switch", "-c", "fixed-again", renewed)
+        commit(keep, "Fix the regression")
+        self.git("merge", "--no-ff", "--no-commit", "-s", "ours", stale)
+        revived = commit(row + keep, "Merge a branch and revive the row")
+        got = self.check_known_bugs(base, released, revived, "HEAD")
+        self.assertEqual(got.returncode, 1, got.stderr)
+
     def test_known_bug_check_refuses_an_unreadable_result(self):
         result = self.check_known_bugs(self.base, self.base, self.base, "f" * 40)
 
