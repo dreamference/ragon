@@ -243,10 +243,15 @@ jobs:
         shell: pwsh
         run: |
           if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            Write-Output "::notice::clearing a sparse checkout left in $PWD"
             git sparse-checkout disable
-            git config --unset core.sparseCheckout
+            git config --local --unset-all core.sparseCheckout
+            git config --local --unset-all core.sparseCheckoutCone
             Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
           }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is still sparse"; exit 1 }
+          Write-Output "work tree not sparse: $PWD"
+          exit 0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install, update, uninstall
         shell: pwsh
@@ -404,6 +409,60 @@ jobs:
       - name: Build ragon
         shell: bash
         run: python -c "import sys; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; sys.exit(0 if B.build(force=True) else 1)"
+      # The generated scripts as an administrator runs them, in Windows PowerShell. Only on GitHub's
+      # runner, which is thrown away: this makes and removes a real service.
+      - name: Public web service install and uninstall
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, shutil, subprocess, tempfile
+          from pathlib import Path
+          from dreamference.remote.remote_windows_service import STATE_DIR_DEFAULT, RemoteWindowsService as S
+          from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B
+          program = Path("C:/Program Files/Ragon/ragon.exe")
+          program.parent.mkdir(parents=True, exist_ok=True)
+          shutil.copy(B.executable_path(), program)
+          state = Path(STATE_DIR_DEFAULT)
+          key = state / "tunnel_ed25519"
+
+          def run(*argv):
+              done = subprocess.run(argv, capture_output=True, text=True)
+              print(argv[0], done.returncode, done.stdout, done.stderr, flush=True)
+              return done
+
+          def script(text):
+              path = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]), "script.ps1")
+              path.write_bytes(text.encode())
+              return run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path))
+
+          def service():
+              return run("sc.exe", "query", "ragon-public-web")
+
+          install = S.install_script("relay.example.org", "tunnel")
+          # A directory every user can read: refused before a key or a service is made.
+          state.mkdir(parents=True)
+          assert run("icacls.exe", str(state), "/grant", "*S-1-5-32-545:(OI)(CI)(R)").returncode == 0
+          refused = script(install)
+          assert refused.returncode != 0 and "S-1-5-32-545" in refused.stdout + refused.stderr
+          assert not list(state.iterdir()) and service().returncode != 0
+          state.rmdir()
+          # A new install, then a second one that finds the first one's directory and keeps its key.
+          public = set()
+          for _ in range(2):
+              done = script(install)
+              assert done.returncode == 0 and "ragon-public-web-ready" in done.stdout
+              assert "RUNNING" in service().stdout
+              # The other files inherit the closed directory's entries; the script itself checks who they let in.
+              for path in (state, key):
+                  rights = run("icacls.exe", str(path)).stdout
+                  # The service account may list the directory; the checker's allow-list is for both.
+                  assert S.key_acl_violations(rights, str(path)) == [], path
+              public.add(Path(f"{key}.pub").read_text())
+              assert script(S.uninstall_script()).returncode == 0
+              assert service().returncode != 0
+          assert len(public) == 1, "the second install made another key"
+          PY
       - name: Launcher test environment
         run: |
           python -c "import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); open(os.environ['GITHUB_ENV'], 'a').write(''.join(f'{k}={v}\n' for k, v in env.items()))"
