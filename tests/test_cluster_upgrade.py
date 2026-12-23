@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node.cluster_door_setup import SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_upgrade import NO_DOOR, ClusterUpgrade
@@ -340,6 +341,48 @@ def test_a_node_that_cannot_take_part_yet_is_left_as_it_is(
     assert ClusterUpgrade.run(name=cluster[NODE].record["name"]) == 1
     assert said in capsys.readouterr().out
     assert not certified(cluster[NODE]) and NodePairing.record_path(NODE).read_text() == before
+
+
+def nodes_page():
+    """The rows of Admin's Nodes page by node id, through the page's own route."""
+    done = AdminRunner.run({"action": "fleet.nodes", "inputs": {}}, platform="linux")
+    assert done["ok"], done
+    return {row["id"]: row for row in done["fields"]["nodes"]}
+
+
+@pytest.mark.parametrize("found_by", ["look", "pair"])
+def test_the_page_offers_to_add_a_node_again_whose_pairing_names_no_primary(
+    cluster, monkeypatch, found_by
+):
+    """A Mac or Windows node that 0.9.11 paired reports an empty id: Pair can only fail (#1355)."""
+    ClusterUpgrade.run()
+    path = NodePairing.record_path(NODE)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "user": "ana", "ssh_port": 2222}))
+    asked, follows = NodePairing.run, [""]
+
+    def run(cls, record, request, **options):
+        if (record["node"], request) == (NODE, "info"):
+            return answer(out=json.dumps({"node": NODE, "follows": follows[0]}))
+        return asked(record, request, **options)
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    name = cluster[NODE].record["name"]
+    if found_by == "look":
+        NodePoolCheck().look()
+    else:
+        assert ClusterUpgrade.run(name=name) == 1
+    rows = nodes_page()
+    assert {rows[node]["state"] for node in (NODE, OTHER)} == {"old-way"}
+    assert rows[NODE]["reason"] == "no-primary-id"
+    command = f"ragon-admin node add {name} --user ana --ssh-port 2222"
+    assert rows[NODE]["addCommand"] == command
+    # The other node names this primary, so it can be paired.
+    assert (rows[OTHER]["reason"], rows[OTHER]["addCommand"]) == ("", None)
+
+    follows[0] = NodeIdentity.read()  # `ragon-admin node primary` on the node: it can be paired now
+    NodePoolCheck().look()
+    row = nodes_page()[NODE]
+    assert (row["state"], row["reason"], row["addCommand"]) == ("old-way", "", None)
 
 
 def test_a_certificate_the_node_refuses_leaves_it_as_it_was(cluster, capsys):
