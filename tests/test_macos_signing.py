@@ -1,6 +1,6 @@
 """The Developer ID signing of the macOS builds, gated on the Apple secrets (docs/dev/macos-signing.md).
 
-The workflows are read, never run: their `run:` blocks pass `bash -n` and their shape is asserted.
+The workflows are read, never run: their Bash blocks pass `bash -n` and their shape is asserted.
 The gate script runs here with each mix of secrets; the entitlements are read from their plists and,
 where Node is installed, from desktop/electron/mac/entitlements.mjs itself.
 """
@@ -87,7 +87,12 @@ def step(name: str, title: str) -> dict[str, object]:
 def test_every_run_block_parses_with_bash_n(tmp_path: Path, name: str) -> None:
     jobs = workflow(name)["jobs"]
     assert isinstance(jobs, dict)
-    blocks = [str(s["run"]) for job in jobs.values() for s in job.get("steps", []) if "run" in s]
+    blocks = [
+        str(step["run"])
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if "run" in step and step.get("shell") not in ("pwsh", "powershell")
+    ]
     assert blocks
     for number, block in enumerate(blocks):
         script = tmp_path / f"run-{number}.sh"
