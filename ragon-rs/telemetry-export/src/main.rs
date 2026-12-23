@@ -1,7 +1,8 @@
 //! `ragon-telemetry-export run`: records on standard input, to the collector in the settings.
 //! `enable` takes the settings as JSON on standard input, `disable` removes them, `status` shows
 //! where export stands, and `ended` returns once no export runs any more and the next one reads the air gap
-//! as on. The admin actions run these four; nobody has to start `run` by hand.
+//! as on. If it refuses, nothing is exported until it succeeds or `lifted` says that the air gap is off
+//! again. The admin actions run these five; nobody has to start `run` by hand.
 
 use std::fs::{File, TryLockError};
 use std::io::{BufReader, Read, Write};
@@ -16,7 +17,7 @@ use ragon_telemetry_export::export::{GATHER, Generation, WATCH, next_line, now_n
 use ragon_telemetry_export::net::System;
 use ragon_telemetry_export::policy::{Closed, Files, Policy};
 use ragon_telemetry_export::settings::{
-    self, ANSWER_FILE, ASKED_FILE, FILE, MOVED_FILE, STATUS_FILE, Settings,
+    self, ANSWER_FILE, ASKED_FILE, FILE, MOVED_FILE, NOT_CONFIRMED_FILE, STATUS_FILE, Settings,
 };
 use serde_json::{Value, json};
 
@@ -61,7 +62,8 @@ fn main() -> ExitCode {
         (Some("disable"), None) => disable(&files.dir),
         (Some("status"), None) => status(&files),
         (Some("ended"), None) => ended(&files),
-        _ => Err("usage: ragon-telemetry-export <run|enable|disable|status|ended>".into()),
+        (Some("lifted"), None) => remove(&files.dir, NOT_CONFIRMED_FILE),
+        _ => Err("usage: ragon-telemetry-export <run|enable|disable|status|ended|lifted>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -121,6 +123,7 @@ fn status(files: &Files) -> Result<(), String> {
         "collector": settings.as_ref().map(|s| s.collector.authority()),
         "approved": settings.map(|s| s.approved),
         "running": settings::is_running(&files.dir),
+        "not_confirmed": settings::not_confirmed(&files.dir),
         "last": last,
     });
     println!("{shown}");
@@ -131,11 +134,24 @@ fn status(files: &Files) -> Result<(), String> {
 /// answered that it reads the air gap as on. It runs in another environment than this process, so
 /// nobody else can say that. Until then the lock is kept: no export begins in between.
 fn ended(files: &Files) -> Result<(), String> {
+    let mut lock = None;
+    // Written down while the lock is kept, so that no export begins before it can read it.
+    match confirmed(files, &mut lock) {
+        Ok(()) => remove(&files.dir, NOT_CONFIRMED_FILE),
+        Err(why) => match settings::replace(&files.dir, NOT_CONFIRMED_FILE, &why) {
+            Ok(()) => Err(why),
+            Err(e) => Err(format!("{why}; this could not be written down: {e}")),
+        },
+    }
+}
+
+fn confirmed(files: &Files, lock: &mut Option<File>) -> Result<(), String> {
     let dir = &files.dir;
-    let _stopped = stopped(dir)?;
-    // Without a collector, or with a switch off, there is no next one.
+    *lock = stopped(dir)?;
+    // Without a collector, or with a switch off, there is no next one, and none to take back what the
+    // last one answered.
     if !dir.join(FILE).exists() || files.switched_on().is_err() {
-        return Ok(());
+        return settings::not_confirmed(dir).map_or(Ok(()), Err);
     }
     let question = TraceContext::root().map_err(|e| e.to_string())?.trace_id();
     settings::replace(dir, ASKED_FILE, &question).map_err(|e| e.to_string())?;
