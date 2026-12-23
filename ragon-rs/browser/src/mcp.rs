@@ -911,6 +911,125 @@ mod tests {
         assert!(unavailable_tool("browser_click", &json!({}), false).get("_meta").is_none());
     }
 
+    /// The browser server as its own process, with a home and a stand-in browser of its own.
+    #[cfg(target_os = "linux")]
+    struct Server {
+        child: std::process::Child,
+        replies: std::sync::mpsc::Receiver<Value>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Server {
+        const CHILD: &str = "RAGON_TEST_BROWSER_SERVER";
+
+        /// Runs `test` of this binary again, which must then call [`serve`].
+        fn start(home: &std::path::Path, test: &str, airgapped: &str) -> Self {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", test])
+                .current_dir(home)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env(Self::CHILD, "1")
+                .env("HOME", home)
+                .env("CODEX_HOME", home)
+                .env(ragon_airgapped::ENV_VAR, airgapped)
+                .env(crate::unattended::LOG_ENV, home.join("unattended.log"))
+                .env("RAGON_BROWSER_EXECUTABLE", home.join("chromium"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let output = io::BufReader::new(child.stdout.take().unwrap());
+            let (sender, replies) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // The test harness writes its own words into the same stream, also before a reply.
+                for line in output.lines().map_while(Result::ok) {
+                    let reply = line
+                        .find("{\"")
+                        .and_then(|at| serde_json::from_str(&line[at..]).ok());
+                    if reply.is_some_and(|reply| sender.send(reply).is_err()) {
+                        break;
+                    }
+                }
+            });
+            Self { child, replies }
+        }
+
+        /// The whole reply to one `browser_open`.
+        fn open(&mut self) -> Value {
+            let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "browser_open", "arguments": {"url": "http://127.0.0.1:9/"}}});
+            writeln!(self.child.stdin.as_mut().unwrap(), "{call}").unwrap();
+            self.replies
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the server gave no reply")
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Server {
+        fn drop(&mut self) {
+            drop(self.child.stdin.take());
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Tracker #784: a value of the switch that is no boolean counts as off, for a running server
+    /// and for one that starts with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "bug #784: a quoted value of the switch makes the whole config unreadable"]
+    fn a_damaged_airgap_layers_switch_stops_no_call_and_no_start() {
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str = "mcp::tests::a_damaged_airgap_layers_switch_stops_no_call_and_no_start";
+        if std::env::var_os(Server::CHILD).is_some() {
+            assert_eq!(serve(), 0);
+            return;
+        }
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(home, private.clone()).unwrap();
+        std::fs::write(home.join("chromium"), crate::clean::ANSWERING_BROWSER).unwrap();
+        std::fs::set_permissions(home.join("chromium"), private).unwrap();
+        let configure = |line: &str| {
+            let config = format!("[features]\nbridge_browser = true\n{line}\n");
+            std::fs::write(home.join("config.toml"), config).unwrap();
+        };
+        configure("");
+        let mut running = Server::start(home, TEST, "off");
+        // The first reply of a server says once more than the later ones.
+        let (first, later) = (running.open(), running.open());
+        assert!(later["result"].is_object(), "{later}");
+        assert!(
+            home.join("chromium-launches").exists(),
+            "no browser was started: {first}"
+        );
+        for value in ["\"false\"", "\"true\"", "1", "[]"] {
+            configure(&format!("browser_airgap_layers = {value}"));
+            assert_eq!(running.open(), later, "a running server, {value}");
+        }
+        drop(running);
+        configure("browser_airgap_layers = \"false\"");
+        assert_eq!(
+            Server::start(home, TEST, "off").open(),
+            first,
+            "a server started with it"
+        );
+        let refused = Server::start(home, TEST, "on").open();
+        let text = refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            text.contains(crate::read_tools::AIRGAPPED_REFUSAL),
+            "{refused}"
+        );
+        // Every other setting is still checked.
+        configure("browser_use = \"true\"");
+        assert!(browser_enabled(home, &home.join("requirements.toml"), true, false).is_err());
+    }
+
     #[test]
     fn a_phones_thread_browses_only_with_remote_browser_approvals_on() {
         let home = tempfile::tempdir().unwrap();
