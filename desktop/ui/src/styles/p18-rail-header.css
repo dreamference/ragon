@@ -2,8 +2,8 @@
 /* The look of the first screen (owner answer 15): neutral controls as the Codex app has them, ours drawn.
    The send button is the text colour with the canvas inside; the checklist's ticks are neutral; the accent
    stays for links, focus and selection. */
-.composer .send.round.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
-.composer .send.round.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
+.composer .send.round.primary { background: light-dark(var(--text), #fff); border-color: light-dark(var(--text), #fff); color: var(--canvas); }
+.composer .send.round.primary:hover:not(:disabled) { background: light-dark(var(--text), #fff); filter: none; opacity: 0.82; }
 .composer .send.round.primary:disabled { opacity: 0.35; }
 .welcome-choice.selected { border-color: var(--text); background: var(--hover); }
 .welcome-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
@@ -23,10 +23,11 @@
 .rail-badge { position: absolute; top: 1px; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--on-accent, #fff); font-size: 10px; line-height: 14px; text-align: center; }
 .rail-spacer { flex: 1; }
 .rail .menu-anchor { display: inline-flex; }
+.rail .rail-menu { width: 220px; }
 .rail .menu { top: auto; inset-inline: calc(100% + 6px) auto; bottom: 0; z-index: 25; }
 .menu-row { display: flex; align-items: center; gap: 2px; border-radius: 15px; }
 .menu-row:hover { background: var(--hover); }
-.menu-row > button:first-child { flex: 1; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; white-space: nowrap; }
+.menu-row > button:first-child { flex: 1; font-size: 13px; display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; min-height: 28px; padding: 5px 8px; line-height: 18px; white-space: nowrap; }
 .menu-row .pin-space { opacity: 0.55; }
 .menu-row .pin-space[aria-pressed="true"] { opacity: 1; color: var(--accent-text); }
 .menu .menu-key { margin-left: auto; padding-left: 16px; color: var(--faint); font-size: 13px; }
@@ -42,7 +43,7 @@
 .sidebar-header { display: flex; align-items: center; gap: 2px; margin: 2px 2px 8px; }
 .sidebar-header .spacer { flex: 1; }
 .mode-switch .menu { top: calc(100% + 8px); inset-inline: 0 auto; }
-.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; min-width: 84px; height: 32px; padding: 0 6px; border-radius: var(--radius-sm); font-weight: 600; font-size: 18px; line-height: 1; color: color-mix(in srgb, var(--text) 85%, transparent); }
+.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; min-width: 84px; height: 32px; padding: 0 6px; border-radius: var(--radius-sm); font-weight: 600; font-size: 18px; line-height: 14px; color: color-mix(in srgb, var(--text) 85%, transparent); }
 .mode-button:hover { background: var(--hover); }
 .tip-button { position: relative; color: var(--muted); }
 .section-head > .icon { width: 24px; height: 24px; margin-top: 12px; padding: 0; justify-content: center; border-radius: 50%; }
@@ -50,7 +51,7 @@
 .activity-heading .menu-anchor > .icon:not([aria-expanded="true"]) { opacity: 0; }
 .activity-heading:is(:hover, :focus-within) .menu-anchor > .icon { opacity: 1; }
 /* The bell says the sidebar is the activity view: blue on a light tile of the same blue. */
-.sidebar-header .bell-button { width: 28px; height: 28px; justify-content: center; }
-.sidebar-header .bell-button[aria-pressed="true"] { color: light-dark(#2261bd, #80b0ff); background: rgb(58 131 247 / 12%); }
+.sidebar-header .bell-button { width: 28px; height: 28px; padding: 0; justify-content: center; }
+.sidebar-header .bell-button[aria-pressed="true"] { color: var(--focus-ring); background: rgb(58 131 247 / 12%); }
 .activity-heading .menu-anchor > .icon { width: 24px; height: 24px; padding: 0; justify-content: center; border-radius: 50%; }
 .activity-side .activity-list > .empty, .dialog.activity .activity-list > .empty { margin: 6px 8px; font-size: 14px; }
