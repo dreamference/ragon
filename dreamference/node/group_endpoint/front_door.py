@@ -14,7 +14,6 @@ import asyncio
 import dataclasses
 import functools
 import logging
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -37,14 +36,13 @@ from dreamference.node.group_endpoint.node_state import UNCHECKED
 from dreamference.node.group_endpoint.node_states import EVERY_S, LIMIT_S, NodeStates
 from dreamference.node.group_endpoint.own_model import OwnModel
 from dreamference.node.group_endpoint.own_reader import Ask
-from dreamference.node.group_endpoint.placement import Placement
+from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS, Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.report_reader import ReportReader
+from dreamference.node.group_endpoint.waited_out import WaitedOut
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
-# The cap on a user's sessions comes with ragon-tracker #1105. Until then nobody waits for it.
-NO_CAP: Final[int] = sys.maxsize
 FIRST_ERROR: Final[int] = 400
 LOOK_S: Final[float] = 0.05
 # Where a request goes, the error its client gets, or None: no node is left for its retry.
@@ -75,11 +73,12 @@ class FrontDoor:
         self._own_engine = own
         self._primary = own().node_id
         self._state_dir = state_dir
-        self._placement = Placement(self._primary, user_sessions=NO_CAP)
+        self._placement = Placement(self._primary)
+        self._settings = settings
         self._states = NodeStates(
             self._placement,
             ReportReader(self._placement, certificates),
-            settings,
+            self._saved,
             self._pool_step,
             certificates=functools.partial(ClusterTls.status, certificates),
         )
@@ -89,9 +88,10 @@ class FrontDoor:
         self._known = asyncio.Event()
         self._listed: dict[str, DoorNode] = {}
         self._readable = True
-        # The requests that are not over, each with the time since which it waits, and what was
-        # asked; None for a retry.
-        self._turns: dict[int, tuple[Turn, float, DoorRequest | None]] = {}
+        # The requests that are not over, each with the time since which it waits, what was asked,
+        # and whether a node has failed it already.
+        self._turns: dict[int, tuple[Turn, float, DoorRequest, bool]] = {}
+        self._waited_out = WaitedOut()
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -134,18 +134,28 @@ class FrontDoor:
         largest = self._placement.largest()
         if self._known.is_set() and largest is not None and asked.shortest > largest:
             return await self._refuse(client, GroupEndpointError.context_length_exceeded(largest))
+        before = self._waited_out.waited(asked)
         request_id, step = self._placement.arrive(
-            asked.user, asked.session, self._length(asked, largest), group=asked.group
+            asked.user,
+            asked.session,
+            self._length(asked, largest),
+            asked.klass,
+            asked.group,
+            waited_out=before is not None,
         )
-        turn = self._expect(request_id, asked)
+        turn = self._expect(request_id, asked, before or 0.0)
         told = 0
+        waited = 0.0
 
         async def another(node: ForwardNode, kind: str) -> Found:
             nonlocal told
             told += 1
             self._failed(node.node_id, kind)
-            again = self._expect(request_id, None)
-            self._pool_step(self._placement.retry(request_id))
+            again = self._expect(request_id, asked, waited, retry=True)
+            step = self._placement.retry(request_id)
+            if request_id in step.expired:  # no wait is left: the client gets the node's answer
+                again.set_result(None)
+            self._pool_step(step)
             return await again
 
         try:
@@ -154,6 +164,7 @@ class FrontDoor:
             await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
             if not turn.done():
                 return ForwardResult("", CLIENT_GONE)
+            waited = time.monotonic() - self._turns[request_id][1]
             found = turn.result()
             if not isinstance(found, ForwardNode):  # None is for a retry only
                 return await self._refuse(client, found or GroupEndpointError.unreachable())
@@ -176,9 +187,20 @@ class FrontDoor:
             return ForwardResult("", CLIENT_GONE, client.status)
         return ForwardResult("", REFUSED, client.status)
 
-    def _expect(self, request_id: int, asked: DoorRequest | None) -> Turn:
+    def _saved(self) -> dict[str, Any] | None:
+        """Admin's settings, once the cap on a user's sessions in them is taken over."""
+        found = self._settings()
+        if found is not None:
+            most = found.get("user_cap") or DEFAULT_USER_SESSIONS
+            if most != self._placement.user_sessions:
+                self._act(self._placement.set_user_sessions(most))
+        return found
+
+    def _expect(
+        self, request_id: int, asked: DoorRequest, waited_s: float = 0.0, *, retry: bool = False
+    ) -> Turn:
         turn: Turn = asyncio.get_running_loop().create_future()
-        self._turns[request_id] = (turn, time.monotonic(), asked)
+        self._turns[request_id] = (turn, time.monotonic() - waited_s, asked, retry)
         return turn
 
     @staticmethod
@@ -204,11 +226,11 @@ class FrontDoor:
         if not self._known.is_set():
             return
         for request_id in self._placement.waiting():
-            turn, _, asked = self._turns[request_id]
+            turn, _, asked, retry = self._turns[request_id]
             if turn.done():  # sent by a step of this loop
                 continue
             largest = self._placement.largest()
-            if asked is None:
+            if retry:
                 if not self._placement.has_node(request_id):
                     self._leave(request_id, None)
             elif largest is not None and asked.shortest > largest:
@@ -225,9 +247,11 @@ class FrontDoor:
     def _act(self, step: PlacementStep) -> None:
         """Do all that a step of the policy asks for: it may be about any waiting request."""
         for sent in step.sent:
-            self._turn(sent.request_id, self._node(sent.node_id))
+            node = self._node(sent.node_id)
+            self._turn(sent.request_id, node or GroupEndpointError.unreachable())
         for request_id in step.expired:
-            self._turn(request_id, None)
+            _, since, asked, _ = self._turns[request_id]
+            self._turn(request_id, self._expired(asked, time.monotonic() - since))
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -239,11 +263,20 @@ class FrontDoor:
     def _tick(self) -> None:
         self._act(self._placement.tick())
 
-    def _turn(self, request_id: int, node: ForwardNode | None) -> None:
-        turn, since, _ = self._turns[request_id]
+    def _turn(self, request_id: int, found: Found) -> None:
+        turn = self._turns[request_id][0]
         if not turn.done():
-            waited = time.monotonic() - since
-            turn.set_result(GroupEndpointError.overloaded(waited) if node is None else node)
+            turn.set_result(found)
+
+    def _expired(self, asked: DoorRequest, waited_s: float) -> GroupEndpointError:
+        """The error of a request whose longest wait has ended: what it waited for in vain."""
+        largest = self._placement.largest()
+        if largest is not None and asked.shortest > largest:  # the nodes with more room left
+            return GroupEndpointError.context_length_exceeded(largest)
+        self._waited_out.add(asked, waited_s)
+        if self._placement.at_user_cap(asked.user, asked.group or asked.session):
+            return GroupEndpointError.user_sessions(self._placement.user_sessions, waited_s)
+        return GroupEndpointError.overloaded(waited_s)
 
     def _node(self, node_id: str) -> ForwardNode | None:
         """Where a node is now, at the moment a request is sent to it."""
