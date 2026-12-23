@@ -1501,6 +1501,7 @@ esac"""
         assert result.returncode == -signal.SIGTERM, result.stdout + result.stderr
         assert "node request --installer" in admin_calls(tmp_path)
         assert "node door --install --yes" not in admin_calls(tmp_path)
+        assert (tmp_path / ".config/dreamference/joins-cluster").exists()
         (tmp_path / "admin.log").unlink()
         again = run_install(
             tmp_path,
@@ -1527,7 +1528,7 @@ esac"""
     # `node wait` made it an unpaired node, which refuses to serve; the first machine is none.
     assert "waiting for a primary" not in result.stdout
     role = tmp_path / ".config/dreamference/node-advertise.json"
-    assert "unpaired" not in json.loads(role.read_text(encoding="utf-8"))
+    assert json.loads(role.read_text(encoding="utf-8"))["unpaired"] is False
     calls = admin_calls(tmp_path)
     assert calls[calls.index("node request --installer") + 1 :] == [
         "node door --install --yes",
