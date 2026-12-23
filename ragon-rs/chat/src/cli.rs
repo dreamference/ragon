@@ -826,7 +826,8 @@ pub async fn serve_with_dirs(
     let state_for_users = web_state.clone();
     let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let settings = hub_config_in(&user_config, &dir);
+    let mut settings = hub_config_in(&user_config, &dir);
+    settings.browser_home = Some(web_home.clone());
     let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
         let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
         std::sync::Arc::new(move || watch.is_airgapped())
