@@ -778,7 +778,7 @@ try {
     Uninstall-RagonNode $P6 $Tools $Hooks "" $true | Out-Null
     Remove-Item Env:\FAKE_RAGON_EXIT
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
-    Check "and removes the three firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP") $true
+    Check "and removes the five firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Reset-Log
     Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
     # --- SSH consent comes last: a late failure leaves SSH as it was (#376) ---

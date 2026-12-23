@@ -392,6 +392,9 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 }
 
 #[cfg(windows)]
+pub use win::account_sid;
+
+#[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -1007,7 +1010,9 @@ pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
 /// supervisor, which picks it up within two seconds.
 ///
 /// `server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator): makes
-/// the `lan` ports' firewall rules afresh after a port changed in the settings.
+/// the `lan` ports' firewall rules afresh after a port changed in the settings. It and `prepare`,
+/// which an update runs, also make the rules of the ports a paired node holds
+/// ([`crate::firewall::door_script`]).
 ///
 /// `server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed
 /// service): [`prepare_step`], what `ragon update` runs with a new tree's ragon before any of its
@@ -1081,7 +1086,7 @@ fn firewall_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
     };
     #[cfg(windows)]
     {
-        if let Err(e) = crate::firewall::apply_sidecars(name, &rules) {
+        if let Err(e) = crate::firewall::apply_doors(name).and_then(|()| crate::firewall::apply_sidecars(name, &rules)) {
             eprintln!("{e} (run it as an administrator)");
             return 1;
         }
@@ -1160,7 +1165,7 @@ fn prepare_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
         plans(state_dir, &dir),
         |n| crate::windows_service::account(n).map_err(|e| e.to_string()),
         make_private_dirs,
-        crate::firewall::apply_sidecars,
+        |name, rules| crate::firewall::apply_doors(name).and_then(|()| crate::firewall::apply_sidecars(name, rules)),
     );
     // The Linux and Mac nodes keep their own folders and firewall: the folders are made, the rules
     // shown, not made.

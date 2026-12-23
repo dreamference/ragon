@@ -1,6 +1,7 @@
 //! The request against a primary that is a table of answers, and the first contact against a real
 //! TLS gate. The run against the real primary is tests/test_secondary_pairing_native.py.
 
+use crate::primary_pin::Pin;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::net::TcpListener;
