@@ -11,6 +11,7 @@
 //! ([`set_up`]) calls it. Without a record an update works as it did before and a rollback is refused.
 
 mod adopt;
+mod boot;
 pub mod cli;
 mod engine;
 #[cfg(unix)]

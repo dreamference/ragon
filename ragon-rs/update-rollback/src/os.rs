@@ -217,6 +217,35 @@ mod unix {
         unsafe { libc::geteuid() == 0 }
     }
 
+    /// The name that the kernel gives to each boot.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn boot() -> io::Result<String> {
+        let mut name = [0u8; 64];
+        let mut length = name.len();
+        // SAFETY: the name ends with a zero, and `length` is the size of the buffer.
+        let result = unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                name.as_mut_ptr().cast(),
+                &raw mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let name = String::from_utf8_lossy(&name[..length]);
+        Ok(name.trim_end_matches('\0').into())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn boot() -> io::Result<String> {
+        Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+            .trim()
+            .into())
+    }
+
     /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all.
     pub(crate) fn lock_belongs_to(
         path: &Path,
@@ -346,6 +375,9 @@ mod windows {
         FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
         MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
     };
     use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
@@ -600,6 +632,30 @@ mod windows {
     pub(crate) fn is_administrator() -> bool {
         // SAFETY: it has no arguments and cannot fail.
         unsafe { IsUserAnAdmin() != 0 }
+    }
+
+    /// The number that Windows counts up at each boot. Should a fast start-up keep it, the set-up goes on
+    /// waiting for a restart, and that is right: the services of the old session live on in it.
+    pub(crate) fn boot() -> io::Result<String> {
+        const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
+        let (key, name) = (wide(KEY.as_ref()), wide("BootId".as_ref()));
+        let (mut number, mut size) = (0u32, 4u32);
+        // SAFETY: the names end with a zero, and `size` is the size of `number`.
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&raw mut number).cast(),
+                &raw mut size,
+            )
+        };
+        match result {
+            0 => Ok(number.to_string()),
+            error => Err(io::Error::from_raw_os_error(error as i32)),
+        }
     }
 
     /// A new file has the rights of its folder.

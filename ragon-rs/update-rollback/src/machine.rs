@@ -4,9 +4,10 @@
 //! The set-up therefore writes down beside the record where the installation is and whose switch counts
 //! ([`Place`]). What is still missing refuses: see [`MISSING`].
 
+use crate::boot::{self, Job, Tool};
 #[cfg(unix)]
 use crate::entries::Entries;
-use crate::{Folders, Host, Installed, Launch, Layout, Result, fence, files, os};
+use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,9 +17,9 @@ use std::path::{Path, PathBuf};
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec). The last
 /// part is here because an update stops on a machine that is set up.
 pub const MISSING: &str = if cfg!(windows) {
-    "guarded service entries, the boot job and an update through the record"
+    "guarded service entries and an update through the record"
 } else {
-    "a guarded start of the desktop app, the boot job and an update through the record"
+    "a guarded start of the desktop app and an update through the record"
 };
 /// Why a rollback goes no further than its checks.
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
@@ -120,6 +121,8 @@ pub struct Machine<'a> {
     pub trusted: fn(&Path) -> Result<()>,
     /// Where launchd finds its definitions.
     pub entries: Vec<PathBuf>,
+    /// `launchctl` or `schtasks`.
+    pub tool: Tool,
 }
 
 impl<'a> Machine<'a> {
@@ -132,7 +135,28 @@ impl<'a> Machine<'a> {
                 "/Library/LaunchDaemons".into(),
                 "/Library/LaunchAgents".into(),
             ],
+            tool: boot::tool,
         }
+    }
+
+    fn with_job<T>(&self, work: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
+        work(&Job {
+            name: boot::NAME,
+            rescue: &self.folders.rescue(),
+            #[cfg(unix)]
+            folder: self.entries.first(),
+            tool: self.tool,
+        })
+    }
+
+    /// The last installation that leaves takes the job with it.
+    fn remove_job(&self) -> Result<()> {
+        let own = self.place.layout(self.folders).state;
+        let others = self.folders.installations(RECORD)?;
+        if others.iter().any(|state| *state != own) {
+            return Ok(());
+        }
+        self.with_job(|job| job.remove())
     }
 }
 
@@ -166,10 +190,12 @@ impl Host for Machine<'_> {
     }
     #[cfg(unix)]
     fn guards(&self) -> Result<()> {
-        self.with_entries(|entries| entries.verify())
+        self.with_entries(|entries| entries.verify())?;
+        self.with_job(|job| job.verify())
     }
     #[cfg(windows)]
     fn guards(&self) -> Result<()> {
+        self.with_job(|job| job.verify())?;
         unknown()
     }
     /// Refuses as long as one part is missing, so no record is written that could not be undone.
@@ -182,6 +208,7 @@ impl Host for Machine<'_> {
         }
         #[cfg(unix)]
         self.with_entries(|entries| entries.check())?;
+        self.boot()?;
         fence::check(&self.place.layout(self.folders)).map_err(|why| {
             format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
         })
@@ -208,17 +235,22 @@ impl Host for Machine<'_> {
     }
     #[cfg(unix)]
     fn guard_starts(&mut self, on: bool) -> Result<()> {
-        self.with_entries(|entries| {
-            if on {
-                entries.guard()
-            } else {
-                entries.restore()
-            }
-        })
+        if on {
+            // The guards first: they refuse before they change anything.
+            self.with_entries(|entries| entries.guard())?;
+            return self.with_job(|job| job.enable());
+        }
+        self.with_entries(|entries| entries.restore())?;
+        self.remove_job()
     }
     #[cfg(windows)]
-    fn guard_starts(&mut self, _on: bool) -> Result<()> {
-        unknown()
+    fn guard_starts(&mut self, on: bool) -> Result<()> {
+        if on {
+            self.with_job(|job| job.enable())?;
+            return unknown();
+        }
+        // No service was changed, so there is nothing else to put back.
+        self.remove_job()
     }
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()> {
         fence::set(layout, os::FENCE, on)
@@ -230,7 +262,7 @@ impl Host for Machine<'_> {
         None
     }
     fn boot(&self) -> Result<String> {
-        unknown()
+        os::boot().map_err(|error| format!("this boot has no name: {error}"))
     }
     /// Not looked up: `false` would name an image as missing. The refusal comes from `stores`.
     fn image_present(&self, _id: &str) -> bool {
