@@ -84,15 +84,8 @@ fn rollback<H: Host>(
             return Err("There is no terminal to ask on. Add --yes to go back without the question. Nothing was changed.".into());
         }
         describe(&plan, io);
-        let _ = write!(
-            io.out,
-            "Go back to version {}? [y/N] ",
-            plan.previous.version
-        );
-        let _ = io.out.flush();
-        let mut answer = String::new();
-        let _ = io.input.read_line(&mut answer);
-        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        let question = format!("Go back to version {}? [y/N] ", plan.previous.version);
+        if !agreed(io, &question) {
             return Err("Nothing was changed.".into());
         }
     }
@@ -149,6 +142,15 @@ fn describe(plan: &Plan, io: &mut Io) {
     say(io, "Your data and accounts are not rolled back.");
 }
 
-fn say(io: &mut Io, line: &str) {
+pub(crate) fn say(io: &mut Io, line: &str) {
     let _ = writeln!(io.out, "{line}");
+}
+
+/// Ask `question`; every answer but yes is no.
+pub(crate) fn agreed(io: &mut Io, question: &str) -> bool {
+    let _ = write!(io.out, "{question}");
+    let _ = io.out.flush();
+    let mut answer = String::new();
+    let _ = io.input.read_line(&mut answer);
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }

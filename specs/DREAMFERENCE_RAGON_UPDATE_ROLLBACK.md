@@ -1,6 +1,6 @@
 # Update rollback: back to the previous version
 
-**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`; its guards, fence and restart are stand-ins. On Mac and Windows `ragon update` and `ragon update --rollback` read the record with it. No installed program creates a record yet, so every rollback is still refused. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has designs for R1 and R3 that are not reviewed yet; R2 is open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
+**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`; its guards, fence and restart are stand-ins. On Mac and Windows `ragon update` and `ragon update --rollback` read the record with it. No record is created unless the switch is on and the set-up command was run, and that command still refuses: the real guards, fence and boot job are missing. It is unproven until #219. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has designs for R1 and R3 that are not reviewed yet; R2 is open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
 
 A rollback returns an installation to the version it ran before the last update, without a network. It covers Spark, Mac, Windows and AMD Linux.
 
@@ -11,6 +11,7 @@ A rollback returns an installation to the version it ran before the last update,
 | `ragon update --rollback` | shows the plan, asks, then goes back one version |
 | `ragon update --rollback --yes` | the same without the question. Without a terminal and without `--yes` it refuses |
 | `ragon update --rollback --check [--json]` | changes nothing. Prints both versions, what stops, whether the model would load, whether administrator rights are needed, or why a rollback is not possible |
+| `ragon update --set-up-rollback` | sets rollback up on this Mac or Windows machine (§7). Says that it is unproven until #219, names what it does, and asks. Only a person at a terminal can answer; there is no `--yes`. No update, installer or service runs it |
 | `ragon-rescue --rollback` | the same rollback when `ragon` itself no longer starts. Needs no launcher, Python or web service. Its fixed path is printed after every update |
 | `ragon-rescue --resume` | finishes or reverses an interrupted update or rollback |
 | `ragon-rescue --release` | removes a fleet reservation at the node, when the primary is lost |
@@ -131,7 +132,7 @@ Stores known today, **not a complete list; #216 completes it:** `accounts.db`, t
 
 A guarded entry takes its service lock before reading the durable record and keeps the lock while the service runs. Automatic and manual starts obey the same record on boot and after a crash. HELD, REPAIR and an absent or unreadable record on an adopted node refuse starts even when the recovery job fails to run. CHECKING admits only the target started by a live `ragon-rescue` holding the transaction lock, with admission to work closed. After a crash during a hold or check, the boot job recovers the record before normal starts are allowed. The R1 gate separately covers the adoption interval.
 
-**Setting rollback up (R1).** It only adds. No step, and no step of its undo, writes, moves or restores a file at an old path. So there is always exactly one version to start, and nothing that an old updater could mix with.
+**Setting rollback up (R1).** `ragon update --set-up-rollback` starts it. Before the question, and again before the first write, the machine must have every part that the set-up and its undo need; otherwise nothing is written, because a record that cannot be undone would stop every update. It only adds. No step, and no step of its undo, writes, moves or restores a file at an old path. So there is always exactly one version to start, and nothing that an old updater could mix with.
 
 1. Under both locks and after the space guard, write ADOPTING. It comes first, because a guard without a record starts nothing.
 2. Copy the installed version into generation G and seal it.
@@ -175,7 +176,7 @@ From the review of revision 4. Each item states what a solution must do, not how
 | **R2** | **Fleet abort order.** A RESERVE request can arrive after recovery has released its rollout. The node then stays reserved with no runner | make the abort durable and repeatable, so that a node rejects every later RESERVE of the same rollout | rollback of more than one node (#218) | #218: abort first, then the delayed RESERVE; also abort twice, and a node restart between them |
 | **R3** | **Watchdog deadline.** If the time reading equals the deadline and power fails before HELD is stored, only an expired CLAIMED is left. So the record that permits the rollback can first become durable after minute 30, which W6 and #198 forbid | have one durable admission point inside the window. The alternative is the owner's approval of a different deadline. **Design: §7, "The watchdog's deadline (R3)".** It keeps the deadline. It needs a review | automatic rollback by the watchdog (#198) | #198: before, at and one tick after 30:00, with a crash before and after each write |
 
-Until the design of R1 is reviewed and proven by #219 the switch cannot be turned on outside a fixture. Until R2 is closed the button offers one node. Until the design of R3 is reviewed the watchdog only alerts on an installed machine.
+Until the design of R1 is reviewed and proven by #219, no record is created unless the switch is on and the set-up command of §1 was run, on a machine kept for that test. Until R2 is closed the button offers one node. Until the design of R3 is reviewed the watchdog only alerts on an installed machine.
 
 ## 9. Owner points
 
