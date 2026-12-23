@@ -6,9 +6,11 @@
 //!
 //! Gated: `RAGON_BIN` names the built `ragon`, `RAGON_BROWSER_EXECUTABLE` the Chromium. Run it with
 //! a real home directory: the app-server refuses to make its helpers under `/tmp`.
+//! Set `RAGON_RELEASE_GATE=1` to make either missing input a test failure.
 #![cfg(target_os = "linux")]
 
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -207,7 +209,7 @@ impl Client {
 }
 
 struct Node {
-    base: PathBuf,
+    _base: tempfile::TempDir,
     config: Config,
     server: Arc<Server>,
     seen: Arc<Mutex<Vec<Vec<String>>>>,
@@ -225,20 +227,29 @@ impl Drop for Node {
             eprintln!("app-server.log:\n{}", log.lines().rev().take(40).collect::<Vec<_>>().join("\n"));
             eprintln!("the model saw: {:#?}", self.seen.lock().unwrap());
         }
-        let _ = std::fs::remove_dir_all(&self.base);
     }
 }
 
 /// The node with `[features] remote_browser_approvals` at `on`; None without the built parts.
 async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Option<Node> {
-    let (Some(ragon), Some(chromium)) = (std::env::var_os("RAGON_BIN"), std::env::var_os("RAGON_BROWSER_EXECUTABLE")) else {
+    let input = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let (Some(ragon), Some(chromium)) = (input("RAGON_BIN"), input("RAGON_BROWSER_EXECUTABLE")) else {
+        assert!(
+            !std::env::var("RAGON_RELEASE_GATE").is_ok_and(|value| value == "1"),
+            "RAGON_RELEASE_GATE=1 requires RAGON_BIN and RAGON_BROWSER_EXECUTABLE"
+        );
         eprintln!("skipped: RAGON_BIN and RAGON_BROWSER_EXECUTABLE are not both set");
         return None;
     };
-    let base = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache").join(format!("rgb-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix(&format!("rgb-{tag}-"))
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(cache)
+        .unwrap();
+    let base = fixture.path();
     let home = base.join("home");
-    std::fs::create_dir_all(&base).unwrap();
     // As an installation makes them: the browser refuses folders that others can write to.
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(home.join("browser/bin")).unwrap();
     std::fs::write(home.join("config.toml"), format!("[features]\nremote_browser_approvals = {on}\n")).unwrap();
@@ -279,7 +290,7 @@ async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Op
         env: env.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
         log: state.join("app-server.log"),
     };
-    let config = Config { launch, ..Config::for_test(&base, home.clone(), port) };
+    let config = Config { launch, ..Config::for_test(base, home.clone(), port) };
     let server = Server::new(config.clone()).unwrap();
     std::fs::write(state.join("server.json"), json!({ "port": port }).to_string()).unwrap();
     tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending::<()>()));
@@ -307,7 +318,7 @@ async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Op
         }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
-    Some(Node { base, config, server, seen, pressed, inbound, telegram, _events: events })
+    Some(Node { _base: fixture, config, server, seen, pressed, inbound, telegram, _events: events })
 }
 
 impl Node {
@@ -484,11 +495,13 @@ async fn a_browser_timeout_closes_the_phone_question_before_the_turn_finishes() 
     assert_eq!(closed, "Declined: no answer in time.");
 
     node.press(id, 0);
-    let notice = node.shown("the expired request notice", |out| match out {
-        Outbound::Notice { text, .. } => Some(text.clone()),
-        Outbound::ApprovalClosed { outcome, .. } => panic!("a late answer closed the request again: {outcome}"),
-        _ => None,
-    }).await;
+    let notice = node
+        .shown("the expired request notice", |out| match out {
+            Outbound::Notice { text, .. } => Some(text.clone()),
+            Outbound::ApprovalClosed { outcome, .. } => panic!("a late answer closed the request again: {outcome}"),
+            _ => None,
+        })
+        .await;
     assert_eq!(notice, "That request is no longer open.");
 
     let told = node.told(0, 2).await;
