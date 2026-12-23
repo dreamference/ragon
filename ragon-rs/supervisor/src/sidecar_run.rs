@@ -1011,8 +1011,8 @@ pub fn take_requests(state_dir: &Path) -> Vec<(bool, String)> {
 ///
 /// `server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator): makes
 /// the `lan` ports' firewall rules afresh after a port changed in the settings. It and `prepare`,
-/// which an update runs, also make the rules of the ports a paired node holds
-/// ([`crate::firewall::door_script`]).
+/// which an update runs, also make the rules of the ports a paired node holds where they are
+/// missing or changed ([`crate::firewall::door_script`]), as `server start` does for a tree without sidecars.
 ///
 /// `server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed
 /// service): [`prepare_step`], what `ragon update` runs with a new tree's ragon before any of its

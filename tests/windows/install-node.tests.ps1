@@ -510,6 +510,7 @@ try {
     Check "weights are kept without -RemoveData" (Test-Path (Join-Path $P.Models "weights.bin")) $true
     Check "the sshd block is gone" ([IO.File]::ReadAllText($Sshd)) $SshdOriginal
     Check "the supervisor's uninstall ran" (@(Read-Log | Where-Object { $_ -like "ragon server uninstall --name ragon-node*" }).Count) 1
+    Check "and the five firewall rules go after it too: an older ragon.exe does not know them all" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
     Check "the job account was removed" ($Users -contains "RagonJob") $false
     Check "the junction and its folder are gone, the program folder with it" ((Test-Path $P.LinkRoot) -or (Test-Path $P.Bin)) $false
     Check "the PATH entry was removed" ($Calls -contains "removepath $($P.LinkBin)") $true
