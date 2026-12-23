@@ -540,6 +540,15 @@ def test_a_pairing_that_begins_while_the_node_is_asked_is_left_alone(paired, mon
     assert node.pin.exists() and len(RemovedNodes.all()) == 1
 
 
+def breaks_ssh_keygen(monkeypatch, tmp_path):
+    """No host pin can be removed until the returned function is called."""
+    write(tmp_path, "broken/ssh-keygen", "#!/bin/sh\nexit 1\n")
+    (tmp_path / "broken/ssh-keygen").chmod(0o755)
+    whole = os.environ["PATH"]
+    monkeypatch.setenv("PATH", f"{tmp_path / 'broken'}:{whole}")
+    return lambda: monkeypatch.setenv("PATH", whole)
+
+
 @pytest.mark.parametrize("older", [False, True])
 def test_a_node_that_confirmed_is_not_asked_again(paired, monkeypatch, tmp_path, older):
     """What fails here after its answer is done here: its key is gone, it takes no request."""
@@ -553,16 +562,13 @@ def test_a_node_that_confirmed_is_not_asked_again(paired, monkeypatch, tmp_path,
             lambda record, *a, **k: (asked.append(record["node"]), send(record, *a, **k))[1]
         ),
     )
-    write(tmp_path, "broken/ssh-keygen", "#!/bin/sh\nexit 1\n")
-    (tmp_path / "broken/ssh-keygen").chmod(0o755)
-    whole = os.environ["PATH"]
-    monkeypatch.setenv("PATH", f"{tmp_path / 'broken'}:{whole}")
+    repair = breaks_ssh_keygen(monkeypatch, tmp_path)
     assert remove(NAME, "--yes") == 0
     told = asked.count(NODE)
     NodePoolCheck.tell_removed()
     assert asked.count(NODE) == told and len(RemovedNodes.all()) == 1
     assert "secrets are still on it" not in RemovedNodes.lines()[0]
-    monkeypatch.setenv("PATH", whole)
+    repair()
     NodePoolCheck.tell_removed()
     assert asked.count(NODE) == told and RemovedNodes.all() == []
     assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
@@ -586,6 +592,50 @@ def test_a_pairing_that_was_cut_off_holds_up_the_leave_for_minutes_only(paired):
     NodePoolCheck.tell_removed()
     assert RemovedNodes.all() == [] and not node.pin.exists()
     assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+def test_a_pairing_that_was_cancelled_leaves_no_old_host_key(paired, monkeypatch, tmp_path):
+    """The host key could not be removed, then a pairing began that nobody finished."""
+    repair = breaks_ssh_keygen(monkeypatch, tmp_path)
+    assert remove(NAME, "--yes") == 0
+    repair()
+    NodePairing._hold_pin(NODE)
+    alias = NodePairing.host_alias(NODE)
+    NodePoolCheck.tell_removed()
+    assert alias in NodePairing.known_hosts().read_text(), "the pairing may need it now"
+    [removal] = RemovedNodes.all()
+    assert removal["open"] == ["pin"]
+    pairing_began_long_ago(NODE)
+    NodePoolCheck.tell_removed()
+    assert alias not in NodePairing.known_hosts().read_text() and RemovedNodes.all() == []
+
+
+def test_giving_up_during_a_pairing_changes_nothing(paired, capsys):
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    NodePairing._hold_pin(NODE)
+    capsys.readouterr()
+    assert remove(NAME, "--local-only") == 1
+    assert "pairing with it has begun" in capsys.readouterr().out
+    assert "secrets are still on it" in RemovedNodes.lines()[0]
+    pairing_began_long_ago(NODE)
+    assert remove(NAME, "--local-only") == 0 and RemovedNodes.all() == []
+    assert NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+
+
+def test_an_older_node_is_never_said_to_have_deleted_the_secrets(
+    paired, monkeypatch, tmp_path, capsys
+):
+    """What to do by hand is said again by each `node remove` until the host key is gone."""
+    older_node(monkeypatch, {"cluster-leave": 2, "certificate-install": 0, "unpair": 0})
+    repair = breaks_ssh_keygen(monkeypatch, tmp_path)
+    for attempt in range(3):
+        if attempt == 2:
+            repair()
+        assert remove(NAME, "--yes") == 0
+        said = capsys.readouterr().out
+        assert "service-key" in said and "secrets on it are deleted" not in said
+    assert RemovedNodes.all() == []
 
 
 def pairs_in_vain(node, monkeypatch, how):
@@ -685,8 +735,9 @@ def test_a_late_answer_takes_nothing_from_a_new_pairing(paired, monkeypatch, how
     on(monkeypatch, "cluster-leave", again)
     assert remove(NAME, "--yes") == 0
     assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
-    assert RemovedNodes.all() == []
-    assert is_noted(NODE) is (how_far == "paired")
+    left = [each["open"] for each in RemovedNodes.all()]
+    assert left == ([] if how_far == "paired" else [["pin"]]), "a pairing may still fail"
+    assert is_noted(NODE)
     assert NodePairing.record_path(NODE).is_file() is (how_far == "paired")
 
 

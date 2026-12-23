@@ -47,10 +47,14 @@ SEND_S: Final[float] = 30.0
 # How long a pairing may take. Until then an open removal waits for it.
 PAIRING_S: Final[float] = 600.0
 REASON: Final[str] = "why"
+READ: Final[str] = "read"  # a person has the reason; it goes with the last step
 REMOVED_AT: Final[str] = "removed_at"
 MAX_REASON: Final[int] = 200
 NOT_REACHED: Final[str] = "it did not answer"
 PIN_LATER: Final[str] = "this machine still has its host key, and tries every minute to forget it"
+PIN_HELD: Final[str] = (
+    "a pairing with it has begun and may need its host key; try again in 10 minutes"
+)
 KEY_REFUSED: Final[str] = (
     "it takes no request from this primary any more: it has left already, or was set up again"
 )
@@ -178,7 +182,7 @@ class RemovedNodes:
             remark: What a person has to do on the node; the entry stays until it was read.
 
         Raises:
-            OSError: Something could not be removed; the step stays open.
+            OSError: Something could not be removed, or a pairing may need it; the step stays open.
             ValueError: The gate's list could not be read; as before.
         """
         node_id = str(removal["node"])
@@ -188,8 +192,8 @@ class RemovedNodes:
                 return
             if step == ROW:
                 DoorNodeList.forget(node_id)
-            if step == PIN and not cls._being_paired(stored):
-                cls._drop_pin(node_id)
+            if step == PIN:
+                cls._drop_pin(stored)
             left = [each for each in stored[STEPS] if each != step]
             stored[STEPS] = [*left, PIN] if step == NODE else left
             stored[REASON] = remark if step == NODE else stored[REASON]
@@ -197,7 +201,7 @@ class RemovedNodes:
 
     @classmethod
     def _keep_or_end(cls, stored: dict[str, Any]) -> None:
-        if stored[STEPS] or stored[REASON]:
+        if stored[STEPS] or (stored[REASON] and not stored.get(READ)):
             cls._write(stored)
             return
         NodeCertificate.forget(stored["node"])
@@ -205,33 +209,36 @@ class RemovedNodes:
 
     @classmethod
     def was_read(cls, removal: dict[str, Any]) -> None:
-        """Drops the text for a person, who has it now; without open steps the entry ends."""
+        """Notes that a person has the text; the entry ends with its last open step.
+
+        Until then the text stays: `node remove` has to say it again, not that all is deleted.
+        """
         with NodePairing.node_lock(removal["node"]):
             stored = cls._stored(removal)
             if stored is not None and NODE not in stored[STEPS]:
-                stored[REASON] = ""
-                cls._keep_or_end(stored)
+                cls._keep_or_end({**stored, READ: True})
 
     @classmethod
     def give_up(cls, removal: dict[str, Any]) -> None:
         """Ends a removal with the steps it has open.
 
         Raises:
-            OSError: The host pin could not be removed; the entry stays.
+            OSError: The host pin could not be removed, or a pairing may need it; the entry stays
+                as it is.
         """
-        if NODE in removal[STEPS]:
-            cls.close(removal, NODE)
-        if cls.unfinished_there(removal):
-            cls.close(removal, PIN)
         with NodePairing.node_lock(removal["node"]):
             if (stored := cls._stored(removal)) is not None:
+                if cls.unfinished_there(stored):
+                    cls._drop_pin(stored)
                 cls._keep_or_end({**stored, STEPS: [], REASON: ""})
 
-    @staticmethod
-    def _drop_pin(node_id: str) -> None:
+    @classmethod
+    def _drop_pin(cls, stored: dict[str, Any]) -> None:
+        if cls._being_paired(stored):
+            raise OSError(PIN_HELD)
         known_hosts = NodePairing.known_hosts()
         if known_hosts.exists():
-            alias = NodePairing.host_alias(node_id)
+            alias = NodePairing.host_alias(stored["node"])
             done = subprocess.run(
                 ["ssh-keygen", "-q", "-R", alias, "-f", str(known_hosts)],
                 capture_output=True,
@@ -379,7 +386,7 @@ class RemovedNodes:
                 f"({removal[REASON] or NOT_REACHED}). It is asked every minute to delete them. "
                 f"If it is gone for good: {cls.give_up_command(removal)}"
             )
-        if removal[REASON]:
+        if removal[REASON] and not removal.get(READ):
             done = cls.give_up_command(removal)
             return f"removed, but {removal[REASON]}. To clear this line afterwards: {done}"
         return "removed; the rest is done on this machine within a minute"
