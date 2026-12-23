@@ -9,15 +9,15 @@ gives its place back.
 
 import json
 import os
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.agent_runs.agent_run import AgentRun
+from dreamference.node.agent_runs.night_runs import NightRuns
 from dreamference.node.agent_runs.run_memory import RunMemory
 
 STATE_FILE: Final[str] = "agent-runs.json"
@@ -26,7 +26,6 @@ WAITING: Final[str] = "waiting"
 RUNNING: Final[str] = "running"
 MOST_WAITING: Final[int] = 1000
 LIMIT_UNREADABLE: Final[int] = 1
-START_GRACE_S: Final[float] = 60.0  # an admitted run may not be visible yet for this long
 
 Runs = dict[str, list[AgentRun]]
 
@@ -40,23 +39,24 @@ class AgentRunQueue:
         limit: Callable[[], int | None],
         used: Callable[[AgentRun], int | None],
         available: Callable[[], int | None] = RunMemory.available,
-        clock: Callable[[], float] = time.time,
+        others: Callable[[], Sequence[tuple[int, int]]] = NightRuns.places,
     ) -> None:
         """Open the queue; nothing is read or written yet.
 
         Args:
             folder: The private folder of its state.
-            limit: Admin's limit, read at every admission; 0 leaves the number to the memory, and
+            limit: Admin's limit, read at every start; 0 leaves the number to the memory, and
                 None (a setting that cannot be read) lets one run at a time.
             used: The memory a run uses now in bytes, 0 when unknown, None once it has ended.
             available: The free memory in bytes, None when it cannot be read.
-            clock: Wall-clock seconds.
+            others: The memory limit and the present use of each run that has a queue of its own
+                and still counts here: Night Shift's tasks.
         """
         self._folder = folder
         self._limit = limit
         self._used = used
         self._available = available
-        self._clock = clock
+        self._others = others
 
     def add(self, run: AgentRun) -> bool:
         """Let a run wait; adding a run again changes nothing. False when the queue is full."""
@@ -66,36 +66,57 @@ class AgentRunQueue:
                 return True
             if len(runs[WAITING]) >= MOST_WAITING:
                 return False
-            runs[WAITING].append(replace(run, started=None))
+            runs[WAITING].append(run)
             self._write(runs)
             return True
 
-    def admit(self) -> list[AgentRun]:
-        """Give places to the runs that may start now, in order; the caller starts them.
+    def start(self, launch: Callable[[AgentRun], bool]) -> list[AgentRun]:
+        """Start the runs that may start now, in order, and return them.
 
-        A caller that cannot start one says so with `remove`.
+        The launch happens under the lock and before the place is written down: a starter that dies
+        first leaves the run waiting, and none can launch a run for which another holds the lock. A
+        run that already runs is counted and not launched again.
+
+        Args:
+            launch: Starts one run without waiting for its end. When it returns True, `used` sees
+                the run. False takes the run out of the queue: it cannot start, and the launcher
+                has said so to its owner. It must not call this queue.
         """
         with self._locked():
             runs = self._read()
-            held = [(run, used) for run in runs[RUNNING] if (used := self._use(run)) is not None]
-            waiting = sorted(runs[WAITING], key=lambda run: run.since)
-            limit, available = self._limit(), self._available()
-            limit = LIMIT_UNREADABLE if limit is None else limit
-            admitted: list[AgentRun] = []
-            while waiting and (limit <= 0 or len(held) < limit):
-                places = [(run.memory_bytes, used) for run, used in held]
-                if not RunMemory.fits(waiting[0].memory_bytes, available, places):
-                    break
-                run = replace(waiting.pop(0), started=self._clock())
-                held.append((run, 0))
-                admitted.append(run)
-            now = {WAITING: waiting, RUNNING: [run for run, _ in held]}
+            order = sorted(runs[WAITING], key=lambda run: run.since)
+            known = [*runs[RUNNING], *order]
+            held = {run: used for run in known if (used := self._used(run)) is not None}
+            now = {WAITING: [run for run in order if run not in held], RUNNING: list(held)}
+            started: list[AgentRun] = []
+            may_start = self._rule(held)
             if now != runs:
                 self._write(now)
-            return admitted
+            while now[WAITING] and may_start(now[WAITING][0]):
+                run = now[WAITING][0]
+                launched = launch(run)
+                now[WAITING].pop(0)
+                if launched:
+                    held[run] = 0
+                    now[RUNNING].append(run)
+                    started.append(run)
+                self._write(now)
+            return started
+
+    def _rule(self, held: Mapping[AgentRun, int]) -> Callable[[AgentRun], bool]:
+        """Whether a run may start beside `held`, by Admin's limit and the memory as read now."""
+        limit, available, others = self._limit(), self._available(), self._others()
+        most = LIMIT_UNREADABLE if limit is None else limit
+
+        def may_start(run: AgentRun) -> bool:
+            places = [*others, *((other.memory_bytes, used) for other, used in held.items())]
+            under = most <= 0 or len(places) < most
+            return under and RunMemory.fits(run.memory_bytes, available, places)
+
+        return may_start
 
     def remove(self, run_id: str) -> None:
-        """Take out a run that ended, was cancelled or could not start."""
+        """Take out a run that was cancelled or has ended."""
         with self._locked():
             runs = self._read()
             left = {part: [r for r in rows if r.run_id != run_id] for part, rows in runs.items()}
@@ -106,12 +127,6 @@ class AgentRunQueue:
         """Return the waiting runs, the next one first."""
         with self._locked():
             return sorted(self._read()[WAITING], key=lambda run: run.since)
-
-    def _use(self, run: AgentRun) -> int | None:
-        used = self._used(run)
-        if used is None and 0 <= self._clock() - (run.started or 0.0) < START_GRACE_S:
-            return 0
-        return used
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -138,14 +153,12 @@ class AgentRunQueue:
         runs = []
         for row in rows if isinstance(rows, list) else []:
             with suppress(KeyError, TypeError, ValueError, OverflowError):
-                started = row["started"]
                 runs.append(
                     AgentRun(
                         str(row["run_id"]),
                         str(row["kind"]),
                         int(row["memory_bytes"]),
                         float(row["since"]),
-                        None if started is None else float(started),
                     )
                 )
         return runs

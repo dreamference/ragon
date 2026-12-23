@@ -4,13 +4,17 @@ import json
 import stat
 import subprocess
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
 from dreamference.config import AdminSettings
 from dreamference.night_shift.night_shift_host import NightShiftHost
-from dreamference.node.agent_runs import run_queue
+from dreamference.night_shift.night_shift_queue import NightShiftQueue
+from dreamference.night_shift.night_shift_task_run import NightShiftTaskRun
+from dreamference.node.agent_runs import night_runs, run_queue
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.run_memory import RunMemory
 from dreamference.node.agent_runs.run_queue import AgentRunQueue
@@ -20,13 +24,14 @@ PLENTY = 1000 * GIB
 
 
 class Box:
-    """A primary with settable memory, live runs and a clock; every call opens the queue anew."""
+    """A primary with settable memory, live runs and Night Shift tasks; every call opens the queue anew."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder / "runs"
         self.config = folder / "config.toml"
         self.free: int | None = PLENTY
         self.live: dict[str, int] = {}
+        self.night: list[tuple[int, int]] = []
         self.now = 1000.0
 
     def queue(self) -> AgentRunQueue:
@@ -35,7 +40,7 @@ class Box:
             limit=lambda: AdminSettings.value("server", "maxAgentRuns", self.config),
             used=lambda run: self.live.get(run.run_id),
             available=lambda: self.free,
-            clock=lambda: self.now,
+            others=lambda: self.night,
         )
 
     def ask(self, *names: str, memory: int = 8 * GIB) -> None:
@@ -44,14 +49,16 @@ class Box:
             assert self.queue().add(AgentRun(name, "cloud", memory, self.now))
 
     def start(self) -> list[str]:
-        names = [run.run_id for run in self.queue().admit()]
-        self.live.update(dict.fromkeys(names, 0))
-        return names
+        return [run.run_id for run in self.queue().start(self.launch)]
+
+    def launch(self, run: AgentRun) -> bool:
+        assert run.run_id not in self.live, "launched twice"
+        self.live[run.run_id] = 0
+        return True
 
     def end(self, name: str) -> None:
         """The run's process is gone; nobody tells the queue."""
         del self.live[name]
-        self.now += run_queue.START_GRACE_S
 
     def limit(self, most: int) -> None:
         saved = AdminSettings.set("server", {"maxAgentRuns": most}, self.config)
@@ -137,22 +144,95 @@ def test_a_limit_that_cannot_be_read_never_lifts_the_limit(box: Box, value: str)
     assert box.start() == ["a"]
 
 
-def test_a_run_holds_its_place_while_it_is_coming_up(box: Box):
+def test_a_run_whose_starter_dies_before_the_launch_still_waits(box: Box):
     box.limit(1)
     box.ask("a", "b")
-    assert [run.run_id for run in box.queue().admit()] == ["a"]  # not visible as live yet
-    box.now += run_queue.START_GRACE_S - 1
-    assert box.queue().admit() == []
-    box.now += 1
-    assert [run.run_id for run in box.queue().admit()] == ["b"]
+
+    def dies(run: AgentRun) -> bool:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        box.queue().start(dies)
+    assert box.start() == ["a"]
+    assert [run.run_id for run in box.queue().waiting()] == ["b"]
 
 
-def test_a_run_that_could_not_start_gives_its_place_back_at_once(box: Box):
+def test_a_run_whose_starter_dies_right_after_the_launch_is_not_launched_again(box: Box):
     box.limit(1)
     box.ask("a", "b")
-    assert [run.run_id for run in box.queue().admit()] == ["a"]
-    box.queue().remove("a")
+    box.live["a"] = 0  # launched, but its starter was killed before it wrote that down
+    assert box.start() == []
+    assert [run.run_id for run in box.queue().waiting()] == ["b"]
+    box.end("a")
     assert box.start() == ["b"]
+
+
+def test_a_second_starter_waits_while_the_first_one_launches(box: Box):
+    box.limit(1)
+    box.ask("a", "b")
+    second: list[list[str]] = []
+    other = Thread(target=lambda: second.append(box.start()))
+
+    def slow(run: AgentRun) -> bool:
+        other.start()
+        other.join(0.5)
+        assert other.is_alive(), "the second starter did not wait for the first one's launch"
+        return box.launch(run)
+
+    assert [run.run_id for run in box.queue().start(slow)] == ["a"]
+    other.join(30)
+    assert second == [[]]
+    assert [run.run_id for run in box.queue().waiting()] == ["b"]
+
+
+def test_a_run_that_cannot_start_leaves_the_queue_and_the_next_one_starts(box: Box):
+    box.limit(1)
+    box.ask("a", "b")
+    started = box.queue().start(lambda run: run.run_id != "a" and box.launch(run))
+    assert [run.run_id for run in started] == ["b"]
+    assert box.queue().waiting() == []
+
+
+def test_night_shifts_tasks_count_toward_the_number_and_the_memory(box: Box):
+    box.limit(2)
+    box.ask("a", "b")
+    box.night = [(8 * GIB, 0)]
+    assert box.start() == ["a"]
+    box.night = []
+    box.end("a")
+    box.limit(0)
+    box.free = 23 * GIB
+    box.night = [(8 * GIB, 0)]
+    assert box.start() == []
+    box.night = [(8 * GIB, 1 * GIB)]
+    assert box.start() == ["b"]
+
+
+def test_the_running_night_tasks_are_read_from_the_night_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    folder = NightShiftQueue.night_dir()
+    (folder / "tasks").mkdir(parents=True)
+    for name, status in (("t1", "running"), ("t2", "queued"), ("t3", "running")):
+        (folder / "tasks" / f"{name}.json").write_text(json.dumps({"id": name, "status": status}))
+    asked: list[list[str]] = []
+
+    def show(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        asked.append(command)
+        out = "5368709120\n\n[not set]\n" if "t1" in command[3] else ""
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    monkeypatch.setattr(night_runs.subprocess, "run", show)
+    assert night_runs.NightRuns.places() == []  # a record left as running, no night run now
+    with NightShiftQueue.runner_lock(folder) as held:
+        assert held
+        assert night_runs.NightRuns.places() == [(8 * GIB, 5 * GIB), (8 * GIB, 0)]
+    scopes = asked[0][3:5]
+    for attempt in (None, 2):
+        task = NightShiftTaskRun.__new__(NightShiftTaskRun)
+        task.task_id, task.attempt = "t1", attempt
+        assert any(fnmatch(f"{task.unit_prefix}-7.scope", scope) for scope in scopes)
 
 
 def test_adding_a_run_again_keeps_its_place_and_does_not_double_it(box: Box):
@@ -187,7 +267,7 @@ def test_the_state_is_private_and_holds_only_what_the_queue_needs(box: Box):
     assert stat.S_IMODE(state.stat().st_mode) == 0o600
     assert stat.S_IMODE(box.folder.stat().st_mode) == 0o700
     row = json.loads(state.read_text())["waiting"][0]
-    assert set(row) == {"run_id", "kind", "memory_bytes", "since", "started"}
+    assert set(row) == {"run_id", "kind", "memory_bytes", "since"}
 
 
 RACER = """
@@ -196,15 +276,22 @@ from pathlib import Path
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.run_queue import AgentRunQueue
 name, most = sys.argv[2], 5
-queue = AgentRunQueue(Path(sys.argv[1]), lambda: most, lambda run: 0, lambda: 2**60)
+marks = Path(sys.argv[1]) / "live"
+def used(run):
+    return 0 if (marks / run.run_id).exists() else None
+def launch(run):
+    (marks / run.run_id).touch(exist_ok=False)
+    print(run.run_id)
+    return True
+queue = AgentRunQueue(Path(sys.argv[1]), lambda: most, used, lambda: 2**60, lambda: [])
 for n in range(20):
     assert queue.add(AgentRun(f"{name}-{n}", "cloud", 1, float(n)))
-    for run in queue.admit():
-        print(run.run_id)
+    queue.start(launch)
 """
 
 
 def test_starters_in_several_processes_share_one_cap(tmp_path: Path):
+    (tmp_path / "runs" / "live").mkdir(parents=True)
     racers = [
         subprocess.Popen(
             [sys.executable, "-c", RACER, str(tmp_path / "runs"), name],
@@ -216,7 +303,7 @@ def test_starters_in_several_processes_share_one_cap(tmp_path: Path):
     started = [line for racer in racers for line in racer.communicate(timeout=60)[0].split()]
     assert [racer.returncode for racer in racers] == [0, 0, 0]
     assert len(started) == len(set(started)) == 5
-    queue = AgentRunQueue(tmp_path / "runs", lambda: 5, lambda run: 0, lambda: 2**60)
+    queue = AgentRunQueue(tmp_path / "runs", lambda: 5, lambda run: 0, lambda: 2**60, list)
     assert len(queue.waiting()) == 55
 
 
@@ -225,6 +312,9 @@ def test_the_free_memory_comes_from_the_same_reading_as_night_shifts(
 ):
     monkeypatch.setattr(NightShiftHost, "mem_available_bytes", classmethod(lambda cls: 7))
     assert RunMemory.available() == 7
+    monkeypatch.setattr(NightShiftHost, "mem_available_bytes", classmethod(lambda cls: 0))
+    assert RunMemory.available() == 0  # measured, not unknown: nothing starts
+    assert not RunMemory.fits(GIB, RunMemory.available(), [])
 
     def no_proc(cls: type) -> int:
         raise FileNotFoundError("/proc/meminfo")

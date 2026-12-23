@@ -12,11 +12,9 @@ class AgentRun:
         kind: What sort of run it is, for whoever starts it.
         memory_bytes: The memory limit it runs under.
         since: When it was asked for, wall clock; the order of the queue.
-        started: When it was admitted, None while it waits.
     """
 
     run_id: str
     kind: str
     memory_bytes: int
     since: float
-    started: float | None = None

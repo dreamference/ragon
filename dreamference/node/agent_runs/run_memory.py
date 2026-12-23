@@ -20,7 +20,7 @@ class RunMemory:
     def available() -> int | None:
         """The free memory in bytes; None where it cannot be read (not Linux)."""
         try:
-            return NightShiftHost.mem_available_bytes() or None
+            return NightShiftHost.mem_available_bytes()
         except (OSError, ValueError):
             return None
 
