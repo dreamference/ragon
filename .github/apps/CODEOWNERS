@@ -669,6 +669,7 @@
 /dreamference/node/primary_link.py               @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
 /tests/test_e2e_node_request.py                 @dreamference/nodes
+/tests/test_secondary_pairing_native.py         @dreamference/nodes
 /dreamference/node/cluster_authority_error.py    @dreamference/nodes
 /dreamference/node/node_certificate_record.py    @dreamference/nodes
 /dreamference/node/cluster_tls.py                @dreamference/nodes
@@ -861,6 +862,7 @@
 /ragon-rs/vectors/night-repo-slugs.json         @dreamference/nodes
 /ragon-rs/src/node_command.rs                    @dreamference/nodes
 /ragon-rs/src/node_pairing.rs                    @dreamference/nodes
+/ragon-rs/src/node_request.rs                    @dreamference/nodes
 /ragon-rs/src/node_model_transfer.rs             @dreamference/nodes
 /ragon-rs/model-transfer/Cargo.toml              @dreamference/nodes
 /ragon-rs/model-transfer/src/lib.rs              @dreamference/nodes

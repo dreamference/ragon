@@ -66,6 +66,8 @@ pub mod confine;
 pub mod control_plane;
 pub mod inventory;
 pub mod management;
+pub mod pairing_request;
+pub mod pairing_wire;
 pub mod paths;
 pub mod peer;
 pub mod primary_pin;
