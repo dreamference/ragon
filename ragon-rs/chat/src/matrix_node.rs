@@ -991,6 +991,9 @@ mod tests {
         assert_eq!(running_port(&json!({"m": {}}), "m", "http"), None, "a map is not a card list");
     }
 
+    // Unix only: the stand-in homeserver is a shell script that logs each start. What it checks, the
+    // handling of a missed probe, has no platform part.
+    #[cfg(unix)]
     #[tokio::test]
     async fn one_failed_enrollment_probe_does_not_restart_the_running_homeserver() {
         use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicUsize, Ordering}};

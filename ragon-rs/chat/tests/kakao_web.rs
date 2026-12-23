@@ -36,6 +36,16 @@ impl Drop for Scratch {
     }
 }
 
+/// `ragon prompt show <name> --composed` prints a marker; anything else fails.
+#[cfg(windows)]
+fn fake_ragon(dir: &Path) -> PathBuf {
+    let path = dir.join("ragon.cmd");
+    std::fs::write(&path, "@echo off\r\nif \"%~1\"==\"prompt\" if \"%~2\"==\"show\" if \"%~4\"==\"--composed\" (\r\n  <nul set /p =\"COMPOSED:%~3\"\r\n  exit /b 0\r\n)\r\necho unexpected: %* 1>&2\r\nexit /b 7\r\n").unwrap();
+    path
+}
+
+/// `ragon prompt show <name> --composed` prints a marker; anything else fails.
+#[cfg(unix)]
 fn fake_ragon(dir: &Path) -> PathBuf {
     let path = dir.join("ragon");
     std::fs::write(&path, "#!/bin/sh\nif [ \"$1\" = prompt ] && [ \"$2\" = show ] && [ \"$4\" = --composed ]; then printf 'COMPOSED:%s' \"$3\"; exit 0; fi\necho \"unexpected: $*\" >&2\nexit 7\n").unwrap();
