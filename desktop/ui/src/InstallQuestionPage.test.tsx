@@ -221,4 +221,22 @@ describe("the app's first start", () => {
     await vi.waitFor(() => expect(wrote(false)).toBe(true));
     expect(dialog(WORDS.question)).toBeNull();
   });
+
+  it("does not bring it back when the agent's server starts again under the open window (#1410)", async () => {
+    await start(QUESTION);
+    await vi.waitFor(() => expect(dialog(WORDS.question)).not.toBeNull());
+    await click(WORDS.join);
+    await click("office");
+    await click("Continue");
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    const asked = () => sent.filter((message) => message.type === "node/install-question").length;
+    expect(asked()).toBe(1);
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://exit", payload: 1 } })); });
+    const retry = await vi.waitFor(() => (button("Start again") ?? button("Try again"))!);
+    expect(retry).toBeDefined();
+    await act(async () => retry.click());
+    await vi.waitFor(() => expect(asked()).toBe(2));
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    expect(dialog(WORDS.question)).toBeNull();
+  });
 });

@@ -775,12 +775,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       dispatch({ type: "threads", list: list.data });
       setChatsRead(true);
       const firstStart = showsWelcome(stored.welcomed, list.data.length, !POPOUT);
-      if (firstStart || (stored.installJoin && !POPOUT && !installPutOff.current)) {
+      if (firstStart || (stored.installJoin && !POPOUT)) {
         // A Mac or Windows node whose installer had nobody to ask (FRONTDOOR R2): its question comes first.
         const question = HOST === "electron" ? await bridge.nodes.installQuestion().catch(() => null) : null;
         // A join chosen earlier brings it back at each start until the machine is paired.
-        if (question?.ask) setInstallAsk(question);
-        else if (question && stored.installJoin) void savePrefs(stored, { installJoin: false }).catch(notice);
+        if (question?.ask && !installPutOff.current) setInstallAsk(question);
+        else if (question && !question.ask && stored.installJoin) void savePrefs(stored, { installJoin: false }).catch(notice);
         if (firstStart) setWelcome(true);
       }
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
