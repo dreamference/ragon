@@ -3,6 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AddMenu, PermissionPicker } from "./ComposerView";
+import { loadAdminLocale } from "./i18n";
+import { DesktopLanguage } from "./i18n/desktop";
+import { FirstSteps } from "./SidebarParts";
+import { permissionChoices } from "./store";
+import { NewTabMenu } from "./TabArea";
 import { StartRow, locationLabel, locationRows, matchProjects, projectChipName, withOlderTasks, type StartProject } from "./StartRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -180,5 +186,37 @@ describe("StartRow", () => {
     expect(host.querySelector("[role=status]")).toBeNull();
     render(props({ needsFiles: false }));
     expect(host.querySelector("[role=status]")).toBeNull();
+  });
+});
+
+describe("the start screen in the chosen language", () => {
+  const every = () => [...host.querySelectorAll("*")].flatMap((node) =>
+    [node.getAttribute("aria-label"), node.getAttribute("title"), node.getAttribute("placeholder"), ...[...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent)])
+    .filter((text): text is string => Boolean(text?.trim()));
+  const parts = (locale: "pt" | null) => act(() => root.render(
+    <DesktopLanguage.Provider value={locale}>
+      <StartRow {...props({ projects: [], needsFiles: true, onNewTaskInFolder: vi.fn() })} />
+      <PermissionPicker choices={permissionChoices([], false, true)} value=":workspace" onChange={vi.fn()} onLearn={vi.fn()} />
+      <AddMenu onAttach={vi.fn()} onWorkInProject={vi.fn()} incognito={{ on: true, toggle: vi.fn() }} plan={true} onTogglePlan={vi.fn()} plugins={[]} />
+      <NewTabMenu terminal={null} preview={vi.fn()} />
+      <FirstSteps onClose={vi.fn()} steps={[{ id: "ask", label: "", done: true, run: vi.fn() }, { id: "work", label: "", done: false, run: vi.fn() }]} />
+    </DesktopLanguage.Provider>));
+
+  it("leaves no English in the project, location, permission and add menus or in First steps", async () => {
+    await loadAdminLocale("pt");
+    parts(null);
+    for (const chip of [".project-chip", ".permission-chip", ".add-button"]) click(host.querySelector(chip));
+    const english = new Set(every());
+    click(host.querySelector(".location-chip"));
+    every().forEach((text) => english.add(text));
+    for (const text of ["Choose project", "Search projects", "Work in", "Local", "Change permissions: Ask for approval", "Plan mode", " (on)", "First steps", "1 of 2", "New tab"]) expect(english).toContain(text);
+
+    parts("pt");
+    const portuguese = every();
+    click(host.querySelector(".project-chip"));
+    portuguese.push(...every());
+    // Worktree is git's own word.
+    expect(portuguese.filter((text) => english.has(text) && text !== "Worktree")).toEqual([]);
+    for (const text of ["Escolher projeto", "Pesquisar projetos", "Trabalhar em", "Este computador", "Alterar permissões: Pedir aprovação", "Modo de plano", "Primeiros passos", "1 de 2", "Nova aba"]) expect(portuguese).toContain(text);
   });
 });
