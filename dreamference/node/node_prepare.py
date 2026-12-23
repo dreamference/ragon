@@ -148,10 +148,7 @@ class NodePrepare:
             return 1
         steps = cls.steps(user)
         if not steps:
-            if door := cls._door_answers(user):
-                return door
-            _say(f"✅ node prepare: nothing to do; this machine is ready for {user}.")
-            return 0
+            return cls._verdict(user, [], "nothing to do; ")
         for number, step in enumerate(steps, 1):
             _say(f"{number}. {step['name']}: {step['why']}.")
             if step.get("manual"):
@@ -161,15 +158,18 @@ class NodePrepare:
                 if not cls._execute(command):
                     _say(f'❌ That command failed; the rest of "{step["name"]}" was skipped.')
                     break
-        remaining = [step["name"] for step in cls.steps(user)]
+        return cls._verdict(user, [step["name"] for step in cls.steps(user)])
+
+    @classmethod
+    def _verdict(cls, user: str, remaining: list[str], done: str = "") -> int:
+        """Says what is left, or that the machine is ready; returns the exit status."""
         door = cls._door_answers(user)
         if remaining:
             _say(f"⚠️  Still to do: {'; '.join(remaining)}.")
             return 1
-        if door:
-            return door
-        _say(f"✅ node prepare: this machine is ready for {user}.")
-        return 0
+        if not door:
+            _say(f"✅ node prepare: {done}this machine is ready for {user}.")
+        return door
 
     @classmethod
     def _door_answers(cls, user: str) -> int:
