@@ -6,7 +6,6 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-import tomllib
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
@@ -22,6 +21,7 @@ SITES = list(dict.fromkeys(Path(sysconfig.get_path(key)) for key in ("purelib", 
 sys.path.extend(map(str, SITES))
 EXTRA = ROOT / "extra"
 
+import toml_reader  # noqa: E402
 from desk_limits import (  # noqa: E402
     CONVERSION_SECONDS,
     GIB,
@@ -178,7 +178,7 @@ def extended_office_discovery() -> bool:
     """Read the opt-in from the configuration beside the Desk runtime."""
     try:
         with (ROOT.parent / "config.toml").open("rb") as stream:
-            features = tomllib.load(stream).get("features")
+            features = toml_reader.load(stream).get("features")
     except (OSError, ValueError):
         return False
     return isinstance(features, dict) and features.get("desk_office") is True
@@ -194,8 +194,10 @@ def windows_office_candidates() -> list[Path]:
     extended = extended_office_discovery()
     candidates = [ROOT / "office/program/soffice.exe"] if extended else []
     for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        if (base := os.environ.get(folder)) and Path(base).is_absolute() and (
-            not extended or local_office_root(base)
+        if (
+            (base := os.environ.get(folder))
+            and Path(base).is_absolute()
+            and (not extended or local_office_root(base))
         ):
             candidates.append(Path(base) / "LibreOffice/program/soffice.exe")
     if extended:

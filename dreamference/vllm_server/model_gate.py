@@ -15,13 +15,13 @@ import shutil
 import socket
 import subprocess
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
@@ -817,7 +817,7 @@ class ModelGate:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
         enabled = False
         with contextlib.suppress(OSError, ValueError):
-            data = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+            data = toml_reader.loads((home / "config.toml").read_text(encoding="utf-8"))
             features = data.get("features")
             enabled = isinstance(features, dict) and features.get("remote_sessions") is True
         cls._write(GATE_DIR / FEATURE_FILE, {"remote_sessions": enabled})

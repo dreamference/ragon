@@ -8,10 +8,10 @@ a test write the user's real cache.
 """
 
 import platform
-import tomllib
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
@@ -161,8 +161,8 @@ class SweBenchSettings:
         path = path or ConfigPathResolver.resolve_path()
         try:
             with Path(path).open("rb") as handle:
-                document = tomllib.load(handle)
-        except (OSError, tomllib.TOMLDecodeError):
+                document = toml_reader.load(handle)
+        except (OSError, toml_reader.TOMLDecodeError):
             return {}
         table = document.get("swe_bench", {})
         return table if isinstance(table, dict) else {}

@@ -9,10 +9,10 @@ The service consumes it before binding.
 import os
 import stat
 import tempfile
-import tomllib
 from pathlib import Path
 from typing import BinaryIO, Final
 
+from dreamference import toml_reader
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_store import valid_name
 
@@ -88,7 +88,7 @@ class PublicWebSettings:
                 raw = stream.read(MAX_BYTES + 1)
             if len(raw) > MAX_BYTES:
                 raise PublicRouteError("settings file exceeds its limit")
-            data = tomllib.loads(raw.decode("utf-8"))
+            data = toml_reader.loads(raw.decode("utf-8"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as error:

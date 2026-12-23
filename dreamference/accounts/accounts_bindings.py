@@ -11,11 +11,11 @@ import re
 import secrets
 import sqlite3
 import time
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_limiter import ATTEMPTS_PER_REQUEST, LOCKED, PAIRING
 from dreamference.accounts.accounts_store import ROLE_ADMIN, AccountsStore
@@ -107,7 +107,7 @@ class AccountsBindings:
                 text = stream.read(1024 * 1024 + 1)
             if len(text) > 1024 * 1024:
                 return False
-            features = tomllib.loads(text.decode()).get("features")
+            features = toml_reader.loads(text.decode()).get("features")
         except (OSError, ValueError):
             return False
         return isinstance(features, dict) and features.get("messenger_groups") is True
