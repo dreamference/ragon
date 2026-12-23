@@ -77,6 +77,8 @@ class Placement:
         length: int,
         klass: str = INTERACTIVE,
         group: str | None = None,
+        *,
+        waited_out: bool = False,
     ) -> tuple[int, PlacementStep]:
         """A request arrived.
 
@@ -89,6 +91,8 @@ class Placement:
             group: The session group, used only by the user cap: requests of one group count as
                 one session. None or empty: the history key serves, and without both the request
                 is a session of its own.
+            waited_out: It is a client's repetition of a request whose longest wait has ended: it
+                is sent in this step, to any node, or it expires in this step.
 
         Returns:
             The request's id for the later events, and the step.
@@ -103,8 +107,13 @@ class Placement:
         request = PlacementRequest(
             self._arrivals, user, session or None, klass, length, group=group or None
         )
+        if waited_out:
+            request.home_until = now
         self._queue.add(request, now)
-        return request.request_id, self._run(now)
+        step = self._run(now)
+        if waited_out and self._queue.remove(request.request_id, now) is not None:
+            step = PlacementStep(step.sent, (*step.expired, request.request_id))
+        return request.request_id, step
 
     def end(self, request_id: int) -> PlacementStep:
         """A request is over: finished, failed for good, or cancelled, running or waiting.
@@ -209,6 +218,22 @@ class Placement:
 
         self._table.drop_where(node_id, gone)
         return self._run(self._read_clock()), kept
+
+    @property
+    def user_sessions(self) -> int:
+        """``K``, the cap on parallel sessions of one user."""
+        return self._user_sessions
+
+    def at_user_cap(self, user: str, slot: str | int | None) -> bool:
+        """Whether the user's other running sessions fill the cap (rule 1).
+
+        Args:
+            user: The user id.
+            slot: What the request in question counts as: its group, else its history key; None
+                for a request without both, which is a session of its own.
+        """
+        sessions: Mapping[str | int, int] = self._sessions.get(user, {})
+        return len(sessions) - (slot in sessions) >= self._user_sessions
 
     def set_user_sessions(self, user_sessions: int) -> PlacementStep:
         """Admin changed ``K``, the cap on parallel sessions of one user.
@@ -317,10 +342,7 @@ class Placement:
         return self._running_on[node_id] < seats
 
     def _at_user_cap(self, request: PlacementRequest) -> bool:
-        """Rule 1: the user's other running session groups already fill the cap."""
-        sessions: Mapping[str | int, int] = self._sessions.get(request.user, {})
-        others = len(sessions) - (_session_slot(request) in sessions)
-        return others >= self._user_sessions
+        return self.at_user_cap(request.user, _session_slot(request))
 
     def _waiting_for_home(self, now: float) -> Counter[str]:
         """``Q(n)``: the requests that wait by rule 2b, by home."""

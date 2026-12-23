@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Self
 
 from dreamference.node.group_endpoint.forward_request import ForwardRequest
+from dreamference.node.group_endpoint.placement_request import INTERACTIVE
 from dreamference.node.group_endpoint.request_length import request_length
 from dreamference.node.group_endpoint.session_key import named_session_key, session_group
 
@@ -22,6 +23,8 @@ class DoorRequest:
         group: The session it counts as for the cap on a user's sessions.
         shortest: The tokens it has at least.
         length: The tokens it may well have.
+        klass: Its class, which decides how long it may wait. Nothing marks a request as
+            background yet: that comes with ragon-tracker #1111.
     """
 
     forward: ForwardRequest
@@ -30,6 +33,7 @@ class DoorRequest:
     group: str | None
     shortest: int
     length: int
+    klass: str = INTERACTIVE
 
     @classmethod
     def build(

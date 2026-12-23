@@ -6,6 +6,7 @@ primary's question for its load and any model request. The primary's own engine 
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import json
 import time
@@ -21,6 +22,7 @@ from dreamference.node.group_endpoint.front_door import FrontDoor
 from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
+from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
 from tests.test_cluster_certificates import (  # noqa: F401 - three of them are fixtures
     NODE,
     OTHER,
@@ -109,6 +111,7 @@ class Cluster:
         self.own = Node(links, PRIMARY, **own)
         self.own_up = True
         self.door = None
+        self.saved = {"nodes": {}}
 
     async def __aenter__(self):
         await self.a.__aenter__()
@@ -146,7 +149,7 @@ class Cluster:
             return report(**self.own.said)
 
         def settings():
-            return {"nodes": {}}
+            return self.saved
 
         if self.door is not None:
             self.door.close()
@@ -158,11 +161,13 @@ class Cluster:
         while set(self.door._placement._pool) != set(names):
             await asyncio.sleep(0.01)
 
-    def ask(self, browser, session=None, user="u", text="hi"):
+    def ask(self, browser, session=None, user="u", text="hi", group=None, klass=INTERACTIVE):
         """One request; a task that ends with its `ForwardResult`."""
         headers = [(b"thread-id", session.encode())] if session else []
+        headers += [(b"session-id", group.encode())] if group else []
         body = json.dumps({"input": text, "stream": True}).encode()
         asked = DoorRequest.build("/v1/responses", headers, body, user, None)
+        asked = dataclasses.replace(asked, klass=klass)
         gone = asyncio.ensure_future(browser.gone())
         client = ForwardClient(browser.gate_writer)
         return asyncio.ensure_future(self.door.run(asked, client, gone))
@@ -352,7 +357,7 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
                 work = made.ask(browser)
                 status, head = await browser.head()
                 assert (status, error_of(await browser.body())) == (503, "server_overloaded")
-                assert "retry-after:" in head
+                assert "retry-after: 0" in head
                 assert (await work).outcome == "refused"
                 assert len(made.a.requests) == 2
 
@@ -481,5 +486,156 @@ def test_a_node_that_hangs_ends_only_what_does_not_move(cluster):
                 made.door._states.node(NODE).hung.set()
                 assert (await browser.head())[0] == 200
                 assert (await work).node_id == PRIMARY
+
+    run(scenario())
+
+
+@contextlib.asynccontextmanager
+async def sessions(made, *groups, user="u"):
+    """A running request on the first node for each of the session groups."""
+    async with contextlib.AsyncExitStack() as stack:
+        for group in groups:
+            await stack.enter_async_context(made.running(made.a, group, user=user, group=group))
+        yield
+
+
+async def refused(made, browser, **fields):
+    """The error of a request that no node got, and after how many seconds it came."""
+    started = time.monotonic()
+    work = made.ask(browser, **fields)
+    status, head = await browser.head()
+    error = json.loads(await browser.body())["error"]
+    assert (await work).outcome == "refused"
+    assert status != 503 or "retry-after: 0" in head
+    return status, error["code"], error["message"], time.monotonic() - started
+
+
+def test_a_request_over_the_cap_of_its_user_waits_and_a_sub_agent_does_not_count(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            made.a.said["cap"] = 9
+            await soon(made.ready(NODE))
+            async with Browser() as fifth:
+                async with sessions(made, "g1", "g2", "g3", "g4"):
+                    work = made.ask(fifth, "g5", group="g5", text="fifth")
+                    async with made.running(made.a, "sub-agent", group="g1"):
+                        async with made.running(made.a, "g1", user="v", group="g1"):
+                            assert made.a.running == 6, "three seats are free"
+                            assert not work.done()
+                    assert "fifth" not in [r["input"] for r in made.a.requests]
+                    made.a.hold.set()
+                    assert (await soon(fifth.head()))[0] == 200
+                    assert (await work).outcome == "finished"
+
+    run(scenario())
+
+
+def test_the_cap_saved_in_admin_counts_at_once_and_for_the_waiting_too(cluster):
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            made.a.said["cap"] = 9
+            made.saved = {"user_cap": 1, "nodes": {}}
+            await soon(made.ready(NODE))
+            async with sessions(made, "g1"), Browser() as second:
+                work = made.ask(second, "g2", group="g2")
+                await asyncio.sleep(0.05)
+                assert made.a.running == 1
+                made.saved = {"user_cap": 2, "nodes": {}}
+                made.door._states.node(NODE).wake.set()
+                while made.a.running < 2:
+                    await asyncio.sleep(0.01)
+                assert not work.done()
+                second.writer.transport.abort()
+                await soon(asyncio.wait({work}))
+                made.saved = {"user_cap": None, "nodes": {}}
+                async with sessions(made, "g2", "g3", "g4"):
+                    assert made.a.running == 4
+
+    run(scenario())
+
+
+def test_each_class_has_its_longest_wait_and_a_running_answer_has_none(cluster, monkeypatch):
+    limits = PlacementLimits(interactive_wait_s=0.3, background_wait_s=0.9, promote_after_s=0.1)
+    monkeypatch.setattr(front_door, "Placement", functools.partial(Placement, limits=limits))
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            made.a.hold.clear()
+            async with Browser() as one, Browser() as two, Browser() as soonest, Browser() as later:
+                runs = [made.ask(one, "g1", text="one"), made.ask(two, "g2", text="two")]
+                while made.a.running < 2:
+                    await asyncio.sleep(0.01)
+                answers = await asyncio.gather(
+                    refused(made, soonest, text="typed"),
+                    refused(made, later, text="night", klass=BACKGROUND),
+                )
+                assert [answer[:2] for answer in answers] == [(503, "server_overloaded")] * 2
+                typed, night = (answer[3] for answer in answers)
+                assert 0.3 <= typed < 0.8
+                assert 0.9 <= night < 1.4
+                assert not any(work.done() for work in runs)
+                made.a.hold.set()
+                for browser, work in zip((one, two), runs, strict=True):
+                    assert (await browser.head())[0] == 200
+                    assert await browser.body() == ANSWER
+                    assert (await work).outcome == "finished"
+
+    run(scenario())
+
+
+def test_a_client_that_repeats_a_request_does_not_wait_again(cluster, monkeypatch):
+    limits = PlacementLimits(interactive_wait_s=0.6)
+    monkeypatch.setattr(front_door, "Placement", functools.partial(Placement, limits=limits))
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            made.a.said["cap"] = 9
+            made.saved = {"user_cap": 1, "nodes": {}}
+            await soon(made.ready(NODE))
+            async with sessions(made, "g1"):
+                async with Browser() as browser:
+                    first = await refused(made, browser, session="g2", group="g2")
+                assert first[:2] == (503, "user_sessions_busy")
+                assert "1 session running" in first[2] and "waited 1 s" in first[2]
+                assert first[3] >= 0.6
+                for _ in range(3):
+                    async with Browser() as browser:
+                        again = await refused(made, browser, session="g2", group="g2")
+                    assert again[:3] == first[:3]
+                    assert again[3] < 0.3
+                async with Browser() as browser:
+                    other = await refused(made, browser, session="g2", group="g2", text="other")
+                assert other[3] >= 0.6
+                made.a.hold.set()
+            made.a.hold.set()
+            assert await made.where("g2", group="g2") == NODE, "a free seat is given at once"
+
+    run(scenario())
+
+
+def test_a_waiting_request_that_no_node_has_room_for_any_more_hears_the_length(
+    cluster, monkeypatch
+):
+    limits = PlacementLimits(interactive_wait_s=0.5)
+    monkeypatch.setattr(front_door, "Placement", functools.partial(Placement, limits=limits))
+
+    async def scenario():
+        async with cluster() as made:
+            made.own_up = False
+            made.b.said["longest"] = 700
+            await soon(made.ready(NODE, OTHER))
+            async with made.running(made.a, text="x" * 16 * 800):
+                async with made.running(made.a, text="x" * 16 * 800), Browser() as browser:
+                    waits = asyncio.ensure_future(refused(made, browser, text="x" * 16 * 800))
+                    await asyncio.sleep(0.05)
+                    made.follow(made.b)
+                    status, code, message, _ = await soon(waits)
+                    assert (status, code) == (400, "context_length_exceeded")
+                    assert "700 tokens" in message
 
     run(scenario())

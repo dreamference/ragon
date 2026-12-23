@@ -262,6 +262,18 @@ def test_the_longest_wait_ends_with_an_expiry_and_a_cancel_leaves_the_queue() ->
     assert door.policy.next_timer() is None
 
 
+def test_a_repetition_after_the_longest_wait_goes_at_once_or_expires_at_once() -> None:
+    door = Door(a=1, b=1)
+    first, _ = door.policy.arrive("u", "s", 1)
+    again, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    assert step.expired == ()
+    assert [(one.request_id, one.node_id) for one in step.sent] == [(again, "b")], "not its home"
+    third, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    assert step == PlacementStep(expired=(third,))
+    assert (door.policy.position(third), door.policy.next_timer()) == (None, None)
+    assert door.policy.end(first) == PlacementStep()
+
+
 def test_a_second_end_does_not_free_a_second_seat() -> None:
     door = Door(a=2)
     first, *_ = door.send()
