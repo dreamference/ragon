@@ -143,9 +143,9 @@ def engine_tarball(members=None):
     return buffer.getvalue()
 
 
-def mac_release(engine=True, listed=True, tarball=None, corrupt=False):
+def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None):
     """A signed release for the Mac: binaries, a fit check that says client only, the engine."""
-    assets = binaries(signed=False, target=MAC_TARGET)
+    assets = binaries(signed=False, target=MAC_TARGET, launcher=launcher)
     assets["fit.sh"] = (
         b"""echo '{"schema":1,"tier":"client","chip":"Fixture","memory_gb":48,"disk_short_gb":0}'\n"""
     )
@@ -970,3 +970,74 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     result = undo_remote_login(tmp_path, release_server, "y\n")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no Remote Login (SSH) change to undo" in result.stdout
+
+
+# Stands in for the launcher: what the installer asked it, and what it was answered on the terminal.
+PAIRING_LAUNCHER = b"""#!/bin/bash
+echo "$*" >> "$HOME/launcher-calls"
+if [ "$1 $2" = "node request" ]; then
+    printf 'Request pairing with an existing primary? [y/N] '
+    read -r answer
+    [ -t 0 ] && [ -t 1 ] && echo "answered $answer" >> "$HOME/launcher-calls"
+    echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
+    exit "${FAKE_REQUEST_EXIT:-0}"
+fi
+"""
+
+
+def pairing_calls(home):
+    calls = (home / "launcher-calls").read_text().splitlines()
+    return [call for call in calls if call.startswith(("node request", "answered"))]
+
+
+@pytest.mark.parametrize("code", ["0", "1", "130"])
+def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
+    tmp_path, release_server, remote_login, code
+):
+    state, _ = remote_login
+    state.write_text("on\n")
+    write_pairing_switch(tmp_path, "true")
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=PAIRING_LAUNCHER),
+        terminal_input="yes\n",
+        FAKE_REQUEST_EXIT=code,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == ["node request --installer", "answered yes"]
+    assert "Comparison code: ABCD-EFGH-JKMN-PQRS" in result.stdout
+    assert "🎉 Done." in result.stdout and "❌" not in result.stdout
+    logs = [path for path in tmp_path.rglob("*.log") if path.is_file()]
+    assert logs and not any("Comparison code" in path.read_text(errors="replace") for path in logs)
+
+
+@pytest.mark.parametrize(
+    ("switch", "remote", "answer"),
+    [
+        pytest.param(None, "on", "yes\n", id="default-off"),
+        pytest.param("false", "on", "yes\n", id="explicit-off"),
+        pytest.param("true", "on", None, id="unattended"),
+        pytest.param("true", "off", "n\n", id="remote-login-declined"),
+        pytest.param("true", "unknown", "yes\n", id="remote-login-unknown"),
+    ],
+)
+def test_mac_node_install_asks_for_no_pairing(
+    tmp_path, release_server, remote_login, switch, remote, answer
+):
+    state, _ = remote_login
+    state.write_text(f"{remote}\n")
+    if switch is not None:
+        write_pairing_switch(tmp_path, switch)
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=PAIRING_LAUNCHER),
+        terminal_input=answer,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == []
+    assert ("then run `ragon node request`" in result.stdout) == (remote != "on")
+    assert "Request pairing" not in result.stdout

@@ -447,6 +447,20 @@ mac_offer_remote_login() {
     fi
 }
 
+# Lets the person here ask an existing primary to take this Mac in (`ragon node request`), as the
+# Linux node's install does. The questions and the comparison code go to the terminal only, never
+# into the install log, and whatever comes of it the node stays installed.
+mac_offer_pairing() {
+    [ "$HOST_SETUP" = 1 ] || return 0
+    mac_pairing_enabled || return 0
+    ( : < /dev/tty ) 2>/dev/null || return 0 # nobody to ask
+    if [ "$(mac_remote_login_state)" != on ]; then
+        step todo "pairing: a primary reaches this Mac over Remote Login (SSH). To ask one, switch it on in $MAC_SSH_SETTINGS, then run \`ragon node request\`."
+        return 0
+    fi
+    "$MAC_PREFIX/bin/ragon" node request --installer < /dev/tty > /dev/tty 2>&1 || true
+}
+
 mac_undo_remote_login() {
     [ -d "$MAC_SSH_RECEIPT" ] || { say "The installer has no Remote Login (SSH) change to undo."; return 0; }
     [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] \
@@ -1818,7 +1832,8 @@ if [ "$MAC_NODE" = 1 ]; then
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
-        *) mac_offer_remote_login ;;
+        *) mac_offer_remote_login
+           mac_offer_pairing ;;
     esac
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
