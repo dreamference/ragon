@@ -900,6 +900,7 @@
 /tests/test_signin_area_addresses.py             @dreamference/quality
 /ragon-rs/src/signin_area_tests.rs               @dreamference/quality
 /ide/                                            @dreamference/desktop
+/ide/vscode/src/approvals.ts                     @dreamference/desktop
 /ide/vscode/src/diff-patch.ts                    @dreamference/desktop
 /ide/vscode/src/diff.ts                          @dreamference/desktop
 /scripts/jetbrains_offline_install.py            @dreamference/desktop
