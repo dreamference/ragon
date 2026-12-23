@@ -820,9 +820,54 @@ pub fn open_code_index_log() -> std::io::Result<std::fs::File> {
     }
 }
 
-/// Appends `text` to `code-index.log` under a header naming the repository by pseudonym.
-pub fn append_code_index_log(repo: &Repo, what: &str, text: &str) -> std::io::Result<()> {
+/// Whether `[features] telemetry` is on in the user's `config.toml`. `code-index.log` then holds
+/// sizes and outcomes instead of any tool's output (specs/DREAMFERENCE_OBSERVABILITY.md O4). The
+/// rule is `ragon_log::telemetry::enabled`: only `true` is on.
+pub fn telemetry_on() -> bool {
+    telemetry_on_in(&codex_home())
+}
+
+fn telemetry_on_in(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("features")?.get("telemetry")?.as_bool())
+        .unwrap_or(false)
+}
+
+/// Appends one typed line about a repository, in the line format of every Ragon log. `message` is
+/// a literal and `fields` are numbers and words of the source, never text from outside.
+pub fn append_code_index_line(
+    main_root: &Path,
+    message: &'static str,
+    fields: &str,
+) -> std::io::Result<()> {
     use std::io::Write;
+    let at = crate::manifest::now_rfc3339().replace('Z', ".000Z");
+    let repo = repo_pseudonym(main_root);
+    writeln!(
+        open_code_index_log()?,
+        "{at} code-index INFO {message} repo=r-{repo} {fields}"
+    )
+}
+
+/// Appends `text` to `code-index.log` under a header naming the repository by pseudonym; its size
+/// only while [`telemetry_on`].
+pub fn append_code_index_log(repo: &Repo, what: &str, text: &str) -> std::io::Result<()> {
+    append_tool_output(repo, what, text, telemetry_on())
+}
+
+fn append_tool_output(
+    repo: &Repo,
+    what: &str,
+    text: &str,
+    content_free: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    if content_free {
+        let size = format!("bytes={} count={}", text.len(), text.lines().count());
+        return append_code_index_line(&repo.main_root, "tool output", &size);
+    }
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -950,5 +995,45 @@ mod code_index_log_tests {
             0o600
         );
         assert!(code_index_log().starts_with(tmp.path().join("xdg")));
+
+        // Tracker #181: with telemetry on a tool's output is kept as its size.
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../ragon-rs/vectors/logging/telemetry-v1.json"
+        ))
+        .unwrap();
+        let printed: String = vectors["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["input"].as_str().unwrap().to_string() + "\n")
+            .collect();
+        let held = |text: &str| {
+            ["marigold", "maple", "sequoia"]
+                .iter()
+                .filter(|word| text.contains(**word))
+                .count()
+        };
+        std::fs::create_dir_all(tmp.path().join("ragon")).unwrap();
+        for on in [false, true] {
+            std::fs::write(
+                tmp.path().join("ragon/config.toml"),
+                format!("[features]\ntelemetry = {on}\n"),
+            )
+            .unwrap();
+            assert_eq!(telemetry_on_in(&tmp.path().join("ragon")), on);
+            std::fs::remove_file(code_index_log()).unwrap();
+            append_tool_output(&repo, "unit=maple", &printed, on).unwrap();
+            let log = std::fs::read_to_string(code_index_log()).unwrap();
+            assert_eq!(held(&log), if on { 0 } else { 3 }, "{log}");
+            if on {
+                let size = format!(
+                    " code-index INFO tool output repo=r-{} bytes={} count=5",
+                    repo_pseudonym(&repo.main_root),
+                    printed.len()
+                );
+                assert_eq!(log.lines().count(), 1, "{log}");
+                assert!(log.trim_end().ends_with(&size), "{log}");
+            }
+        }
     }
 }
