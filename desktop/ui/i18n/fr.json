@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "La demande d’appairage n’a pas pu être mise à jour. Actualisez les demandes pour vérifier son état.",
   "admin.nodes.authorityText.title": "Certificat du nœud principal",
   "admin.nodes.authorityText.intro": "Les autres outils font confiance au nœud principal une fois son certificat fourni.",
-  "admin.nodes.authorityText.address": "Adresse de l’API du modèle",
   "admin.nodes.authorityText.fingerprint": "Empreinte SHA-256 de l’autorité",
   "admin.nodes.authorityText.download": "Télécharger le certificat",
   "admin.nodes.authorityText.run": "Enregistrez {file}, puis lancez la ligne de votre outil dans le dossier où il se trouve.",

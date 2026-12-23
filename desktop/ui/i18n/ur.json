@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "جوڑنے کی درخواست اپ ڈیٹ نہیں ہو سکی۔ حالت دیکھنے کے لیے درخواستیں تازہ کریں۔",
   "admin.nodes.authorityText.title": "پرائمری نوڈ کا سرٹیفکیٹ",
   "admin.nodes.authorityText.intro": "دوسرے ٹولز کو پرائمری کا سرٹیفکیٹ دینے کے بعد وہ اس پر بھروسا کرتے ہیں۔",
-  "admin.nodes.authorityText.address": "ماڈل API کا پتا",
   "admin.nodes.authorityText.fingerprint": "CA کا SHA-256 فنگر پرنٹ",
   "admin.nodes.authorityText.download": "سرٹیفکیٹ ڈاؤن لوڈ کریں",
   "admin.nodes.authorityText.run": "{file} محفوظ کریں، پھر جس فولڈر میں وہ ہے وہاں اپنے ٹول کی سطر چلائیں۔",

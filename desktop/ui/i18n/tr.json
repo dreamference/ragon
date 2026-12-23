@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "Eşleştirme isteği güncellenemedi. Durumunu görmek için istekleri yenileyin.",
   "admin.nodes.authorityText.title": "Birincil düğümün sertifikası",
   "admin.nodes.authorityText.intro": "Diğer araçlar, sertifikası kendilerine verildiğinde birincil düğüme güvenir.",
-  "admin.nodes.authorityText.address": "Model API adresi",
   "admin.nodes.authorityText.fingerprint": "Sertifika yetkilisinin SHA-256 parmak izi",
   "admin.nodes.authorityText.download": "Sertifikayı indir",
   "admin.nodes.authorityText.run": "{file} dosyasını kaydedin, ardından aracınızın satırını dosyanın bulunduğu klasörde çalıştırın.",

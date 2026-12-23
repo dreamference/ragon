@@ -173,7 +173,7 @@ Admin mode's Nodes page offers the authority's certificate as a download (`ragon
 SHA-256 fingerprint and gives these lines with the primary's own network name filled in, whatever
 address you opened the page with; when the primary does not report a name, a line says `PRIMARY-NAME`.
 Through the cluster's name the download is the cluster's authority and the lines use that name. The same file is
-served without a sign-in at `https://<node>.local:8000/ragon/v1/ca.pem`. Compare the fingerprint
+served without a sign-in at `https://<node>.local:8443/ragon/v1/ca.pem`. Compare the fingerprint
 with the `CA SHA-256` line that `ragon-admin node primary` prints on the primary before you trust the
 file. Run the line for your tool in the folder the file is in. After a Python line, that shell trusts
 only this certificate.
@@ -181,7 +181,7 @@ only this certificate.
 curl:
 
 ```bash
-curl --cacert ragon-ca.pem https://<node>.local:8000/ragon/v1/info
+curl --cacert ragon-ca.pem https://<node>.local:8443/ragon/v1/ca.pem
 ```
 
 Python (requests):

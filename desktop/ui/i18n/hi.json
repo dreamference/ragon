@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।",
   "admin.nodes.authorityText.title": "प्राइमरी नोड का प्रमाणपत्र",
   "admin.nodes.authorityText.intro": "दूसरे टूल को प्राइमरी का प्रमाणपत्र देने पर वे उस पर भरोसा करते हैं।",
-  "admin.nodes.authorityText.address": "मॉडल API का पता",
   "admin.nodes.authorityText.fingerprint": "CA का SHA-256 फ़िंगरप्रिंट",
   "admin.nodes.authorityText.download": "प्रमाणपत्र डाउनलोड करें",
   "admin.nodes.authorityText.run": "{file} सहेजें, फिर जिस फ़ोल्डर में वह है उसमें अपने टूल की पंक्ति चलाएँ।",

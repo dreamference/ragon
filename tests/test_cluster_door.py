@@ -337,7 +337,7 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
         head = b""
         while chunk := link.recv(1 << 16):
             head += chunk
-    assert re.search(rb"X-Ragon-Lan-Api: https://[a-z0-9-]+\.local\r\n", head)
+    assert b"X-Ragon-Lan-Api" not in head
     assert re.search(rb"X-Ragon-Lan-Web: https://[a-z0-9-]+\.local\r\n", head)
     # On its own port the gate shows its own certificate's, as before.
     assert door.gate.node_info()["ca_fingerprint_sha256"] is None

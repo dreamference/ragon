@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "无法更新配对请求。请刷新请求以查看其状态。",
   "admin.nodes.authorityText.title": "主节点的证书",
   "admin.nodes.authorityText.intro": "将主节点的证书交给其他工具后，它们才会信任主节点。",
-  "admin.nodes.authorityText.address": "模型 API 地址",
   "admin.nodes.authorityText.fingerprint": "证书颁发机构的 SHA-256 指纹",
   "admin.nodes.authorityText.download": "下载证书",
   "admin.nodes.authorityText.run": "保存 {file}，然后在它所在的文件夹中运行适用于您的工具的命令行。",

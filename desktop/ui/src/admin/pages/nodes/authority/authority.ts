@@ -4,14 +4,11 @@ import lines from "./trust-lines.json";
 export interface Authority {
   /** The certificate, or null while the primary has none. */
   pem: string | null;
-  /** The primary's model API on its own network name, as it reports it; null when not known. */
-  api: string | null;
-  /** The primary's web page on its own network name; null when not known. */
+  /** The primary's web page on its own network name, as it reports it; null when not known. */
   web: string | null;
 }
 
-/** The response headers in which the server of `/ragon/v1/ca.pem` names the addresses that certificate covers. */
-export const API_HEADER = "x-ragon-lan-api";
+/** The response header in which the server of `/ragon/v1/ca.pem` names the address that certificate covers. */
 export const WEB_HEADER = "x-ragon-lan-web";
 
 /** The word a line carries for a name the primary did not report. */
@@ -40,9 +37,8 @@ export function reported(value: unknown): string | null {
   return typeof value === "string" && /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(value) ? value : null;
 }
 
-/** The line for each common tool, with the primary's own addresses, or a placeholder, filled in. */
-export function trustLines({ api, web }: Pick<Authority, "api" | "web">): { id: string; tool: string; line: string }[] {
-  const model = api ?? `https://${PLACEHOLDER}.local:8000`;
+/** The line for each common tool, with the primary's own address, or a placeholder, filled in. */
+export function trustLines({ web }: Pick<Authority, "web">): { id: string; tool: string; line: string }[] {
   const page = web ?? `https://${PLACEHOLDER}.local:8443`;
-  return lines.map(({ id, tool, line }) => ({ id, tool, line: line.replace("{api}", model).replace("{web}", page) }));
+  return lines.map(({ id, tool, line }) => ({ id, tool, line: line.replace("{web}", page) }));
 }

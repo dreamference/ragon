@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "Permintaan pemasangan tidak dapat diperbarui. Segarkan permintaan untuk memeriksa statusnya.",
   "admin.nodes.authorityText.title": "Sertifikat node utama",
   "admin.nodes.authorityText.intro": "Alat lain memercayai node utama setelah diberi sertifikatnya.",
-  "admin.nodes.authorityText.address": "Alamat API model",
   "admin.nodes.authorityText.fingerprint": "Sidik jari SHA-256 otoritas",
   "admin.nodes.authorityText.download": "Unduh sertifikat",
   "admin.nodes.authorityText.run": "Simpan {file}, lalu jalankan baris untuk alat Anda di folder tempat berkas itu berada.",

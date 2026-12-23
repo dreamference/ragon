@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake.",
   "admin.nodes.authorityText.title": "Cheti cha nodi kuu",
   "admin.nodes.authorityText.intro": "Zana nyingine huiamini nodi kuu baada ya kupewa cheti chake.",
-  "admin.nodes.authorityText.address": "Anwani ya API ya modeli",
   "admin.nodes.authorityText.fingerprint": "Alama ya SHA-256 ya mamlaka ya vyeti",
   "admin.nodes.authorityText.download": "Pakua cheti",
   "admin.nodes.authorityText.run": "Hifadhi {file}, kisha endesha mstari wa zana yako katika folda kilimo.",

@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "No se pudo actualizar la solicitud de emparejamiento. Actualice las solicitudes para ver su estado.",
   "admin.nodes.authorityText.title": "Certificado del nodo principal",
   "admin.nodes.authorityText.intro": "Las demás herramientas confían en el nodo principal cuando reciben su certificado.",
-  "admin.nodes.authorityText.address": "Dirección de la API del modelo",
   "admin.nodes.authorityText.fingerprint": "Huella SHA-256 de la autoridad",
   "admin.nodes.authorityText.download": "Descargar el certificado",
   "admin.nodes.authorityText.run": "Guarde {file} y ejecute la línea de su herramienta en la carpeta donde está.",

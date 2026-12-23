@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "जोडण्याची विनंती अद्ययावत करता आली नाही. स्थिती तपासण्यासाठी विनंत्या ताज्या करा.",
   "admin.nodes.authorityText.title": "प्रायमरी नोडचे प्रमाणपत्र",
   "admin.nodes.authorityText.intro": "इतर साधनांना प्रायमरीचे प्रमाणपत्र दिल्यावर ती त्यावर विश्वास ठेवतात.",
-  "admin.nodes.authorityText.address": "मॉडेल API चा पत्ता",
   "admin.nodes.authorityText.fingerprint": "CA चा SHA-256 फिंगरप्रिंट",
   "admin.nodes.authorityText.download": "प्रमाणपत्र डाउनलोड करा",
   "admin.nodes.authorityText.run": "{file} जतन करा, मग ती फाइल ज्या फोल्डरमध्ये आहे तिथे तुमच्या साधनाची ओळ चालवा.",

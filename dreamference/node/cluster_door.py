@@ -171,7 +171,7 @@ class ClusterDoor:
                 (200, "OK", PEM_TYPE),
                 pem.encode(),
                 # The name this certificate covers, for the lines Admin shows (OP21).
-                extra=[(f"X-Ragon-Lan-{kind}", f"https://{ClusterName.host()}") for kind in ("Api", "Web")],
+                extra=[("X-Ragon-Lan-Web", f"https://{ClusterName.host()}")],
                 head_only=method != METHOD_GET,
             )
             return

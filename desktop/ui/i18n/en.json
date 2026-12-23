@@ -1983,7 +1983,6 @@
   "admin.nodes.pairingText.unread": "The pairing requests could not be read. Refresh requests to try again.",
   "admin.nodes.authorityText.title": "Certificate of the primary",
   "admin.nodes.authorityText.intro": "Other tools trust the primary after they are given its certificate.",
-  "admin.nodes.authorityText.address": "Model API address",
   "admin.nodes.authorityText.fingerprint": "CA SHA-256",
   "admin.nodes.authorityText.download": "Download the certificate",
   "admin.nodes.authorityText.run": "Save {file}, then run the line for your tool in the folder it is in.",

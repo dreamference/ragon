@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "পেয়ার করার অনুরোধ আপডেট করা যায়নি। অবস্থা দেখতে অনুরোধ রিফ্রেশ করুন।",
   "admin.nodes.authorityText.title": "প্রাইমারি নোডের সার্টিফিকেট",
   "admin.nodes.authorityText.intro": "অন্যান্য টুলকে প্রাইমারির সার্টিফিকেট দিলে তারা সেটিকে বিশ্বাস করে।",
-  "admin.nodes.authorityText.address": "মডেল API-এর ঠিকানা",
   "admin.nodes.authorityText.fingerprint": "CA-এর SHA-256 ফিঙ্গারপ্রিন্ট",
   "admin.nodes.authorityText.download": "সার্টিফিকেট ডাউনলোড করুন",
   "admin.nodes.authorityText.run": "{file} সংরক্ষণ করুন, তারপর যে ফোল্ডারে আছে সেখানে আপনার টুলের লাইনটি চালান।",

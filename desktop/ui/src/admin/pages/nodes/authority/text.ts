@@ -3,7 +3,6 @@ import { localized, msg } from "../../../../i18n";
 export const authorityText = localized({
   title: "Certificate of the primary",
   intro: "Other tools trust the primary after they are given its certificate.",
-  address: "Model API address",
   fingerprint: "CA SHA-256",
   download: "Download the certificate",
   run: (file: string) => msg("Save {file}, then run the line for your tool in the folder it is in.", { file }),

@@ -1191,7 +1191,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         .chain(config.lan_names.iter().map(|name| format!("http://{name}:{port}/")))
         .collect();
     if tls.is_some() {
-        server.set_node_ca_dir(tls_dir.clone(), environment.home.clone());
+        server.set_node_ca_dir(tls_dir.clone());
     }
     // The door is the primary's; its socket is made on a machine without one too, where nothing opens it.
     #[cfg(target_os = "linux")]

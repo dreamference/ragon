@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta.",
   "admin.nodes.authorityText.title": "Satifiket ɗin babban node",
   "admin.nodes.authorityText.intro": "Sauran kayan aiki suna amincewa da babban node bayan an ba su satifiket ɗinsa.",
-  "admin.nodes.authorityText.address": "Adireshin API na samfurin",
   "admin.nodes.authorityText.fingerprint": "Zanen yatsa SHA-256 na CA",
   "admin.nodes.authorityText.download": "Sauke satifiket ɗin",
   "admin.nodes.authorityText.run": "Ajiye {file}, sannan ka gudanar da layin kayan aikinka a cikin babban fayil da yake ciki.",

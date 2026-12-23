@@ -14,9 +14,8 @@ import { authorityText as text } from "./text";
 // Any bytes do: the fingerprint is over what the PEM holds.
 const pem = "-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n";
 const print = "BA:78:16:BF:8F:01:CF:EA:41:41:40:DE:5D:AE:22:23:B0:03:61:A3:96:17:7A:9C:B4:10:FF:61:F2:00:15:AD";
-const api = "https://primary.local:8000";
 const web = "https://primary.local:8443";
-const own = { pem, api, web };
+const own = { pem, web };
 
 const roots: (() => void)[] = [];
 afterEach(() => { roots.splice(0).forEach(done => done()); vi.unstubAllGlobals(); });
@@ -39,7 +38,7 @@ it("downloads the certificate and shows its fingerprint and one line per tool", 
   const { host, save } = await mount(async () => own);
   expect(await fingerprint(pem)).toBe(print);
   expect(host.textContent).toContain(print);
-  expect(host.textContent).toContain("https://primary.local:8000/v1");
+  expect(host.textContent).not.toContain(":8000");
   act(() => { button(host, text.download)!.click(); });
   expect(save).toHaveBeenCalledWith("ragon-ca.pem", pem);
   const lines = trustLines(own);
@@ -51,7 +50,7 @@ it("downloads the certificate and shows its fingerprint and one line per tool", 
 });
 
 it("says there is no certificate yet, with no button", async () => {
-  const { host } = await mount(async () => ({ pem: null, api, web }));
+  const { host } = await mount(async () => ({ pem: null, web }));
   expect(host.textContent).toContain(text.none);
   expect(host.querySelector("button")).toBeNull();
 });
@@ -79,13 +78,13 @@ it.each([
   ["through a pinned forward", "https://127.0.0.1:50123"],
 ])("builds the lines from the primary's own name when opened %s", async (_, opened) => {
   vi.stubGlobal("location", { origin: opened, hostname: new URL(opened).hostname });
-  const fetched = vi.fn(async (_url: string) => new Response(pem, { headers: { "x-ragon-lan-api": api, "x-ragon-lan-web": web } }));
+  const fetched = vi.fn(async (_url: string) => new Response(pem, { headers: { "x-ragon-lan-web": web } }));
   vi.stubGlobal("fetch", fetched);
   const read = await webAuthority();
   expect(read).toEqual(own);
   expect(fetched.mock.calls[0]![0]).toBe("/ragon/v1/ca.pem");
   const shown = trustLines(read).map(item => item.line).join("\n");
-  expect(shown).toContain(`${api}/ragon/v1/info`);
+  expect(shown).toContain(`${web}/ragon/v1/ca.pem`);
   expect(shown).toContain(`http.${web}/.sslCAInfo`);
   if (opened !== web) expect(shown).not.toContain(new URL(opened).hostname);
 });
@@ -94,12 +93,11 @@ it("shows a plain placeholder, never the page's address, when the name is not kn
   vi.stubGlobal("location", { origin: "https://box.example.com" });
   vi.stubGlobal("fetch", vi.fn(async () => new Response(pem, { headers: { "x-ragon-lan-web": "https://x.local; rm -rf ~" } })));
   const read = await webAuthority();
-  expect(read).toEqual({ pem, api: null, web: null });
+  expect(read).toEqual({ pem, web: null });
   const { host } = await mount(async () => read);
-  expect(host.textContent).toContain("curl --cacert ragon-ca.pem https://PRIMARY-NAME.local:8000/ragon/v1/info");
+  expect(host.textContent).toContain("curl --cacert ragon-ca.pem https://PRIMARY-NAME.local:8443/ragon/v1/ca.pem");
   expect(host.textContent).toContain(text.replace("PRIMARY-NAME"));
   expect(host.textContent).not.toContain("box.example.com");
-  expect(host.textContent).not.toContain(text.address);
 });
 
 it("says there is none when the server holds none, and fails on another answer", async () => {
@@ -107,7 +105,7 @@ it("says there is none when the server holds none, and fails on another answer",
     .mockResolvedValueOnce(new Response("This server has no node certificate.\n", { status: 404 }))
     .mockResolvedValueOnce(new Response("", { status: 500 }));
   vi.stubGlobal("fetch", fetched);
-  expect(await webAuthority()).toEqual({ pem: null, api: null, web: null });
+  expect(await webAuthority()).toEqual({ pem: null, web: null });
   await expect(webAuthority()).rejects.toThrow();
 });
 
@@ -125,5 +123,5 @@ it("asks for it through the app's bridge", async () => {
 
 it("says in the account documentation exactly what the page says", () => {
   const doc = readFileSync(path.resolve(__dirname, "../../../../../../../docs/nodes/accounts.md"), "utf8");
-  for (const { line } of trustLines({ api: "https://node.local:8000", web: "https://node.local:8443" })) expect(doc).toContain(line.replace(/node\.local/g, "<node>.local"));
+  for (const { line } of trustLines({ web: "https://node.local:8443" })) expect(doc).toContain(line.replace(/node\.local/g, "<node>.local"));
 });

@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "ペアリング要求を更新できませんでした。要求を更新して状態を確認してください。",
   "admin.nodes.authorityText.title": "プライマリの証明書",
   "admin.nodes.authorityText.intro": "他のツールは、プライマリの証明書を渡すとプライマリを信頼します。",
-  "admin.nodes.authorityText.address": "モデル API のアドレス",
   "admin.nodes.authorityText.fingerprint": "認証局の SHA-256 フィンガープリント",
   "admin.nodes.authorityText.download": "証明書をダウンロード",
   "admin.nodes.authorityText.run": "{file} を保存し、そのフォルダーでお使いのツールの行を実行してください。",

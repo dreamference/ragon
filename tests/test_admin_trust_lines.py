@@ -44,6 +44,7 @@ def primary(tmp_path):
     site = tmp_path / "site"
     (site / "ragon/v1").mkdir(parents=True)
     (site / "ragon/v1/info").write_text("ready", encoding="utf-8")
+    (site / "ragon/v1/ca.pem").write_text("the authority", encoding="utf-8")
     repository = site / "repository.git"
     subprocess.run(["git", "init", "-q", "--bare", str(repository)], check=True)
     subprocess.run(["git", "--git-dir", str(repository), "update-server-info"], check=True)
@@ -81,9 +82,10 @@ def check(line, program, folder):
 @pytest.mark.skipif(not shutil.which("curl"), reason="needs curl")
 def test_curl(primary):
     address, folder = primary
-    assert shell("", f"curl -fsS {address}/ragon/v1/info", folder).returncode != 0
-    ran = shell("", LINES["curl"].replace("{api}", address), folder)
-    assert (ran.returncode, ran.stdout) == (0, "ready"), ran.stderr
+    assert shell("", f"curl -fsS {address}/ragon/v1/ca.pem", folder).returncode != 0
+    # The web page's address: the model port may be closed, or have no gate at all.
+    ran = shell("", LINES["curl"].replace("{web}", address), folder)
+    assert (ran.returncode, ran.stdout) == (0, "the authority"), ran.stderr
 
 
 @pytest.mark.parametrize(

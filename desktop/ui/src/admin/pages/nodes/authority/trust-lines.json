@@ -1,5 +1,5 @@
 [
-  { "id": "curl", "tool": "curl", "line": "curl --cacert ragon-ca.pem {api}/ragon/v1/info" },
+  { "id": "curl", "tool": "curl", "line": "curl --cacert ragon-ca.pem {web}/ragon/v1/ca.pem" },
   { "id": "requests", "tool": "Python (requests)", "line": "export REQUESTS_CA_BUNDLE=\"$PWD/ragon-ca.pem\"" },
   { "id": "openai", "tool": "Python (OpenAI client)", "line": "export SSL_CERT_FILE=\"$PWD/ragon-ca.pem\"" },
   { "id": "node", "tool": "Node", "line": "export NODE_EXTRA_CA_CERTS=\"$PWD/ragon-ca.pem\"" },

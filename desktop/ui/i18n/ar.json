@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "تعذّر تحديث طلب الإقران. حدّث الطلبات للتحقق من حالته.",
   "admin.nodes.authorityText.title": "شهادة العقدة الرئيسية",
   "admin.nodes.authorityText.intro": "تثق الأدوات الأخرى بالعقدة الرئيسية بعد تزويدها بشهادتها.",
-  "admin.nodes.authorityText.address": "عنوان واجهة برمجة النموذج",
   "admin.nodes.authorityText.fingerprint": "بصمة SHA-256 لسلطة الشهادات",
   "admin.nodes.authorityText.download": "تنزيل الشهادة",
   "admin.nodes.authorityText.run": "احفظ {file}، ثم شغّل سطر أداتك في المجلد الموجود فيه.",

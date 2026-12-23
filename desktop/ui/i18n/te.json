@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "జత చేసే అభ్యర్థనను నవీకరించలేకపోయాం. స్థితిని చూడటానికి అభ్యర్థనలను రిఫ్రెష్ చేయండి.",
   "admin.nodes.authorityText.title": "ప్రైమరీ నోడ్ సర్టిఫికేట్",
   "admin.nodes.authorityText.intro": "ఇతర సాధనాలకు ప్రైమరీ సర్టిఫికేట్ ఇచ్చిన తర్వాత అవి దాన్ని విశ్వసిస్తాయి.",
-  "admin.nodes.authorityText.address": "మోడల్ API చిరునామా",
   "admin.nodes.authorityText.fingerprint": "CA యొక్క SHA-256 ఫింగర్‌ప్రింట్",
   "admin.nodes.authorityText.download": "సర్టిఫికేట్‌ను డౌన్‌లోడ్ చేయండి",
   "admin.nodes.authorityText.run": "{file}ను సేవ్ చేసి, అది ఉన్న ఫోల్డర్‌లో మీ సాధనం యొక్క లైన్‌ను అమలు చేయండి.",

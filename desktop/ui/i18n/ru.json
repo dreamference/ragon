@@ -1978,7 +1978,6 @@
   "admin.nodes.pairingText.failed": "Не удалось обновить запрос на привязку. Обновите запросы, чтобы проверить его состояние.",
   "admin.nodes.authorityText.title": "Сертификат основного узла",
   "admin.nodes.authorityText.intro": "Другие инструменты доверяют основному узлу после того, как получат его сертификат.",
-  "admin.nodes.authorityText.address": "Адрес API модели",
   "admin.nodes.authorityText.fingerprint": "Отпечаток SHA-256 центра сертификации",
   "admin.nodes.authorityText.download": "Скачать сертификат",
   "admin.nodes.authorityText.run": "Сохраните {file}, затем выполните строку для своего инструмента в папке, где лежит файл.",

@@ -449,10 +449,9 @@ export class AdminForwarder {
     const reply = await this.transport({ method: "GET", url: url.toString(), ca, headers: {}, body: null });
     if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     if (reply.status !== 200 && reply.status !== 404) return { status: reply.status, body: {} };
-    // The addresses the server says its certificate covers, never the one this app dials.
-    const api = reply.headers?.["x-ragon-lan-api"] ?? null;
+    // The address the server says its certificate covers, never the one this app dials.
     const web = reply.headers?.["x-ragon-lan-web"] ?? null;
-    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, api, web } };
+    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, web } };
   }
 
   private async forwardBundleDownload(
