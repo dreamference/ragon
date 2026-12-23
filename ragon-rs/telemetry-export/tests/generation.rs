@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ragon_log::telemetry::{Operation, Outcome, Record, Severity, TraceContext};
+use ragon_log::content_debug::Store;
+use ragon_log::telemetry::{Operation, Outcome, Producer, Record, Severity, TraceContext, Writer};
 use ragon_telemetry_export::export::{Counts, Generation, now_ns};
 use ragon_telemetry_export::net::Net;
 use ragon_telemetry_export::policy::{Closed, Policy, Stamp};
 use ragon_telemetry_export::settings::Settings;
+use serde_json::{Value, json};
 
 const NAME: &str = "collector.test";
 const TOKEN: &str = "0123456789abcdef-token";
@@ -457,4 +459,178 @@ fn a_collector_without_tls_or_without_a_listener_is_a_refusal() {
         .unwrap();
     let (said, _) = refused(&ca, TestNet::to(closed));
     assert_eq!(said, "refused: the collector cannot be reached");
+}
+
+/// Each sentinel's own word: the prompt, the code and the file of the shared vectors.
+const WORDS: [&str; 3] = ["marigold", "maple", "sequoia"];
+
+fn sentinels() -> Vec<String> {
+    let vectors = include_str!("../../vectors/logging/telemetry-v1.json");
+    let vectors: Value = serde_json::from_str(vectors).unwrap();
+    let texts = vectors["content"].as_array().unwrap().iter();
+    texts
+        .map(|text| text["input"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A text as it is, as JSON in a string, in escapes, in hex, in percent escapes and in capitals.
+fn forms(text: &str) -> [String; 6] {
+    [
+        text.to_string(),
+        json!({ "text": text }).to_string(),
+        text.chars()
+            .map(|c| format!("\\u{:04x}", c as u32))
+            .collect(),
+        text.bytes().map(|b| format!("{b:02x}")).collect(),
+        text.bytes().map(|b| format!("%{b:02x}")).collect(),
+        text.to_uppercase(),
+    ]
+}
+
+/// Every key and every text or number of a decoded body, with the key it stands under.
+fn values(of: &Value, under: &str, out: &mut Vec<(String, String)>) {
+    match of {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                out.push(("a key".into(), key.clone()));
+                values(value, key, out);
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|value| values(value, under, out)),
+        Value::String(text) => out.push((under.into(), text.clone())),
+        other => out.push((under.into(), other.to_string())),
+    }
+}
+
+/// The words of the sentinels that a decoded body holds in any of the [`forms`].
+fn leaks(body: &[u8]) -> Vec<&'static str> {
+    let mut all = Vec::new();
+    values(&serde_json::from_slice(body).unwrap(), "", &mut all);
+    let texts: Vec<String> = all.iter().map(|(_, text)| text.to_lowercase()).collect();
+    let held = |word: &str| {
+        let forms = forms(word).map(|form| form.to_lowercase());
+        texts
+            .iter()
+            .any(|text| forms.iter().any(|form| text.contains(form)))
+    };
+    WORDS.into_iter().filter(|word| held(word)).collect()
+}
+
+/// Lines with a sentinel, in every form, in the place of each field and in one more.
+fn leaky_lines() -> Vec<String> {
+    let operation = Operation::registered("web", "web.submit").unwrap();
+    let span = TraceContext::root().unwrap();
+    let event = Record::event(operation, Severity::Error, now_ns()).in_span(&span);
+    let span = Record::span(operation, &span, None, now_ns(), 5, Outcome::Error);
+    let mut lines = Vec::new();
+    for text in sentinels().iter().flat_map(|text| forms(text)) {
+        for record in [&event, &span] {
+            let whole: Value = serde_json::from_str(&record.to_json()).unwrap();
+            let keys = whole.as_object().unwrap().keys().map(String::as_str);
+            for key in keys.chain(["message"]) {
+                let mut line = whole.clone();
+                line[key] = text.as_str().into();
+                lines.push(line.to_string());
+            }
+        }
+        lines.push(text.replace('\n', " "));
+    }
+    lines
+}
+
+/// Tracker #181 and #182: a turn while the content-debug store keeps its texts, by the way of the
+/// product: producer, writer, the writer's follower, the generation, TLS. The collector decodes
+/// sizes, and no word of the prompt, the code or the file.
+#[test]
+fn a_decoded_export_holds_no_content_while_the_debug_store_does() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    store.switch(true).unwrap();
+    let debug = store.begin(now_ns() / 1_000_000).unwrap();
+    let place = home.path().join("t");
+    let writer = Writer::start(true, &place).unwrap().unwrap();
+    let lines = writer.follow();
+    let producer = Producer::start(true, "web", &place).unwrap();
+
+    let (ca, tls) = certificate(NAME);
+    let (at, sees) = collector(tls, ok());
+    let b = start(&ca, TestNet::to(at));
+    let leaky = leaky_lines();
+    for line in &leaky {
+        b.generation.take(line.as_bytes());
+    }
+    assert_eq!(b.generation.counts().not_admitted, leaky.len() as u64);
+
+    let submit = Operation::registered("web", "web.submit").unwrap();
+    for text in sentinels() {
+        assert!(debug.add(1, "input", &json!([{ "text": text }])));
+        let span = TraceContext::root().unwrap();
+        let size = text.len() as u64;
+        let first = Record::event(submit, Severity::Info, now_ns()).in_span(&span);
+        assert!(producer.emit(&first.duration_ns(1_000_000).bytes(size)));
+        let turn = Record::span(submit, &span, None, now_ns(), 5, Outcome::Error);
+        assert!(producer.emit(&turn.bytes(size)));
+    }
+    for _ in 0..2 * WORDS.len() {
+        b.generation
+            .take(lines.recv_timeout(SOON).unwrap().as_bytes());
+    }
+    until(|| b.generation.counts().sent == 6);
+
+    let kept = std::fs::read_to_string(debug.path()).unwrap();
+    assert!(WORDS.iter().all(|word| kept.contains(word)), "{kept}");
+    let (mut signals, mut sizes) = (Vec::new(), Vec::new());
+    for seen in sees.try_iter() {
+        let Seen::Request(head, body) = seen else {
+            panic!("no request");
+        };
+        signals.push(head.split_whitespace().nth(1).unwrap().to_string());
+        let shown = String::from_utf8_lossy(&body);
+        assert!(leaks(&body).is_empty(), "{:?} in {shown}", leaks(&body));
+        assert!(
+            leaks(&serde_json::to_vec(&head).unwrap()).is_empty(),
+            "{head}"
+        );
+        let mut all = Vec::new();
+        values(&serde_json::from_slice(&body).unwrap(), "", &mut all);
+        // Text and integers only: `bytesValue` would be base64, which the scan does not read.
+        let kinds = all
+            .iter()
+            .filter(|(at, key)| at == "a key" && key.ends_with("Value"));
+        for (_, kind) in kinds {
+            assert!(
+                ["stringValue", "intValue"].contains(&kind.as_str()),
+                "{kind}"
+            );
+        }
+        sizes.extend(
+            all.into_iter()
+                .filter(|(at, _)| at == "intValue")
+                .map(|(_, n)| n),
+        );
+    }
+    signals.sort();
+    signals.dedup();
+    assert_eq!(signals, ["/v1/logs", "/v1/metrics", "/v1/traces"]);
+    for text in sentinels() {
+        let size = text.len().to_string();
+        assert_eq!(sizes.iter().filter(|n| **n == size).count(), 2, "{sizes:?}");
+    }
+}
+
+/// A deliberately leaky exporter: the scan of the test above finds every sentinel in every form, as
+/// a value and as a key.
+#[test]
+fn the_scan_finds_a_leak_in_a_decoded_export() {
+    for (text, word) in sentinels().iter().zip(WORDS) {
+        for form in forms(text) {
+            let named = json!({ "resourceLogs": [{ "scopeLogs": [{ (form.as_str()): 1 }] }] });
+            let logged = json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": [
+                { "body": { "stringValue": form } }
+            ] }] }] });
+            for body in [named, logged] {
+                assert_eq!(leaks(&serde_json::to_vec(&body).unwrap()), [word], "{body}");
+            }
+        }
+    }
 }
