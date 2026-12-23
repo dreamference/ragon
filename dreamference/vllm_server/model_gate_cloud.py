@@ -6,8 +6,8 @@ on a node (`place`), hands the node a job document (`launch`), and takes back th
 the node reports. Nothing here runs a prompt.
 
 Without `cloud.json` (`{"enabled": true}`) in the gate's state folder none of it applies: the
-routes keep answering with the 404 shape, exactly as before. Set `[features] remote_sessions = true`
-in the gate state folder's `config.toml` to submit a task with several attempts and to browse them.
+routes keep answering with the 404 shape, exactly as before. A task with several attempts or with a
+starting patch also needs the primary's `[features] remote_sessions`, as staged for the gate.
 
 Every refusal is closed:
 
@@ -29,7 +29,6 @@ import re
 import secrets
 import stat
 import time
-import tomllib
 from collections.abc import Awaitable, Callable
 from itertools import islice
 from pathlib import Path
@@ -47,10 +46,15 @@ def bounded_text(value: str, limit: int) -> bool:
 
 
 CLOUD_FILE: Final[str] = "cloud.json"
-FEATURES_FILE: Final[str] = "config.toml"
+# `model_gate_exec_registry.FEATURE_FILE`, by value: this module runs alone in the gate image.
+FEATURES_FILE: Final[str] = "remote-session-features.json"
 PRE_APPLY_PATCH: Final[str] = "pre_apply_patch"
 STARTING_DIFF: Final[str] = "starting_diff"
 STARTING_DIFF_LIMIT: Final[int] = 128 * 1024
+STARTING_DIFF_OFF: Final[str] = (
+    "This node does not take uncommitted changes with a cloud task: [features] remote_sessions is "
+    "off on the primary. Commit and push them, or submit without CODEX_STARTING_DIFF."
+)
 STORE_DIR: Final[str] = "cloud-store"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
@@ -184,16 +188,6 @@ class CloudTasks:
         except RecursionError as error:
             raise ValueError("cloud file nesting exceeds limit") from error
 
-    def remote_sessions_enabled(self) -> bool:
-        """Read the gate operator's opt-in for submitting and browsing several attempts."""
-        try:
-            features = tomllib.loads(
-                self.read_file(self.state_dir / FEATURES_FILE, CONFIG_LIMIT).decode()
-            ).get("features")
-        except (OSError, ValueError, RecursionError):
-            return False
-        return isinstance(features, dict) and features.get("remote_sessions") is True
-
     def enabled(self) -> bool:
         """True only when `cloud.json` says `{"enabled": true}`; anything else is off."""
         try:
@@ -202,15 +196,12 @@ class CloudTasks:
             return False
         return isinstance(document, dict) and document.get("enabled") is True
 
-    def starting_diff_enabled(self) -> bool:
-        """Read the primary gate's default-off `features.remote_sessions` switch."""
+    def remote_sessions_enabled(self) -> bool:
+        """The primary's `[features] remote_sessions`, as `ModelGate` staged it for the gate."""
         try:
-            document = tomllib.loads(
-                self.read_file(self.state_dir / FEATURES_FILE, CONFIG_LIMIT).decode()
-            )
-        except (OSError, ValueError, RecursionError):
+            features = self.read_document(self.state_dir / FEATURES_FILE, CONFIG_LIMIT)
+        except (OSError, ValueError):
             return False
-        features = document.get("features")
         return isinstance(features, dict) and features.get("remote_sessions") is True
 
     def store_dir(self) -> Path:
@@ -468,7 +459,7 @@ class CloudTasks:
         try:
             if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
                 raise ValueError("The prompt is missing or too long.")
-            starting_diff = self.starting_diff_of(items) if self.starting_diff_enabled() else None
+            starting_diff = self.starting_diff_of(items)
             attempts = self.attempt_count(document)
         except ValueError as error:
             return self.bad(str(error))
@@ -629,9 +620,8 @@ class CloudTasks:
                 return "\n".join(t for t in texts if isinstance(t, str))
         return ""
 
-    @staticmethod
-    def starting_diff_of(items: list[Any]) -> str | None:
-        """Read the optional pinned-client pre_apply_patch item."""
+    def starting_diff_of(self, items: list[Any]) -> str | None:
+        """Read the optional pinned-client pre_apply_patch item; refused while the switch is off."""
         patches = [
             item.get("output_diff")
             for item in items
@@ -639,6 +629,8 @@ class CloudTasks:
         ]
         if not patches:
             return None
+        if not self.remote_sessions_enabled():
+            raise ValueError(STARTING_DIFF_OFF)
         if len(patches) != 1 or not isinstance(patches[0], dict):
             raise ValueError("Expected one starting patch with an output_diff object.")
         patch = patches[0].get("diff")

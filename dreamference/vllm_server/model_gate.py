@@ -601,19 +601,23 @@ class ModelGate:
     def shared_realtime_port() -> int:
         """Return the primary's loopback realtime provider port, or zero when disabled.
 
-        Only the primary's user config can opt in. A project's configuration never
-        participates in choosing the destination for a shared app-server. A value that is not a
-        port keeps realtime off and is named on the console of the start.
+        The switch is the one staged for the gate (`write_remote_session_features`), so voice and
+        the rest of the shared remote sessions are on or off together. The port comes from the
+        node's user config: a project's configuration never participates in choosing the
+        destination for a shared app-server. A value that is not a port keeps realtime off and is
+        named on the console of the start.
         """
         from dreamference.config import ConfigFileStorageManager, ConfigPathResolver
         from dreamference.node.node_settings import ROLE_PRIMARY, NodeSettings
 
         if NodeSettings.role() != ROLE_PRIMARY:
             return 0
-        config = ConfigFileStorageManager.load_config_dict(ConfigPathResolver.user_path())
-        features = config.get("features")
-        if not isinstance(features, dict) or features.get("remote_sessions") is not True:
+        staged: object = None
+        with contextlib.suppress(OSError, ValueError):
+            staged = json.loads((GATE_DIR / FEATURE_FILE).read_text(encoding="utf-8"))
+        if not isinstance(staged, dict) or staged.get("remote_sessions") is not True:
             return 0
+        config = ConfigFileStorageManager.load_config_dict(ConfigPathResolver.user_path())
         realtime = config.get("remote_sessions")
         port = realtime.get("realtime_port") if isinstance(realtime, dict) else None
         if isinstance(port, int) and not isinstance(port, bool) and 0 < port <= MAX_PORT:
@@ -830,22 +834,30 @@ class ModelGate:
         otherwise the primary is not known here yet.
 
         Returns:
-            dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name`, `issuer` and
-            `cluster` (a primary's cluster name, which a node that joins it keeps), and
+            dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name`, `issuer`,
+            `cluster` (a primary's cluster name, which a node that joins it keeps) and
+            `follows` (the id of the primary a node of a cluster is paired with, else None), and
             `secondary` (a primary is pinned), which the gate's credential check reads, and
-            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
+            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of the last three.
+            On a node that is not paired `unpaired` is the text the gate refuses requests with.
         """
         from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.cluster_name import ClusterName
         from dreamference.node.node_identity import NodeIdentity
-        from dreamference.node.node_settings import NodeSettings
+        from dreamference.node.node_settings import UNPAIRED, NodeSettings
+        from dreamference.node.unpaired_node import UnpairedNode
 
+        unpaired = UnpairedNode.line()
         node_id = NodeIdentity.read()
         name = socket.gethostname().split(".", 1)[0]
         # A pinned secondary is never its own primary, whatever store an earlier start left.
-        primary = NodeSettings.pinned_primary() is None and AccountsStore.default_path().exists()
+        primary = (
+            unpaired is None
+            and NodeSettings.pinned_primary() is None
+            and AccountsStore.default_path().exists()
+        )
         return {
             "node_id": node_id,
             "name": name,
@@ -855,7 +867,9 @@ class ModelGate:
             "issuer": AccountsService.issuer(name) if primary else None,
             "cluster": ClusterName.label() if primary else None,
             "accounts": NodeSettings.accounts_enabled(),
+            "follows": NodeSettings.pinned_primary(),
             "secondary": NodeSettings.pinned_primary() is not None,
+            **({UNPAIRED: unpaired} if unpaired else {}),
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }

@@ -482,6 +482,8 @@ jobs:
           install = S.install_script("relay.example.org", "tunnel")
           # A directory every user can read: refused before a key or a service is made.
           state.mkdir(parents=True)
+          # The hosted runner's built-in Administrator owns the folders it makes, which the script refuses.
+          assert run("icacls.exe", str(state.parent), "/setowner", "*S-1-5-32-544").returncode == 0
           assert run("icacls.exe", str(state), "/grant", "*S-1-5-32-545:(OI)(CI)(R)").returncode == 0
           refused = script(install)
           assert refused.returncode != 0 and "S-1-5-32-545" in refused.stdout + refused.stderr

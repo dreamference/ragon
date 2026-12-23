@@ -248,6 +248,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `fleet.tag.set` | change | yes | `node`: `pick:node.list`; `tag`: `name` |
 | `fleet.tag.remove` | change | yes | `node`: `pick:node.list`; `tag`: `name` |
 | `fleet.run` | read | no (can resolve to danger) | `action`: `action:fleet`; `inputs`: `inputs`; `tag`: `name?`; `nodes`: `list:pick:node.list?` |
+| `fleet.nodes` | read | yes | none |
+| `fleet.cap.set` | change | yes | `node`: `pick:node.list`; `cap`: `int:1..1024?` |
+| `fleet.user-cap.set` | change | yes | `cap`: `int:1..1024?` |
 | `placement.show` | read | yes | none |
 | `placement.set` | change | yes | `node`: `pick:node.list`; `accepts`: `bool`; `reservedGroup`: `pick:node.group.list?`; `reservedUser`: `username?` |
 | `maintenance.on` | risky | yes | `message`: `text`; `countdown`: `duration:1d?` |

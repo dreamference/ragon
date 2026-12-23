@@ -25,7 +25,7 @@ export interface NodeEntry {
 }
 
 export interface NodeList {
-  /** `client` chooses among the nodes; a `node` uses its own model server; `configured` names one. */
+  /** `client` chooses among the nodes; a `node` uses its cluster's primary, or its own model server without one; `configured` names one. */
   thisMachine: "client" | "node" | "configured";
   nodes: NodeEntry[];
   /** The remembered node, when it did not answer this browse. */

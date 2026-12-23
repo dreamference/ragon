@@ -94,6 +94,49 @@ pub struct Info {
     pub primary_name: String,
     /// Whether the gate advertises an accounts service (`"accounts": true`; 0.9.9 or later).
     pub accounts: bool,
+    /// On a node of a cluster, the id of the primary it follows (0.9.12 or later).
+    pub follows: Option<String>,
+}
+
+/// Who answers at an address, before anything else is sent there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub node_id: String,
+    pub name: String,
+    /// The primary it follows, when it is a node of a cluster.
+    pub follows: Option<String>,
+    /// Whether it says that it is the primary of its own accounts.
+    pub own_primary: bool,
+}
+
+/// Asks the machine at `host` who it is (`/ragon/v1/info`; over TLS not verified yet, else plain, as
+/// the document is public): only to turn away from a machine, never to trust one. `None` for a
+/// server without that document, one that does not answer, and an address on the VPN, where a node
+/// proves itself instead ([`prove_overlay`]).
+pub async fn who_answers(host: &str, codex_home: &Path) -> Option<Holder> {
+    let host = host.trim().trim_end_matches('/');
+    if crate::proxy::is_overlay_host(host) {
+        return None;
+    }
+    let route = crate::destination::require_direct(host, codex_home).ok()?;
+    let client = route
+        .apply(reqwest::Client::builder())
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    for base in same_authority_https(host).into_iter().chain([host.to_string()]) {
+        if let Some(text) = fetch(&client, &format!("{base}/ragon/v1/info")).await
+            && let Some(info) = parse_info(&text)
+        {
+            let own_primary = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| json["primary_id"] == info.node_id.as_str());
+            return Some(Holder { node_id: info.node_id, name: info.node_name, follows: info.follows, own_primary });
+        }
+    }
+    None
 }
 
 /// Reads the info document; `None` when it is not one (an older node answers something else).
@@ -108,6 +151,7 @@ pub fn parse_info(text: &str) -> Option<Info> {
         primary_id: primary_id.to_string(),
         primary_name: field("primary_name").unwrap_or(primary_id).to_string(),
         accounts: json.get("accounts").is_some_and(|v| v.as_bool().unwrap_or(!v.is_null())),
+        follows: field("follows").or(Some(primary_id).filter(|id| *id != node_id)).map(str::to_string),
     })
 }
 
@@ -451,11 +495,11 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// terminal, the desktop app and the editor extension each turn into their one question. Returns the pin.
 pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
     let host = node_label(gate);
-    let former = pin::trusted_at(codex_home, &host).filter(|id| *id != info.node_id);
+    let former = pin::trusted_at(codex_home, &host)?.filter(|id| *id != info.node_id);
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
         pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
         pin::Outcome::Pinned(path) => {
-            pin::import_into_trust_store(&path, &info.node_id);
+            pin::import_into_trust_store(presented, &info.node_id);
             hint_trust_ca(info, &path);
             Ok(path)
         }
@@ -473,8 +517,8 @@ fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) 
 /// # Errors
 /// The store cannot be written.
 pub fn trust_replaced(codex_home: &Path, replaced: &pin::Replaced) -> anyhow::Result<()> {
-    let path = replaced.trust(codex_home)?;
-    pin::import_into_trust_store(&path, &replaced.node_id);
+    replaced.trust(codex_home)?;
+    pin::import_into_trust_store(&replaced.presented, &replaced.node_id);
     if let Some(former) = &replaced.former {
         crate::node::follow_replaced(codex_home, former, &replaced.node_id, &replaced.node_name)?;
     }
@@ -558,7 +602,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     if !info.accounts && !pinned {
         return Ok(Secured::AsIs);
     }
-    let presented = fetch(&lenient, &format!("{tls}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE"));
+    let presented = fetch(&lenient, &format!("{tls}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem));
     // The gate's name comes from the advert (what the browse found), not from the answer of a
     // machine not verified yet; the answer's name only when the advert has none usable.
     let gate = https_gate_for(host, node_name).or_else(|| https_gate_for(host, &info.node_name));
@@ -627,7 +671,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let Ok(route) = crate::destination::require_direct(gate, codex_home) else { return Ok(None) };
     let (named, presented) = match route.apply(reqwest::Client::builder()).redirect(reqwest::redirect::Policy::none()).no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
         Ok(lenient) => match fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
-            Some(info) => (Some(info), fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE"))),
+            Some(info) => (Some(info), fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem))),
             None => (None, None),
         },
         Err(_) => (None, None),
@@ -770,6 +814,8 @@ pub struct ProvenOverlay {
     /// What the session holds to reach and check the node: the overlay name, the addresses it was
     /// proven at and the pinned CA.
     pub binding: crate::proxy::OverlayBinding,
+    /// On a node of a cluster, the id of the primary it follows.
+    pub follows: Option<String>,
 }
 
 /// Checks that the machine at `overlay`:`port` is the node `node_id` before the launcher sends it
@@ -814,7 +860,7 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
     let url = format!("https://{overlay}:{port}/ragon/v1/info");
     match probe(&strict, &url).await {
         Probe::Body(text) => match parse_info(&text) {
-            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding }),
+            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding, follows: info.follows }),
             Some(info) => Err(failed(format!("answers as node {}, not {node_id}", info.node_id))),
             None => Err(failed("answers, but not with a node's info".to_string())),
         },
@@ -1002,7 +1048,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             .context("could not build the HTTP client")?;
         if let Some(info) = fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
             let presented = fetch(&client, &format!("{gate}/ragon/v1/ca.pem")).await;
-            if let Some(presented) = presented.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
+            if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
                 ca = Some(meet(codex_home, gate, &info, &presented)?);
             }
             if info.accounts {

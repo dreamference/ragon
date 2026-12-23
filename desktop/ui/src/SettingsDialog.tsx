@@ -811,15 +811,21 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
   const [text, setText] = useState(value);
   useEffect(() => { dialog.current?.showModal?.(); }, []);
   const leave = () => { if (text === value || window.confirm("Close without saving what you wrote?")) onClose(); };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !dialog.current?.open) return;
+      // Focus can be on the document body after a click on the dialog note.
+      event.stopPropagation();
+      if (event.isComposing) return;
+      // Chromium can make consecutive native cancel events non-cancelable.
+      event.preventDefault();
+      leave();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [leave]);
   return (
     <dialog ref={dialog} className="dialog ssh-add-dialog text-dialog" aria-label={title}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        // Chromium can make consecutive native cancel events non-cancelable.
-        event.preventDefault();
-        event.stopPropagation();
-        leave();
-      }}
       onCancel={(event) => { event.preventDefault(); leave(); }}
       onClose={onClose}>
       <h2>{title}</h2>
@@ -1037,7 +1043,7 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
     <>
       <h4>Nodes</h4>
       <p className="dialog-note">The Ragon nodes on this network: the machine whose model server this one&apos;s agent uses. A node is chosen by its name; the one chosen is remembered, and found again by name when it moves.</p>
-      {list?.thisMachine === "node" ? <p className="dialog-note node-note">This machine is a node: its agent uses its own model server, so none is chosen here.</p> : null}
+      {list?.thisMachine === "node" ? <p className="dialog-note node-note">This machine is a node: its agent uses the cluster's primary, or its own model server when it has none, so none is chosen here.</p> : null}
       {list?.thisMachine === "configured" ? <p className="dialog-note node-note">This machine is set to use one model server (DREAMFERENCE_VLLM_HOST or vllm_host), so no node is chosen here.</p> : null}
       {list === null ? <p className="empty small">{busy ? "Looking for nodes…" : "No list."}</p> : list.nodes.length === 0 && !list.rememberedAway ? (
         <p className="empty small">No Ragon node answered on this network.</p>

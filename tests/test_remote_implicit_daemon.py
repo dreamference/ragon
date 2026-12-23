@@ -126,7 +126,9 @@ def stop_daemon(path, env, project, config):
 def installed_session():
     path = binary("ragon")
     # Keep the Unix socket path below the AF_UNIX limit independently of pytest's base temp.
-    with asyncio.Runner() as loop, tempfile.TemporaryDirectory(prefix="r885-") as root:
+    # A chat that was just ended may still write a file while the folder is taken away.
+    folder = tempfile.TemporaryDirectory(prefix="r885-", ignore_cleanup_errors=True)
+    with asyncio.Runner() as loop, folder as root:
         model = loop.run(MockModel(REPLY).start())
         home = Path(root)
         project = home / "project"

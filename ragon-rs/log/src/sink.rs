@@ -148,11 +148,10 @@ impl FileSink {
     /// Shifts the files under the advisory lock; a process that lost the race finds a small file and
     /// does nothing. `.1.log` stays plain until the next rotation compresses it to `.2.log.gz`.
     fn rotate(&mut self) -> io::Result<()> {
-        // Readable too: Windows refuses to lock a file opened only for append.
         let lock = OpenOptions::new()
+            .write(true)
             .create(true)
-            .read(true)
-            .append(true)
+            .truncate(false)
             .open(self.dir.join(format!("{}.lock", self.component)))?;
         lock.lock()?;
         let result = (|| {
