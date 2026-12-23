@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -596,19 +597,6 @@ def test_fewer_sessions_tell_their_own_context(monkeypatch, cut_plans, context):
     assert _told(monkeypatch, plans)[-1] == context
 
 
-@pytest.mark.parametrize("engine", ["ragon", "sglang"])
-@pytest.mark.parametrize("bad", ["0", "-1", "255"])
-def test_the_command_line_refuses_a_context_no_engine_serves(engine, bad, capsys):
-    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
-
-    parser = DreamferenceCLIController.build_parser()
-    start = ["server", "start", "--engine", engine, "--max-context"]
-    with pytest.raises(SystemExit):
-        parser.parse_args([*start, bad])
-    assert "below the smallest context, 256" in capsys.readouterr().err
-    assert parser.parse_args([*start, "256"]).max_context == 256
-
-
 def test_the_command_line_and_the_catalogue_share_the_smallest_context():
     from dreamference.admin.catalogue import load_catalogue
 
@@ -652,6 +640,7 @@ def test_a_start_below_the_machines_smallest_context_starts_nothing(monkeypatch,
 def start_effects(monkeypatch):
     """What a typed `server start` does to the machine before the model server's own checks."""
     from dreamference.cli import dreamference_cli_controller as controller
+    from dreamference.config.setup_logging import setup_logging
     from dreamference.hardware import gpu_platform
     from dreamference.node import NodeAdvertiser
     from dreamference.vllm_server import SandboxPrerequisite
@@ -669,11 +658,15 @@ def start_effects(monkeypatch):
         done.append("docker")
         raise SystemExit("the test ends here")
 
+    def log_too(component):
+        done.append("setup_logging")
+        return setup_logging(component)
+
     monkeypatch.setenv(gpu_platform.PLATFORM_ENV, gpu_platform.PLATFORM_STRIX_HALO_LINUX)
     cli = controller.DreamferenceCLIController
     monitor = mock.Mock(server_ready=False)
     monitor.start.side_effect = lambda: done.append("monitor.start")
-    record(controller, "setup_logging")
+    monkeypatch.setattr(controller, "setup_logging", log_too)
     record(SandboxPrerequisite, "gate", True)
     record(NodeAdvertiser, "on_server_starting")
     record(NodeAdvertiser, "on_server_stopped")
@@ -698,21 +691,85 @@ EFFECTS = [
 ]
 
 
+@pytest.fixture
+def state_dir(tmp_path, monkeypatch):
+    """A fresh state directory, with the log going to its file as on a terminal."""
+    state = tmp_path / "fresh-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.delenv("JOURNAL_STREAM", raising=False)
+    monkeypatch.delenv("RAGON_LOG_SINK", raising=False)
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda p: str(p) != "/.dockerenv" and exists(p))
+    return state
+
+
+def _type_command(monkeypatch, *words):
+    """Runs `ragon-admin` as its console script does; returns how it ended."""
+    from dreamference.cli import main
+    from dreamference.config.setup_logging import ragon_log
+
+    monkeypatch.setattr(sys, "argv", ["ragon-admin", *words])
+    with pytest.raises(SystemExit) as stop:
+        main()
+    ragon_log.flush()  # a thread writes the lines; the process flushes them as it exits
+    return stop.value.code
+
+
+START = ["server", "start", "--engine", "ragon", "--max-context"]
+
+
+@pytest.mark.parametrize("engine", ["ragon", "sglang"])
+@pytest.mark.parametrize("before", [[], ["--config", "example.toml"]])
+@pytest.mark.parametrize("asked", [0, -1, 255, 256, 32_767])
+def test_a_typed_context_refused_leaves_no_file(
+    start_effects, state_dir, monkeypatch, engine, before, asked
+):
+    words = [*before, "server", "start", "--engine", engine, "--max-context", str(asked)]
+    said = _type_command(monkeypatch, *words)
+    assert f"{asked:,} tokens is below the 32,768" in str(said)
+    assert start_effects == []
+    assert list(state_dir.rglob("*")) == []
+
+
+def test_off_strix_a_typed_context_below_256_leaves_no_file(start_effects, state_dir, monkeypatch):
+    from dreamference.hardware import gpu_platform
+
+    monkeypatch.setattr(gpu_platform, "current_platform", lambda: "other")
+    assert "below the 256 this machine" in str(_type_command(monkeypatch, *START, "255"))
+    assert start_effects == [] and list(state_dir.rglob("*")) == []
+    _type_command(monkeypatch, *START, "256")
+    assert start_effects == EFFECTS
+
+
+@pytest.mark.parametrize(
+    ("words", "code", "effects"),
+    [
+        ([*START, "32768"], "the test ends here", EFFECTS),
+        ([*START, "many"], 2, ["setup_logging"]),
+        (["server", "start", "--no-such-option"], 2, ["setup_logging"]),
+        (["server", "start", "--help"], 0, ["setup_logging"]),
+        (["benchmark_server"], 2, ["setup_logging"]),
+        (["night", "status", "--json"], 0, ["setup_logging"]),
+    ],
+)
+def test_every_other_typed_command_writes_its_log(
+    start_effects, state_dir, monkeypatch, words, code, effects
+):
+    assert _type_command(monkeypatch, *words) == code
+    assert start_effects == effects
+    log = state_dir / "dreamference" / "logs" / "admin.log"
+    assert " admin INFO start version=" in log.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("asked", "effects"), [(0, []), (-1, []), (256, []), (32_767, []), (32_768, EFFECTS)]
 )
-@pytest.mark.parametrize("typed", [True, False])
-def test_a_refused_context_has_no_side_effect(start_effects, asked, effects, typed):
+def test_a_refused_context_from_an_admin_job_has_no_side_effect(start_effects, asked, effects):
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
 
-    argv = ["server", "start", "--engine", "ragon", "--max-context"]
+    args = Cli.build_parser().parse_args([*START, str(asked)])
     with pytest.raises(SystemExit) as stop:
-        if typed:
-            Cli.run_cli([*argv, str(asked)], log_startup=True)
-        else:  # as an Admin job calls it
-            args = Cli.build_parser().parse_args([*argv, "32768"])
-            args.max_context = asked
-            Cli.run_cli(args=args, log_startup=True)
+        Cli.run_cli(args=args, log_startup=True)
     assert stop.value.code not in (0, None)
     assert start_effects == effects
 
