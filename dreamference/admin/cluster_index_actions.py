@@ -25,6 +25,7 @@ from dreamference.admin.fleet_nodes import (
     FLEET_CAP_SET,
     NODE_DRAIN,
     NODE_UNDRAIN,
+    NODE_UPGRADE,
     FleetNodes,
 )
 from dreamference.admin.fleet_routes import FleetRoutes
@@ -912,7 +913,7 @@ class AdminClusterIndexActions:
                 if tagged not in known:
                     known.append(tagged)
             resolved.setdefault(NODE_LIST_NAME, known)
-        if action in (FLEET_CAP_SET, NODE_DRAIN, NODE_UNDRAIN):
+        if action in (FLEET_CAP_SET, NODE_DRAIN, NODE_UNDRAIN, NODE_UPGRADE):
             from dreamference.admin.local_reads import AdminLocalReads
 
             resolved.setdefault(NODE_LIST_NAME, AdminLocalReads.known_node_ids())

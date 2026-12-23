@@ -13,6 +13,7 @@ interface Controls {
   offered(id: string): boolean;
   busy: boolean;
   drain(row: NodeRow): void;
+  pair(row: NodeRow): void;
   saveCap(row: NodeRow, cap: number | null): void;
   saveUserCap(cap: number | null): void;
 }
@@ -40,6 +41,7 @@ function CapForm({ label, button, hint, value, most, disabled, save, anchor, con
 
 /** What stands under the state: the page's own words for a reason, and what the primary adds to them. */
 function explained({ state, reason, detail }: NodeRow): [string, string] {
+  if (state === "old-way") return [text.oldWay, detail];
   if (state === "held-out" && reason === "version") return [text.reasonVersion, detail];
   // The primary's sentence says the same as these two, in English.
   if (state === "certificate" && reason === "node-expired") return [text.reasonNodeExpired, ""];
@@ -48,9 +50,10 @@ function explained({ state, reason, detail }: NodeRow): [string, string] {
   return ["", detail || (state === "certificate" || state === "held-out" ? reason : "")];
 }
 
-function Row({ row, offered, busy, drain, saveCap }: { row: NodeRow } & Omit<Controls, "saveUserCap">) {
+function Row({ row, offered, busy, drain, pair, saveCap }: { row: NodeRow } & Omit<Controls, "saveUserCap">) {
   const seats = seatsInUse(row);
-  const paired = row.state !== "unpaired";
+  const oldWay = row.state === "old-way";
+  const paired = row.state !== "unpaired" && !oldWay;
   const [why, detail] = explained(row);
   return <tr>
     <th scope="row">{row.name || row.id}{row.primary && <> ({text.primary})</>}</th>
@@ -66,7 +69,9 @@ function Row({ row, offered, busy, drain, saveCap }: { row: NodeRow } & Omit<Con
     <td>{paired && !row.primary && <button {...(row.drained ? askRow("nodes", "node.undrain", row.id) : askRow("nodes", "node.drain", row.id))}
       type="button" data-admin-control="nodes.drain" disabled={busy || !offered(row.drained ? "node.undrain" : "node.drain")}
       aria-label={(row.drained ? text.undrainNode : text.drainNode)(row.name || row.id)} onClick={() => drain(row)}>
-      {row.drained ? text.undrain : text.drain}</button>}</td>
+      {row.drained ? text.undrain : text.drain}</button>}
+      {oldWay && <button {...askRow("nodes", "node.upgrade", row.id)} type="button" data-admin-control="nodes.pair"
+        disabled={busy || !offered("node.upgrade")} aria-label={text.pairNode(row.name || row.id)} onClick={() => pair(row)}>{text.pair}</button>}</td>
   </tr>;
 }
 
@@ -91,7 +96,7 @@ export function NodesBody({ view, ...controls }: { view: NodesView } & Controls)
   </>;
 }
 
-export function NodesTable({ session, transport }: { session: Session; transport: AdminTransport }) {
+export function NodesTable({ session, transport, openJob }: { session: Session; transport: AdminTransport; openJob(id: string): void }) {
   const [view, setView] = useState<NodesView>();
   const [unread, setUnread] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -124,8 +129,10 @@ export function NodesTable({ session, transport }: { session: Session; transport
     setBusy(true);
     setNotice(undefined);
     try {
-      await run(id, inputs, about && { id: about.id, name: about.name || about.id, state: "online" });
-      setNotice({ text: text.saved });
+      const { job } = await run(id, inputs, about && { id: about.id, name: about.name || about.id, state: "online" });
+      setNotice({ text: id === "node.upgrade" && about ? text.pairStarted(about.name || about.id) : text.saved });
+      // The job says why a node could not be paired; until it can, it works as before.
+      if (id === "node.upgrade" && job) openJob(job);
     } catch {
       setNotice({ text: text.notSaved, failed: true });
     }
@@ -142,7 +149,7 @@ export function NodesTable({ session, transport }: { session: Session; transport
     {notice?.failed && <p role="alert">{notice.text}</p>}
     {unread && <p role="alert">{text.failed}</p>}
     {view && <NodesBody view={view} busy={busy} offered={id => transport.catalogue(transport.primary).some(entry => entry.id === id)}
-      drain={setAsked} saveCap={(row, cap) => void change("fleet.cap.set", { node: row.id, ...capInputs(cap) }, row)}
+      drain={setAsked} pair={row => void change("node.upgrade", { name: row.id }, row)} saveCap={(row, cap) => void change("fleet.cap.set", { node: row.id, ...capInputs(cap) }, row)}
       saveUserCap={cap => void change("fleet.user-cap.set", capInputs(cap))} />}
     <button type="button" data-admin-control="nodes.refresh" disabled={busy} onClick={() => void load()}>{text.refresh}</button>
     {asked && <Dialog title={(asked.drained ? text.undrainNode : text.drainNode)(asked.name || asked.id)} close={() => decide(asked, false)}>

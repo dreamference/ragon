@@ -1994,6 +1994,14 @@
   },
   {
     "page": "nodes",
+    "id": "node.upgrade",
+    "kind": "action",
+    "action": "node.upgrade",
+    "perNode": false,
+    "perRow": true
+  },
+  {
+    "page": "nodes",
     "id": "placement.set",
     "kind": "action",
     "action": "placement.set",
