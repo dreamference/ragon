@@ -33,6 +33,7 @@ pytestmark = linux_browser_marks
 DRIVER = Path(__file__).with_name("admin_member_job_driver.js")
 MEMBER = "22222222-3333-4444-8555-666666666666"
 MEMBER_NAME = "Attic"
+PAIRING = "0123456789abcdef0123456789abcdef"  # the request both sides know the pairing by
 LOG = "Wrote SearXNG's settings"
 
 # sshd gives the forced command what the client asked for, and nothing of the client's environment.
@@ -69,7 +70,7 @@ import sys
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 refused = NodeAdminRuntime.pairing_refusal(sys.stdin.read(), {member!r})
 assert refused is None, refused
-assert NodeAdminRuntime.follow_authorized_primary({primary!r})
+assert NodeAdminRuntime.follow_authorized_primary({primary!r}, {pairing!r})
 """
 
 
@@ -110,7 +111,7 @@ def nodes(tmp_path):
     _script(commands / "docker", DOCKER.format(**paths))
     with admin_node(tmp_path, commands={"ssh": SSH.format(**paths)}) as primary:
         key = _python(primary["home"], KEY.format(member=MEMBER)).splitlines()[-1]
-        _python(home, PIN.format(member=MEMBER, primary=PRIMARY), key)
+        _python(home, PIN.format(member=MEMBER, primary=PRIMARY, pairing=PAIRING), key)
         paired = primary["home"] / ".config" / "dreamference" / "nodes"
         paired.mkdir()
         (paired / f"{MEMBER}.json").write_text(
@@ -121,6 +122,7 @@ def nodes(tmp_path):
                     "user": "sample",
                     "address": "127.0.0.1",
                     "address_fixed": True,
+                    "pairing": PAIRING,
                 }
             )
         )
