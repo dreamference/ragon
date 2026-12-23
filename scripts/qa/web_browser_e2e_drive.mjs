@@ -442,6 +442,7 @@ const scenarios = {
     check("67 Revoke all is accepted", allStatus === 200, allStatus);
     const signedOut = await page.waitForSelector("#signin:not([hidden])").then(() => true, () => false);
     check("67 Revoke all signs this browser out", signedOut);
+    check("67 Revoke all leaves no refresh token in this browser", !(await stored(page, "ragon.account.refresh")));
     const aGone = await refreshGrant(aStill.body.refresh_token);
     check("67 Revoke all ended the other session", refused(aGone), outcome(aGone));
     const browserGone = await refreshGrant(browserRefresh);
@@ -454,6 +455,7 @@ const scenarios = {
     await page.waitForSelector("#signed-in:not([hidden])");
     const lastRefresh = await stored(page, "ragon.account.refresh");
     const c = await open("box-c");
+    check("67 the second sign-in stored a new refresh token", lastRefresh && lastRefresh !== browserRefresh);
     check("67 the account has two open sessions before it is deleted", lastRefresh && c.refresh && c.id);
     const reloaded = page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === "/account").catch(() => null);
     const account = deletes("/account");
