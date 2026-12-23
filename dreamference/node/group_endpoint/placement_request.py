@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Final
 
+from dreamference.node.group_endpoint.conversation_start import ConversationStart
+
 INTERACTIVE: Final[str] = "interactive"
 BACKGROUND: Final[str] = "background"
 
@@ -25,6 +27,8 @@ class PlacementRequest:
             own history key and its parent's group.
         waited_out: Its longest wait is over already: it is sent at once or it expires at once, also
             when it comes back after a node failed it.
+        start: The start of its conversation, for a request without a history key, or None. The user
+            cap does not count it.
     """
 
     request_id: int
@@ -38,3 +42,4 @@ class PlacementRequest:
     queued_since: float = 0.0
     group: str | None = None
     waited_out: bool = False
+    start: ConversationStart | None = None

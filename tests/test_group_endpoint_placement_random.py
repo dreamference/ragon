@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from dreamference.node.group_endpoint.conversation_start import ConversationStart
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
 from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
@@ -39,6 +40,7 @@ class Req:
     home_full_since: float | None = None
     stays: list[list[float]] = field(default_factory=list)  # [entered, left] of the queue
     g: str | None = None  # the session group, for the user cap only
+    f: ConversationStart | None = None  # without a session: how its conversation began
 
     def counts_as(self) -> str | int:
         return self.g or self.s or self.a
@@ -53,6 +55,7 @@ class Reference:
         self.limits = limits
         self.P: dict[str, tuple[int, int]] = {}  # node -> (C(n), length limit)
         self.T: dict[tuple[str, str], str] = {}
+        self.T_f: dict[tuple[str, str], str] = {}
         self.waiting: list[Req] = []
         self.running: list[tuple[Req, str]] = []
         self.last_served: dict[str, int] = {}
@@ -105,6 +108,8 @@ class Reference:
 
     def home(self, r: Req) -> str | None:
         h = self.T.get((r.u, r.s)) if r.s is not None else None
+        if r.f is not None and r.f.later:
+            h = self.T_f.get((r.u, r.f.key))
         return h if h is not None and self.fits(r, h) else None
 
     # The pseudocode.
@@ -129,6 +134,7 @@ class Reference:
         if h is not None:
             if self.seat(r, h):
                 self.rules["2a on the primary" if h == "p" else "2a"] += 1
+                self.rules["2a by the start"] += r.f is not None
                 return h
             if r.home_full_since is None:
                 r.home_full_since = self.now
@@ -163,6 +169,8 @@ class Reference:
         self.last_served[r.u] = self.last_given[n] = self.counter
         if r.s is not None:
             self.T[r.u, r.s] = n
+        if r.f is not None:
+            self.T_f[r.u, r.f.key] = n
 
     def run(self) -> tuple[list[tuple[int, str]], list[int]]:
         expired = self.expire()
@@ -205,9 +213,12 @@ class Reference:
     def on_advance(self, now: float) -> None:
         self.now = now
 
-    def on_arrive(self, u: str, s: str | None, length: int, k: str, g: str | None) -> None:
+    def on_arrive(
+        self, u: str, s: str | ConversationStart | None, length: int, k: str, g: str | None
+    ) -> None:
         self.arrivals += 1
-        r = Req(self.arrivals, u, s, k, length, g=g)
+        start = s if isinstance(s, ConversationStart) else None
+        r = Req(self.arrivals, u, None if start else s, k, length, g=g, f=start)
         r.stays.append([self.now, self.now])
         self.waiting.append(r)
 
@@ -233,6 +244,7 @@ class Reference:
         self.P.pop(n, None)
         self.last_given.pop(n, None)
         self.T = {slot: home for slot, home in self.T.items() if home != n}
+        self.T_f = {slot: home for slot, home in self.T_f.items() if home != n}
 
     def on_history_dropped(self, n: str, u: str, s: str) -> None:
         if self.T.get((u, s)) == n:
@@ -316,7 +328,8 @@ class Generator:
     def arrival(self) -> Event:
         rng = self.rng
         klass = BACKGROUND if rng.random() < 0.3 else INTERACTIVE
-        session = rng.choice(("s", "t", "x", None))
+        start = ConversationStart(rng.choice("yz"), later=rng.random() < 0.7)
+        session = rng.choice(("s", "t", "x", None, start))
         group = rng.choice(("g", "h", None, None))
         length = rng.choice((10, 10, 10, 80))
         return ("arrive", rng.choice("abc"), session, length, klass, group)
@@ -417,7 +430,18 @@ def test_the_policy_decides_like_the_pseudocode() -> None:
             assert list(step.expired) == expired, where
             assert places == reference.positions(), where
         rules += reference.rules
-    every = {"1", "2a", "2a on the primary", "2b", "2c", "3", "3 with a waiting load", "4", "5"}
+    every = {
+        "1",
+        "2a",
+        "2a on the primary",
+        "2a by the start",
+        "2b",
+        "2c",
+        "3",
+        "3 with a waiting load",
+        "4",
+        "5",
+    }
     assert {rule for rule, count in rules.items() if count >= 20} >= every | {
         "expired",
         "cap below running",
