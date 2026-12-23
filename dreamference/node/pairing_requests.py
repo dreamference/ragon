@@ -331,7 +331,7 @@ class PairingRequests:
         db = self.store.db
         due = db.execute(
             "SELECT id, node_id, admin_name, approved_at FROM pairing_requests"
-            " JOIN pairing_audit_due USING (id) ORDER BY approved_at, id"
+            " JOIN pairing_audit_due due USING (id) ORDER BY due.rowid"
         ).fetchall()
         for row in due:
             if not self.store.audit_kept(
