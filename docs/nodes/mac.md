@@ -20,6 +20,7 @@ Then run `ragon` on another computer on your network; it finds the Mac. To use a
 | --- | --- |
 | Chip | **M5 Max** or **M5 Pro** for full speed. **M3** or **M4** with at least 48 GB also works, slower ([Older Macs](#slower-mode)). M1 and M2 Macs can only be clients |
 | Memory | **64 GB** (entry tier) or **128 GB** (full tier) |
+| 48 GB Macs (M3 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
 | macOS | 27.2 or newer |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning: expect one short conversation at a time, and refused requests while other apps use memory |
 
