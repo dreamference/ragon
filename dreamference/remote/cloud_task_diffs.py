@@ -16,6 +16,9 @@ from dreamference.vllm_server.model_gate_cloud import FINAL, CloudTasks
 
 DIFFS_DIR: Final[str] = "cloud-diffs"
 DIFF_SUFFIX: Final[str] = ".diff"
+# An empty file beside a diff; its time is when the user was told of the diff. The gate's record of the
+# task has that time too, but a full history drops the record.
+TOLD_SUFFIX: Final[str] = ".told"
 
 
 class KeptDiffs:
@@ -66,29 +69,61 @@ class KeptDiffs:
             return
         try:
             for name in dir_names(dfd):
-                self._prune_one(dfd, name, (now, now - keep_s), waits)
+                if not name.endswith(TOLD_SUFFIX):
+                    self._prune_one(dfd, name, (now, now - keep_s), waits)
+            left = dir_names(dfd)
+            for name in left:
+                if name.endswith(TOLD_SUFFIX) and self._diff_of(name) not in left:
+                    unlink_at(dfd, name)
         except OSError:
             return  # the next pass tries again
         finally:
             os.close(dfd)
 
+    @staticmethod
+    def _diff_of(told: str) -> str:
+        return told.removeprefix(".").removesuffix(TOLD_SUFFIX) + DIFF_SUFFIX
+
     def _prune_one(
         self, dfd: int, name: str, times: tuple[float, float], waits: Callable[[str], bool]
     ) -> None:
         now, before = times
+        task_id = name.removesuffix(DIFF_SUFFIX)
         # A file of which something cannot be told now stays for the next pass.
         with contextlib.suppress(OSError, ValueError):
-            if waits(name.removesuffix(DIFF_SUFFIX)):
+            if waits(task_id):
                 os.utime(name, (now, now), dir_fd=dfd, follow_symlinks=False)
-            elif self._over(dfd, name, before):
+                unlink_at(dfd, f".{task_id}{TOLD_SUFFIX}")
+            elif not name.endswith(DIFF_SUFFIX):  # what a killed writer left
+                if self._time_of(dfd, name) < before:
+                    unlink_at(dfd, name)
+            elif self._over(dfd, task_id, now, before):
                 unlink_at(dfd, name)
 
-    def _over(self, dfd: int, name: str, before: float) -> bool:
-        """Whether a file was written, and its task shown as ended by the gate, before a time.
+    @staticmethod
+    def _time_of(dfd: int, name: str) -> float:
+        return os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime
 
-        Asked after `waits`: the gate stores a report before it removes it.
+    def _over(self, dfd: int, task_id: str, now: float, before: float) -> bool:
+        """Whether a file was written, and its user told of it, before a time.
+
+        Asked after `waits`: the gate stores a report before it removes it. The first pass that finds
+        the task ended notes when that was. If the task has left the history by then, nobody knows
+        when, and the file's days start with that pass.
         """
-        if os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime >= before:
-            return False
-        task = CloudTasks(str(self.state_dir)).load()["tasks"].get(name.removesuffix(DIFF_SUFFIX))
-        return not task or task["status"] not in FINAL or float(task["updated_at"]) < before
+        written, told = self._time_of(dfd, task_id + DIFF_SUFFIX), f".{task_id}{TOLD_SUFFIX}"
+        noted = True
+        try:
+            if max(written, self._time_of(dfd, told)) >= before:
+                return False
+        except FileNotFoundError:
+            noted = False
+        task = CloudTasks(str(self.state_dir)).load()["tasks"].get(task_id)
+        if task and task["status"] not in FINAL:
+            return written < before
+        ended = float(task["updated_at"]) if task else None
+        if not noted:
+            ended = now if ended is None else ended
+            write_at(dfd, told, b"")  # with the time of now, until the next line
+            os.utime(told, (ended, ended), dir_fd=dfd, follow_symlinks=False)
+        return written < before and (ended is None or ended < before)
