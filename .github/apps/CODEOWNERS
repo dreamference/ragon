@@ -1038,6 +1038,7 @@
 /.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
 /.github/workflows/node-provision-ssh.yml       @dreamference/release
 /.github/workflows/release-dry-run.yml          @dreamference/release @dreamference/security
+/.github/workflows/dry4-linux.yml        @dreamference/release
 /tests/test_release_dry_run.py                  @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality

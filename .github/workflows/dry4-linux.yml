@@ -1,0 +1,33 @@
+# Throwaway: the Linux jobs of the release dry run, as release-build.yml has them (no Mac, no Windows).
+name: Dry run, Linux jobs
+
+on:
+  push:
+    branches: ["r12/dry4-linux"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: dry4-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: 0.9.0-dev.900
+      build_clients: true
+      client_targets: '["x86_64-unknown-linux-gnu"]'
+      build_desk: false
+      build_windows: false
+      build_mac_preview: false
+      build_mac_engine: false
+      check_no_codex_signin: true
+      check_airgapped_sandbox_network: true
+      test_release_notes: true
+      build_ide_extension: true
+      audit_egress: true
+      sign: false
+      check_sandbox_host_sockets: true

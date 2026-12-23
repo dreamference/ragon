@@ -10,6 +10,7 @@ permissions:
 jobs:
   native:
     name: Keep-awake (${{ matrix.runner }})
+    if: ${{ false }} # throwaway branch: no Mac, no Windows
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
