@@ -1190,6 +1190,11 @@ async fn an_action_that_ran_to_the_end_lets_the_lock_go() {
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 3))).await.0, StatusCode::BAD_GATEWAY);
     *env.answer.lock().unwrap() = RunAnswer::Unavailable;
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 4))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    // A member with no free place: the page is told to try again, not that the part is missing.
+    *env.answer.lock().unwrap() = RunAnswer::Busy;
+    let (status, body) = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 6))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json_of(&body)["error"], "The node is busy with other requests. Nothing ran. Try again in a moment.");
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 5))).await.0, StatusCode::OK);
 }
