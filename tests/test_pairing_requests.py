@@ -851,9 +851,10 @@ def _committed_pair(pair, monkeypatch, *, recorded_only=False):
     assert NodePairing.record_path(pair.secondary_id).is_file()
 
 
-def _ask_again(pair, monkeypatch, *, receipt=2, home=None):
-    """A fresh, approved request of the same node id."""
-    fields = {**pair.fields, "receipt": f"{receipt:064x}"}
+def _ask_again(pair, monkeypatch, clock, *, home=None):
+    """A fresh, approved request of the same node id, a second later."""
+    clock[0] += 1
+    fields = {**pair.fields, "receipt": f"{2:064x}"}
     status, pending = _request(pair.service, PAIRING_REQUESTS_PATH, fields)
     assert status == 201
     fields["id"] = pending["id"]
@@ -901,7 +902,7 @@ def test_a_fresh_request_of_the_same_machine_takes_over_its_unfinished_membershi
 ):
     pair = completion_pair
     _committed_pair(pair, monkeypatch)
-    fresh = _ask_again(pair, monkeypatch)
+    fresh = _ask_again(pair, monkeypatch, clock)
     probes = []
     monkeypatch.setattr(
         NodePairing, "verify_approved_peer", lambda *_: probes.append(1) or len(probes) > 1
@@ -922,7 +923,7 @@ def test_a_fresh_request_of_the_same_machine_takes_over_its_unfinished_membershi
 
 @pytest.mark.parametrize("difference", ["node-key", "host-key"])
 def test_a_fresh_request_of_another_machine_cannot_take_over_a_member(
-    completion_pair, monkeypatch, tmp_path, difference
+    completion_pair, monkeypatch, clock, tmp_path, difference
 ):
     pair = completion_pair
     _committed_pair(pair, monkeypatch)
@@ -940,7 +941,7 @@ def test_a_fresh_request_of_another_machine_cannot_take_over_a_member(
         changed = pair._replace(fields={**pair.fields, "public_key": public.decode("ascii")})
     else:
         changed = pair._replace(fields={**pair.fields, "host_key": _key()})
-    fresh = _ask_again(changed, monkeypatch, home=home)
+    fresh = _ask_again(changed, monkeypatch, clock, home=home)
     assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 409
     assert NodePairing.record_path(pair.secondary_id).read_text() == member
     assert _used_at(fresh) is None
