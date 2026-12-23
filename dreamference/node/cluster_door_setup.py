@@ -265,10 +265,10 @@ class ClusterDoorSetup:
             cls.restart()
         elif not NodeAdvertiser.run_privileged(cls.command(), "open the cluster's door", yes=yes):
             return 1
-        return cls._opened()
+        return cls.opened()
 
     @classmethod
-    def _opened(cls) -> int:
+    def opened(cls) -> int:
         """Waits for the door and its name; returns what `install` does."""
         # The door's own route: the first install has no gate to answer yet.
         problem = cls._wait(lambda: cls.problem(path=CA_PATH), FIRST_ANSWER_S)

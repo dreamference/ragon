@@ -5807,7 +5807,7 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_PREPARE:
                 from dreamference.node.node_prepare import NodePrepare
 
-                sys.exit(0 if NodePrepare.run() else 1)
+                sys.exit(NodePrepare.exit_status())
             if args.node_command == _ARG_ASKPASS:
                 from dreamference.node.fleet_askpass import FleetAskpass
 

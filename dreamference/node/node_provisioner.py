@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT, SEARXNG_PORT
+from dreamference.node.cluster_door_setup import NAME_NEEDED
 from dreamference.node.fleet_askpass import FleetAskpass
 from dreamference.node.fleet_bundle import SOURCE_THIS, FleetBundle
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
@@ -511,7 +512,9 @@ class NodeProvisioner:
             return True
         _say(f"🔑 {host}: the root half, `sudo ragon-admin node prepare` (it prints each change).")
         prepared = session.sudo(f"{REMOTE_ADMIN} node prepare", self.passwords.get(session.host))
-        if prepared.returncode != 0:
+        # A node that does not follow this primary yet has a door of its own, which finds the
+        # cluster's name taken; pairing, the last step, ends that.
+        if prepared.returncode not in (0, NAME_NEEDED):
             return self._fail(
                 host,
                 "node prepare",

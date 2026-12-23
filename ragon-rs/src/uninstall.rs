@@ -425,14 +425,15 @@ mod platform {
     /// The services of a node, as `ragon-admin` stops them: each a best effort, since the node may be
     /// half installed; what fails is listed at the end.
     const NODE_SERVICES: [&[&str]; 4] = [&["night", "disable"], &["node", "disable"], &["server", "stop"], &["server", "remove"]];
-    /// The cluster's door is root's: sudo asks at this terminal, and what it says is shown.
+    /// The cluster's door is root's: sudo asks at this terminal, and what it says is shown. With
+    /// `--yes` nothing is asked: a sudo that wants a password is a refused one.
     const CLOSE_DOOR: [&str; 3] = ["node", "door", "--remove"];
     const DOOR_SOCKET: &str = "/etc/systemd/system/ragon-door.socket";
     /// The same by hand, for when `ragon-admin` is gone (`ClusterDoorSetup.removal`; a test compares them).
     pub const DOOR_BY_HAND: &str = "sudo systemctl disable --now ragon-door.socket ragon-door.service && sudo rm -f /etc/systemd/system/ragon-door.socket /etc/systemd/system/ragon-door.service && sudo systemctl daemon-reload";
 
     /// Stops the node's services while `ragon-admin` is still there; returns what is left.
-    pub fn stop_node(admin: &Path) -> Vec<String> {
+    pub fn stop_node(admin: &Path, yes: bool) -> Vec<String> {
         let mut left = Vec::new();
         let door = |why: String| format!("the cluster's door, which holds port 443: {why}; remove it with: {DOOR_BY_HAND}");
         if !admin.is_file() {
@@ -442,7 +443,7 @@ mod platform {
             }
             return left;
         }
-        match std::process::Command::new(admin).args(CLOSE_DOOR).status() {
+        match std::process::Command::new(admin).args(CLOSE_DOOR).args(yes.then_some("--yes")).status() {
             Ok(status) if status.success() => {}
             Ok(_) => left.push(door("it was not removed".to_string())),
             Err(error) => left.push(door(error.to_string())),
@@ -521,7 +522,7 @@ mod platform {
 
         let mut left = Vec::new();
         if let Some((venv, admin, link, id)) = &node {
-            left.extend(stop_node(admin));
+            left.extend(stop_node(admin, options.yes));
             // The link only when it is ragon-admin's: a real file of the user's stays.
             if std::fs::read_link(link).is_ok_and(|target| target.starts_with(venv))
                 && let Err(error) = std::fs::remove_file(link)
@@ -1139,7 +1140,7 @@ mod tests {
         let options = Options { node: true, yes: true, ..Options::default() };
         assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
         let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
-        assert_eq!(log, "node door --remove\nnight disable\nnode disable\nserver stop\nserver remove\n");
+        assert_eq!(log, "node door --remove --yes\nnight disable\nnode disable\nserver stop\nserver remove\n");
         std::fs::remove_file(home.join("admin.log")).unwrap();
         assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"]);
         let _ = std::fs::remove_dir_all(&home);
@@ -1164,13 +1165,28 @@ mod tests {
     #[test]
     fn a_door_that_stays_is_named_with_a_command_that_works_without_ragon() {
         let (home, _) = node_home("door", "node door --remove");
-        let left = stop_node(&home.join(".local/share/dreamference/venv/bin/ragon-admin"));
+        let left = stop_node(&home.join(".local/share/dreamference/venv/bin/ragon-admin"), false);
         let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
         assert!(log.ends_with("server stop\nserver remove\n"), "the other services stop all the same: {log}");
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(left[0].contains("port 443") && left[0].ends_with(DOOR_BY_HAND), "{left:?}");
         assert!(!DOOR_BY_HAND.contains("ragon-admin") && !DOOR_BY_HAND.contains("python"));
+    }
+
+    /// `--yes` asks nothing, so the door's removal is told not to wait for sudo's password.
+    #[cfg(unix)]
+    #[test]
+    fn the_doors_removal_waits_for_a_password_only_without_yes() {
+        let (home, _) = node_home("ask", "");
+        let admin = home.join(".local/share/dreamference/venv/bin/ragon-admin");
+        for (yes, asked) in [(false, "node door --remove\n"), (true, "node door --remove --yes\n")] {
+            assert!(stop_node(&admin, yes).is_empty());
+            let log = std::fs::read_to_string(home.join("admin.log")).unwrap();
+            assert!(log.starts_with(asked), "yes: {yes}: {log}");
+            std::fs::remove_file(home.join("admin.log")).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]
