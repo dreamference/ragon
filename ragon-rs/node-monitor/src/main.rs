@@ -25,6 +25,7 @@ const USAGE: &str =
        ragon-node-monitor metrics [--days N] [--db FILE]
        ragon-node-monitor notices [--after ID] [--db FILE]
        ragon-node-monitor notice-add --text TEXT [--component NAME] [--db FILE]
+       ragon-node-monitor repair-reset
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
 fn main() {
@@ -46,6 +47,7 @@ fn run(args: Vec<String>) -> i32 {
         Some("metrics") => return metrics_history(args),
         Some("notices") => return notices(args),
         Some("notice-add") => return notice_add(args),
+        Some("repair-reset") if args.len() == 1 => return repair_reset(),
         _ => return usage(),
     }
     let mut config = Config::default();
@@ -78,7 +80,14 @@ fn run(args: Vec<String>) -> i32 {
     if !engine_given {
         config.engine_port = Config::engine_port_for(config.public_port);
     }
-    let items = collect(&RealHost::new(root), &config);
+    let host = RealHost::new(root);
+    let mut items = collect(&host, &config);
+    if host.root == std::path::Path::new("/")
+        && enabled_on(&host)
+        && let Some(ledger) = repair_ledger(&host)
+    {
+        items.extend(ledger.items(now()));
+    }
     if json {
         println!("{}", status_json(&items));
     } else {
@@ -364,14 +373,10 @@ fn run_sampler(args: Vec<String>) -> i32 {
         let db = db.clone();
         std::thread::spawn(move || health_pull::run(&RealHost::new(PathBuf::from("/")), &db))
     });
-    let mut repair_worker = health_worker.is_some().then(|| {
-        let db = db.clone();
-        std::thread::spawn(move || repair_run::run(&RealHost::new(PathBuf::from("/")), &db))
-    });
-    let repairs = db
-        .parent()
-        .filter(|_| repair_worker.is_some())
-        .map(Ledger::new);
+    let mut repair_worker = health_worker
+        .is_some()
+        .then(|| std::thread::spawn(|| repair_run::run(&RealHost::new(PathBuf::from("/")))));
+    let repairs = repair_ledger(&host).filter(|_| repair_worker.is_some());
     let mut reporter = db
         .parent()
         .filter(|_| health_worker.is_some())
@@ -490,6 +495,37 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// The repair state of this installation, wherever the sampler keeps its store.
+fn repair_ledger(host: &RealHost) -> Option<Ledger> {
+    repair_run::home_store(host)?.parent().map(Ledger::new)
+}
+
+/// `repair-reset`: an empty repair ledger in place of a damaged one.
+fn repair_reset() -> i32 {
+    let Some(ledger) = repair_ledger(&RealHost::new(PathBuf::from("/"))) else {
+        eprintln!("no home directory");
+        return 2;
+    };
+    // The monitor holds the ledger for as long as a start takes.
+    let mut left = 400;
+    loop {
+        match ledger.reset() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && left > 0 => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(()) => {
+                println!("The repair ledger is empty again; each service has three new tries.");
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("the repair ledger was not reset: {e}");
+                return 1;
+            }
+        }
+    }
 }
 
 /// `~/.local/share/dreamference/monitor/node/monitor.sqlite` (section 5.2).

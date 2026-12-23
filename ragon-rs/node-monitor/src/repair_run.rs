@@ -7,18 +7,19 @@ use crate::host::{Host, RealHost};
 use crate::repair::{
     Caller, Ledger, Reply, Request, SERVICES, ServiceKey, ServiceManager, Target, UnitState,
 };
-use crate::store::Store;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::store::{DB_PATH, Store};
+use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const TICK: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTART_TIMEOUT: Duration = Duration::from_secs(30);
 
-const PROPERTIES: &str = "Id,LoadState,ActiveState,UnitFileState,Wants,Requires,Requisite,BindsTo,Upholds,OnFailure,OnSuccess,ConsistsOf";
-/// What one unit can start with it, natively. systemd's own restart after a crash starts these too.
+const PROPERTIES: &str = "Id,LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,ExecStop,ExecStopPost,Wants,Requires,Requisite,BindsTo,Upholds,OnFailure,OnSuccess,ConsistsOf";
+/// What one unit can start with it, natively. Our own start leaves these alone, but systemd's own
+/// restart after a crash starts them too.
 const PULLS: [&str; 8] = [
     "Wants",
     "Requires",
@@ -29,7 +30,16 @@ const PULLS: [&str; 8] = [
     "OnSuccess",
     "ConsistsOf",
 ];
-/// Units without a program of Ragon's behind them.
+/// The commands beside `ExecStart`, of which Ragon's units have none.
+const EXTRA_COMMANDS: [&str; 5] = [
+    "ExecCondition",
+    "ExecStartPre",
+    "ExecStartPost",
+    "ExecStop",
+    "ExecStopPost",
+];
+/// Units without a program behind them. While one is active, starting a unit that needs it starts
+/// nothing else, whatever the target itself wants.
 const HARMLESS: [&str; 9] = [
     "-.mount",
     "-.slice",
@@ -73,18 +83,83 @@ impl<'a> Systemd<'a> {
     }
 
     fn user_units(&self) -> BTreeMap<String, Properties> {
-        let mut args = vec!["show", "-p", PROPERTIES];
+        let mut args = vec!["show", "--all", "-p", PROPERTIES, "--"];
         args.extend(
             SERVICES
                 .iter()
                 .filter(|key| **key != ServiceKey::Signal)
                 .map(|key| key.systemd_unit()),
         );
+        args.extend(HARMLESS);
         blocks(self.user(&args, READ_TIMEOUT))
     }
 
+    fn user_state(&self, service: ServiceKey, units: &BTreeMap<String, Properties>) -> UnitState {
+        match unit_state(service.systemd_unit(), units) {
+            UnitState::Failed { .. } => UnitState::Failed {
+                unrepairable: self.unrepairable(service, units),
+            },
+            state => state,
+        }
+    }
+
+    /// Why Ragon must not restart this unit. What counts is the unit as systemd has it loaded: it
+    /// has to be the one that Ragon wrote, run Ragon's own command and start nothing else.
+    fn unrepairable(
+        &self,
+        service: ServiceKey,
+        units: &BTreeMap<String, Properties>,
+    ) -> Option<String> {
+        let unit = service.systemd_unit();
+        let properties = units.get(unit)?;
+        let get = |key: &str| properties.get(key).map(String::as_str);
+        let own = self
+            .host
+            .home()
+            .map(|home| format!("{home}/.config/systemd/user/{unit}"));
+        if own.is_none() || get("FragmentPath") != own.as_deref() {
+            return Some("its unit file is not the one Ragon writes".to_owned());
+        }
+        if get("DropInPaths") != Some("") {
+            return Some("its unit has a drop-in file".to_owned());
+        }
+        if EXTRA_COMMANDS
+            .iter()
+            .any(|key| get(key).is_some_and(|line| !line.is_empty()))
+            || !own_command(service, get("ExecStart").unwrap_or_default())
+        {
+            return Some("it does not run Ragon's own command alone".to_owned());
+        }
+        for pull in PULLS {
+            let Some(names) = get(pull) else {
+                return Some(format!("systemd does not say its {pull}"));
+            };
+            for name in names.split_whitespace() {
+                let other = units.get(name);
+                let is = |key: &str, value: &str| {
+                    other.and_then(|other| other.get(key)).map(String::as_str) == Some(value)
+                };
+                if HARMLESS.contains(&name) {
+                    if is("ActiveState", "active") || is("LoadState", "not-found") {
+                        continue;
+                    }
+                    return Some(format!("it can start {name}, which is not active"));
+                }
+                // The chat bridge brings the web server up, by its unit and by its own program.
+                if (service, name) == (ServiceKey::Chat, ServiceKey::Web.systemd_unit()) {
+                    continue;
+                }
+                return Some(format!("it can start {name}"));
+            }
+        }
+        // That must not undo a stop by the owner, nor pass by the web server's own three tries.
+        let web = ServiceKey::Web.systemd_unit();
+        (service == ServiceKey::Chat && unit_state(web, units) != UnitState::Passing)
+            .then(|| format!("it would start {web}, which is not running"))
+    }
+
     fn system_units(&self, units: &[&str]) -> BTreeMap<String, Properties> {
-        let mut args = vec!["show", "-p", PROPERTIES];
+        let mut args = vec!["show", "--all", "-p", PROPERTIES, "--"];
         args.extend(units);
         blocks(self.host.run("systemctl", &args, READ_TIMEOUT))
     }
@@ -99,34 +174,60 @@ fn blocks(output: io::Result<crate::host::CmdOutput>) -> BTreeMap<String, Proper
         .stdout
         .split("\n\n")
         .filter_map(|block| {
-            let unit: Properties = block
-                .lines()
-                .filter_map(|line| line.split_once('='))
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect();
+            let unit: Properties = block.lines().filter_map(|line| line.split_once('=')).fold(
+                Properties::new(),
+                |mut unit, (key, value)| {
+                    // A unit with two commands says so in two lines of one name.
+                    unit.entry(key.to_owned())
+                        .and_modify(|text| {
+                            text.push('\n');
+                            text.push_str(value);
+                        })
+                        .or_insert_with(|| value.to_owned());
+                    unit
+                },
+            );
             Some((unit.get("Id")?.clone(), unit))
         })
         .collect()
 }
 
-/// The first unit that a restart of `unit` could start and that is not known to be harmless.
-fn outside(unit: &str, units: &BTreeMap<String, Properties>) -> Option<String> {
-    let mut seen = BTreeSet::new();
-    let mut next = vec![unit.to_owned()];
-    while let Some(name) = next.pop() {
-        if HARMLESS.contains(&name.as_str()) || !seen.insert(name.clone()) {
-            continue;
-        }
-        let known = SERVICES.iter().any(|key| key.systemd_unit() == name);
-        let Some(properties) = units.get(&name).filter(|_| known) else {
-            return Some(name);
-        };
-        for pull in PULLS {
-            let names = properties.get(pull).map_or("", String::as_str);
-            next.extend(names.split_whitespace().map(str::to_owned));
-        }
-    }
-    None
+/// Whether systemd's `ExecStart` is the one command that Ragon writes into this unit.
+fn own_command(service: ServiceKey, line: &str) -> bool {
+    let (binary, verb): (&str, &[&str]) = match service {
+        ServiceKey::Web => ("ragon", &["web", "serve"]),
+        ServiceKey::Chat => ("ragon", &["chat", "serve"]),
+        ServiceKey::Reporter => ("ragon-node-monitor", &["run"]),
+        // No unit for the code index is written yet, and Signal's is not this account's.
+        ServiceKey::Index | ServiceKey::Signal => return false,
+    };
+    let command = line
+        .strip_prefix("{ path=")
+        .filter(|_| !line.contains('\n'))
+        .and_then(|line| line.split_once(" ; argv[]="));
+    let Some((path, rest)) = command else {
+        return false;
+    };
+    let Some(words) = rest
+        .strip_prefix(path)
+        .and_then(|rest| rest.split_once(" ; ignore_errors=no ; "))
+        .map(|(words, _)| words.split_whitespace().collect::<Vec<_>>())
+    else {
+        return false;
+    };
+    let Some(options) = words.strip_prefix(verb) else {
+        return false;
+    };
+    let options = match (service, options) {
+        (ServiceKey::Web, ["--lan", rest @ ..]) => rest,
+        (_, options) => options,
+    };
+    let plain = match (service, options) {
+        (_, []) => true,
+        (ServiceKey::Web, ["--port", port]) => port.parse::<u16>().is_ok(),
+        _ => false,
+    };
+    plain && Path::new(path).file_name() == Some(std::ffi::OsStr::new(binary))
 }
 
 fn unit_state(unit: &str, units: &BTreeMap<String, Properties>) -> UnitState {
@@ -134,16 +235,17 @@ fn unit_state(unit: &str, units: &BTreeMap<String, Properties>) -> UnitState {
         return UnitState::Unknown;
     };
     let get = |key: &str| properties.get(key).map_or("", String::as_str);
-    if get("LoadState") != "loaded" || !crate::units::enabled(get("UnitFileState")) {
+    // Not `linked`: that is a file systemd knows of, not a service that somebody switched on.
+    if get("LoadState") != "loaded"
+        || !matches!(get("UnitFileState"), "enabled" | "enabled-runtime")
+    {
         return UnitState::Off;
     }
     match get("ActiveState") {
         "active" => UnitState::Passing,
         // `systemctl stop`, or an end the unit counts as its own.
         "inactive" => UnitState::Off,
-        "failed" => UnitState::Failed {
-            unrepairable: outside(unit, units).map(|name| format!("it can start {name}")),
-        },
+        "failed" => UnitState::Failed { unrepairable: None },
         "activating" | "deactivating" | "reloading" => UnitState::Starting,
         _ => UnitState::Unknown,
     }
@@ -165,7 +267,7 @@ impl ServiceManager for Systemd<'_> {
         let mut states: Vec<_> = SERVICES
             .into_iter()
             .filter(|key| *key != ServiceKey::Signal)
-            .map(|key| (Target::Service(key), unit_state(key.systemd_unit(), &user)))
+            .map(|key| (Target::Service(key), self.user_state(key, &user)))
             .collect();
         let listed = self.host.run(
             "systemctl",
@@ -209,7 +311,7 @@ impl ServiceManager for Systemd<'_> {
         if service == ServiceKey::Signal {
             return reported_only(unit_state(unit, &self.system_units(&[unit])));
         }
-        unit_state(unit, &self.user_units())
+        self.user_state(service, &self.user_units())
     }
 
     fn restart(&self, service: ServiceKey) -> io::Result<()> {
@@ -219,7 +321,7 @@ impl ServiceManager for Systemd<'_> {
         let output = self.user(
             &[
                 "--job-mode=ignore-dependencies",
-                "restart",
+                "start",
                 service.systemd_unit(),
             ],
             RESTART_TIMEOUT,
@@ -227,8 +329,23 @@ impl ServiceManager for Systemd<'_> {
         if output.success {
             Ok(())
         } else {
-            Err(io::Error::other("systemctl restart failed"))
+            Err(io::Error::other("systemctl start failed"))
         }
+    }
+
+    fn stop(&self, service: ServiceKey) -> io::Result<()> {
+        if service == ServiceKey::Signal {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.user(
+            &[
+                "--job-mode=ignore-dependencies",
+                "stop",
+                service.systemd_unit(),
+            ],
+            RESTART_TIMEOUT,
+        )
+        .map(|_| ())
     }
 }
 
@@ -242,16 +359,25 @@ fn bridge_name(unit: &str) -> Option<&str> {
     (plain && (1..=64).contains(&name.len())).then_some(name)
 }
 
+/// Where a repair is told: the store of this installation, the node's name and whether its admins
+/// have quiet hours now.
+pub struct Told<'a> {
+    pub store: &'a mut Store,
+    pub node: &'a str,
+    pub quiet: bool,
+}
+
 /// One round: the readings always, and on the primary the repair that is due and the notices.
+/// `primary` is asked again before every start: the switch or the role may change in a round.
 pub fn tick(
-    primary: bool,
+    primary: &dyn Fn() -> bool,
     clock: &dyn Fn() -> i64,
     manager: &dyn ServiceManager,
     ledger: &Ledger,
-    store: Option<(&mut Store, &str)>,
+    told: Option<Told<'_>>,
 ) -> io::Result<()> {
     let record = ledger.observe(clock(), manager)?;
-    if !primary {
+    if !primary() {
         return Ok(());
     }
     for service in SERVICES {
@@ -269,27 +395,60 @@ pub fn tick(
             ),
         };
         if let Reply::Attempted { attempt, outcome } =
-            ledger.request(&request, true, clock, manager)?
+            ledger.request(&request, primary, clock, manager)?
         {
             eprintln!("restarted {}: try {attempt}, {outcome:?}", service.as_str());
         }
     }
-    let Some((store, node)) = store else {
-        return Ok(());
-    };
-    for (name, incident) in ledger.view()?.incidents() {
-        store.tell_repair(clock(), node, name, incident)?;
+    if let Some(told) = told {
+        let record = ledger.view()?;
+        told.store
+            .tell_repairs(clock(), told.node, told.quiet, record.incidents())?;
     }
     Ok(())
 }
 
+/// Whether the admins' phone quiet hours, in UTC, hold at `now`: the window that Admin's alert
+/// settings keep. No window, or one that cannot be read, holds nothing.
+pub fn quiet_at(host: &dyn Host, now: i64) -> bool {
+    let window = || {
+        let path = format!(
+            "{}/.local/state/dreamference/admin-alerts.json",
+            host.home()?
+        );
+        let settings: serde_json::Value =
+            serde_json::from_str(&host.read_file(&path).ok()?).ok()?;
+        let minute = |key: &str| {
+            let (hours, minutes) = settings.get(key)?.as_str()?.split_once(':')?;
+            let (hours, minutes): (i64, i64) = (hours.parse().ok()?, minutes.parse().ok()?);
+            ((0..24).contains(&hours) && (0..60).contains(&minutes)).then_some(hours * 60 + minutes)
+        };
+        Some((minute("quietFrom")?, minute("quietTo")?))
+    };
+    let now = now.div_euclid(60).rem_euclid(24 * 60);
+    window().is_some_and(|(from, to)| {
+        if from <= to {
+            (from..to).contains(&now)
+        } else {
+            now >= from || now < to
+        }
+    })
+}
+
+/// The one folder of the repair state and the store of its notices. It goes with the installation
+/// whose switch is read, not with the sampler's `--db`: two monitors share the tries and the notices.
+pub fn home_store(host: &dyn Host) -> Option<PathBuf> {
+    Some(Path::new(&host.home()?).join(DB_PATH))
+}
+
 /// Watches this node's services beside the sampler until the process ends.
-pub fn run(host: &RealHost, db: &Path) -> io::Result<()> {
+pub fn run(host: &RealHost) -> io::Result<()> {
     if !cfg!(target_os = "linux") {
         loop {
             std::thread::park();
         }
     }
+    let db = home_store(host).ok_or(io::ErrorKind::NotFound)?;
     let dir = db.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let ledger = Ledger::new(dir);
     #[cfg(unix)]
@@ -299,24 +458,24 @@ pub fn run(host: &RealHost, db: &Path) -> io::Result<()> {
     let uid = 0;
     let manager = Systemd::new(host, uid);
     let clock = || i64::try_from(host.now_unix()).unwrap_or(i64::MAX);
+    let primary = || health_inventory(host).is_some();
     let node = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     let mut store = None;
     let mut said = String::new();
     loop {
         let result = if enabled_on(host) {
-            let primary = health_inventory(host).is_some();
-            if primary && store.is_none() {
-                store = Store::open(db)
+            let made = std::fs::create_dir_all(dir);
+            if store.is_none() && primary() {
+                store = Store::open(&db)
                     .inspect_err(|error| eprintln!("repair notices have no store: {error}"))
                     .ok();
             }
-            tick(
-                primary,
-                &clock,
-                &manager,
-                &ledger,
-                store.as_mut().map(|store| (store, node.trim())),
-            )
+            let told = store.as_mut().map(|store| Told {
+                store,
+                node: node.trim(),
+                quiet: quiet_at(host, clock()),
+            });
+            made.and_then(|()| tick(&primary, &clock, &manager, &ledger, told))
         } else {
             store = None;
             Ok(())

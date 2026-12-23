@@ -30,7 +30,7 @@ pub fn parse_show(text: &str) -> HashMap<&str, &str> {
 }
 
 /// Whether `UnitFileState` says that the unit is meant to run.
-pub fn enabled(unit_file_state: &str) -> bool {
+fn enabled(unit_file_state: &str) -> bool {
     matches!(
         unit_file_state,
         "enabled" | "enabled-runtime" | "linked" | "linked-runtime"

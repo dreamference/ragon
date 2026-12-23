@@ -3,7 +3,7 @@
 use crate::fake::FakeHost;
 use crate::fleet_alerts::Kind;
 use crate::repair::*;
-use crate::repair_run::{Systemd, tick};
+use crate::repair_run::{Systemd, Told, quiet_at, tick};
 use crate::store::Store;
 use crate::{Item, State};
 use std::cell::{Cell, RefCell};
@@ -21,6 +21,9 @@ struct Fake {
     restarts: RefCell<Vec<ServiceKey>>,
     /// Panics inside the restart, as a process that is killed there.
     dies: Cell<bool>,
+    /// After so many looks at one service, its state becomes this.
+    turns: RefCell<Option<(usize, UnitState)>>,
+    stops: Cell<usize>,
 }
 
 fn dead() -> UnitState {
@@ -43,6 +46,8 @@ impl Fake {
             after: RefCell::default(),
             restarts: RefCell::default(),
             dies: Cell::new(false),
+            turns: RefCell::default(),
+            stops: Cell::new(0),
         }
     }
 
@@ -66,7 +71,7 @@ impl Fake {
             id: id.to_owned(),
         };
         ledger
-            .request(&request, true, &|| self.now.get(), self)
+            .request(&request, &|| true, &|| self.now.get(), self)
             .unwrap()
     }
 }
@@ -81,6 +86,12 @@ impl ServiceManager for Fake {
     }
 
     fn state(&self, service: ServiceKey) -> UnitState {
+        let turn = self.turns.borrow_mut().take();
+        match turn {
+            Some((0, state)) => self.set(service, state),
+            Some((looks, state)) => *self.turns.borrow_mut() = Some((looks - 1, state)),
+            None => {}
+        }
         self.units.borrow()[&Target::Service(service)].clone()
     }
 
@@ -91,11 +102,20 @@ impl ServiceManager for Fake {
         self.set(service, state);
         Ok(())
     }
+
+    fn stop(&self, _: ServiceKey) -> io::Result<()> {
+        self.stops.set(self.stops.get() + 1);
+        Ok(())
+    }
 }
 
 /// The monitor for `seconds`, one round every 10 s, with a new `Ledger` and store each round when
 /// `restarted`: nothing may live in the process.
 fn monitor(fake: &Fake, dir: &Path, seconds: i64, restarted: bool) {
+    monitor_in(fake, dir, seconds, restarted, false);
+}
+
+fn monitor_in(fake: &Fake, dir: &Path, seconds: i64, restarted: bool, quiet: bool) {
     let db = dir.join("monitor.sqlite");
     let (mut ledger, mut store) = (Ledger::new(dir), Store::open(&db).unwrap());
     let end = fake.now.get() + seconds;
@@ -104,11 +124,15 @@ fn monitor(fake: &Fake, dir: &Path, seconds: i64, restarted: bool) {
             (ledger, store) = (Ledger::new(dir), Store::open(&db).unwrap());
         }
         tick(
-            true,
+            &|| true,
             &|| fake.now.get(),
             fake,
             &ledger,
-            Some((&mut store, "node-a")),
+            Some(Told {
+                store: &mut store,
+                node: "node-a",
+                quiet,
+            }),
         )
         .unwrap();
         fake.now.set(fake.now.get() + 10);
@@ -207,7 +231,7 @@ fn a_service_that_dies_again_and_again_does_not_earn_new_tries() {
             fake.set(ServiceKey::Web, dead());
         }
         fake.after.borrow_mut().push_back(UnitState::Passing);
-        tick(true, &|| fake.now.get(), &fake, &ledger, None).unwrap();
+        tick(&|| true, &|| fake.now.get(), &fake, &ledger, None).unwrap();
         fake.now.set(fake.now.get() + 10);
     }
     assert_eq!(fake.restarts(), 3);
@@ -320,11 +344,10 @@ fn two_watchers_share_one_owner_and_three_tries() {
     // Both watchers publish what the ledger says; the admins hear of it once.
     let mut store = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
     for ledger in [&monitor, &watchdog, &monitor] {
-        for (name, incident) in ledger.view().unwrap().incidents() {
-            store
-                .tell_repair(fake.now.get(), "node-a", name, incident)
-                .unwrap();
-        }
+        let record = ledger.view().unwrap();
+        store
+            .tell_repairs(fake.now.get(), "node-a", false, record.incidents())
+            .unwrap();
     }
     let told = told(dir.path());
     assert_eq!(
@@ -377,6 +400,9 @@ fn a_copy_of_the_lock_file_in_a_starting_child_does_not_hold_the_ledger() {
         }
         fn restart(&self, service: ServiceKey) -> io::Result<()> {
             self.0.restart(service)
+        }
+        fn stop(&self, service: ServiceKey) -> io::Result<()> {
+            self.0.stop(service)
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -454,7 +480,7 @@ fn another_nodes_primary_is_bound_to_the_incident_and_the_remote_services() {
             id: id.into(),
         };
         ledger
-            .request(&request, true, &|| fake.now.get(), &fake)
+            .request(&request, &|| true, &|| fake.now.get(), &fake)
             .unwrap()
     };
     assert_eq!(ask(ServiceKey::Chat, Some(T0), "a"), Reply::Refused);
@@ -489,7 +515,7 @@ fn a_damaged_or_lost_ledger_or_the_switch_off_allows_no_try() {
         generation: None,
         id: "a".into(),
     };
-    let ask = |enabled| ledger.request(&request, enabled, &|| fake.now.get(), &fake);
+    let ask = |enabled| ledger.request(&request, &|| enabled, &|| fake.now.get(), &fake);
     assert_eq!(ask(false).unwrap(), Reply::SwitchedOff);
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
@@ -552,11 +578,15 @@ fn a_node_that_is_not_the_primary_reports_and_repairs_nothing() {
     let mut store = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
     for _ in 0..100 {
         tick(
-            false,
+            &|| false,
             &|| fake.now.get(),
             &fake,
             &ledger,
-            Some((&mut store, "node-b")),
+            Some(Told {
+                store: &mut store,
+                node: "node-b",
+                quiet: false,
+            }),
         )
         .unwrap();
         fake.now.set(fake.now.get() + 10);
@@ -589,61 +619,374 @@ fn a_quiet_or_a_given_up_node_writes_nothing() {
     }
 }
 
-const ENV: &str = "env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/run/user/1000 systemctl --user";
-const PROPERTIES: &str = "Id,LoadState,ActiveState,UnitFileState,Wants,Requires,Requisite,BindsTo,Upholds,OnFailure,OnSuccess,ConsistsOf";
-const LIST: &str = "systemctl list-units --all --plain --no-legend --full ragon-signal@*.service";
+/// The switch, the role or the service may change while a round is at work. The last look comes
+/// after the last write and before the start; what it refuses costs no try.
+#[test]
+fn a_switch_off_or_a_stop_during_the_round_starts_nothing_and_costs_no_try() {
+    let due = |dir: &Path| {
+        let fake = Fake::new(&[ServiceKey::Web]);
+        let ledger = Ledger::new(dir);
+        ledger.observe(T0, &fake).unwrap();
+        fake.now.set(T0 + 20);
+        (fake, ledger)
+    };
+    let round = |fake: &Fake, ledger: &Ledger, primary: &dyn Fn() -> bool| {
+        tick(primary, &|| fake.now.get(), fake, ledger, None).unwrap();
+    };
 
-fn block(unit: &str, load: &str, active: &str, file: &str, pulls: &str) -> String {
+    // The tick asks once, the request twice: off at the second or the third question.
+    for yes in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, ledger) = due(dir.path());
+        let asked = Cell::new(0);
+        round(&fake, &ledger, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() <= yes
+        });
+        assert_eq!((asked.get(), fake.restarts()), (yes + 1, 0));
+        let record = ledger.view().unwrap();
+        assert!(record.open(ServiceKey::Web).unwrap().attempts.is_empty());
+        round(&fake, &ledger, &|| true);
+        assert_eq!(fake.restarts(), 1, "switched on again it is due at once");
+    }
+
+    // The service is stopped, disabled, being started by hand or running at the last look.
+    for state in [
+        UnitState::Off,
+        UnitState::Starting,
+        UnitState::Passing,
+        UnitState::Unknown,
+        UnitState::Failed {
+            unrepairable: Some("changed".into()),
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, ledger) = due(dir.path());
+        *fake.turns.borrow_mut() = Some((1, state.clone()));
+        round(&fake, &ledger, &|| true);
+        assert_eq!((fake.restarts(), fake.stops.get()), (0, 0), "{state:?}");
+        let record = ledger.view().unwrap();
+        let open = record.open(ServiceKey::Web);
+        assert_eq!(open.is_none(), state == UnitState::Off);
+        assert!(open.is_none_or(|incident| incident.attempts.is_empty()));
+    }
+
+    // Disabled after that look: the start is taken back.
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, ledger) = due(dir.path());
+    fake.after.borrow_mut().push_back(UnitState::Off);
+    round(&fake, &ledger, &|| true);
+    assert_eq!((fake.restarts(), fake.stops.get()), (1, 1));
+    assert!(ledger.view().unwrap().open(ServiceKey::Web).is_none());
+}
+
+/// Every older or changed copy of the ledger is refused, also a well-formed one.
+#[test]
+fn a_ledger_that_is_not_the_last_one_written_allows_no_try() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    let (file, lock) = (dir.path().join(LEDGER_FILE), dir.path().join("repair.lock"));
+    let ledger = Ledger::new(dir.path());
+    ledger.observe(T0, &fake).unwrap();
+    let before = std::fs::read_to_string(&file).unwrap();
+    fake.now.set(T0 + 15);
+    assert!(matches!(
+        fake.ask(&ledger, Caller::NodeMonitor, ServiceKey::Web, "a"),
+        Reply::Attempted { attempt: 1, .. }
+    ));
+    let last = std::fs::read_to_string(&file).unwrap();
+    let mark = std::fs::read(&lock).unwrap();
+    fake.now.set(T0 + 1000);
+    let refused = || {
+        ledger.observe(T0 + 1000, &fake).unwrap_err();
+        assert_eq!(ledger.items(T0 + 1000)[0].state, State::Unknown);
+    };
+    let empty = r#"{"version":1,"last_at":0,"generation":0,"open":{},"ended":{}}"#;
+    for text in [
+        before.as_str(),
+        empty,
+        &last.replace("\"failed\"", "\"lost\""),
+    ] {
+        assert_ne!(text, last);
+        std::fs::write(&file, text).unwrap();
+        refused();
+    }
+    std::fs::write(&file, &last).unwrap();
+    for text in [
+        &b""[..],
+        &mark[..20],
+        b"not a mark of thirty-four bytes..\n",
+    ] {
+        std::fs::write(&lock, text).unwrap();
+        refused();
+    }
+    std::fs::remove_file(&lock).unwrap();
+    refused();
+    std::fs::write(&lock, &mark).unwrap();
+    ledger.observe(T0 + 1000, &fake).unwrap();
+    assert_eq!(fake.restarts(), 1);
+    assert_eq!(told(dir.path()), []);
+}
+
+/// A write that was cut off leaves the old or the new ledger, and both are true.
+#[test]
+fn a_cut_off_write_keeps_the_ledger_usable() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    let (file, lock) = (dir.path().join(LEDGER_FILE), dir.path().join("repair.lock"));
+    let ledger = Ledger::new(dir.path());
+    let mark = || std::fs::read_to_string(&lock).unwrap();
+    ledger.observe(T0, &fake).unwrap();
+    let (old, old_mark) = (std::fs::read(&file).unwrap(), mark());
+    fake.now.set(T0 + 15);
+    fake.ask(&ledger, Caller::NodeMonitor, ServiceKey::Web, "a");
+    let new = std::fs::read(&file).unwrap();
+    let both = format!("{} {}\n", &old_mark[..16], &mark()[..16]);
+    for (text, tries) in [(old, 0), (new, 1)] {
+        std::fs::write(&file, text).unwrap();
+        std::fs::write(&lock, &both).unwrap();
+        let record = ledger.view().unwrap();
+        assert_eq!(record.open(ServiceKey::Web).unwrap().attempts.len(), tries);
+        ledger.observe(T0 + 16, &fake).unwrap();
+        assert_ne!(mark(), both, "the next write settles it");
+    }
+    // The very first write: there is a mark and no ledger yet.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&lock, format!("{:016x} {}\n", 0, &both[..16])).unwrap();
+    assert!(ledger.items(T0).is_empty());
+    ledger.observe(T0, &fake).unwrap();
+}
+
+/// The lock file removed while it is held: the holder starts nothing, and nothing is written.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_removed_during_a_repair_stops_it() {
+    struct Removes<'a>(&'a Fake, &'a Path, Cell<usize>);
+    impl ServiceManager for Removes<'_> {
+        fn states(&self) -> Vec<(Target, UnitState)> {
+            self.0.states()
+        }
+        fn state(&self, service: ServiceKey) -> UnitState {
+            self.2.set(self.2.get() + 1);
+            if self.2.get() == 1 {
+                std::fs::remove_file(self.1).unwrap();
+            }
+            self.0.state(service)
+        }
+        fn restart(&self, service: ServiceKey) -> io::Result<()> {
+            self.0.restart(service)
+        }
+        fn stop(&self, service: ServiceKey) -> io::Result<()> {
+            self.0.stop(service)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    let ledger = Ledger::new(dir.path());
+    ledger.observe(T0, &fake).unwrap();
+    fake.now.set(T0 + 20);
+    let lock = dir.path().join("repair.lock");
+    let removes = Removes(&fake, &lock, Cell::new(0));
+    tick(&|| true, &|| fake.now.get(), &removes, &ledger, None).unwrap_err();
+    assert_eq!(fake.restarts(), 0);
+    assert!(!lock.exists());
+
+    // The way back: an empty ledger under a lock file that stays.
+    ledger.reset().unwrap();
+    assert!(ledger.view().unwrap().open(ServiceKey::Web).is_none());
+    let held = std::fs::File::open(&lock).unwrap();
+    held.lock().unwrap();
+    assert_eq!(
+        ledger.reset().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    held.unlock().unwrap();
+    ledger.observe(T0 + 30, &fake).unwrap();
+}
+
+#[test]
+fn in_quiet_hours_only_a_failed_repair_is_told_and_the_rest_afterwards_in_one_message() {
+    // Mended within the quiet hours: nobody hears of it.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    fake.after.borrow_mut().push_back(UnitState::Passing);
+    monitor_in(&fake, dir.path(), 1200, true, true);
+    monitor(&fake, dir.path(), 60, true);
+    assert_eq!((fake.restarts(), told(dir.path())), (1, vec![]));
+
+    // Two services still down when they end, one of them given up.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    let reason = || UnitState::Failed {
+        unrepairable: Some("it has a drop-in".into()),
+    };
+    fake.set(ServiceKey::Chat, reason());
+    fake.set(ServiceKey::Index, reason());
+    monitor_in(&fake, dir.path(), 1200, true, true);
+    let night = told(dir.path());
+    assert_eq!(night.len(), 1, "{night:?}");
+    assert_eq!(night[0].2, "repair failed after 3 tries");
+    monitor(&fake, dir.path(), 60, true);
+    let batch = Store::read_notices(&dir.path().join("monitor.sqlite"), 0).unwrap();
+    let sizes: Vec<usize> = batch.notices.iter().map(|n| n.events.len()).collect();
+    assert_eq!(sizes, [1, 2]);
+
+    // Its end is a quiet matter too.
+    fake.set(ServiceKey::Web, UnitState::Passing);
+    monitor_in(&fake, dir.path(), 1200, true, true);
+    assert_eq!(told(dir.path()).len(), 3);
+    monitor(&fake, dir.path(), 20, true);
+    assert_eq!(told(dir.path())[3].0, Kind::Green);
+}
+
+#[test]
+fn the_quiet_hours_are_the_ones_of_the_alert_settings() {
+    let at = |hour: i64, minute: i64| 20_000 * 86_400 + hour * 3600 + minute * 60;
+    let host = |text: &str| {
+        let path = "/home/u/.local/state/dreamference/admin-alerts.json";
+        let mut host = FakeHost::default().file(path, text);
+        host.home = Some("/home/u".into());
+        host
+    };
+    let night = host(r#"{"quietFrom":"22:00","quietTo":"07:00"}"#);
+    let day = host(r#"{"quietFrom":"09:00","quietTo":"10:30"}"#);
+    for (hour, minute, in_night, in_day) in [
+        (21, 59, false, false),
+        (22, 0, true, false),
+        (0, 0, true, false),
+        (6, 59, true, false),
+        (7, 0, false, false),
+        (9, 0, false, true),
+        (10, 30, false, false),
+    ] {
+        let now = at(hour, minute);
+        assert_eq!(
+            (quiet_at(&night, now), quiet_at(&day, now)),
+            (in_night, in_day),
+            "{hour}"
+        );
+    }
+    for text in [
+        "",
+        "{}",
+        r#"{"quietFrom":"","quietTo":""}"#,
+        r#"{"quietFrom":"25:00","quietTo":"07:00"}"#,
+    ] {
+        assert!(!quiet_at(&host(text), at(23, 0)), "{text}");
+    }
+    assert!(!quiet_at(&FakeHost::default(), at(23, 0)));
+}
+
+const ENV: &str = "env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/run/user/1000 systemctl --user";
+const PROPERTIES: &str = "Id,LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,ExecStop,ExecStopPost,Wants,Requires,Requisite,BindsTo,Upholds,OnFailure,OnSuccess,ConsistsOf";
+const TARGETS: &str = "-.mount -.slice app.slice basic.target dbus.socket network-online.target network.target sysinit.target system.slice";
+const LIST: &str = "systemctl list-units --all --plain --no-legend --full ragon-signal@*.service";
+const USER: [ServiceKey; 4] = [
+    ServiceKey::Web,
+    ServiceKey::Index,
+    ServiceKey::Reporter,
+    ServiceKey::Chat,
+];
+
+fn exec(words: &str) -> String {
+    let path = words.split(' ').next().unwrap();
     format!(
-        "Id={unit}\nLoadState={load}\nActiveState={active}\nUnitFileState={file}\n\
-         Requires=basic.target app.slice\n{pulls}\n"
+        "{{ path={path} ; argv[]={words} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}"
     )
 }
 
-/// A machine where `unit` is as given and every other service runs.
-fn machine(unit: &str, text: &str) -> FakeHost {
-    let block_of = |key: ServiceKey| {
-        let name = key.systemd_unit();
-        if name == unit {
-            text.to_owned()
-        } else {
-            block(name, "loaded", "active", "enabled", "")
-        }
+/// `systemctl show --all` of a unit as Ragon writes it, except for `changes`.
+fn unit(key: ServiceKey, active: &str, changes: &[(&str, &str)]) -> String {
+    let name = key.systemd_unit();
+    let command = match key {
+        ServiceKey::Chat => "/opt/r/bin/ragon chat serve",
+        ServiceKey::Reporter => "/opt/r/bin/ragon-node-monitor run",
+        _ => "/opt/r/bin/ragon web serve --lan --port 3101",
     };
-    let user = [
-        ServiceKey::Web,
-        ServiceKey::Index,
-        ServiceKey::Reporter,
-        ServiceKey::Chat,
+    let mut properties: Vec<(&str, String)> = vec![
+        ("LoadState", "loaded".into()),
+        ("ActiveState", active.into()),
+        ("UnitFileState", "enabled".into()),
+        (
+            "FragmentPath",
+            format!("/home/u/.config/systemd/user/{name}"),
+        ),
+        ("ExecStart", exec(command)),
+        ("Requires", "basic.target app.slice".into()),
     ];
-    let names = user.map(ServiceKey::systemd_unit).join(" ");
+    let empty = [
+        "DropInPaths",
+        "Wants",
+        "Requisite",
+        "BindsTo",
+        "Upholds",
+        "OnFailure",
+        "OnSuccess",
+        "ConsistsOf",
+    ];
+    properties.extend(empty.map(|key| (key, String::new())));
+    for (key, value) in changes {
+        properties.retain(|(name, _)| name != key);
+        if *value != "absent" {
+            properties.push((key, (*value).to_owned()));
+        }
+    }
+    let lines: String = properties
+        .iter()
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect();
+    format!("Id={name}\n{lines}")
+}
+
+/// A machine with these user units; every other service runs. `basic` is the state of basic.target.
+fn machine(units: &[(ServiceKey, String)], basic: &str) -> FakeHost {
+    let text = |key: ServiceKey| {
+        let given = units.iter().find(|(name, _)| *name == key);
+        given.map_or_else(|| unit(key, "active", &[]), |(_, text)| text.clone())
+    };
+    let targets: Vec<String> = TARGETS
+        .split(' ')
+        .map(|name| {
+            let (load, active) = match name {
+                "basic.target" => ("loaded", basic),
+                "network-online.target" => ("not-found", "inactive"),
+                _ => ("loaded", "active"),
+            };
+            format!("Id={name}\nLoadState={load}\nActiveState={active}\n")
+        })
+        .collect();
+    let names = USER.map(ServiceKey::systemd_unit).join(" ");
     let mut host = FakeHost::default()
         .command(
-            &format!("{ENV} show -p {PROPERTIES} {names}"),
-            &user.map(block_of).join("\n"),
+            &format!("{ENV} show --all -p {PROPERTIES} -- {names} {TARGETS}"),
+            &format!("{}\n{}", USER.map(text).join("\n"), targets.join("\n")),
         )
         .command(
-            &format!("systemctl show -p {PROPERTIES} ragon-signal.service"),
-            &block_of(ServiceKey::Signal),
+            &format!("systemctl show --all -p {PROPERTIES} -- ragon-signal.service"),
+            &text(ServiceKey::Signal),
         )
         .command(LIST, "");
+    host.home = Some("/home/u".into());
     for key in SERVICES {
-        let line = format!(
-            "{ENV} --job-mode=ignore-dependencies restart {}",
-            key.systemd_unit()
-        );
-        host = host.command(&line, "");
+        for verb in ["start", "stop"] {
+            let line = format!(
+                "{ENV} --job-mode=ignore-dependencies {verb} {}",
+                key.systemd_unit()
+            );
+            host = host.command(&line, "");
+        }
     }
     host
 }
 
-/// Every service in every state, with every native dependency, asked for by every caller. The only
-/// command besides reads is the restart of the one dead service.
+/// Every service in every state, with every native dependency and every change of its unit, asked
+/// for by every caller. The only command besides reads is the start of the one dead service.
 #[test]
 fn no_input_starts_a_model_removes_a_cache_or_drains() {
-    let mut cases = Vec::new();
+    let mut cases: Vec<(ServiceKey, String, bool)> = Vec::new();
     for key in SERVICES {
-        let unit = key.systemd_unit();
+        // No unit for the code index is written by Ragon yet.
+        let known = key != ServiceKey::Index;
         for active in [
             "active",
             "inactive",
@@ -654,16 +997,26 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
             "maintenance",
             "",
         ] {
-            for file in ["enabled", "linked", "disabled", "static", ""] {
+            for file in [
+                "enabled",
+                "enabled-runtime",
+                "linked",
+                "linked-runtime",
+                "disabled",
+                "static",
+                "",
+            ] {
                 for load in ["loaded", "not-found", "masked"] {
-                    let dead = (load, active, matches!(file, "enabled" | "linked"))
-                        == ("loaded", "failed", true);
-                    cases.push((key, block(unit, load, active, file, ""), dead));
+                    let dead =
+                        (load, active) == ("loaded", "failed") && file.starts_with("enabled");
+                    let changes = [("UnitFileState", file), ("LoadState", load)];
+                    cases.push((key, unit(key, active, &changes), dead && known));
                 }
             }
         }
         for pull in [
             "Wants",
+            "Requires",
             "Requisite",
             "BindsTo",
             "Upholds",
@@ -673,22 +1026,52 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
         ] {
             for (dependency, fine) in [
                 ("network-online.target", true),
-                ("ragon-web.service", true),
+                ("ragon-web.service", key == ServiceKey::Chat),
+                ("ragon-code-index.service", false),
                 ("ragon-model-gate.service", false),
                 ("ragon-forge.service", false),
                 ("docker.service", false),
                 ("default.target", false),
                 ("network-online.target ragon-model-gate.service", false),
+                ("absent", false),
             ] {
-                let text = block(
-                    unit,
-                    "loaded",
-                    "failed",
-                    "enabled",
-                    &format!("{pull}={dependency}"),
-                );
-                cases.push((key, text, fine));
+                cases.push((
+                    key,
+                    unit(key, "failed", &[(pull, dependency)]),
+                    fine && known,
+                ));
             }
+        }
+        let other = format!(
+            "{}\nExecStart={}",
+            exec("/opt/r/bin/ragon web serve"),
+            exec("/bin/other")
+        );
+        for (property, value) in [
+            ("FragmentPath", "/etc/systemd/user/ragon-web.service"),
+            ("FragmentPath", ""),
+            (
+                "DropInPaths",
+                "/home/u/.config/systemd/user/x.service.d/model.conf",
+            ),
+            ("DropInPaths", "absent"),
+            ("ExecStartPre", &exec("/bin/start-a-model")),
+            ("ExecStartPost", &exec("/bin/start-a-model")),
+            ("ExecCondition", &exec("/bin/true")),
+            ("ExecStop", &exec("/bin/true")),
+            ("ExecStopPost", &exec("/bin/true")),
+            ("ExecStart", &other),
+            ("ExecStart", &exec("/bin/start-a-model web serve")),
+            ("ExecStart", &exec("/opt/r/bin/ragon serve --model x")),
+            (
+                "ExecStart",
+                &exec("/opt/r/bin/ragon web serve --port 1 --x"),
+            ),
+            ("ExecStart", &exec("/opt/r/bin/ragon chat serve --x")),
+            ("ExecStart", ""),
+            ("ExecStart", "absent"),
+        ] {
+            cases.push((key, unit(key, "failed", &[(property, value)]), false));
         }
     }
     let mut restarts = 0;
@@ -699,7 +1082,7 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
             Caller::RemotePrimary,
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let host = machine(key.systemd_unit(), text);
+            let host = machine(&[(*key, text.clone())], "active");
             let manager = Systemd::new(&host, 1000);
             let ledger = Ledger::new(dir.path());
             let ask = |now: i64, id: &str| {
@@ -709,7 +1092,9 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
                     generation: Some(T0),
                     id: id.into(),
                 };
-                ledger.request(&request, true, &|| now, &manager).unwrap()
+                ledger
+                    .request(&request, &|| true, &|| now, &manager)
+                    .unwrap()
             };
             ask(T0, "a");
             ask(T0 + 15, "b");
@@ -719,10 +1104,10 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
             let ran = host.ran.borrow();
             let acted: Vec<&String> = ran
                 .iter()
-                .filter(|line| !line.contains(" show -p ") && *line != LIST)
+                .filter(|line| !line.contains(" show --all -p ") && *line != LIST)
                 .collect();
             let wanted = format!(
-                "{ENV} --job-mode=ignore-dependencies restart {}",
+                "{ENV} --job-mode=ignore-dependencies start {}",
                 key.systemd_unit()
             );
             assert_eq!(
@@ -736,49 +1121,45 @@ fn no_input_starts_a_model_removes_a_cache_or_drains() {
     assert!(restarts > 0);
 }
 
+/// The chat bridge brings a missing web server up, by its unit and by its own program.
 #[test]
-fn a_dependency_of_a_dependency_counts_and_unreadable_units_are_unknown() {
-    let chat = block(
-        "ragon-chat.service",
-        "loaded",
-        "failed",
-        "enabled",
-        "Wants=ragon-web.service",
+fn the_chat_bridge_is_restarted_only_while_the_web_server_runs() {
+    let reason = |chat: &[(&str, &str)], web: &str, basic: &str| {
+        let units = [
+            (ServiceKey::Chat, unit(ServiceKey::Chat, "failed", chat)),
+            (ServiceKey::Web, unit(ServiceKey::Web, web, &[])),
+        ];
+        let host = machine(&units, basic);
+        match Systemd::new(&host, 1000).state(ServiceKey::Chat) {
+            UnitState::Failed { unrepairable } => unrepairable,
+            state => panic!("{state:?}"),
+        }
+    };
+    let wants = [("Wants", "ragon-web.service")];
+    for chat in [&wants[..], &[]] {
+        assert_eq!(reason(chat, "active", "active"), None);
+        for web in ["inactive", "failed", "activating"] {
+            assert_eq!(
+                reason(chat, web, "active").as_deref(),
+                Some("it would start ragon-web.service, which is not running")
+            );
+        }
+    }
+    assert_eq!(
+        reason(&[], "active", "inactive").as_deref(),
+        Some("it can start basic.target, which is not active")
     );
-    let web = block(
-        "ragon-web.service",
-        "loaded",
-        "active",
-        "enabled",
-        "Wants=ragon-model-gate.service",
+}
+
+#[test]
+fn units_that_cannot_be_read_are_unknown() {
+    let host = FakeHost::default().command(
+        LIST,
+        "ragon-signal@office.service loaded failed failed Ragon\nragon-signal@a/b.service x\n",
     );
-    let names =
-        "ragon-web.service ragon-code-index.service ragon-node-monitor.service ragon-chat.service";
-    let host = FakeHost::default()
-        .command(
-            &format!("{ENV} show -p {PROPERTIES} {names}"),
-            &format!("{web}\n{chat}"),
-        )
-        .command(
-            LIST,
-            "ragon-signal@office.service loaded failed failed Ragon\nragon-signal@a/b.service x\n",
-        );
     let manager = Systemd::new(&host, 1000);
     let states: BTreeMap<_, _> = manager.states().into_iter().collect();
-    assert_eq!(
-        states[&Target::Service(ServiceKey::Chat)],
-        UnitState::Failed {
-            unrepairable: Some("it can start ragon-model-gate.service".into())
-        }
-    );
-    assert_eq!(
-        states[&Target::Service(ServiceKey::Index)],
-        UnitState::Unknown
-    );
-    assert_eq!(
-        states[&Target::Service(ServiceKey::Signal)],
-        UnitState::Unknown
-    );
-    assert_eq!(states[&Target::Bridge("office".into())], UnitState::Unknown);
     assert_eq!(states.len(), 6);
+    assert!(states.contains_key(&Target::Bridge("office".into())));
+    assert!(states.values().all(|state| *state == UnitState::Unknown));
 }
