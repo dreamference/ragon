@@ -140,12 +140,22 @@ pub fn keep(path: &Path, public_key: &str, member: Option<&str>, grant: impl FnO
     })
 }
 
-fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
+/// The primary whose pairing key this is, when `member` may follow it: the pin that [`keep`] would
+/// write. Nothing is written.
+///
+/// # Errors
+/// The key carries no pin made for `member`, or this node follows another primary.
+pub fn admissible(path: &Path, public_key: &str, member: Option<&str>) -> Result<Pin, String> {
+    admit(path, public_key.split_whitespace().last().unwrap_or_default(), member).map(|(wanted, _)| wanted)
+}
+
+/// The wanted pin and whether it is the one already held.
+fn admit(path: &Path, comment: &str, member: Option<&str>) -> Result<(Pin, bool), String> {
     let wanted = member.and_then(|member| Pin::from_comment(comment, member)).ok_or("Could not pin the primary Admin signing key.")?;
     let remedy = format!("To follow the new one, delete {} here, then pair again.", path.display());
     if path.exists() {
         match Pin::read(path) {
-            Some(held) if held == wanted => return Ok(()),
+            Some(held) if held == wanted => return Ok((wanted, true)),
             // A pin from before the id was kept: the same key, now with its id.
             Some(held) if held.primary.is_empty() && held.pem == wanted.pem => {}
             Some(held) if !held.primary.is_empty() && held.primary != wanted.primary => {
@@ -153,6 +163,14 @@ fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
             }
             _ => return Err(format!("This node holds another key for its primary. {remedy}")),
         }
+    }
+    Ok((wanted, false))
+}
+
+fn pin(path: &Path, comment: &str, member: Option<&str>) -> Result<(), String> {
+    let (wanted, held) = admit(path, comment, member)?;
+    if held {
+        return Ok(());
     }
     let text = format!("{PIN_HEADER}{}\n{}", wanted.primary, wanted.pem);
     private_file::write(path, text.as_bytes()).map_err(|error| format!("Could not pin the primary Admin signing key: {error}"))

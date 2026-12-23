@@ -968,6 +968,9 @@ jobs:
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
             python -m pytest -q -rs tests/test_cluster_certificates.py
+          # Tracker #369: the same node asks the real primary to pair.
+          RAGON_PAIRING_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request" \
+            python -m pytest -q -rs tests/test_secondary_pairing_native.py
       # Tracker #992: without Tesseract this test returns ok having read nothing; the release gate turns
       # that into a failure, and a filter that matches no test fails on the count.
       - name: Messenger images are read with the real Tesseract
