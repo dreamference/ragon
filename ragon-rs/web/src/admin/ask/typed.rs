@@ -442,8 +442,11 @@ fn states_the_node(question: &Question, answer: &str, known: &str) -> bool {
     let state = STATE.get_or_init(|| regex::Regex::new(&format!(r"(?xi)
         \b(?:currently|right\s+now|at\s+the\s+moment|at\s+present|so\s+far|today|yesterday)\b
         | \b(?:this|your|the)\s+(?:node|box|machine|server|fleet)\s+(?:is|has|had|runs|serves|uses|was|keeps|does|holds)\b
-        | \b(?:there\s+(?:is|are|was|were)(?:n['\u{{2019}}]t|\s+not)?|(?:you|we)\s+have)\s+(?:now\s+)?(?:a\s+)?(?:any|no|none|one|only|{COUNT})\b
-        | \b(?:no|one)\s+[a-z-]+\s+exists?\b
+        | \b(?:there(?:['\u{{2019}}](?:s|re)|\s+(?:is|are|was|were)(?:n['\u{{2019}}]t|\s+not)?)
+            | (?:you|we)(?:['\u{{2019}}]ve|\s+have|\s+do(?:n['\u{{2019}}]t|\s+not)\s+have))
+            \s+(?:now\s+)?(?:a\s+)?(?:any|no|none|(?:just\s+)?one|only|plenty\s+of|{COUNT})\b
+        | \b(?:(?:no|one)\s+[a-z-]+|only\s+one(?:\s+[a-z-]+)?)\s+exists?\b
+        | \bno\s+[a-z-]+\s+(?:has|have)\s+been\s+made\b
         | \b(?:one|{COUNT})\s+(?:(?:full|whole|more)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|months?|years?)\b
         ")).expect("pattern"));
     // "When the forge is running" explains; "The forge is running" reports.
