@@ -1239,6 +1239,121 @@ async fn a_hand_over_during_an_outage_of_the_account_check_is_refused_as_unavail
     }
 }
 
+/// `at{n}` as the accounts service names it: an access token of the session 5 or 6.
+fn at(n: u64, session: u64) -> String {
+    let claims = if session == 5 { "eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6NX19" } else { "eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6Nn19" };
+    format!("at{n}.{claims}.s")
+}
+
+const SESSION_ROUTES: [&str; 2] = ["/api/auth/session", "/api/admin/v1/access/session"];
+
+/// Hands `token` over from a browser with `cookie`: the status, and the cookie it holds afterwards.
+async fn hand_over(server: &Arc<Server>, uri: &str, token: &str, cookie: &str) -> (StatusCode, String) {
+    let mut request = post_json(uri, Some(token), json!({ "refresh_token": "rt1" }));
+    request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+    let set = answer.headers().get(header::SET_COOKIE).map_or(cookie, |set| set.to_str().unwrap().split(';').next().unwrap());
+    (answer.status(), set.to_string())
+}
+
+async fn sign_out(server: &Arc<Server>, uri: &str, token: &str, cookie: &str) {
+    let request = req("DELETE", uri).header(header::COOKIE, cookie).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap();
+    let (status, body) = call(server, request).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+}
+
+/// A hand-over of a renewed session that first arrives after its sign-out opens nothing by itself: the
+/// browser that would have to take it back may be offline. The next sign-in is another session.
+#[tokio::test]
+async fn a_hand_over_that_arrives_after_its_sign_out_attaches_nothing() {
+    for (n, uri) in SESSION_ROUTES.into_iter().enumerate() {
+        for held in [true, false] {
+            let (server, _dir) = server_for(&format!("late-out-{n}-{held}")).await;
+            if held {
+                assert_eq!(hand_over(&server, uri, &at(1, 5), "").await.0, StatusCode::OK, "{uri}");
+            }
+            sign_out(&server, uri, &at(1, 5), "").await;
+            assert!(!server.login.has_session(), "{uri}");
+            assert_eq!(hand_over(&server, uri, &at(2, 5), "").await.0, StatusCode::CONFLICT, "{uri}, held: {held}");
+            assert!(!server.login.has_session(), "{uri}: the signed-out session is back");
+            assert_eq!(hand_over(&server, uri, &at(3, 6), "").await.0, StatusCode::OK, "{uri}");
+            assert!(server.login.has_session(), "{uri}");
+        }
+    }
+}
+
+/// The same browser signed in anew: the late hand-over and the late sign-out of its earlier sign-in
+/// leave the new one alone. Another browser's sign-in still takes over, and a sign-out ends whatever the
+/// same browser had here before.
+#[tokio::test]
+async fn a_replaced_sign_in_changes_nothing_any_more() {
+    for (n, uri) in SESSION_ROUTES.into_iter().enumerate() {
+        let (server, _dir) = server_for(&format!("late-new-{n}")).await;
+        let (_, old) = hand_over(&server, uri, &at(1, 5), "").await;
+        let (status, new) = hand_over(&server, uri, &at(3, 6), &old).await;
+        assert!(status == StatusCode::OK && new != old, "{uri}: {status}");
+        for cookie in [&old, &new, ""] {
+            assert_eq!(hand_over(&server, uri, &at(2, 5), cookie).await.0, StatusCode::CONFLICT, "{uri}");
+            sign_out(&server, uri, &at(1, 5), cookie).await;
+            assert!(server.login.has_session(), "{uri}: the earlier sign-in's sign-out ended the new one");
+        }
+        sign_out(&server, uri, &at(3, 6), &new).await;
+        assert!(!server.login.has_session(), "{uri}");
+
+        // Two browsers: the last hand-over counts, as before, also when its session is the older one.
+        let (server, _dir) = server_for(&format!("two-browsers-{n}")).await;
+        let (_, first) = hand_over(&server, uri, &at(1, 5), "").await;
+        assert_eq!(hand_over(&server, uri, &at(3, 6), "").await.0, StatusCode::OK, "{uri}");
+        assert_eq!(hand_over(&server, uri, &at(1, 5), &first).await.0, StatusCode::OK, "{uri}");
+        // The hand-over of a new sign-in never came: its sign-out ends what its browser left here.
+        let (_, only) = hand_over(&server, uri, &at(1, 5), &first).await;
+        sign_out(&server, uri, &at(3, 6), &only).await;
+        assert!(!server.login.has_session(), "{uri}: the browser's earlier session stays attached");
+    }
+}
+
+/// The service is slow to end a remembered browser; meanwhile that browser signs in anew. The answer to
+/// the sign-out takes the new sign-in's cookie from nobody.
+#[tokio::test]
+async fn a_slow_sign_out_leaves_the_cookie_of_a_newer_sign_in() {
+    use axum::routing::post;
+    let (asked, may_answer) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let service = axum::Router::new()
+        .route("/oauth/token", post(|| async { json!({"access_token": "at1", "refresh_token": "rt1", "browser_cookie": "n".repeat(43)}).to_string() }))
+        .route("/oauth/browser/session", axum::routing::delete({
+            let (asked, may_answer) = (asked.clone(), may_answer.clone());
+            move || async move {
+                asked.notify_one();
+                may_answer.notified().await;
+                "{}"
+            }
+        }).post(|| async { json!({"user_id": "7"}).to_string() }));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap().to_string();
+    let task = tokio::spawn(async move { axum::serve(socket, service).await.unwrap() });
+    let (server, _dir) = server_for_at("slow-out", addr).await;
+    let old = format!("ragon_browser_device={}", "o".repeat(43));
+    let leave = |cookie: &str| {
+        let request = req("DELETE", SESSION_ROUTES[1]).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        tokio::spawn(server::router(server.clone()).oneshot(request))
+    };
+    for signs_in in [false, true] {
+        let leaving = leave(&old);
+        asked.notified().await;
+        if signs_in {
+            let mut login = post_json("/api/admin/v1/access/logins", None, json!({"username": "ann", "password": "pw", "remember_device": true}));
+            login.headers_mut().insert(header::COOKIE, old.parse().unwrap());
+            let answer = server::router(server.clone()).oneshot(login).await.unwrap();
+            assert!(answer.headers()[header::SET_COOKIE].to_str().unwrap().contains(&"n".repeat(43)));
+        }
+        may_answer.notify_one();
+        let answer = leaving.await.unwrap().unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.headers().contains_key(header::SET_COOKIE), !signs_in, "signed in meanwhile: {signs_in}");
+    }
+    task.abort();
+}
+
 /// A new token of another account reaches no browser, and the session ends.
 #[tokio::test]
 async fn a_token_of_another_account_is_not_told_to_the_browser() {

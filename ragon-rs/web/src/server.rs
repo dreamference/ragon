@@ -139,6 +139,9 @@ pub struct Server {
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
     verified_browsers: Mutex<HashMap<String, std::time::Instant>>,
+    /// Hashes of the account sign-in cookies a newer sign-in of the same browser replaced: the answer
+    /// to a sign-out begun before that takes no cookie away.
+    pub(crate) replaced_browsers: Mutex<std::collections::VecDeque<String>>,
     pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -236,6 +239,7 @@ impl Server {
             app_sessions: crate::app_session::AppSessions::new(),
             answers_sessions: Mutex::default(),
             verified_browsers: Mutex::new(HashMap::new()),
+            replaced_browsers: Mutex::default(),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
@@ -695,8 +699,18 @@ impl Server {
         }
     }
 
+    /// The sign-in the Bearer names is over on this node. False: the token is not one of the account served.
+    pub(crate) async fn sign_out(&self, headers: &HeaderMap) -> bool {
+        let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return false };
+        if self.verify_served(token).await.is_none() {
+            return false;
+        }
+        self.login.sign_out(token, auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE));
+        true
+    }
+
     /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
-    /// (`Login::mark`, taken before the check): the session stays as that left it. Otherwise how many
+    /// (`Login::mark`, taken before the check), or this session was signed out or replaced: the session stays as that left it. Otherwise how many
     /// app-servers were told, and the cookie to set in the browser that gave the session.
     pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, extensions: &axum::http::Extensions, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<(usize, Option<HeaderValue>)> {
         if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
@@ -704,12 +718,23 @@ impl Server {
             return Some((0, None));
         }
         let secret = auth::random_hex(32);
-        let told = self.login.set_session_since(mark, token, refresh, identity, &secret)?;
+        let had = auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE);
+        let told = self.login.set_session_since(mark, token, refresh, identity, &secret, had)?;
         let secure = self.secure_cookie(headers, extensions);
         let cookie = format!("{HANDOFF_COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}");
         let mut cookie = HeaderValue::from_str(&cookie).expect("a generated cookie is ASCII");
         cookie.set_sensitive(true);
         Some((told, Some(cookie)))
+    }
+
+    /// A browser that brought an account sign-in cookie is given a new one.
+    pub(crate) fn browser_replaced(&self, headers: &HeaderMap) {
+        let Some(old) = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) else { return };
+        let mut replaced = self.replaced_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if replaced.len() == 1024 {
+            replaced.pop_front();
+        }
+        replaced.push_back(auth::sha256_hex(old));
     }
 
     /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
@@ -2354,7 +2379,8 @@ pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap) -> Opti
     };
     let mut response = json_response(status, json!({ "ok": status.is_success(), "state": if status.is_success() { "signed_out" } else { "unavailable" } }));
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if status.is_success() {
+    let replaced = server.replaced_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&auth::sha256_hex(cookie));
+    if status.is_success() && !replaced {
         response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("ragon_browser_device=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
     }
     Some(response)
@@ -2366,14 +2392,9 @@ async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
     // one the accounts service no longer knows: only its holder can name that session.
     server.admin.conversations.end_session(&crate::admin::ask::session_of(&headers));
     if let Some(response) = browser_logout(&server, &headers).await { return response; }
-    let known = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) => server.verify_served(token).await.is_some(),
-        None => false,
-    };
-    if !known {
+    if !server.sign_out(&headers).await {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     }
-    server.login.clear_session();
     json_response(StatusCode::OK, json!({ "ok": true }))
 }
 
