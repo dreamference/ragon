@@ -113,16 +113,9 @@ on:
         type: boolean
         default: false
       sign:
-        description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
+        description: "Sign the macOS and Windows builds (macOS also notarised) when the release environment has their secrets"
         type: boolean
         default: false
-    secrets:
-      WINDOWS_SIGNING_PFX:
-        description: Base64-encoded Windows Authenticode PFX
-        required: false
-      WINDOWS_SIGNING_PASSWORD:
-        description: Password for the Windows Authenticode PFX
-        required: false
     outputs:
       mac_signed:
         description: "true when mac-preview signed, notarised and stapled the dmgs"
@@ -1354,10 +1347,8 @@ jobs:
     needs: [test]
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     uses: ./.github/workflows/windows.yml
-    secrets:
-      WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
-      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
     with:
+      sign: ${{ inputs.sign }}
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}

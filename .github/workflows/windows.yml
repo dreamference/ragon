@@ -19,7 +19,7 @@
 #
 # Runs on pushes to `windows/**` branches while the port is worked on, by hand, and from the
 # Release workflow (`build_windows`), which then publishes what this uploads. Windows builds are a
-# preview and are not signed (decided).
+# preview, signed when that workflow asks for it and the release environment has the certificate.
 name: Windows
 
 on:
@@ -43,6 +43,10 @@ on:
         default: ""
   workflow_call:
     inputs:
+      sign:
+        description: "Sign the programs and the installer when the release environment has the Windows certificate"
+        type: boolean
+        default: false
       version:
         description: "Release version compiled into ragon (empty: a source build)"
         type: string
@@ -58,14 +62,6 @@ on:
         description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
         type: string
         default: ""
-
-    secrets:
-      WINDOWS_SIGNING_PFX:
-        description: Base64-encoded Windows Authenticode PFX
-        required: false
-      WINDOWS_SIGNING_PASSWORD:
-        description: Password for the Windows Authenticode PFX
-        required: false
 
 permissions:
   contents: read
@@ -144,6 +140,9 @@ jobs:
   ragon:
     name: ragon - ${{ matrix.target }}
     runs-on: ${{ fromJSON(matrix.runner) }}
+    # The certificate lives only in the release environment, which only main and release/* may use;
+    # a job asks for it only when signing is asked for, so every other run builds unsigned.
+    environment: ${{ inputs.sign && 'release' || '' }}
     # Upstream's own Windows release builds "can exceed an hour" on larger machines.
     timeout-minutes: 360
     strategy:
@@ -815,6 +814,7 @@ jobs:
     name: Desktop app - ${{ matrix.target }}
     needs: ragon
     runs-on: ${{ matrix.runner }}
+    environment: ${{ inputs.sign && 'release' || '' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
