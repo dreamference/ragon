@@ -113,7 +113,8 @@ def install_fake_units(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_rc
                 started_units.append(job_id)
             return subprocess.CompletedProcess(arguments, start_rc, "", "unit refused")
         if verb == "is-active":
-            return subprocess.CompletedProcess(arguments, 3, "inactive\n", "")
+            up = any(job_id in unit for job_id in started_units)
+            return subprocess.CompletedProcess(arguments, 0, "active\n" if up else "inactive\n", "")
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
     monkeypatch.setattr(AdminJobs, "systemctl", classmethod(fake_systemctl))

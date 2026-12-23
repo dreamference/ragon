@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
-from dreamference.admin.jobs import OPEN_STATES, AdminJobs
+from dreamference.admin.jobs import OPEN_STATES, STATE_RUNNING, UNIT_ACTIVE, AdminJobs
 from dreamference.node.agent_runs.agent_run import AgentRun
 
 CLOUD: Final[str] = "cloud"
@@ -37,6 +37,14 @@ class LiveRuns:
     def launched(self, task_id: str, job_id: str) -> None:
         """Note a cloud task launched in this pass, so that the job records are read once."""
         self._cloud_jobs()[task_id] = job_id
+
+    def begun(self, task_id: str) -> bool:
+        """Whether a cloud task's unit is up; a record alone does not say that it ever will be."""
+        job_id = self._cloud_jobs().get(task_id)
+        record = AdminJobs.read(job_id) if job_id else None
+        if job_id is None or record is None:
+            return False
+        return record.get("state") == STATE_RUNNING or AdminJobs.unit_state(job_id) == UNIT_ACTIVE
 
     def _cloud_jobs(self) -> dict[str, str]:
         """The job of each cloud task whose record is open."""
@@ -81,9 +89,9 @@ class LiveRuns:
         try:
             listed = subprocess.run(PS, capture_output=True, text=True, timeout=ASK_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
-            return (
-                True  # A machine that cannot be asked keeps the place: too few runs, not too many.
-            )
+            # Never on a primary, which runs Linux. Elsewhere a run that waits must not be taken for
+            # one that runs: it would wait for itself.
+            return False
         return any(line.split()[-1:] == [run_id] for line in listed.stdout.splitlines())
 
     @staticmethod

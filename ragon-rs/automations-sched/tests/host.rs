@@ -842,7 +842,7 @@ fn a_node_of_a_primary_starts_no_automation_and_still_works_off_its_night_window
 }
 
 /// `ragon-admin node agent-run` as a script: it writes down what it is asked and what it is told.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_automations::AutomationFile, impl Fn() -> String) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().unwrap();
@@ -878,7 +878,7 @@ fn place_rig(answer: &str) -> (tempfile::TempDir, host::HostMachine, ragon_autom
     (dir, machine, file, move || std::fs::read_to_string(&log).unwrap_or_default())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn the_queue_is_held_until_the_runner_exists_and_then_told_so() {
     use ragon_automations_sched::{engine::Machine, place::Place};
@@ -891,7 +891,7 @@ fn the_queue_is_held_until_the_runner_exists_and_then_told_so() {
     assert_eq!(machine.running(false), 1);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_place_that_is_not_used_is_given_back() {
     use ragon_automations_sched::{engine::Machine, place::Place};
@@ -901,7 +901,7 @@ fn a_place_that_is_not_used_is_given_back() {
     assert!(log().ends_with("told \n"), "the pipe is closed without a word: {}", log());
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_machine_says_wait_and_a_helper_that_fails_starts_nothing() {
     use ragon_automations_sched::{engine::Machine, place::Place};
@@ -917,6 +917,32 @@ fn a_full_machine_says_wait_and_a_helper_that_fails_starts_nothing() {
 fn a_client_without_ragon_admin_has_no_queue() {
     use ragon_automations_sched::{engine::Machine, place::Place};
     let dir = tempfile::TempDir::new().unwrap();
-    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home"));
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path("");
+    assert_eq!(machine.place("run-1"), Place::Start);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ragon_admin_that_is_only_on_the_path_keeps_the_queue() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let folder = dir.path().join("opt/bin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let admin = folder.join("ragon-admin");
+    std::fs::write(&admin, "#!/bin/sh\necho wait\n").unwrap();
+    std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([dir.path().join("empty"), folder]).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    assert_eq!(machine.place("run-1"), Place::Wait);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_machine_that_is_no_primary_starts_its_automations_as_before() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    let dir = tempfile::TempDir::new().unwrap();
+    let absent = dir.path().join("ragon-admin").into_os_string();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_night_admin(vec![absent]);
     assert_eq!(machine.place("run-1"), Place::Start);
 }

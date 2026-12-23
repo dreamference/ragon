@@ -45,11 +45,12 @@ from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.vllm_server.model_gate_cloud import (
     JOB_KEYS,
-    JOB_LIMIT_S,
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
+    PENDING,
     REPORT_BODY_LIMIT,
     REPORT_PATH,
+    RUNNING,
     SPOOL_DIR,
     STARTING_DIFF,
     WAIT_LIMIT_S,
@@ -483,6 +484,7 @@ class CloudJobConsumer:
         self.admin_bin = admin_bin or NodeServe.admin_executable()
         self.sender = sender or default_report_sender
         self.clock = clock
+        self.gate = CloudTasks(str(state_dir), clock=clock)
 
     @contextlib.contextmanager
     def _locked(self) -> Any:  # noqa: ANN401
@@ -540,7 +542,7 @@ class CloudJobConsumer:
     def _waiting_jobs(self, dfd: int) -> list[tuple[str, float]]:
         """The task ids in the spool and when each came, the first first.
 
-        What is no job is removed, and so is a job whose task the gate ended for waiting too long.
+        What is no job is removed, and so is a job whose task has ended, also for waiting too long.
         """
         found = []
         for name in _dir_names(dfd):
@@ -549,12 +551,33 @@ class CloudJobConsumer:
             task_id = name.removesuffix(JSON_SUFFIX)
             with contextlib.suppress(OSError):
                 came = os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime_ns
-                given_up = self.clock() - came / NANOSECONDS > WAIT_LIMIT_S + JOB_LIMIT_S
-                if given_up or self._job(dfd, task_id) is None:
+                if self._job(dfd, task_id) is None or self._given_up(task_id, came / NANOSECONDS):
                     os.unlink(name, dir_fd=dfd)
                 else:
                     found.append((came, task_id))
         return [(task_id, came / NANOSECONDS) for came, task_id in sorted(found)]
+
+    def _given_up(self, task_id: str, came: float) -> bool:
+        """Whether nobody waits for this job any more; a store that cannot be read keeps it."""
+        try:
+            task = self.gate.job_task(task_id)
+        except (OSError, ValueError):
+            return False
+        if task is None:
+            return self.clock() - came >= WAIT_LIMIT_S
+        return task.get("status") not in (PENDING, RUNNING)
+
+    def _may_start(self, dfd: int, task_id: str) -> bool:
+        """Ask the gate's store right before the launch: the task may have ended while it waited.
+
+        Raises:
+            OSError: The store cannot be read or used; the job waits for the next tick.
+        """
+        came = os.stat(task_id + JSON_SUFFIX, dir_fd=dfd, follow_symlinks=False).st_mtime
+        try:
+            return self.gate.may_start(self.gate.job_task(task_id), came)
+        except ValueError as error:
+            raise OSError(str(error)) from error
 
     @staticmethod
     def _job(dfd: int, task_id: str) -> dict[str, Any] | None:
@@ -580,6 +603,8 @@ class CloudJobConsumer:
             return False
         ended = self._ended_as(task_id)
         if ended is None:
+            if not self._may_start(dfd, task_id):
+                return False
             record = self._start_unit(job, node_id)
             if record.get("state") != STATE_FAILED:
                 live.launched(task_id, str(record["id"]))
@@ -669,10 +694,15 @@ class CloudJobConsumer:
                 mine=lambda run: run.kind == CLOUD,
             )
         spooled = {task_id for task_id, _ in waiting}
-        # Also the jobs that a consumer started before it died: they run, so they wait no longer.
-        running = [run.run_id for run in queue.running() if run.run_id in spooled]
+        # Also the jobs that a consumer started before it died: they run, so they wait no longer. A
+        # job with a record and no unit yet stays: its consumer may have died between the two.
+        held = [run.run_id for run in queue.running() if run.run_id in spooled]
+        running = [task_id for task_id in held if live.begun(task_id)]
         for task_id in running:
-            CloudTasks.note_start(dfd, task_id, self.clock())
+            task = None
+            with contextlib.suppress(OSError, ValueError):
+                task = self.gate.job_task(task_id)
+            CloudTasks.note_start(dfd, task_id, self.clock(), task)
             _unlink_at(dfd, task_id + JSON_SUFFIX)
         return len(running)
 

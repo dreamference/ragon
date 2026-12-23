@@ -4,12 +4,14 @@ import os
 import subprocess
 import sys
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.jobs import QUEUED_GRACE, AdminJobs
 from dreamference.config import AdminSettings
+from dreamference.node.agent_runs import live_runs
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.live_runs import AUTOMATION, LiveRuns
 from dreamference.node.agent_runs.primary_runs import RUN_MEMORY, PrimaryRuns
@@ -31,6 +33,7 @@ class Primary:
         self.free = 1000 * GIB
         self.active: list[str] = []
         self.dies = False
+        self.dies_before = False
         self.state = tmp_path / "gate"
         self.state.mkdir()
         (self.state / mgc.CLOUD_FILE).write_text('{"enabled":true}')
@@ -50,6 +53,8 @@ class Primary:
         job = arguments[-1].removeprefix("ragon-admin-job@").removesuffix(".service")
         if arguments[0] == "start":
             assert self.task(job) not in self.running(), "started twice"
+            if self.dies_before:
+                raise KeyboardInterrupt  # the consumer is killed: a record, and no unit
             self.active.append(job)
             if self.dies:
                 raise KeyboardInterrupt  # the consumer is killed right after the unit started
@@ -190,6 +195,30 @@ def test_a_consumer_that_dies_before_the_start_loses_no_task(primary: Primary, m
     assert primary.running() == ["a"]
 
 
+def test_a_consumer_that_dies_between_the_record_and_the_unit_loses_no_task(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+):
+    primary.limit(1)
+    primary.ask("a", "b")
+    primary.dies_before = True
+    with pytest.raises(KeyboardInterrupt):
+        primary.tick()
+    primary.dies_before = False
+    assert primary.tick() == 0, "the unit may still come up"
+    assert primary.file("a").exists() and primary.running() == []
+    later = AdminJobs.now() + QUEUED_GRACE + timedelta(seconds=1)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda _cls: later))
+    for _ in range(3):
+        primary.tick()
+        for name in primary.running():
+            assert not primary.file(name).exists()
+            primary.end(name)
+    done = [
+        record["inputs"]["task_id"] for record in AdminJobs.records() if record["state"] == "done"
+    ]
+    assert sorted(done) == ["a", "b"], "each ran once"
+
+
 def test_a_task_waits_for_an_automation_that_came_first(primary: Primary):
     primary.limit(1)
     assert PrimaryRuns.queue().add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
@@ -253,6 +282,67 @@ def test_a_task_that_never_finds_room_ends_after_a_day(primary: Primary):
         {"environments": {}, "tasks": {"a": task}}
     )
     assert task["status"] == mgc.FAILED and task["error"] == mgc.NO_PLACE
-    late = mgc.time.time() + mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S + 5000
+    late = mgc.time.time() + mgc.WAIT_LIMIT_S
     CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: late).tick()
-    assert not primary.file("a").exists() and primary.running() == []
+    assert not primary.file("a").exists() and primary.running() == [], "no task of this machine"
+
+
+@pytest.mark.parametrize(
+    ("waited", "status", "starts"),
+    [
+        (mgc.WAIT_LIMIT_S - 2 * mgc.LAST_START_S, mgc.RUNNING, True),
+        (mgc.WAIT_LIMIT_S - 1, mgc.RUNNING, False),
+        (mgc.WAIT_LIMIT_S + 1800, mgc.FAILED, False),
+        (5.0, mgc.FAILED, False),
+    ],
+)
+def test_a_place_that_comes_too_late_starts_no_task_that_the_gate_has_ended(
+    primary: Primary, waited: float, status: str, starts: bool
+):
+    now = mgc.time.time()
+    tasks = CloudTasks(str(primary.state))
+    task = {"id": "a", "status": status, "created_at": now - waited, "updated_at": now}
+    tasks.save({"environments": {}, "tasks": {"a": task}})
+    primary.ask("a")
+    assert primary.tick() == int(starts)
+    assert primary.running() == (["a"] if starts else [])
+    assert primary.file("a").exists() == (status == mgc.RUNNING and not starts)
+
+
+def test_the_time_a_waiting_tasks_clock_stood_does_not_lengthen_its_hour(primary: Primary):
+    clock = [1000.0]
+    tasks = CloudTasks(str(primary.state), clock=lambda: clock[0])
+    task = {"id": "a", "status": mgc.RUNNING, "created_at": 1000.0, "updated_at": 1000.0}
+    state = {"environments": {}, "tasks": {"a": task}}
+    primary.ask("a")
+    task.update(paused_s=1200.0, paused_at=5000.0)
+    clock[0] = 6000.0
+    tasks.save(state)
+    consumer = CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: clock[0])
+    assert consumer.tick()["started"] == 1
+    # The gate is back 100 seconds after the start, and the primary was down for 300 more later on.
+    task.update(paused_s=1200.0 + 1100.0 + 300.0, paused_at=None)
+    clock[0] = 6000.0 + 400.0 + mgc.JOB_LIMIT_S - 1
+    tasks.expire(state)
+    assert task["status"] == mgc.RUNNING
+    clock[0] += 1
+    tasks.expire(state)
+    assert task["status"] == mgc.FAILED and "in time" in task["error"]
+
+
+def test_the_note_of_a_start_outlives_the_hour_of_a_task_whose_clock_stood(primary: Primary):
+    primary.ask("a")
+    primary.tick()
+    note = primary.state / mgc.SPOOL_DIR / ("a" + mgc.SEEN)
+    now = mgc.time.time()
+    os.utime(note, (now - 2 * mgc.JOB_LIMIT_S, now - 2 * mgc.JOB_LIMIT_S))
+    primary.ask("b")
+    assert note.exists()
+
+
+def test_a_waiting_run_is_not_its_own_reason_to_wait_where_processes_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(live_runs, "PROC", tmp_path / "none")
+    monkeypatch.setattr(live_runs, "PS", ("no-such-program",))
+    assert LiveRuns().used(AgentRun("run-1", AUTOMATION, RUN_MEMORY, 1.0)) is None
