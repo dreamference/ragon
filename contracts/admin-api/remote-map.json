@@ -974,6 +974,7 @@
    "authorize": "bootstrap",
    "unauthorize": "local",
    "id": "local",
+   "request": "local",
    "serve-job": "serving side"
   }
  },
