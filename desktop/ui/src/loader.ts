@@ -1,5 +1,5 @@
 // Threads are viewed with `thread/read` and resumed only when something needs the thread loaded: a
-// message sent, a turn steered or stopped, a compaction, a review, the goal or the queue changed.
+// message sent, a turn steered or stopped, a `!` command, a compaction, a review, the goal or the queue changed.
 // `thread/resume` writes to the thread's rollout file, whose modification time is the `updatedAt`
 // that `thread/list` reports (codex's thread_summary.rs), so merely opening a thread made the sidebar
 // say it was active "now", and after a restart the time stayed wrong.
@@ -8,7 +8,7 @@
 export const NEEDS_LOADED: ReadonlySet<string> = new Set([
   "turn/start", "turn/steer", "turn/interrupt", "thread/compact/start", "review/start",
   "thread/goal/set", "thread/goal/clear", "thread/queue/add", "thread/queue/start", "thread/queue/delete",
-  "thread/revert", "thread/memoryMode/set", "thread/settings/update",
+  "thread/revert", "thread/memoryMode/set", "thread/settings/update", "thread/shellCommand",
   "thread/backgroundTerminals/clean",
 ]);
 
