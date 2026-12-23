@@ -60,6 +60,9 @@ and Ragon sends no code there. Use the app for repository work.
   runs on your node, so name only people you trust with that. Only the owner can approve network
   access or more permissions. Anyone else gets one line saying who can approve.
 - A request about anything outside the folder is declined without asking.
+- `/night add <task>` queues a task for Night Shift in the group's folder, once `night_repos` under
+  `[chat]` names that folder. `/auto pause|resume|run <id>` works for an automation that uses only this
+  folder. The owner or a named member confirms each one in the group.
 - Changing or clearing the folder starts a new conversation and closes open requests. The checkout and
   its files stay on the node.
 
