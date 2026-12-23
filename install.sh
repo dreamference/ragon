@@ -1022,8 +1022,16 @@ ASK_JOIN="Add to my cluster"
 ASK_JOIN_NOTE="it works for a primary you already have"
 ASK_CHOOSE="Choose 1 or 2 [1]: "
 GROW_NOTE="Add another machine to go faster"
+# The Mac's: it works alone or for a primary, and has no nodes of its own yet (FRONTDOOR OP25).
+ASK_ALONE_NOTE="It works alone for now: it can be added to a cluster, but it cannot have nodes yet."
+ASK_FOUND="Primaries on this network:"
+ASK_NONE_FOUND="No primary was found on this network. A first machine is listed once its first account is made."
+ASK_OFFER_FIRST="Make this the first machine instead? [Y/n] "
+ASK_PICK="Choose one by its number [1]: "
+ASK_FINISH="To finish, run this on {primary}:"
 
 INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
+KIND_ANSWERED=0        # 1: somebody answered the question
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
 NODE_CONFIG="$HOME/.config/dreamference"
 
@@ -1036,8 +1044,12 @@ waits_for_primary() {
 # Sets both. A machine with a node id was set up before: it stays what it is, and one still waiting
 # for its primary goes on waiting. `node push` and provisioning pair it themselves.
 ask_install_kind() {
-    local answer
-    if [ -s "$NODE_CONFIG/node-id" ]; then
+    local answer first_note="$ASK_FIRST_NOTE"
+    if [ "$MAC_NODE" = 1 ]; then
+        # A Mac's node lives outside the home folder: its engine says that it was set up before.
+        if [ -e "$MAC_PREFIX/engine" ]; then return 0; fi
+        first_note="$ASK_ALONE_NOTE"
+    elif [ -s "$NODE_CONFIG/node-id" ]; then
         if waits_for_primary; then INSTALL_KIND="join"; fi
         return 0
     fi
@@ -1045,19 +1057,19 @@ ask_install_kind() {
     NEW_MACHINE=1
     have_terminal || return 0
     say "❓ $ASK_QUESTION"
-    say "   1. $ASK_FIRST: $ASK_FIRST_NOTE"
+    say "   1. $ASK_FIRST: $first_note"
     say "   2. $ASK_JOIN: $ASK_JOIN_NOTE"
     while :; do
         printf '   %s' "$ASK_CHOOSE"
         answer=""
         if [ -t 0 ]; then read -r answer || return 0; else read -r answer < /dev/tty || return 0; fi
         case "$answer" in
-            ""|1) return 0 ;;
-            2) INSTALL_KIND="join"; return 0 ;;
+            ""|1) KIND_ANSWERED=1; return 0 ;;
+            2) KIND_ANSWERED=1; INSTALL_KIND="join"; return 0 ;;
         esac
     done
 }
-if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then ask_install_kind; fi
+if [ "$ROLE" = "node" ]; then ask_install_kind; fi
 # Only a machine that downloads the model now needs the disk for it now.
 if [ "$DISK_SHORT" -gt 0 ] && [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ] && [ "$INSTALL_KIND" = first ]; then
     fail "free at least $DISK_SHORT GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
@@ -1840,6 +1852,47 @@ fi
 
 # -- the Mac node ------------------------------------------------------------------------------
 
+# The primaries `ragon node list --json` names, as "id<tab>name" lines, without the id given. A name
+# is network data: one with a quote, a brace or an escaped character in it is left out.
+mac_primaries() {
+    "$INSTALL_DIR/bin/ragon" node list --json 2>> "$LOG" < /dev/null | tr -d '\n' \
+        | { grep -o '{[^{}]*"inUse"[^{}]*}' || true; } | while IFS= read -r node; do
+            id="$(printf '%s' "$node" | sed -n 's/.*"id":"\([A-Za-z0-9_-]*\)".*/\1/p')"
+            name="$(printf '%s' "$node" | sed -n 's/.*"name":"\([^"\\]*\)".*/\1/p')"
+            if [ -n "$name" ] && { [ -z "$1" ] || [ "$id" != "$1" ]; }; then printf '%s\t%s\n' "$id" "$name"; fi
+        done
+}
+
+mac_read() { answer=""; if [ -t 0 ]; then read -r answer; else read -r answer < /dev/tty; fi; }
+
+# "Add to my cluster" on a Mac (FRONTDOOR R2): the primaries on the network, and what to run on the
+# chosen one. A Mac cannot ask for a pairing itself yet, so nothing here says that it is paired.
+mac_join_cluster() {
+    local own found count answer primary=""
+    own="$($SUDO cat "$MAC_ID" 2>/dev/null < /dev/null | head -n 1 | tr -d '[:space:]')" || own=""
+    say ""
+    found="$(mac_primaries "$own")" || say "⚠️  \`ragon node list\` failed, see $LOG"
+    count="$(printf '%s' "$found" | grep -c . || true)"
+    if [ "$count" = 0 ]; then
+        say "$ASK_NONE_FOUND"
+        printf '%s' "$ASK_OFFER_FIRST"
+        mac_read || true
+        case "$answer" in n|N|no|No|NO) primary="the primary" ;; *) INSTALL_KIND="first"; return 0 ;; esac
+    else
+        say "$ASK_FOUND"
+        printf '%s\n' "$found" | awk -F '\t' '{ printf "   %d. %s\n", NR, $2 }'
+        while [ -z "$primary" ]; do
+            printf '%s' "$ASK_PICK"
+            mac_read || answer=1
+            primary="$(printf '%s\n' "$found" | awk -F '\t' -v wanted="${answer:-1}" 'NR "" == wanted "" { print $2 }')"
+        done
+    fi
+    if [ "$(mac_remote_login_state)" = off ]; then
+        step todo "switch Remote Login on first, the primary reaches this Mac over it: $MAC_SSH_SETTINGS"
+    fi
+    step todo "${ASK_FINISH%%\{*}$primary${ASK_FINISH#*\}} ragon-admin node add ${own:-$(uname -n)} --user $USER_NAME"
+}
+
 if [ "$MAC_NODE" = 1 ]; then
     mkdir -p "$LOG_DIR"
     say "🍎 Setting this Mac up as a node (log: $LOG) ..."
@@ -1944,7 +1997,15 @@ if [ "$MAC_NODE" = 1 ]; then
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
-        *) mac_offer_remote_login ;;
+        *)
+            mac_offer_remote_login
+            if [ "$INSTALL_KIND" = join ]; then mac_join_cluster; fi
+            # The desktop app asks the same question at its first start, unless it was answered here.
+            if [ "$KIND_ANSWERED" = 1 ]; then
+                mkdir -p "$NODE_CONFIG" && printf '%s\n' "$INSTALL_KIND" > "$NODE_CONFIG/install-kind" \
+                    || say "⚠️  Could not save the answer in $NODE_CONFIG/install-kind; the desktop app asks again."
+            fi
+            ;;
     esac
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
@@ -2033,6 +2094,8 @@ if [ "$ROLE" = "node" ]; then
     say ""
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
+    elif [ "$INSTALL_KIND" = join ] && [ "$MAC_NODE" = 1 ]; then
+        say "🎉 Installed. This Mac works alone until it is added to the cluster: the line with 👉 says how."
     elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then
         say "🎉 Done. This machine works for its primary now; use \`ragon\` on your other computers as before."
     elif [ "$INSTALL_KIND" = join ]; then
@@ -2042,7 +2105,7 @@ if [ "$ROLE" = "node" ]; then
     else
         say "🎉 Done. \`ragon\` is the terminal agent."
     fi
-    if [ "$FAILED" = 0 ] && [ "$NEW_MACHINE" = 1 ] && [ "$INSTALL_KIND" = first ]; then say "   $GROW_NOTE"; fi
+    if [ "$FAILED" = 0 ] && [ "$NEW_MACHINE" = 1 ] && [ "$INSTALL_KIND" = first ] && [ "$MAC_NODE" = 0 ]; then say "   $GROW_NOTE"; fi
 else
     say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon node use <address>\`; then run \`ragon\`."
 fi

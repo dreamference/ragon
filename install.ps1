@@ -747,6 +747,91 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
     if ($CreatedUser) { & $Control.EnableAccount $NodeJobAccount }
 }
 
+# -- first machine, or one more (specs/DREAMFERENCE_FRONTDOOR.md R2, OP25) --------------------
+
+# The words of contracts/install-question.json, which the other installers show too (a test compares them).
+function Get-NodeKindWords {
+    return @{
+        question = 'Is this the first Ragon machine here?'
+        first = 'First machine'
+        alone_note = 'It works alone for now: it can be added to a cluster, but it cannot have nodes yet.'
+        join = 'Add to my cluster'
+        join_note = 'it works for a primary you already have'
+        choose = 'Choose 1 or 2 [1]: '
+        found = 'Primaries on this network:'
+        none_found = 'No primary was found on this network. A first machine is listed once its first account is made.'
+        offer_first = 'Make this the first machine instead? [Y/n] '
+        pick = 'Choose one by its number [1]: '
+        finish = 'To finish, run this on {primary}:'
+    }
+}
+
+# "first" or "join", as somebody at this console answers; nothing when nobody can be asked.
+function Get-NodeInstallKind($Control) {
+    if (-not (& $Control.CanAsk)) { return }
+    $Words = Get-NodeKindWords
+    & $Control.Tell $Words.question
+    & $Control.Tell "  1. $($Words.first): $($Words.alone_note)"
+    & $Control.Tell "  2. $($Words.join): $($Words.join_note)"
+    while ($true) {
+        try { $Answer = & $Control.Ask ($Words.choose -replace ':\s*$', '') } catch { return }
+        if ($null -eq $Answer) { return }
+        $Answer = "$Answer".Trim()
+        if ($Answer -eq "" -or $Answer -eq "1") { return "first" }
+        if ($Answer -eq "2") { return "join" }
+    }
+}
+
+# The primaries `ragon node list --json` names, without this PC. A name is network data: one with a
+# control character in it is left out.
+function Get-NodePrimaries([string[]]$Output, [string]$Self) {
+    $Line = @($Output | Where-Object { "$_".Trim().StartsWith("{") }) | Select-Object -Last 1
+    if (-not $Line) { throw "ragon node list --json printed no list" }
+    foreach ($Node in @((ConvertFrom-Json $Line).nodes)) {
+        if (-not $Node -or -not $Node.name -or "$($Node.name)" -match '[\x00-\x1f\x7f-\x9f]') { continue }
+        if ($Self -and $Node.id -eq $Self) { continue }
+        "$($Node.name)"
+    }
+}
+
+# "Add to my cluster": the primaries on the network, and what to run on the chosen one. Returns what
+# the machine is in the end. A Windows node cannot ask for a pairing itself yet, so nothing here says
+# that it is paired.
+function Invoke-NodeJoin($Control, [scriptblock]$List, [string]$Self, [string]$Computer, [string]$Account) {
+    $Words = Get-NodeKindWords
+    $Found = @()
+    try { $Found = @(Get-NodePrimaries @(& $List) $Self) }
+    catch { & $Control.Tell "Could not look for primaries: $($_.Exception.Message)" }
+    if ($Found.Count -eq 0) {
+        & $Control.Tell $Words.none_found
+        try { $Answer = & $Control.Ask $Words.offer_first.Trim() } catch { $Answer = "" }
+        if ("$Answer".Trim() -notmatch '^(n|no)$') { return "first" }
+        $Primary = "the primary"
+    } else {
+        & $Control.Tell $Words.found
+        for ($Index = 0; $Index -lt $Found.Count; $Index++) { & $Control.Tell "  $($Index + 1). $($Found[$Index])" }
+        $Primary = ""
+        while (-not $Primary) {
+            try { $Answer = "$(& $Control.Ask ($Words.pick -replace ':\s*$', ''))".Trim() } catch { $Answer = "" }
+            if ($Answer -eq "") { $Answer = "1" }
+            for ($Index = 0; $Index -lt $Found.Count; $Index++) {
+                if ($Answer -eq "$($Index + 1)") { $Primary = $Found[$Index] }
+            }
+        }
+    }
+    $Name = if ($Self) { $Self } else { $Computer }
+    & $Control.Tell $Words.finish.Replace("{primary}", $Primary)
+    & $Control.Tell "  ragon-admin node add $Name --user $Account"
+    & $Control.Tell "The primary reaches this PC over SSH (Windows OpenSSH Server)."
+    return "join"
+}
+
+# The answer, where the desktop app looks before it asks the same question at its first start.
+function Save-NodeInstallKind([string]$Path, [string]$Kind) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, "$Kind`n")
+}
+
 # The machine PATH, edited as the registry value itself, unexpanded and of the kind it was (the .NET
 # environment calls expand %SystemRoot% and the like on read and would freeze them, as for the
 # user PATH below), so the job account, which has no profile, finds ragon.
@@ -1693,6 +1778,7 @@ try {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
             $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+        $NodeKindFile = Join-Path $env:USERPROFILE ".config\dreamference\install-kind"
         $NodePaths.Choice = Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json"
         $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
         # The web UI the service serves (on unless -NoWeb) and the primary its sign-in goes through.
@@ -1800,6 +1886,7 @@ try {
         }
         if ($Uninstall) {
             $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
+            Remove-Item -Force -LiteralPath $NodeKindFile -ErrorAction SilentlyContinue
             Say "Removed the node: $($Gone -join ', ')."
             if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
             return
@@ -1813,6 +1900,8 @@ try {
             @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
+
+        $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl
 
         $UseWsl = Get-WslReleaseEnabled $Tag
         if ($UseWsl) {
@@ -2270,6 +2359,19 @@ if ($Role -eq "node") {
         $script:NodeJobPassword = ""
     } elseif (& $NodeHooks.UserExists $NodeJobAccount) {
         Say "Pairing: the account $NodeJobAccount was kept with its password; set a new one with net user $NodeJobAccount * (elevated) if you do not know it."
+    }
+    if ($NodeKind -eq "join") {
+        Say ""
+        $NodeSelf = if (Test-Path -LiteralPath $NodePaths.NodeId) { ([IO.File]::ReadAllText($NodePaths.NodeId)).Trim() } else { "" }
+        $NodeKind = Invoke-NodeJoin $NodeHooks.SshControl {
+            $Listed = @(& (Join-Path $InstallDir "ragon.exe") node list --json)
+            if ($LASTEXITCODE -ne 0) { throw "ragon node list ended with exit code $LASTEXITCODE" }
+            $Listed
+        } $NodeSelf $env:COMPUTERNAME $NodeJobAccount
+    }
+    if ($NodeKind) {
+        try { Save-NodeInstallKind $NodeKindFile $NodeKind }
+        catch { Say "Could not save the answer in $NodeKindFile; the desktop app asks again." }
     }
     # C:\Ragon\bin stays on the machine PATH: the job account has no profile and its first pairing
     # login runs plain `ragon`. The machine PATH comes before the user's, so new shells here find
