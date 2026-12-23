@@ -1690,6 +1690,53 @@ def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypat
     run(go())
 
 
+@pytest.mark.parametrize("switch", ["true", "false"])
+@pytest.mark.parametrize(
+    ("record", "primary"),
+    [
+        ({"node_id": "P", "primary_id": "P", "secondary": False}, True),
+        ({"node_id": "S", "primary_id": None, "secondary": True}, False),
+        ({"node_id": "S", "primary_id": None, "secondary": False}, False),
+        ({"node_id": "S", "primary_id": "P", "secondary": False}, False),
+        ({"node_id": None, "primary_id": None, "secondary": False}, False),
+        ({"node_id": "", "primary_id": "", "secondary": False}, False),
+        (None, False),
+        ("{", False),
+        ("[]", False),
+    ],
+)
+def test_without_placement_data_only_a_proven_primary_serves_the_relay_routes(
+    tmp_path, monkeypatch, record, primary, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, linked, host):
+            node = c.nodes["P"]
+            (node["state"] / mgp.PLACEMENT_FILE).unlink()
+            if record is not None:
+                text = record if isinstance(record, str) else json.dumps(record)
+                (node["state"] / "node.json").write_text(text, encoding="utf-8")
+            relay_switch(node, switch)
+            assert node["gate"].placement.config() is None
+            listed = await relay_account(c, "GET", RELAY_HOSTS_PATH)
+            assert listed[0] == (200 if primary and switch == "true" else 404)
+
+            # The owner drives a linked host by attaching directly, whatever the node is.
+            pairing = control.hosts.pair(linked, {})
+            control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+            reader, writer, head = await attach_at(node, CONTROLLER)
+            try:
+                assert status(head) == 101
+                request = {"id": 8, "method": "thread/list"}
+                _, reply = await say(reader, writer, json.dumps(request).encode())
+                assert json.loads(reply) == {"id": 8, "result": {"m": "thread/list"}}
+                assert host.seen == [request]
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    run(go())
+
+
 @pytest.mark.parametrize("origin", ["P", "S"])
 @pytest.mark.parametrize("switch", ["true", "false"])
 def test_paired_controller_placement_uses_the_switch(tmp_path, monkeypatch, origin, switch):
