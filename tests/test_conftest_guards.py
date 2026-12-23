@@ -20,6 +20,8 @@ from conftest import (
     OverlayFixtureLease,
     _installed_binary,
     _throwaway_overlay,
+    own_lan_address,
+    reach_own_lan_address,
     register_overlay_fixture,
 )
 
@@ -547,6 +549,34 @@ def test_overlay_socket_guard_allows_only_active_registered_management_endpoint(
 
     with socket.socket() as sock, pytest.raises(AssertionError, match="off this machine"):
         sock.connect(custom_endpoint)
+
+
+def _assert_refused(host: str, port: int) -> None:
+    with socket.socket() as sock, pytest.raises(AssertionError, match="off this machine"):
+        sock.connect((host, port))
+
+
+@pytest.mark.own_lan_address
+def test_a_marked_test_reaches_only_its_own_server_at_this_machines_address(request):
+    host = own_lan_address()
+    if host is None:
+        pytest.skip("this machine has no address besides loopback")
+    with socket.create_server((host, 0)) as server:
+        port = server.getsockname()[1]
+        _assert_refused(host, port)
+        with reach_own_lan_address(request, port), socket.socket() as sock:
+            sock.connect((host, port))
+            _assert_refused(host, port + 1)
+            _assert_refused("192.0.2.1", port)
+        _assert_refused(host, port)
+
+
+def test_an_unmarked_test_cannot_open_this_machines_address(request):
+    with (
+        pytest.raises(AssertionError, match="own_lan_address"),
+        reach_own_lan_address(request, 1),
+    ):
+        pass
 
 
 def _sample_night_systemd_lease(owned_root: pathlib.Path):
