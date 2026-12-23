@@ -20,15 +20,8 @@
 /* A file's name in an answer is a chip that opens the file (study F358). */
 .markdown code.file-chip { cursor: pointer; color: var(--accent-text); border-radius: 999px; padding: 1px 8px; }
 .markdown code.file-chip:hover { background: var(--hover); }
-/* Three dots after the end of a streaming answer (study F353). */
-.typing { display: inline-flex; gap: 4px; padding: 6px 0; }
-.typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
-@media (prefers-reduced-motion: no-preference) {
-  .typing i { animation: typing-dot 1.2s infinite ease-in-out; }
-  .typing i:nth-child(2) { animation-delay: 0.15s; }
-  .typing i:nth-child(3) { animation-delay: 0.3s; }
-}
-@keyframes typing-dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
+/* The word after the end of an answer still being written: a light passes over it. */
+.typing { display: inline-block; padding: 6px 0; font-size: 14px; background: linear-gradient(90deg, var(--muted) 40%, var(--line) 50%, var(--muted) 60%) 0 0 / 200% 100%; background-clip: text; color: transparent; animation: shimmer 1.8s linear infinite; }
 /* A copy button under the user's message, there on hover only (study F101). */
 .user-actions { display: flex; justify-content: flex-end; margin: -12px 0 12px; opacity: 0; transition: opacity var(--motion-fast); }
 .turn:hover .user-actions, .user-actions:focus-within { opacity: 1; }
@@ -112,7 +105,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 
 /* Work's document workspace sits beside the conversation. */
 .work.plain-work { grid-template-columns: var(--sidebar) minmax(290px, 2fr) minmax(0, 3fr); }
-.work.plain-work.sidebar-hidden { grid-template-columns: 0 minmax(290px, 2fr) minmax(0, 3fr); }
+.work.plain-work.sidebar-hidden { grid-template-columns: var(--rail) minmax(290px, 2fr) minmax(0, 3fr); }
 .desk-pane { min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--canvas); }
 .desk-columns { height: 100%; display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2.4fr) minmax(120px, 1.15fr); }
 .desk-files.file-tree { width: auto; min-width: 0; border-right: 1px solid var(--line); }
