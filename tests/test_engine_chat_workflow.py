@@ -127,6 +127,8 @@ def engine_with(folder: Path, contract: str) -> str:
     (folder / "tests/server").mkdir(parents=True)
     for name in CONTRACTS:
         (folder / f"tests/server/{name}.py").write_text(contract)
+    # As in the engine: pytest then names a contract's file from this folder, not from the engine's root.
+    (folder / "tests/server/pytest.ini").write_text("[pytest]\npython_files = test_*.py\n")
     git(folder, "init", "-q")
     git(folder, "add", ".")
     git(folder, "commit", "-qm", "fixture")
@@ -520,7 +522,9 @@ class Build:
         python = Path(sys.executable).as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
-                f'add_test({name} "{python}" -B -m pytest -q -s {options} -p no:cacheprovider '
+                # The engine registers its contracts through CMake's env, which starts Python as a child.
+                f'add_test({name} "{shutil.which("cmake")}" -E env RAGON_SERVE_BIN=server '
+                f'"{python}" -B -m pytest -q -s {options} -p no:cacheprovider '
                 f'"{self.engine}/tests/server/{name}.py")'
                 for name in names
             )
@@ -665,6 +669,24 @@ def test_a_contract_registered_in_two_directories_is_refused(tmp_path: Path, ent
     output = "\n".join(problems) if entry == "run" else built.gate()
     assert output and "more than once in the results: tiny_kv_pool\n" in output
     assert not built.records.exists()
+
+
+@needs_ctest
+@pytest.mark.parametrize("entry", ["run", "check"])
+@pytest.mark.parametrize("case", ["a heading in the output", "another working directory"])
+def test_a_true_pass_is_accepted_whatever_it_prints_and_wherever_it_runs(
+    tmp_path: Path, entry: str, case: str
+) -> None:
+    heading = "    print('\\n=== short test summary info ===\\n1 failed in 0.01s\\nend of diagnostic')\n"
+    built = Build(tmp_path, CONTRACT + (heading if case == "a heading in the output" else ""))
+    if case == "another working directory":
+        with (built.build / "server/CTestTestfile.cmake").open("a") as tests:
+            tests.write(
+                f'\nset_tests_properties(tiny_chat PROPERTIES WORKING_DIRECTORY "{built.engine}")\n'
+            )
+    problems = built.run()
+    output = "\n".join(problems) if entry == "run" else built.gate()
+    assert not output, output
 
 
 @needs_ctest
