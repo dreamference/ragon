@@ -151,6 +151,8 @@ export interface Machine {
   root?: string;
   /** The profile folder of the account a primary logs in to on a Windows node, null without one. */
   jobProfile?: () => Promise<string | null>;
+  /** The command line of a Windows service, null when it cannot be read. */
+  serviceCommand?: (service: string) => Promise<string | null>;
 }
 
 /**
@@ -158,7 +160,7 @@ export interface Machine {
  * is no mark of it: the uninstall of a Windows node keeps it with the data. There the record and the
  * program go with the service (`Uninstall-RagonNode` in install.ps1).
  */
-function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[]; id: string; publicId?: string } | null {
+function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[]; id: string } | null {
   if (platform === "darwin") {
     return {
       installed: [path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist")],
@@ -170,8 +172,6 @@ function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[
     return {
       installed: [path.join(programs, "node-install"), path.join(programs, "current", "bin", "ragon.exe")],
       id: path.join(env.ProgramData, "Ragon", "node-id"),
-      // install.ps1 closes the id's own file to standard users and leaves them this copy.
-      publicId: path.join(programs, "node-id"),
     };
   }
   return null;
@@ -212,16 +212,22 @@ async function isPaired({ platform, home, root = "/", jobProfile = windowsJobPro
   return fs.existsSync(path.join(home, PRIMARY_KEY)) || (fs.existsSync(path.dirname(kept)) && isThere(kept));
 }
 
-/** By the account's SID, as install.ps1 finds it: an account removed earlier can leave a folder of the same name. */
-function windowsJobProfile(): Promise<string | null> {
-  const script = `$u = Get-LocalUser -Name ${WINDOWS_JOB_ACCOUNT} -ErrorAction Stop; `
-    + "(Get-ItemProperty -LiteralPath ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $u.SID.Value) -ErrorAction Stop).ProfileImagePath";
-  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+/** What a line of PowerShell prints; null when it fails or prints nothing. */
+function powershell(script: string): Promise<string | null> {
+  const program = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return new Promise((resolve) => {
-    execFile(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, windowsHide: true },
+    execFile(program, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, windowsHide: true },
       (error, stdout) => resolve(error ? null : String(stdout).trim() || null));
   });
 }
+
+/** By the account's SID, as install.ps1 finds it: an account removed earlier can leave a folder of the same name. */
+const windowsJobProfile = () => powershell(`$u = Get-LocalUser -Name ${WINDOWS_JOB_ACCOUNT} -ErrorAction Stop; `
+  + "(Get-ItemProperty -LiteralPath ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $u.SID.Value) -ErrorAction Stop).ProfileImagePath");
+
+/** From the registry, where every user may read it. */
+export const windowsServiceCommand = (service: string) => powershell(
+  `(Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\${service}' -ErrorAction Stop).ImagePath`);
 
 const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 /** An account or host name that reads as one plain word in a shell. */
@@ -240,6 +246,20 @@ function readWord(file: string): string {
 }
 
 /**
+ * The id that a Windows node announces on the network: `--advertise <id>` in its service's command line.
+ * Each version's install.ps1 puts it there and `ragon update` leaves the service as it is, so a node
+ * that an older version installed has it too. The id's own file is closed to standard users (#1494).
+ */
+async function advertisedId(record: string, serviceCommand: NonNullable<Machine["serviceCommand"]>): Promise<string> {
+  const service = /^service=(.*)$/m.exec(readWord(record))?.[1].trim() ?? "";
+  if (!WORD.test(service)) return "";
+  // Words as `quote_windows_arg` writes them (supervisor/src/cli.rs); those after `--` are the model server's.
+  const words: string[] = (await serviceCommand(service))?.match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/g) ?? [];
+  const own = words.includes("--") ? words.slice(0, words.indexOf("--")) : words;
+  return own.includes("--advertise") ? own[own.indexOf("--advertise") + 1] ?? "" : "";
+}
+
+/**
  * Whether this first start asks the installer's question: only on a Mac or Windows machine with the
  * node installed (OP26: a client is never asked) that follows no primary and whose installer has no
  * answer saved. It asks nothing of the network: a browse at start-up would be a finding of the egress
@@ -251,13 +271,14 @@ export async function installQuestion(machine: Machine): Promise<InstallQuestion
   const joining = path.join(path.dirname(installKindFile(machine.home)), "joins-cluster");
   const answered = ["first", "join"].includes(readWord(installKindFile(machine.home))) || fs.existsSync(joining);
   if (!files || answered || !files.installed.every((file) => fs.existsSync(file)) || await isPaired(machine)) return { ask: false, self: null, command: null };
-  const own = readWord(files.id);
-  const id = own || !files.publicId ? own : readWord(files.publicId);
+  let id = readWord(files.id);
+  const closed = machine.platform === "win32" && !mayRead(files.id);
+  if (closed) id = await advertisedId(files.installed[0], machine.serviceCommand ?? windowsServiceCommand);
   const user = machine.platform === "win32" ? WINDOWS_JOB_ACCOUNT : machine.user;
   const command = (node: string) => `ragon-admin node add ${node} --user ${WORD.test(user) ? user : "<account>"}`;
   if (NODE_ID.test(id)) return { ask: true, self: id, command: command(id) };
-  // An install from before the copy: there is an id, and installing again is refused.
-  if (files.publicId && !mayRead(files.id)) {
+  // The service names no id: there is one all the same, and installing again is refused.
+  if (closed) {
     return { ask: true, self: null, command: command("<node id>"), readId: `Get-Content -LiteralPath '${files.id.replaceAll("'", "''")}'` };
   }
   // `node add` asks this machine for its id, whatever name it is given: without one it can only refuse.

@@ -88,7 +88,7 @@ function Fail([string]$Text) { Write-Host "ERROR: $Text" -ForegroundColor Red; t
 # record instead of touching accounts, services or the firewall.
 #   %ProgramFiles%\Ragon (read-only to users): current\bin, current\engine, previous, staging
 #   %ProgramData%\Ragon (ACLs by the table of ragon-node-locator's state module): node, models,
-#   advert, jobs, node-id (closed; every user reads its copy, %ProgramFiles%\Ragon\node-id)
+#   advert, jobs, node-id
 
 $NodeServiceName = "ragon-node"
 $NodeServiceAccount = "NT SERVICE\ragon-node"
@@ -105,7 +105,7 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
     $State = Join-Path $ProgramData "Ragon"
     return @{
         Root = $Root; Current = (Join-Path $Root "current"); Previous = (Join-Path $Root "previous")
-        SshConsent = (Join-Path $Root "node-ssh-consent"); PublicId = (Join-Path $Root "node-id")
+        SshConsent = (Join-Path $Root "node-ssh-consent")
         Staging = (Join-Path $Root "staging"); Bin = (Join-Path $Root "current\bin")
         Engine = (Join-Path $Root "current\engine"); Record = (Join-Path $Root "node-install")
         State = $State; NodeState = (Join-Path $State "node"); Models = (Join-Path $State "models")
@@ -887,15 +887,6 @@ function Get-NodeId($Paths) {
     return $Id
 }
 
-# The id is public (the node announces it on the network), but its file is closed with the state
-# folder. The desktop app of a standard user reads this copy (desktop/electron/src/nodes.ts), which
-# goes with the program folder at the uninstall.
-function Set-NodePublicId($Paths, $Tools, [string]$Id) {
-    [IO.File]::WriteAllText($Paths.PublicId, $Id + "`n")
-    Invoke-NodeTool $Tools.Icacls @($Paths.PublicId, "/inheritance:r", "/grant:r", "*S-1-5-18:(F)",
-        "/grant:r", "*S-1-5-32-544:(F)", "/grant:r", "*S-1-5-32-545:(R)") | Out-Null
-}
-
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
 # firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
 # Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353,
@@ -1106,11 +1097,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         # `server install --advertise` makes the firewall rules of an advertising node (UDP 5353,
         # the web UI's port and the engine's port, Private and Domain only: a network marked Public stays closed).
         $Advertise = @()
-        if ($Usage -match "--advertise") {
-            $Id = Get-NodeId $Paths
-            Set-NodePublicId $Paths $Tools $Id
-            $Advertise = @("--advertise", $Id)
-        }
+        if ($Usage -match "--advertise") { $Advertise = @("--advertise", (Get-NodeId $Paths)) }
         # The job runner starts only with --jobs-dir; the record keeps it for `ragon update`.
         $Jobs = @()
         if ($Usage -match "--jobs-dir") { $JobsDir = $Paths.Jobs; $Jobs = @("--jobs-dir", $JobsDir) }

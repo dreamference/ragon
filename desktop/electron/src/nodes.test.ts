@@ -96,6 +96,7 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
       platform, home: path.join(root, "home"), user: "someone",
       env: { ProgramData: programData, ProgramFiles: path.join(root, "Program Files") }, root,
       jobProfile: async () => path.join(root, "Users/RagonJob"),
+      serviceCommand: async () => null,
     };
   };
 
@@ -126,21 +127,43 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
     };
     afterEach(() => vi.restoreAllMocks());
 
-    it("reads the copy that install.ps1 leaves for every user", async () => {
-      const pc = machine("win32", true);
-      write(path.join(pc.env.ProgramFiles!, "Ragon", "node-id"), `${ID}\n`);
+    /** The service's command line as `server install` writes it, with `options` before the model server's own words. */
+    const line = (options: string, engine = "") => String.raw`"C:\Program Files\Ragon\current\bin\ragon.exe" server run --service --name ragon-node`
+      + String.raw` --state-dir "C:\Program Data\Ragon\node\\" --host 127.0.0.1 --port 8000 --jobs-dir C:\ProgramData\Ragon\jobs${options}`
+      + String.raw` -- "C:\Program Files\Ragon\current\engine\ragon-serve.exe" --model D:\m --host 0.0.0.0${engine}`;
+    const NAMED = { ask: true, self: ID, command: `ragon-admin node add ${ID} --user RagonJob` };
+
+    it("reads the id from the service's command line, also on a node that an older version installed", async () => {
+      const pc = { ...machine("win32", true), serviceCommand: async (service: string) => (service === "ragon-node" ? line(` --advertise ${ID}`) : null) };
+      // The record as v0.9.11 wrote it, with the tag of the update; nothing else was left for users.
+      write(path.join(pc.env.ProgramFiles!, "Ragon", "node-install"), "tag=v0.9.12\r\nservice=ragon-node\r\ncreated=user:RagonJob,service:ragon-node\r\nport=8000\r\n");
       const spy = closed(pc);
-      expect(await installQuestion(pc)).toEqual({ ask: true, self: ID, command: `ragon-admin node add ${ID} --user RagonJob` });
+      expect(await installQuestion(pc)).toEqual(NAMED);
       expect(spy).toHaveBeenCalled();
     });
 
-    it("names how an administrator reads it on an install without the copy", async () => {
+    it("asks for the service that the install record names, and for nothing that is no plain name", async () => {
+      const asked: string[] = [];
+      const pc = { ...machine("win32", true), serviceCommand: async (service: string) => { asked.push(service); return line(` --advertise ${ID}`); } };
+      const record = path.join(pc.env.ProgramFiles!, "Ragon", "node-install");
+      closed(pc);
+      write(record, "tag=v0.9.12\r\nservice=office-node\r\n");
+      expect(await installQuestion(pc)).toEqual(NAMED);
+      write(record, "tag=v0.9.12\r\nservice=x'; calc '\r\n");
+      expect((await installQuestion(pc)).self).toBeNull();
+      expect(asked).toEqual(["office-node"]);
+    });
+
+    it("names how an administrator reads it when the service names no id", async () => {
       const pc = machine("win32", true);
       closed(pc);
-      expect(await installQuestion(pc)).toEqual({
-        ask: true, self: null, command: "ragon-admin node add <node id> --user RagonJob",
-        readId: `Get-Content -LiteralPath '${path.join(pc.env.ProgramData!, "Ragon", "node-id")}'`,
-      });
+      // Not readable, not advertised, the model server's own word, no id at all.
+      for (const text of [null, line(""), line("", ` --advertise ${ID}`), line(" --advertise")]) {
+        expect(await installQuestion({ ...pc, serviceCommand: async () => text })).toEqual({
+          ask: true, self: null, command: "ragon-admin node add <node id> --user RagonJob",
+          readId: `Get-Content -LiteralPath '${path.join(pc.env.ProgramData!, "Ragon", "node-id")}'`,
+        });
+      }
     });
 
     it("still says that there is none when the file is missing", async () => {

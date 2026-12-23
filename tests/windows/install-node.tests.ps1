@@ -627,15 +627,10 @@ try {
     $InstallLine = $Lines | Where-Object { $_ -like "ragon server install*" } | Select-Object -First 1
     Check "the service is made by ragon server install" ($InstallLine -match "^ragon server install --name ragon-node --state-dir .*node --host 127.0.0.1 --port 8000 --advertise [0-9a-f-]{36} --jobs-dir .*\\jobs -- .*ragon-serve.exe --model D:.m") $true
     Check "a node id was written, one line" ((Get-Content $P.NodeId).Count) 1
-    # The desktop app of a standard user reads the id here (#1494): the state folder is closed to it.
-    $PublicId = Join-Path $P.Root "node-id"
-    Check "the id is left beside the program too, byte for byte" ((Test-Path $PublicId) -and ([IO.File]::ReadAllText($PublicId) -ceq [IO.File]::ReadAllText($P.NodeId))) $true
-    Check "which every user may read and only SYSTEM and Administrators write" (@($Lines | Where-Object { $_ -like "icacls $PublicId *" }) -join "|") "icacls $PublicId /inheritance:r /grant:r *S-1-5-18:(F) /grant:r *S-1-5-32-544:(F) /grant:r *S-1-5-32-545:(R) "
-    Check "the closed id gets the state table's entries and none for users" (@($Lines | Where-Object { $_ -like "icacls $($P.NodeId) *" -and $_ -notmatch "S-1-5-32-545" }).Count) 1
     Check "the junction gives the job account a space-free ragon.exe" (Test-Path (Join-Path $P.LinkBin "ragon.exe")) $true
     Check "and its path is on the machine PATH" ($Calls -contains "addpath $($P.LinkBin)") $true
     Check "sshd was restarted for the block" ($Calls -contains "restartsshd") $true
-    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items, closed the three night folders and the web home, opened the id's copy" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 16
+    Check "icacls took over the link folder and the state folder (owner, reset, ACL), set the five state items, closed the three night folders and the web home" (@($Lines | Where-Object { $_ -like "icacls*" }).Count) 15
     $WebAdvert = Join-Path $P.State "web\.config\dreamference\node-advertise.json"
     Check "the web home says the node shares its web UI" ((Get-Content -Raw $WebAdvert | ConvertFrom-Json).web) $true
     Check "the web home is closed before the advert is written in it" ((@($Lines | Where-Object { $_ -like "icacls*" })[-1]) -like "icacls $(Join-Path $P.State 'web') /inheritance:r*") $true
@@ -665,17 +660,6 @@ try {
     Install-RagonNode $PC "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
     Uninstall-RagonNode $PC $Tools $Hooks "" $true | Out-Null
     Check "the user's own choice is neither rewritten nor removed" (Get-Content -Raw $PC.Choice).Trim() '{"advertise": true, "web": false}'
-
-    # --- an install over kept data shows users the kept id, and keeps it ---
-    $PK = New-Prefix "kept-id"
-    New-Item -ItemType Directory -Force -Path $PK.State | Out-Null
-    [IO.File]::WriteAllText($PK.NodeId, "kept-0123`n")
-    Install-RagonNode $PK "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
-    Check "the kept id and its copy" ((@($PK.NodeId, (Join-Path $PK.Root "node-id")) | ForEach-Object { if (Test-Path $_) { [IO.File]::ReadAllText($_).Trim() } }) -join ",") "kept-0123,kept-0123"
-    Uninstall-RagonNode $PK $Tools $Hooks "" $false | Out-Null
-    Check "the copy goes with the program, the id stays with the data" ((Test-Path (Join-Path $PK.Root "node-id")), (Test-Path $PK.NodeId)) "False True"
-    Uninstall-RagonNode $PK $Tools $Hooks "" $true | Out-Null
-    Reset-Log
 
     # --- a tool that writes to stderr is not an error (Windows PowerShell 5.1 under Stop) ---
     $env:FAKE_STDERR = "1"
