@@ -12,6 +12,9 @@ use serde::Deserialize;
 
 /// The `ragon-rescue` of this machine, an own process.
 pub trait Rescue {
+    /// Whether this machine has the program or an update record. Without both no version was ever kept
+    /// here, so the other repairs go on as they would without this module.
+    fn installed(&mut self) -> bool;
     /// Run it with these arguments: its exit code and its output, or `None` without an answer within
     /// the caller's deadline.
     fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)>;
@@ -52,7 +55,7 @@ fn yes() -> bool {
 /// Without that evidence the fault does not belong to the update.
 pub fn observe(sample: &mut Observation, never_ready: bool, rescue: &mut impl Rescue) {
     sample.rollback_allowed = false;
-    if !sample.services.contains(&Readiness::Failed) {
+    if !sample.services.contains(&Readiness::Failed) || !rescue.installed() {
         return;
     }
     let (update, activated, untried) = match answer(rescue, &["--status"]) {
