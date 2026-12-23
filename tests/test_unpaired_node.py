@@ -61,6 +61,8 @@ def advert(tmp_path, monkeypatch):
     text = NodeServiceFile.render(8000, NodeIdentity.read(), "0.9.12", "ready", main=True)
     path.write_text(text, encoding="utf-8")
     monkeypatch.setattr(node_advertiser.shutil, "which", lambda name: None)  # no Docker here
+    no_search = classmethod(lambda cls: "")
+    monkeypatch.setattr(NodeAdvertiser, "searxng_published_address", no_search)
     return path
 
 
