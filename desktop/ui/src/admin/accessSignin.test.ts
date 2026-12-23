@@ -383,6 +383,8 @@ describe("access sign-in, device approval, consent & expired-link pages (S02, F1
     expect(JSON.parse(env.storage.get("ragon.session")!)).toMatchObject({ access_token: grant.access_token, refresh_token: grant.refresh_token, device: false });
 
     env.byId.get("do-logout")?.click();
+    expect(env.storage.get("ragon.account.token"), "kept until the node has answered").toBe(grant.access_token);
+    await flushMicrotasks();
     expect(env.storage.get("ragon.account.token")).toBeUndefined();
     expect(env.storage.get("ragon.account.refresh")).toBeUndefined();
     expect(env.storage.get("ragon.session")).toBeUndefined();
