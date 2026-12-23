@@ -52,6 +52,13 @@ from typing import Any, ClassVar, Final
 PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
 MODELS_FILE: Final[str] = "account-models.json"
+# What Admin saves about nodes and users (FrontDoor, spec §2.6 and R55), written by
+# `dreamference.node.node_settings`:
+# {"version": 1, "user_cap": 4, "nodes": {"<id>": {"drain": true, "cap": 8, "accepts": false,
+#  "reservedUser": null, "reservedGroup": null}}}
+SETTINGS_FILE: Final[str] = "node-settings.json"
+SETTINGS_VERSION: Final[int] = 1
+RULE_KEYS: Final[tuple[str, ...]] = ("accepts", "reservedUser", "reservedGroup")
 LAST_FILE: Final[str] = "placement-last.json"
 RUNTIME_DIR: Final[str] = "runtime"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
@@ -482,8 +489,54 @@ class GatePlacement:
             self.unusable = True
             return None
         config = self.parse(data) if isinstance(data, dict) else None
-        self.unusable = config is None
+        settings = self.node_settings()
+        if config is None or settings is None:
+            self.unusable = True
+            return None
+        # Admin's rule for a node replaces the one in `placement.json`.
+        ruled = {
+            nid: entry
+            for nid, entry in settings["nodes"].items()
+            if any(key in entry for key in RULE_KEYS)
+        }
+        config.rules.update(self.rules_of(ruled))
         return config
+
+    def node_settings(self) -> dict[str, Any] | None:
+        """Admin's node and user settings, read on every call so a change needs no restart.
+
+        Returns:
+            `{"version", "user_cap", "nodes"}`; empty values when there is no file; None when
+            the file is there but cannot be used (the caller then refuses, as for maintenance).
+        """
+        try:
+            data = self.read_state(self.state_dir / SETTINGS_FILE)
+        except FileNotFoundError:
+            return {"version": SETTINGS_VERSION, "user_cap": None, "nodes": {}}
+        except (OSError, ValueError, RecursionError):
+            return None
+        return self.settings_of(data)
+
+    @staticmethod
+    def settings_of(data: object) -> dict[str, Any] | None:
+        """The settings file's object, checked; None when any part of it is not what it says."""
+
+        def whole(value: object) -> bool:
+            return value is None or (
+                isinstance(value, int) and not isinstance(value, bool) and value >= 1
+            )
+
+        if not isinstance(data, dict) or data.get("version") != SETTINGS_VERSION:
+            return None
+        user_cap, nodes = data.get("user_cap"), data.get("nodes", {})
+        if not whole(user_cap) or not isinstance(nodes, dict):
+            return None
+        for entry in nodes.values():
+            if not isinstance(entry, dict) or not whole(entry.get("cap")):
+                return None
+            if not isinstance(entry.get("drain", False), bool):
+                return None
+        return {"version": SETTINGS_VERSION, "user_cap": user_cap, "nodes": nodes}
 
     @classmethod
     def read_state(cls, path: Path) -> object:
