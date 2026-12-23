@@ -1,6 +1,6 @@
 //! Two fixed-size, checksummed records. A torn or unreadable slot fails closed.
 
-use crate::{Store, policy::Record};
+use crate::{History, Store, policy::Record};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -76,6 +76,11 @@ impl FileLedger {
             path: path.to_owned(),
         })
     }
+
+    /// What the status page may show. Take it between ticks: the ledger is the repair lease.
+    pub fn history(&self) -> History {
+        self.frame.record.history()
+    }
 }
 
 impl Store for FileLedger {
@@ -100,7 +105,7 @@ impl Store for FileLedger {
 }
 
 #[cfg(unix)]
-fn sync_parent(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
