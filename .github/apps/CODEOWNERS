@@ -1264,6 +1264,7 @@
 /tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web
 /tests/accounts_page_flows_driver.js  @dreamference/web
 /tests/coverage/mutation_sample.json        @dreamference/quality
+/tests/coverage/mutation_security.json      @dreamference/quality
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
 /tests/test_ts_coverage.py                  @dreamference/quality
