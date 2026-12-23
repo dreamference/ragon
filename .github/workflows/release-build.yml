@@ -519,6 +519,9 @@ jobs:
           "$app_dir/install-sandbox-profile.sh"
           # real-app-desk opens a Word file: the app converts it with LibreOffice.
           sudo apt-get install -y --no-install-recommends libreoffice-writer
+          # Tracker #28: the preview with the real LibreOffice in the real bubblewrap, and every pull-request
+          # command parsed by the runner's own `gh`. A missing program fails here, never skips.
+          RAGON_REQUIRE_REAL=1 npx vitest run src/office.real.test.ts src/prs.real.test.ts
           # Tracker #841: real-accounts.e2e.ts signs in to a real gate and accounts service of this checkout.
           export RAGON_E2E_ACCOUNTS_PYTHON="$RUNNER_TEMP/night-admin/bin/python"
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log

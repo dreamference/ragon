@@ -295,3 +295,24 @@ fn the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs() {
         check(None, "on");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn candidate_sockets_never_share_the_owner_socket_with_a_second_home() {
+    use ragon_automations_runner::appserver::candidate_sockets;
+
+    let home = Path::new("/tmp/test-home");
+    let owner_codex = home.join(".ragon");
+    let other_codex = home.join(".local/share/dreamference/users/7");
+
+    let other_sockets = candidate_sockets(&other_codex, Some(home), None);
+    assert_eq!(
+        other_sockets,
+        vec![
+            other_codex.join("web/run/app-server.sock"),
+            other_codex.join("app-server-control/app-server-control.sock"),
+        ]
+    );
+    let explicit = candidate_sockets(&owner_codex, Some(home), Some(Path::new("/tmp/custom.sock")));
+    assert_eq!(explicit, vec![PathBuf::from("/tmp/custom.sock")]);
+}
