@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "नोड स्वीकृत हुआ। ऑडिट रसीद {receipt}।",
   "admin.nodes.pairingText.stale": "इस अनुरोध की समय-सीमा समाप्त हो गई या यह पहले ही स्वीकृत हो चुका है।",
   "admin.nodes.pairingText.denied": "आपका प्रशासनिक सत्र इस अनुरोध को स्वीकृत नहीं कर सका।",
+  "admin.nodes.pairingText.unread": "जोड़ने के अनुरोध पढ़े नहीं जा सके। फिर से कोशिश करने के लिए अनुरोध रीफ़्रेश करें।",
   "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।"
 }

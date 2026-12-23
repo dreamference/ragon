@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Nodi imeidhinishwa. Risiti ya ukaguzi {receipt}.",
   "admin.nodes.pairingText.stale": "Ombi hili limeisha muda au tayari limeidhinishwa.",
   "admin.nodes.pairingText.denied": "Kipindi chako cha msimamizi hakikuweza kuidhinisha ombi hili.",
+  "admin.nodes.pairingText.unread": "Maombi ya kuoanisha hayakuweza kusomwa. Sasisha maombi ili kujaribu tena.",
   "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake."
 }

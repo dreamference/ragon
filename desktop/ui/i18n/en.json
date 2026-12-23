@@ -1965,5 +1965,6 @@
   "admin.nodes.pairingText.approved": "Node approved. Audit receipt {receipt}.",
   "admin.nodes.pairingText.stale": "This request expired or was already approved.",
   "admin.nodes.pairingText.denied": "Your admin session could not approve this request.",
-  "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status."
+  "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status.",
+  "admin.nodes.pairingText.unread": "The pairing requests could not be read. Refresh requests to try again."
 }

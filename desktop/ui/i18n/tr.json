@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Düğüm onaylandı. Denetim makbuzu {receipt}.",
   "admin.nodes.pairingText.stale": "Bu isteğin süresi doldu veya istek zaten onaylandı.",
   "admin.nodes.pairingText.denied": "Yönetici oturumunuz bu isteği onaylayamadı.",
+  "admin.nodes.pairingText.unread": "Eşleştirme istekleri okunamadı. Yeniden denemek için istekleri yenileyin.",
   "admin.nodes.pairingText.failed": "Eşleştirme isteği güncellenemedi. Durumunu görmek için istekleri yenileyin."
 }

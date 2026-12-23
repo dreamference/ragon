@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Узел одобрен. Квитанция аудита {receipt}.",
   "admin.nodes.pairingText.stale": "Срок действия запроса истёк или он уже одобрен.",
   "admin.nodes.pairingText.denied": "Ваш сеанс администратора не смог одобрить этот запрос.",
+  "admin.nodes.pairingText.unread": "Не удалось прочитать запросы на привязку. Обновите запросы, чтобы повторить попытку.",
   "admin.nodes.pairingText.failed": "Не удалось обновить запрос на привязку. Обновите запросы, чтобы проверить его состояние."
 }
