@@ -73,7 +73,7 @@ test("a composer too narrow for one line keeps the controls that wrap at its rig
     const measured = await page.locator(".composer-actions").evaluate((row) => {
       const card = row.parentElement!;
       const seen: { width: number; lines: number; sendAlone: boolean; faults: string[] }[] = [];
-      for (let width = 460; width >= 120; width -= 4) {
+      for (let width = 540; width >= 120; width -= 4) {
         card.style.width = `${width}px`;
         const right = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
         const shown = [...row.children].filter((child) => !child.classList.contains("spacer")).map((child) => ({ child, box: child.getBoundingClientRect() })).filter(({ box }) => box.width > 0);

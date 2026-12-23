@@ -208,12 +208,15 @@ export function ScheduledView(props: {
     ...(repeating ?? []).map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${cadenceWords(entry)}`, repeats: true })),
   ];
 
+  const runNowTitle = `Starts the queue at once, if the machine is free.${status ? ` ${timerWords(status)}` : ""}`;
+  const runNow = () => void bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice);
   const listed = upcoming.filter((entry) => shownTasks === "all" || entry.repeats === (shownTasks === "repeating"));
 
   return (
     <>
       <PageSide host={props.sidebar} title="Scheduled">
         <button className="nav-row" onClick={() => compose()}><Icon name="plus" />New task</button>
+        <button className="nav-row" title={runNowTitle} onClick={runNow}><Icon name="moon" />Run now</button>
         <div className="page-side-head">
           <h3 className="section-label">Upcoming</h3>
           <select aria-label="Filter upcoming tasks" value={shownTasks} onChange={(event) => setShownTasks(event.target.value as typeof shownTasks)}>
@@ -237,7 +240,7 @@ export function ScheduledView(props: {
           <p title="Each task has its own worktree and branch; nothing is merged or pushed.">Night Shift works through your tasks at night.</p>
           <div className="page-hero-actions">
             <button className="pill" onClick={() => compose()}>New task</button>
-            <button className="pill" title={`Starts the queue at once, if the machine is free.${status ? ` ${timerWords(status)}` : ""}`} onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
+            <button className="pill" title={runNowTitle} onClick={runNow}>Run now</button>
           </div>
           {/* Only a timer that will not start the queue is worth a line here; Run now's tooltip has the words for one that will. */}
           {status && status.timer !== "on" ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}

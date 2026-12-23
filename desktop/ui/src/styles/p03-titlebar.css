@@ -18,13 +18,14 @@ html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
 .title-row button { -webkit-app-region: no-drag; }
 .title-row button.icon:not(:hover) { color: var(--faint); }
 .title-row button.icon { width: 28px; height: 28px; justify-content: center; }
-/* Under the title row the chats and the pane sit in a frame on the window's darker edge. */
+/* Under the title row the chats and the pane are two cards on the window's darker frame. */
 @media (min-width: 761px) {
   .title-row + .work { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }
   .title-row + .work > :is(.thread-pane, .page) { height: 100%; }
-  .title-row + .work .sidebar-body { border: 1px solid var(--line); border-radius: 10px 0 0 10px; }
-  .title-row + .work > :is(.thread-pane, .page) { border: 1px solid var(--line); border-left: none; box-sizing: border-box; }
-  .title-row + .work.sidebar-hidden > :is(.thread-pane, .page) { border-left: 1px solid var(--line); border-radius: 10px 0 0 10px; }
+  .title-row + .work .sidebar-body { margin-right: 4px; border: 1px solid var(--line); border-radius: 10px; }
+  .title-row + .work > :is(.thread-pane, .page) { border: 1px solid var(--line); border-radius: 10px; box-sizing: border-box; }
+  /* A pane open beside the chat joins its right edge. */
+  .title-row + .work:is(.review-open, .plain-work) > :is(.thread-pane, .page) { border-radius: 10px 0 0 10px; }
 }
 .title-menus { display: flex; gap: 2px; margin-left: 4px; }
 .title-menus button { height: 24px; padding: 0 8px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }

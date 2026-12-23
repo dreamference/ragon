@@ -118,6 +118,34 @@ describe("the look", () => {
     expect(rules).toMatch(/button\.icon\.bar-action \{[^}]*min-width: 28px; height: 28px; border-radius: 12px;/);
   });
 
+  it("shares one set of type sizes, a pressed state, quiet scroll bars and the system's own face (tracker #961)", () => {
+    const sizes = new Set([...rules.matchAll(/font-size: ([\d.]+)px/g)].map((match) => Number(match[1])));
+    expect([...sizes].sort((a, b) => a - b).filter((size) => size !== 44)).toEqual([10, 12, 13, 14, 16, 18, 24, 28]);
+    expect(rules).toMatch(/button:active:not\(:disabled\), summary:active \{ box-shadow: inset 0 0 0 100vmax var\(--hover\); \}/);
+    expect(rules).toMatch(/\* \{[^}]*scrollbar-color: transparent transparent; \}/);
+    expect(rules).toMatch(/:is\(:hover, :focus-within\) \{ scrollbar-color: var\(--scrollbar\) transparent; \}/);
+    expect(rules).toMatch(/@media \(hover: none\), \(prefers-contrast: more\) \{ \* \{ scrollbar-color: var\(--scrollbar\) transparent; \} \}/);
+    expect(rules).toMatch(/--font-ui: [^;]*"Segoe UI", system-ui, Inter,/);
+    expect(rules).toMatch(/button\.icon \{[^}]*border-radius: 9\.375px;/);
+  });
+
+  it("stands the chats and the pane as two cards on the light frame, and lifts the box by its shadow alone (tracker #961)", () => {
+    expect(rules).toMatch(/--chrome: #f6f6f6;/);
+    expect(rules).toMatch(/--text: #1a1c1f;/);
+    expect(rules).toMatch(/\.sidebar-body \{[^}]*background: light-dark\(#fcfcfc, var\(--panel\)\);/);
+    expect(rules).toMatch(/\.title-row \+ \.work \.sidebar-body \{ margin-right: 4px; border: 1px solid var\(--line\); border-radius: 10px; \}/);
+    expect(rules).toMatch(/\.composer-card \{[^}]*box-shadow: 0 0 0 1px [^;]*, 0 4px 80px 8px rgb\(0 0 0 \/ 2\.4%\); \}/);
+    expect(rules).not.toMatch(/\.efforts/);
+    expect(rules).toMatch(/\.permission-menu \{ width: 390px; \}/);
+    expect(rules).toMatch(/\.menu-search input\[type="search"\]:focus-visible \{[^}]*border: none;[^}]*box-shadow: none;/);
+    expect(rules).toMatch(/\.avatar-button \.avatar \{[^}]*width: 26px; height: 26px;/);
+    // The hero's own New task and Run now are for a window whose sidebar is away.
+    expect(rules).toMatch(/\n\.page-hero-actions \{ display: none; gap: 8px; justify-content: center; \}/);
+    expect(rules).toMatch(/\.work\.sidebar-hidden \.page-hero-actions \{ display: flex; \}/);
+    expect(rules.match(/\.page-hero-actions \{/g)).toHaveLength(3);
+    expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.page-hero-actions \{ display: flex; \} \}/);
+  });
+
   it("fuses the start row to the box as one tray, and draws the home titles large and regular (tracker #972)", () => {
     expect(rules).toMatch(/\.start-row \{[^}]*min-height: 38px; max-width: calc\(var\(--column\) - 28px\); width: calc\(100% - 60px\);[^}]*border-radius: var\(--radius-lg\) var\(--radius-lg\) 0 0;/);
     expect(rules).toMatch(/\.start-row:has\(\+ \.composer\) \{ padding-bottom: 21px; margin-bottom: -16px; \}/);
@@ -285,7 +313,7 @@ describe("the look", () => {
     const dark = block(':root[data-theme="dark"]');
     expect([dark.get("--canvas"), dark.get("--panel"), dark.get("--chrome")]).toEqual(["#181818", "#171717", "#141414"]);
     expect(rules).toMatch(/\nbutton \{ font: inherit; font-weight: 400;/);
-    expect(rules).toMatch(/\.composer-card \{(?![^}]*(border:|transition))[^}]*border-radius: 22px;[^}]*box-shadow: var\(--shadow-card\); \}/);
+    expect(rules).toMatch(/\.composer-card \{(?![^}]*(border:|transition))[^}]*border-radius: 22px;/);
     expect(rules).not.toMatch(/\.composer-card:focus-within/);
     for (const surface of ["picker", "menu"]) expect(rules).toMatch(new RegExp(`\\n\\.${surface} \\{(?![^}]*border:)[^}]*background: var\\(--menu\\);[^}]*box-shadow: var\\(--shadow-menu\\);`));
     for (const row of ["picker", "menu"]) expect(rules).toMatch(new RegExp(`\\n\\.${row} > button \\{[^}]*border-radius: 15px;[^}]*font-weight: 400;[^}]*transition: none;`));

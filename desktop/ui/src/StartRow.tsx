@@ -111,7 +111,7 @@ export function StartRow(props: {
         </button>
         {menu === "project" ? (
           <div className="picker project-menu" role="menu" aria-label="Projects" onKeyDown={(event) => event.key === "Escape" && close()}>
-            <input type="search" role="searchbox" autoFocus aria-label="Search projects" placeholder="Search projects" value={query} onChange={(event) => setQuery(event.target.value)} />
+            <label className="menu-search"><Icon name="search" size={16} /><input type="search" role="searchbox" autoFocus aria-label="Search projects" placeholder="Search projects" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
             {shown.length === 0 ? <p className="empty none-found">{props.projects.length === 0 ? "No projects found" : "Nothing matches."}</p> : null}
             {shown.map((project) => (
               <button key={project.id} role="menuitemradio" aria-checked={project.id === props.project?.id} onClick={() => { close(); props.onChoose(project.id); }}>
