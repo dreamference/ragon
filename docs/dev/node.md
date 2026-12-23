@@ -73,7 +73,7 @@ The primary has a certificate authority; pairing gives each node a certificate f
 
 - **Authority:** `/var/lib/ragon-node-root/cluster-ca/`, root only. Only the root helper opens it (`ragon-node-root cluster-ca ...`, `vllm_server/host_root_helper.py`); the services ask it through `sudo -n` (`node/cluster_authority.py`). Back up the whole folder: without `index.txt` a lost authority forgets what it revoked, and the helper refuses to go on.
 - **Links:** `node/cluster_tls.py` makes the two TLS contexts from `~/.local/share/dreamference/cluster-tls/`. The node port refuses no certificate, another authority's, a revoked one and another node's.
-- **End of a certificate:** 825 days. A daily timer (`ragon-cluster-certificates.timer`) renews from 60 days before; under 30 days a failed run alerts. An ended certificate stops that link, never quietly: `ragon-admin node certificates` names it, and `--renew` replaces it over the pairing's SSH, which does not need the old one.
+- **End of a certificate:** 825 days. A daily timer (`ragon-cluster-certificates.timer`) renews from 60 days before; under 30 days a failed run fails the unit, which calls `owner-notify` where the machine has it (Ragon does not install it). An ended certificate stops that link, never quietly: `ragon-admin node certificates` names it, and `--renew` replaces it over the pairing's SSH, which does not need the old one.
 - **No root helper on the primary:** pairing still completes and says so. Run `sudo ragon-admin host root-helper install`, then `ragon-admin node certificates --renew`. An upgraded primary needs both once.
 
 ## Updating a node: `ragon update` is not the whole update

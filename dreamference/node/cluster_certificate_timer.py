@@ -30,6 +30,8 @@ class ClusterCertificateTimer:
             SERVICE_UNIT: HEADER
             + "[Unit]\nDescription=Ragon cluster: renew the certificates that are due\n"
             + f"OnFailure={ALERT_UNIT}\n\n{service}"
+            # A node that hangs fails the run, and so alerts, instead of holding it for ever.
+            + "TimeoutStartSec=1h\n"
             + "ExecStart=%h/.local/bin/ragon-admin node certificates --renew\n",
             ALERT_UNIT: HEADER
             + "[Unit]\nDescription=Ragon cluster: say that a certificate was not renewed\n\n"

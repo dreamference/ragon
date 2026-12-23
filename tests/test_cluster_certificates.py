@@ -500,6 +500,7 @@ def test_the_timer_renews_daily_and_a_failed_run_alerts(primary):
     service = units["ragon-cluster-certificates.service"]
     assert "node certificates --renew" in service
     assert "OnFailure=ragon-cluster-certificates-alert.service" in service
+    assert "TimeoutStartSec=1h" in service
     primary.clear()
     assert ClusterCertificateTimer.install()
     assert primary == [("is-enabled", TIMER_UNIT)]
