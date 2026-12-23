@@ -229,7 +229,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
               aria-label="Refresh the files"
               onClick={props.refresh}
             >
-              <Icon name="refresh" size={13} />
+              <Icon name="refresh" size={14} />
             </button>
           </header>
           <div className="tree-body" role="tree" aria-label={root}>
@@ -368,7 +368,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
             {props.detailsOpen && props.onOpenTerminal ? (
               <div className="desk-terminal-action">
                 <button type="button" className="link-button" onClick={props.onOpenTerminal}>
-                  <Icon name="terminal" size={13} /> Open terminal
+                  <Icon name="terminal" size={14} /> Open terminal
                 </button>
               </div>
             ) : null}

@@ -1,6 +1,7 @@
 use ragon_node_monitor::fleet_alerts::{BROADCAST, Event, Notice};
 use ragon_node_monitor::{
-    Config, child_probe, collect, fleet::RealFleetHost, host::RealHost, metrics, sampler::Sampler,
+    Config, child_probe, collect, fleet::RealFleetHost, fleet_config::node_health_enabled,
+    health::Reporter, health_pull, host::Host, host::RealHost, metrics, sampler::Sampler,
     status_json, status_text, store::Store,
 };
 use std::ffi::OsStr;
@@ -351,18 +352,45 @@ fn run_sampler(args: Vec<String>) -> i32 {
             RealFleetHost::new(&fleet_host).run_db(&db)
         })
     });
+    let mut health_worker = (host.root == std::path::Path::new("/")).then(|| {
+        let db = db.clone();
+        std::thread::spawn(move || health_pull::run(&RealHost::new(PathBuf::from("/")), &db))
+    });
+    let mut reporter = db
+        .parent()
+        .filter(|_| health_worker.is_some())
+        .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
     loop {
-        if let Some(code) = check_fleet_worker(&mut fleet_worker) {
-            return code;
+        for worker in [&mut fleet_worker, &mut health_worker] {
+            if let Some(code) = check_fleet_worker(worker) {
+                return code;
+            }
         }
-        if let Err(e) = sampler.tick(now(), &host, &config, &mut store) {
-            eprintln!("sample not stored: {e}");
+        match sampler.tick(now(), &host, &config, &mut store) {
+            Ok(items) => {
+                if let Some(reporter) = reporter.as_mut().filter(|_| !items.is_empty())
+                    && let Err(e) = reporter.observe(now(), &items, health_switch(&host))
+                {
+                    eprintln!("health snapshot not written: {e}");
+                }
+            }
+            Err(e) => eprintln!("sample not stored: {e}"),
         }
         if let Some(socket) = &notifier {
             let _ = socket.send(b"WATCHDOG=1");
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
+}
+
+/// `[features] node_health`, read again at every sample so that it applies without a restart.
+fn health_switch(host: &RealHost) -> bool {
+    host.home()
+        .and_then(|home| {
+            host.read_file(&format!("{home}/.config/dreamference/config.toml"))
+                .ok()
+        })
+        .is_some_and(|config| node_health_enabled(&config))
 }
 
 fn check_fleet_worker(

@@ -9,10 +9,10 @@
   function saved() {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
   }
-  function remember(set) {
+  function remember(set, device = true) {
     const expires = Date.now() + set.expires_in * 1000;
     localStorage.setItem(key, JSON.stringify({
-      access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now(), expires, device: true
+      access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now(), expires, device
     }));
     localStorage.setItem(token, set.access_token);
     localStorage.setItem(refresh, set.refresh_token);
@@ -23,26 +23,32 @@
   function freshEnough(session) {
     return !session?.device || session.access_token !== localStorage.getItem(token) || Date.now() + 30000 < session.expires;
   }
+  const current = () => ({ token: localStorage.getItem(token), refused: false });
   async function renew() {
     const session = saved();
     if (freshEnough(session)) {
-      return localStorage.getItem(token);
+      return current();
     }
     const response = await fetch("/api/admin/v1/access/refresh", {
       method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: session.refresh_token })
     });
-    if (saved()?.refresh_token !== session.refresh_token) return localStorage.getItem(token);
-    if (!response.ok) return null;
-    const set = await response.json();
-    if (!set.access_token || !set.refresh_token) return null;
-    if (saved()?.refresh_token === session.refresh_token) remember(set);
-    return localStorage.getItem(token);
+    const set = await response.json().catch(() => null);
+    if (saved()?.refresh_token !== session.refresh_token || localStorage.getItem(token) !== session.access_token) {
+      return current();
+    }
+    if (!response.ok) {
+      const refused = response.status === 401 || (response.status === 400 && set?.error?.code === "invalid_grant");
+      return { token: null, refused };
+    }
+    if (!set?.access_token || !set.refresh_token) return { token: null, refused: false };
+    remember(set);
+    return current();
   }
-  async function access() {
+  async function check() {
     const session = saved();
     if (freshEnough(session)) {
-      return localStorage.getItem(token);
+      return current();
     }
     if (!pending) {
       const locks = window.navigator?.locks;
@@ -50,5 +56,6 @@
     }
     return pending;
   }
-  window.ragonDeviceSession = { access, remember, clear, active: () => saved()?.device === true };
+  const access = async () => (await check()).token;
+  window.ragonDeviceSession = { access, check, remember, clear, active: () => saved()?.device === true };
 })();

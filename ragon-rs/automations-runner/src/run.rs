@@ -196,11 +196,12 @@ impl Ctx<'_> {
 ///     input: The run's inputs.
 ///     host: The machine facts (airgapped level, clock).
 ///     connect: Starts the app-server for a folder, told whether `/airgapped` is `on` (it fixes
-///         the level in the child's environment); not called when the run is skipped first.
+///         the level in the child's environment) and whether to declare the unattended browser;
+///         not called when the run is skipped first.
 pub fn run<T, F>(input: &RunInput<'_>, host: &dyn Host, connect: F) -> RunRecord
 where
     T: Transport,
-    F: FnOnce(&Path, bool) -> Result<Client<T>, String>,
+    F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
     let now = host.now_ms();
     let rec = RunRecord::starting(
@@ -231,7 +232,7 @@ where
 fn execute<T, F>(mut ctx: Ctx<'_>, connect: F) -> RunRecord
 where
     T: Transport,
-    F: FnOnce(&Path, bool) -> Result<Client<T>, String>,
+    F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
     // The time limit counts from here, the same moment the scope's `RuntimeMaxSec` does.
     let started_at = Instant::now();
@@ -258,10 +259,11 @@ where
     }
 
     let airgapped = ctx.host.airgapped_on(project);
-    if !airgapped {
+    let unattended_browser = !airgapped && crate::env::bridge_browser_enabled(input.store.codex_home());
+    if unattended_browser {
         ctx.browser_report = Some(BrowserReport::default());
     }
-    let mut client = match connect(project, airgapped) {
+    let mut client = match connect(project, airgapped, unattended_browser) {
         Ok(c) => c,
         Err(e) => return ctx.fail(format!("could not start the app-server: {e}")),
     };
@@ -430,7 +432,13 @@ where
     }
     let final_text = end.final_message.trim().to_owned();
     // BR-2: what the read-only browser refused is part of the report, and worth a look.
-    let report = ctx.browser_report.take().unwrap_or_default();
+    let mut report = ctx.browser_report.take();
+    if let Some(report) = &mut report {
+        if client.skipped_frame() {
+            report.mark_incomplete();
+        }
+    }
+    let report = report.unwrap_or_default();
     if !report.is_complete() && end.state == RunState::Done {
         end.state = RunState::Failed;
         end.error = Some(crate::browser_report::INCOMPLETE.into());

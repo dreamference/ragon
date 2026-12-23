@@ -686,7 +686,7 @@ impl Host for RealHost {
         } else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        let pinned = resolve_no_symlinks(&anchor, &relative)?;
+        let pinned = resolve_no_symlink_parents(&anchor, &relative)?;
         let meta = std::fs::symlink_metadata(&pinned)?;
         if meta.file_type().is_symlink() {
             return Err(io::Error::from_raw_os_error(libc::ELOOP));
@@ -955,8 +955,9 @@ impl BackupTree for RealBackupTree {
     }
 }
 
+// Callers must inspect the final component with symlink_metadata.
 #[cfg(not(target_os = "linux"))]
-fn resolve_no_symlinks(anchor: &Path, relative: &Path) -> io::Result<PathBuf> {
+fn resolve_no_symlink_parents(anchor: &Path, relative: &Path) -> io::Result<PathBuf> {
     let mut cur = anchor.to_path_buf();
     let anchor_meta = std::fs::symlink_metadata(&cur)?;
     if anchor_meta.file_type().is_symlink() {
@@ -974,10 +975,6 @@ fn resolve_no_symlinks(anchor: &Path, relative: &Path) -> io::Result<PathBuf> {
                     return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
                 }
                 cur.push(part);
-                let meta = std::fs::symlink_metadata(&cur)?;
-                if meta.file_type().is_symlink() {
-                    return Err(io::Error::from_raw_os_error(libc::ELOOP));
-                }
             }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
@@ -994,11 +991,8 @@ struct PortableBackupTree<'a> {
 #[cfg(not(target_os = "linux"))]
 impl BackupTree for PortableBackupTree<'_> {
     fn stat(&self, path: &str) -> io::Result<Option<PathStat>> {
-        let target = resolve_no_symlinks(&self.root, Path::new(path))?;
+        let target = resolve_no_symlink_parents(&self.root, Path::new(path))?;
         let meta = std::fs::symlink_metadata(&target)?;
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::from_raw_os_error(libc::ELOOP));
-        }
         if !meta.is_file() && !meta.is_dir() {
             return Ok(None);
         }
@@ -1014,7 +1008,7 @@ impl BackupTree for PortableBackupTree<'_> {
     }
 
     fn entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
-        let dir = resolve_no_symlinks(&self.root, Path::new(path))?;
+        let dir = resolve_no_symlink_parents(&self.root, Path::new(path))?;
         let meta = std::fs::symlink_metadata(&dir)?;
         if meta.file_type().is_symlink() {
             return Err(io::Error::from_raw_os_error(libc::ELOOP));

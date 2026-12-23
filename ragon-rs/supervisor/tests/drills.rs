@@ -109,6 +109,12 @@ fn a_killed_stand_in_is_restarted_with_backoff() {
         assert_ne!(field(&dir, "last_exit").as_deref(), Some("none"));
         pid = healthy_pid(&dir).unwrap();
     }
+    // What the user sees after both kills: the command answers for the running engine, not the dead ones.
+    let out = server(&dir, port, &["status"], false);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains(&format!("\nstate: healthy\nsupervisor_pid: {}\nengine_pid: {pid}\n", sup.id())), "{text}");
+    assert!(text.contains("\nprobe: ok\nrestarts: 2\n"), "{text}");
     std::fs::write(dir.join("stop"), "stop\n").unwrap();
     let status = sup.wait().unwrap();
     assert!(status.success());

@@ -30,7 +30,19 @@ pub const RESERVED: &[&str] = &[
     "letsencrypt", "mozilla", "firefox", "paypal", "stripe", "bank", "netflix", "spotify", "slack",
     "discord", "telegram", "signal", "matrix", "zoom", "dropbox", "docker", "kubernetes", "ubuntu",
     "debian", "linux", "huggingface",
+    // Mail-authentication, hosting-panel and monitoring labels.
+    "mta-sts", "dkim", "dmarc", "domainkey", "bimi", "webdisk", "cpanel", "registry", "vault",
+    "metrics", "grafana",
 ];
+
+/// Infrastructure words that stay reserved with a number after them (`ns0`, `www2`, `mail1`).
+const NUMBERED: &[&str] = &[
+    "ns", "www", "web", "mail", "smtp", "imap", "pop", "mx", "dns", "ftp", "vpn", "api", "cdn",
+    "node", "relay",
+];
+
+/// The project's own names are never a part of a claimable name (`ragon-login`, `my-ragon`).
+const BRAND: &[&str] = &["ragon", "dreamference"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameError {
@@ -66,7 +78,12 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
         return Err(NameError::Hyphen);
     }
     let squashed: String = name.chars().filter(|c| *c != '-').collect();
-    if RESERVED.contains(&name) || RESERVED.contains(&squashed.as_str()) {
+    let stem = squashed.trim_end_matches(|c: char| c.is_ascii_digit());
+    if RESERVED.contains(&name)
+        || RESERVED.contains(&squashed.as_str())
+        || BRAND.iter().any(|b| squashed.contains(b))
+        || (stem.len() < squashed.len() && NUMBERED.contains(&stem))
+    {
         return Err(NameError::Reserved);
     }
     Ok(())
@@ -94,7 +111,9 @@ fn public_v4(a: Ipv4Addr) -> bool {
         || a.is_multicast()
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10
         || o[0] == 0
-        || o[0] >= 240)
+        || o[0] >= 240
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 IETF protocol
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)) // 198.18.0.0/15 benchmarking
 }
 
 fn public_v6(a: Ipv6Addr) -> bool {
@@ -102,23 +121,20 @@ fn public_v6(a: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let s = a.segments();
-    // Transition forms carry an IPv4 address in their bits: it must be public too.
-    let embedded = |hi: u16, lo: u16| public_v4(Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8));
-    if s[..6] == [0, 0, 0, 0, 0, 0] && !a.is_unspecified() && !a.is_loopback() && !embedded(s[6], s[7]) {
-        return false; // IPv4-compatible
+    // Restrict AAAA targets to global unicast, minus protocol and documentation blocks.
+    if s[0] & 0xe000 != 0x2000
+        || (s[0] == 0x2001 && (s[1] & 0xfe00 == 0 || s[1] == 0x0db8))
+        || (s[0] == 0x3fff && s[1] & 0xf000 == 0)
+    {
+        return false;
     }
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && !embedded(s[6], s[7]) {
-        return false; // NAT64
+    // A 6to4 target must also carry a public IPv4 address.
+    if s[0] == 0x2002 {
+        let [a, b] = s[1].to_be_bytes();
+        let [c, d] = s[2].to_be_bytes();
+        return public_v4(Ipv4Addr::new(a, b, c, d));
     }
-    if s[0] == 0x2002 && !embedded(s[1], s[2]) {
-        return false; // 6to4
-    }
-    !(a.is_loopback()
-        || (s[0] & 0xffc0) == 0xfec0 // site local
-        || a.is_unspecified()
-        || a.is_multicast()
-        || (s[0] & 0xfe00) == 0xfc00 // unique local
-        || (s[0] & 0xffc0) == 0xfe80) // link local
+    true
 }
 
 #[cfg(test)]
@@ -153,6 +169,41 @@ mod tests {
         assert_eq!(check_name("ragon-admin"), Err(NameError::Reserved));
         assert_eq!(check_name("ns1"), Err(NameError::Reserved));
         assert_eq!(check_name("github1"), Ok(()));
+    }
+
+    #[test]
+    fn infrastructure_and_project_name_variants_are_reserved() {
+        for name in ["mta-sts", "d-m-a-r-c", "webdisk", "grafana", "ns-42", "mail7", "my-ra-gon"] {
+            assert_eq!(check_name(name), Err(NameError::Reserved), "{name}");
+        }
+        for name in ["my-mail7", "garden-42"] {
+            assert_eq!(check_name(name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn ipv4_protocol_and_benchmark_blocks_are_refused() {
+        for octets in [[192, 0, 0, 9], [198, 18, 0, 0], [198, 19, 255, 255]] {
+            let ip = Ipv4Addr::from(octets);
+            assert!(check_address(&ip.to_string()).is_err());
+            assert!(check_address(&ip.to_ipv6_mapped().to_string()).is_err());
+        }
+        for octets in [[192, 0, 1, 0], [198, 17, 255, 255], [198, 20, 0, 0]] {
+            let ip = Ipv4Addr::from(octets);
+            assert_eq!(check_address(&ip.to_string()), Ok(IpAddr::V4(ip)));
+        }
+    }
+
+    #[test]
+    fn ipv6_special_use_prefixes_are_refused() {
+        for (prefix, next) in [(0x2001, 0x01ff), (0x2001, 0x0db8), (0x3fff, 0x0fff), (0x4000, 0)] {
+            let ip = Ipv6Addr::new(prefix, next, 0, 0, 0, 0, 0, 1);
+            assert!(check_address(&ip.to_string()).is_err(), "{ip}");
+        }
+        for (prefix, next) in [(0x2001, 0x0200), (0x2001, 0x0db9), (0x3fff, 0x1000)] {
+            let ip = Ipv6Addr::new(prefix, next, 0, 0, 0, 0, 0, 1);
+            assert_eq!(check_address(&ip.to_string()), Ok(IpAddr::V6(ip)));
+        }
     }
 
     #[test]

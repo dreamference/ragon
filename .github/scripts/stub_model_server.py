@@ -18,6 +18,7 @@ tool call's output or the refusal in its place (WINDOWS_ARM §23.4 W1).
 import http.server
 import json
 import sys
+from pathlib import Path
 
 MODEL = {"id": "stub-model", "object": "model", "owned_by": "ci", "max_model_len": 32768}
 
@@ -46,16 +47,20 @@ def has_call_output(request: dict) -> bool:
     return isinstance(items, list) and any(
         isinstance(item, dict) and item.get("type", "").endswith("call_output") for item in items)
 
-def main() -> None:
-    port = int(sys.argv[1])
-    options = dict(zip(sys.argv[2::2], sys.argv[3::2]))
-    command = options.get("--shell-call")
-    record = options.get("--record")
-
+def make_server(
+    port: int,
+    *,
+    command: str | None = None,
+    record: str | Path | None = None,
+    metrics: bool = False,
+) -> http.server.ThreadingHTTPServer:
+    """Bind the CI model double to loopback, optionally reporting an idle engine."""
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (the stdlib's name)
             if self.path.rstrip("/") == "/v1/models":
                 self.reply(200, json.dumps({"object": "list", "data": [MODEL]}).encode(), "application/json")
+            elif metrics and self.path == "/metrics":
+                self.reply(200, b"vllm:num_requests_running 0\n", "text/plain")
             else:
                 self.reply(404, b"{}", "application/json")
 
@@ -75,14 +80,22 @@ def main() -> None:
             item = None
             if command and not has_call_output(request):
                 item = shell_call(request, command)
+            events = [{"type": "response.created", "response": {"id": "resp-1"}}]
             if item is None:
                 item = {"type": "message", "role": "assistant", "id": "msg-1",
                         "content": [{"type": "output_text", "text": "pong"}]}
-            body = sse([
-                {"type": "response.created", "response": {"id": "resp-1"}},
+                # Stream the delta as well as the completed item: `ragon web ask` reads
+                # `item/agentMessage/delta`, which the app-server emits from `output_text.delta`.
+                events.extend([
+                    {"type": "response.output_item.added",
+                     "item": {"type": "message", "role": "assistant", "id": "msg-1", "content": []}},
+                    {"type": "response.output_text.delta", "item_id": "msg-1", "delta": "pong"},
+                ])
+            events.extend([
                 {"type": "response.output_item.done", "item": item},
                 {"type": "response.completed", "response": {"id": "resp-1", "usage": USAGE}},
             ])
+            body = sse(events)
             self.reply(200, body, "text/event-stream")
 
         def reply(self, status: int, body: bytes, content_type: str) -> None:
@@ -95,7 +108,15 @@ def main() -> None:
         def log_message(self, format: str, *args) -> None:  # noqa: A002 (the stdlib's name)
             sys.stderr.write(f"stub model server: {format % args}\n")
 
-    http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def main() -> None:
+    options = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+    with make_server(
+        int(sys.argv[1]), command=options.get("--shell-call"), record=options.get("--record")
+    ) as server:
+        server.serve_forever()
 
 if __name__ == "__main__":
     main()

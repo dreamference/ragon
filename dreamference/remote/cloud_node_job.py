@@ -39,7 +39,9 @@ from dreamference.remote.cloud_task_rules import (
 )
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.remote.cloud_task_space import Space
+from dreamference.vllm_server.model_gate_cloud import STARTING_DIFF, STARTING_DIFF_LIMIT
 
+OBJECT_ID: Final[str] = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 Runner = Callable[..., Result]  # (argv, *, cwd, env, stdin, timeout) -> Result
 
 
@@ -69,6 +71,14 @@ class NodeJob:
             return "Bad prompt."
         if not isinstance(setup, str) or not bounded_text(setup, SETUP_LIMIT):
             return "Bad setup script."
+        if STARTING_DIFF in job:
+            patch = job[STARTING_DIFF]
+            if (
+                not isinstance(patch, str)
+                or not patch
+                or not bounded_text(patch, STARTING_DIFF_LIMIT)
+            ):
+                return "Bad starting patch."
         return None
 
     def step(
@@ -138,8 +148,17 @@ class NodeJob:
         # runs in the task's sandbox.
         revision = self.step(space, [*GIT_SAFE, "rev-parse", "--verify", "HEAD^{commit}"])
         baseline = revision.out.removesuffix("\n")
-        if revision.code or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", baseline) is None:
+        if revision.code or re.fullmatch(OBJECT_ID, baseline) is None:
             return Outcome(FAILED, error="The initial checkout could not be verified.")
+        if patch := job.get(STARTING_DIFF):
+            applied = self.apply_starting_diff(space, patch)
+            if applied is None:
+                return Outcome(FAILED, error="The starting patch could not be applied.")
+            baseline = applied
+        return self.run_prompt(space, job, baseline)
+
+    def run_prompt(self, space: Space, job: dict[str, Any], baseline: str) -> Outcome:
+        """Run the setup and prompt, then collect changes since the task's starting tree."""
         setup = job.get("setup_script", "")
         if setup and self.step(space, ["sh", "-s"], setup).code != 0:
             return Outcome(FAILED, error="The setup script failed.")
@@ -152,6 +171,14 @@ class NodeJob:
         if run.code != 0:
             return Outcome(FAILED, turns, error="ragon exec failed.")
         return self.collect_diff(space, baseline, turns)
+
+    def apply_starting_diff(self, space: Space, patch: str) -> str | None:
+        """Apply the patch inside the sandbox and snapshot the tree the client already has."""
+        if self.step(space, [*GIT_SAFE, "apply", "--index", "-"], patch).code:
+            return None
+        tree = self.step(space, [*GIT_SAFE, "write-tree"])
+        baseline = tree.out.removesuffix("\n")
+        return baseline if tree.code == 0 and re.fullmatch(OBJECT_ID, baseline) else None
 
     def collect_diff(self, space: Space, baseline: str, turns: list[dict[str, str]]) -> Outcome:
         """Stage the final tree and compare it with the original checkout."""

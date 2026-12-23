@@ -9,13 +9,14 @@ import secrets
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import pytest
 
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE, PROFILE
-from dreamference.vllm_server.model_gate_relay import RelayAccount
+from dreamference.vllm_server.model_gate_relay import RelayAccount, RelayError
 from dreamference.vllm_server.model_gate_router import WsLink
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
@@ -279,13 +280,70 @@ async def run_harness(binary, workspace, decoy, harness_home, common, base):
     return stdout
 
 
-def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypatch):
+class Installed(NamedTuple):
+    """The candidate executable, a primary behind a private CA and a separate client's files."""
+
+    binary: str
+    workspace: Path
+    decoy: Path
+    executor_home: Path
+    harness_home: Path
+    common: dict
+    base: str
+    gate: ModelGateService
+    requests: list
+    marker: str
+
+    def serving(self, *arguments, stdout=asyncio.subprocess.DEVNULL, **credentials):
+        """An `exec-server` command as installed: no model server, no launcher bypass."""
+        env = {
+            **self.common,
+            "HOME": str(self.executor_home),
+            "CODEX_HOME": str(self.executor_home),
+            **credentials,
+        }
+        return running(
+            self.binary, "exec-server", *arguments, cwd=self.workspace, env=env, stdout=stdout
+        )
+
+    async def read_as_client(self):
+        """One turn of the second client, and what its model was sent."""
+        # Only the harness, a model command with its own provider here, skips the launcher's model
+        # preflight.
+        seen = len(self.requests)
+        stdout = await run_harness(
+            self.binary,
+            self.workspace,
+            self.decoy,
+            self.harness_home,
+            {**self.common, "RAGON_UPSTREAM_TESTS": "1"},
+            self.base,
+        )
+        assert b"fixture reply" in stdout
+        assert len(self.requests) == seen + 1
+        return json.dumps(self.requests[-1])
+
+
+@asynccontextmanager
+async def running(*command, **options):
+    process = await asyncio.create_subprocess_exec(
+        *command, stderr=asyncio.subprocess.DEVNULL, **options
+    )
+    try:
+        yield process
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+
+
+@asynccontextmanager
+async def installed(tmp_path, monkeypatch, enabled):
     binary = os.environ.get("RAGON_TEST_EXEC_REGISTRY_BINARY")
     if not binary:
         pytest.skip(
             "set RAGON_TEST_EXEC_REGISTRY_BINARY to the candidate executable in the isolated build checkout"
         )
-    binary = str(Path(binary).resolve(strict=True))
     marker = f"remote instructions {secrets.token_urlsafe(16)}"
     workspace, decoy, executor_home, harness_home = [
         tmp_path / name for name in ("workspace", "decoy", "executor-home", "harness-home")
@@ -294,63 +352,111 @@ def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypat
         directory.mkdir()
     (workspace / "AGENTS.md").write_text(marker)
     (decoy / "AGENTS.md").write_text("client-only instructions")
-    harness_config = harness_home / "config.toml"
     # The primary as another machine sees it: TLS under a private CA the client pins.
     tls_dir = ModelGateTls.ensure(tmp_path / "tls", ["localhost"])
-
-    async def scenario():
-        serve, requests = stub_responses()
-        provider = await asyncio.start_server(serve, "localhost", 0, family=socket.AF_INET)
-        provider_port = provider.sockets[0].getsockname()[1]
-        harness_config.write_text(
-            'model = "gpt-5.2"\nmodel_provider = "fixture"\n'
-            '[model_providers.fixture]\nname = "fixture"\nwire_api = "responses"\n'
-            f'base_url = "http://localhost:{provider_port}/v1"\n'
+    serve, requests = stub_responses()
+    provider = await asyncio.start_server(serve, "localhost", 0, family=socket.AF_INET)
+    provider_port = provider.sockets[0].getsockname()[1]
+    (harness_home / "config.toml").write_text(
+        'model = "gpt-5.2"\nmodel_provider = "fixture"\n'
+        '[model_providers.fixture]\nname = "fixture"\nwire_api = "responses"\n'
+        f'base_url = "http://localhost:{provider_port}/v1"\n'
+    )
+    common = {
+        "PATH": os.environ["PATH"],
+        "CODEX_CA_CERTIFICATE": str(tls_dir / CA_CERT),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+    }
+    async with provider, primary(tmp_path, monkeypatch, enabled, tls_dir) as (port, gate):
+        yield Installed(
+            str(Path(binary).resolve(strict=True)),
+            workspace,
+            decoy,
+            executor_home,
+            harness_home,
+            common,
+            f"https://localhost:{port}",
+            gate,
+            requests,
+            marker,
         )
-        common = {
-            "PATH": os.environ["PATH"],
-            "CODEX_CA_CERTIFICATE": str(tls_dir / CA_CERT),
-            "XDG_CACHE_HOME": str(tmp_path / "cache"),
-        }
-        # Only the harness, a model command with its own provider here, skips the launcher's model
-        # preflight. The executor runs as installed: no model server, no bypass.
-        harness_env = {**common, "RAGON_UPSTREAM_TESTS": "1"}
-        async with provider, primary(tmp_path, monkeypatch, True, tls_dir) as (port, gate):
-            base = f"https://localhost:{port}"
-            executor = await asyncio.create_subprocess_exec(
-                binary,
-                "exec-server",
-                "--remote",
-                base,
-                "--environment-id",
-                ENVIRONMENT,
-                "--remote-transport",
-                "noise",
-                cwd=workspace,
-                env={
-                    **common,
-                    "HOME": str(executor_home),
-                    "CODEX_HOME": str(executor_home),
-                    "CODEX_API_KEY": EXECUTOR,
-                },
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            try:
-                first_registration, link = await wait_for_executor(gate)
-                for attempt in range(2):
-                    stdout = await run_harness(
-                        binary, workspace, decoy, harness_home, harness_env, base
-                    )
-                    assert b"fixture reply" in stdout
-                    assert len(requests) == attempt + 1
-                    assert marker in json.dumps(requests[attempt])
-                    assert "client-only instructions" not in json.dumps(requests[attempt])
-                    registration, link = await wait_for_executor(gate, previous=link)
-                    assert registration == first_registration
-            finally:
-                if executor.returncode is None:
-                    executor.terminate()
-                    await executor.wait()
+
+
+def registration(base):
+    return ("--remote", base, "--environment-id", ENVIRONMENT, "--remote-transport", "noise")
+
+
+def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypatch):
+    async def scenario():
+        async with (
+            installed(tmp_path, monkeypatch, True) as case,
+            case.serving(*registration(case.base), CODEX_API_KEY=EXECUTOR),
+        ):
+            first_registration, link = await wait_for_executor(case.gate)
+            for _attempt in range(2):
+                request = await case.read_as_client()
+                assert case.marker in request
+                assert "client-only instructions" not in request
+                registered, link = await wait_for_executor(case.gate, previous=link)
+                assert registered == first_registration
+
+    asyncio.run(asyncio.wait_for(scenario(), 55))
+
+
+@asynccontextmanager
+async def separate_executor(case):
+    """An executor somebody else started: its own listener, no registration, no credential."""
+    async with case.serving(
+        "--listen", "ws://127.0.0.1:0", stdout=asyncio.subprocess.PIPE
+    ) as executor:
+        url = (await asyncio.wait_for(executor.stdout.readline(), 12)).decode().strip()
+        assert url.startswith("ws://127.0.0.1:")
+        yield executor, url
+
+
+def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path, monkeypatch):
+    async def scenario():
+        async with (
+            installed(tmp_path, monkeypatch, True) as case,
+            separate_executor(case) as (executor, url),
+        ):
+            assert not case.gate.exec_registry.entries
+            forward = ("forward", "--connect", url, *registration(case.base))
+            async with case.serving(*forward, CODEX_API_KEY=EXECUTOR) as forwarder:
+                await wait_for_executor(case.gate)
+                request = await case.read_as_client()
+                assert case.marker in request
+                assert "client-only instructions" not in request
+                forwarder.terminate()
+                await asyncio.wait_for(forwarder.wait(), 12)
+            # The forwarder owned the registration; the executor behind it runs on, unreachable.
+            async with asyncio.timeout(5):
+                while any(entry.link for entry in case.gate.exec_registry.entries.values()):
+                    await asyncio.sleep(0.05)
+            assert executor.returncode is None
+            _reader, writer = await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
+            writer.close()
+            await writer.wait_closed()
+            identity = ("same-account", ENVIRONMENT)
+            request = {"harness_public_key": public_key("client")}
+            with pytest.raises(RelayError) as refused:
+                case.gate.exec_registry.operation(identity, "connect", request, "wss://localhost")
+            assert refused.value.status == 404
+
+    asyncio.run(asyncio.wait_for(scenario(), 55))
+
+
+@pytest.mark.parametrize("enabled", [None, False], ids=["default", "explicit"])
+def test_forward_registers_nothing_with_the_switch_off(tmp_path, monkeypatch, enabled):
+    async def scenario():
+        async with (
+            installed(tmp_path, monkeypatch, enabled) as case,
+            separate_executor(case) as (executor, url),
+        ):
+            forward = ("forward", "--connect", url, *registration(case.base))
+            async with case.serving(*forward, CODEX_API_KEY=EXECUTOR) as forwarder:
+                assert await asyncio.wait_for(forwarder.wait(), 30) != 0
+            assert not case.gate.exec_registry.entries
+            assert executor.returncode is None
 
     asyncio.run(asyncio.wait_for(scenario(), 55))

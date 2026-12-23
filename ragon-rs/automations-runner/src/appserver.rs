@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 pub enum Recv {
     /// One message.
     Msg(Value),
+    /// One malformed or oversized frame was discarded.
+    SkippedFrame,
     /// Nothing arrived in time.
     Timeout,
     /// The other side is gone.
@@ -60,7 +62,7 @@ impl Transport for ChannelTransport {
 pub struct ChildTransport {
     child: Child,
     stdin: ChildStdin,
-    rx: Receiver<Value>,
+    rx: Receiver<Recv>,
 }
 
 /// The longest line read from the app-server. The largest item the pinned Codex completes carries
@@ -68,16 +70,31 @@ pub struct ChildTransport {
 /// (`MCP_TOOL_CALL_EVENT_RESULT_MAX_BYTES`), and JSON writes one byte of it as up to six
 /// (`\u001b`): a little over 6 MiB. The rest is room for the item's other fields, such as a
 /// command or a patch.
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_FRAME_BYTES: u64 = 32 * 1024 * 1024;
 
-// Closing the channel on an oversized or malformed message makes the run fail closed.
-fn receive_messages(mut input: impl BufRead, tx: mpsc::SyncSender<Value>) {
+fn receive_messages(mut input: impl BufRead, tx: mpsc::SyncSender<Recv>) -> std::io::Result<()> {
+    use std::io::Read;
+
+    let mut line = Vec::new();
     loop {
-        let mut line = Vec::new();
-        let Ok(n) = std::io::Read::take(&mut input, MAX_BYTES + 1).read_until(b'\n', &mut line) else { break };
-        if n == 0 || n as u64 > MAX_BYTES { break; }
-        let Ok(message) = serde_json::from_slice(&line) else { break };
-        if tx.send(message).is_err() { break; }
+        line.clear();
+        let n = (&mut input).take(MAX_FRAME_BYTES + 1).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(());
+        }
+        let message = if n as u64 > MAX_FRAME_BYTES {
+            // Discard the rest of this frame with no further allocation. Its tail
+            // must never be treated as a separate JSON-RPC message.
+            if line.last() != Some(&b'\n') {
+                input.skip_until(b'\n')?;
+            }
+            Recv::SkippedFrame
+        } else {
+            serde_json::from_slice(&line).map_or(Recv::SkippedFrame, Recv::Msg)
+        };
+        if tx.send(message).is_err() {
+            return Ok(());
+        }
     }
 }
 
@@ -102,7 +119,9 @@ impl ChildTransport {
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
         let (tx, rx) = mpsc::sync_channel(8);
-        std::thread::spawn(move || receive_messages(BufReader::new(stdout), tx));
+        std::thread::spawn(move || {
+            let _ = receive_messages(BufReader::new(stdout), tx);
+        });
         Ok(ChildTransport { child, stdin, rx })
     }
 
@@ -123,7 +142,7 @@ impl Transport for ChildTransport {
 
     fn recv(&mut self, timeout: Duration) -> Recv {
         match self.rx.recv_timeout(timeout) {
-            Ok(v) => Recv::Msg(v),
+            Ok(message) => message,
             Err(RecvTimeoutError::Timeout) => Recv::Timeout,
             Err(RecvTimeoutError::Disconnected) => Recv::Closed,
         }
@@ -174,6 +193,7 @@ pub struct Client<T: Transport> {
     transport: T,
     next_id: u64,
     pending: VecDeque<Incoming>,
+    skipped_frame: bool,
 }
 
 impl<T: Transport> Client<T> {
@@ -183,12 +203,18 @@ impl<T: Transport> Client<T> {
             transport,
             next_id: 1,
             pending: VecDeque::new(),
+            skipped_frame: false,
         }
     }
 
     /// The transport, for the caller that owns the process.
     pub fn transport_mut(&mut self) -> &mut T {
         &mut self.transport
+    }
+
+    /// Whether a frame was discarded before the client could identify its contents.
+    pub(crate) fn skipped_frame(&self) -> bool {
+        self.skipped_frame
     }
 
     /// Sends a request and waits for its answer; other messages are queued for [`Client::next`].
@@ -207,6 +233,7 @@ impl<T: Transport> Client<T> {
             match self.transport.recv(left) {
                 Recv::Closed => return Err(RpcError::Closed),
                 Recv::Timeout => return Err(RpcError::Timeout),
+                Recv::SkippedFrame => self.skipped_frame = true,
                 Recv::Msg(msg) => {
                     if msg.get("id") == Some(&json!(id)) && msg.get("method").is_none() {
                         if let Some(err) = msg.get("error") {
@@ -264,6 +291,7 @@ impl<T: Transport> Client<T> {
             match self.transport.recv(left) {
                 Recv::Closed => return Err(RpcError::Closed),
                 Recv::Timeout => return Err(RpcError::Timeout),
+                Recv::SkippedFrame => self.skipped_frame = true,
                 Recv::Msg(msg) => {
                     self.queue(msg)?;
                     if let Some(m) = self.pending.pop_front() {
@@ -299,11 +327,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oversized_chunked_line_closes_without_forwarding_even_a_valid_suffix() {
-        let payload = format!("{}{{}}\n{{}}\n", " ".repeat(MAX_BYTES as usize));
-        let input = BufReader::with_capacity(11, payload.as_bytes());
+    fn oversized_chunked_line_is_drained_without_forwarding_even_a_valid_suffix() {
+        let payload = format!("{}{{}}\n{{}}\n", " ".repeat(MAX_FRAME_BYTES as usize + 1));
+        let input = BufReader::with_capacity(1027, payload.as_bytes());
         let (tx, rx) = mpsc::sync_channel(2);
-        receive_messages(input, tx);
+        receive_messages(input, tx).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Recv::SkippedFrame)));
+        assert!(matches!(rx.try_recv(), Ok(Recv::Msg(msg)) if msg == json!({})));
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
     }
 
@@ -314,8 +344,8 @@ mod tests {
                 "type": "commandExecution", "aggregatedOutput": byte.repeat(1024 * 1024)}}});
             let payload = format!("{event}\n");
             let (tx, rx) = mpsc::sync_channel(2);
-            receive_messages(payload.as_bytes(), tx);
-            assert_eq!(rx.try_recv().unwrap(), event);
+            receive_messages(payload.as_bytes(), tx).unwrap();
+            assert!(matches!(rx.try_recv(), Ok(Recv::Msg(msg)) if msg == event));
         }
     }
 }

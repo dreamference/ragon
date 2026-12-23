@@ -1,11 +1,16 @@
 # The morning report
 
-Each night ends with a report: one entry per task, with the attempt that was chosen. This page shows
-how to read it, how the chosen attempt is picked, and how to bring its changes into your branch.
+Each night ends with one report that says what happened to every task and which changes are ready
+for you.
 
-## The morning report
+```bash
+ragon night report          # or /night report inside ragon
+ragon night apply <id>      # bring a result into your checkout
+```
 
-`/night report` (or `ragon night report`) shows the latest report. Annotated sample:
+## Read the report
+
+An annotated sample:
 
 ```text
 # Night Shift — 2026-12-18                            <- one report per run, reports/<date>.md
@@ -32,10 +37,10 @@ Run started 01:00, finished 03:12.
 
 Every attempt keeps its diff and logs; the report names where.
 
-## The chooser, in words
+## How an attempt is chosen
 
-Each task is attempted three times by default, one after another (`[night] best_of` or
-`--best-of N` change it; 1 is a single run). Then:
+Each task gets three attempts, one after another. `--best-of N` on a task, or `[night] best_of` in
+`dreamference.toml`, changes that; 1 means a single run. Then:
 
 1. Attempts whose tests failed or timed out are dropped (if all failed, all stay).
 2. One survivor is chosen outright.

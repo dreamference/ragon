@@ -1,6 +1,7 @@
 //! The primary's model-port round (FLEET_MONITORING §5.9, FQ12).
 
-use crate::fleet_config::fleet_enabled;
+use crate::fleet_config::{fleet_enabled, node_health_enabled};
+use crate::health_pull::HealthInventory;
 use crate::host::{Host, ModelResponse, RealHost};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,13 @@ pub struct WatchedPairings {
     completeness: ScanCompleteness,
     pub active: Vec<String>,
     pub retained: Vec<String>,
+}
+
+impl WatchedPairings {
+    /// Whether the pairing folder could be read.
+    pub fn complete(&self) -> bool {
+        self.completeness == ScanCompleteness::Complete
+    }
 }
 
 /// Read-only I/O for the paired nodes the primary watches.
@@ -115,41 +123,57 @@ fn watched_pairings(host: &dyn Host) -> Vec<String> {
 }
 
 fn watched_inventory(host: &dyn Host) -> WatchedPairings {
-    let Some(home) = host.home() else {
+    let Some((config_dir, config)) = user_config(host) else {
         return WatchedPairings::default();
-    };
-    let config_dir = format!("{home}/.config/dreamference");
-    let config = match host.read_file(&format!("{config_dir}/config.toml")) {
-        Ok(config) => config,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return WatchedPairings::default(),
-        Err(_) => return WatchedPairings::default(),
     };
     if !fleet_enabled(&config) {
         return WatchedPairings::default();
     }
+    primary_pairings(host, &config_dir).unwrap_or_default()
+}
+
+/// The nodes the health pull asks: None when `[features] node_health` is off or this node is not
+/// the primary.
+pub(crate) fn health_inventory(host: &dyn Host) -> Option<HealthInventory> {
+    let (config_dir, config) = user_config(host)?;
+    if !node_health_enabled(&config) {
+        return None;
+    }
+    Some(HealthInventory {
+        pairings: primary_pairings(host, &config_dir)?,
+        fleet: fleet_enabled(&config),
+    })
+}
+
+/// The settings folder and the text of `config.toml` in it.
+fn user_config(host: &dyn Host) -> Option<(String, String)> {
+    let config_dir = format!("{}/.config/dreamference", host.home()?);
+    let config = host.read_file(&format!("{config_dir}/config.toml")).ok()?;
+    Some((config_dir, config))
+}
+
+/// The pairings of a primary, or None on a node that has one or cannot tell.
+fn primary_pairings(host: &dyn Host, config_dir: &str) -> Option<WatchedPairings> {
     match host.read_file(&format!("{config_dir}/node-advertise.json")) {
         Ok(advert) => {
-            let Ok(advert) = serde_json::from_str::<Value>(&advert) else {
-                return WatchedPairings::default();
-            };
+            let advert = serde_json::from_str::<Value>(&advert).ok()?;
             if advert
                 .get("primary")
                 .and_then(Value::as_str)
                 .is_some_and(|id| !id.is_empty())
             {
-                return WatchedPairings::default();
+                return None;
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return WatchedPairings::default(),
+        Err(_) => return None,
     }
     let local = match host.read_file(&format!("{config_dir}/node-id")) {
         Ok(local) => local,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(_) => return WatchedPairings::default(),
+        Err(_) => return None,
     };
-    let dir = format!("{config_dir}/nodes");
-    scan_pairings(host, &dir, local.trim())
+    Some(scan_pairings(host, &format!("{config_dir}/nodes"), local.trim()))
 }
 
 fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
@@ -237,7 +261,7 @@ impl FleetHost for RealFleetHost<'_> {
 }
 
 /// Keep time across service restarts on the same boot, with a wall-clock fallback after reboot.
-struct LookupClock {
+pub(crate) struct LookupClock {
     boot: String,
     uptime: u64,
     wall: u64,
@@ -245,7 +269,7 @@ struct LookupClock {
 }
 
 impl LookupClock {
-    fn new(host: &RealHost, origin: Duration) -> Self {
+    pub(crate) fn new(host: &RealHost, origin: Duration) -> Self {
         let boot = host
             .read_file("/proc/sys/kernel/random/boot_id")
             .unwrap_or_default();
@@ -264,7 +288,7 @@ impl LookupClock {
         }
     }
 
-    fn stamp(&self, elapsed: Duration) -> LookupStamp {
+    pub(crate) fn stamp(&self, elapsed: Duration) -> LookupStamp {
         let elapsed = elapsed.saturating_sub(self.origin);
         LookupStamp {
             boot: self.boot.clone(),
@@ -282,7 +306,7 @@ pub struct LookupStamp {
 }
 
 impl LookupStamp {
-    fn allows_lookup(&self, last: &Self) -> bool {
+    pub(crate) fn allows_lookup(&self, last: &Self) -> bool {
         let elapsed = if !self.boot.is_empty() && self.boot == last.boot {
             self.uptime.saturating_sub(last.uptime)
         } else {
@@ -629,6 +653,30 @@ impl Fleet {
     pub fn node(&self, node: &str) -> Option<&NodeReach> {
         self.nodes.get(node)
     }
+}
+
+/// The addresses the fleet round knows for each node, the one that last answered first.
+pub(crate) fn known_hosts(store: &Store) -> io::Result<BTreeMap<String, Vec<String>>> {
+    let Some(snapshot) = store.load_fleet_reach(MAX_CHECKPOINT_BYTES as i64)? else {
+        return Ok(BTreeMap::new());
+    };
+    let checkpoint: BTreeMap<String, ReachCheckpoint> = serde_json::from_str(&snapshot)?;
+    let host = |address: SocketAddr| match address {
+        SocketAddr::V6(v6) if v6.scope_id() != 0 => format!("{}%{}", v6.ip(), v6.scope_id()),
+        _ => address.ip().to_string(),
+    };
+    Ok(checkpoint
+        .into_iter()
+        .map(|(id, reach)| {
+            let mut hosts: Vec<String> = Vec::new();
+            for address in reach.targets().into_iter().flatten().map(host) {
+                if !hosts.contains(&address) {
+                    hosts.push(address);
+                }
+            }
+            (id, hosts)
+        })
+        .collect())
 }
 
 fn save_checkpoint(

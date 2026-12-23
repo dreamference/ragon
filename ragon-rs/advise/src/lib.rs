@@ -10,6 +10,7 @@
 pub mod client;
 pub mod gate;
 pub mod hook;
+mod lan;
 pub mod packet;
 pub mod resolve;
 pub mod rollout;

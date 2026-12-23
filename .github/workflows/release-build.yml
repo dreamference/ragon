@@ -61,6 +61,10 @@ on:
         description: "Runner for the ragon build; its architecture names the assets"
         type: string
         default: ubuntu-24.04-arm
+      audit_egress:
+        description: "After the ragon build, trace `ragon-admin audit egress --tui` and `--web` under strace against a loopback model, and a negative control that must fail (scripts/ci_egress_audit.sh)"
+        type: boolean
+        default: false
       build_windows:
         description: "Build the Windows client and desktop installer (windows.yml)"
         type: boolean
@@ -160,10 +164,28 @@ jobs:
         run: pip install -e ".[dev]" pytest
       # The real-binary tests of the remote area (audit rows 134-141) need these programs: the relay box's
       # haproxy checks its generated config (tests/test_remote_public_route_real_haproxy.py), sshd takes the
-      # tunnel's reverse forward, bwrap runs a node job.
+      # tunnel's reverse forward, bwrap runs a node job, nft and ip fence a cloud task.
       - name: Install the programs the remote tests run
         if: ${{ inputs.run_tests }}
-        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server dbus-daemon
+        run: |
+          sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2 dbus-daemon
+          # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The suite below runs without root, so the cloud task fence tests that need it run here: a node
+      # job under the real `ip netns` fence, and the same fence on a stand-in network. Parallel, as
+      # workers must not disturb each other; a skipped test fails the step.
+      - name: Cloud task fence tests, as root
+        if: ${{ inputs.run_tests }}
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 RAGON_NETNS_FENCE_TESTS=1 RAGON_REQUIRE_NETNS=1 \
+            python -m pytest tests/test_cloud_node_jobs.py tests/test_cloud_task_fence_real.py \
+            -k fence -q -rs -p no:cacheprovider -n auto --dist worksteal | tee "$RUNNER_TEMP/fence.log"
+          if grep -i skipped "$RUNNER_TEMP/fence.log"; then
+            echo "::error::a cloud task fence test was skipped"
+            exit 1
+          fi
       # The Night Shift regression uses the runner's Docker for an isolated user systemd.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
@@ -175,6 +197,8 @@ jobs:
         if: ${{ inputs.run_tests }}
         env:
           RAGON_REQUIRE_HAPROXY: "1"
+          RAGON_REQUIRE_PWSH: "1"
+          RAGON_REQUIRE_NETNS: "1"
           RAGON_TEST_MAKENSIS: makensis
           RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
           RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
@@ -477,6 +501,8 @@ jobs:
           app_dir=$(ls -d out/Ragon-linux-* | head -1)
           test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
           "$app_dir/install-sandbox-profile.sh"
+          # real-app-desk opens a Word file: the app converts it with LibreOffice.
+          sudo apt-get install -y --no-install-recommends libreoffice-writer
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
           # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
@@ -703,7 +729,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends strace
           export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_E2E_RAGON"
-          python -m pytest -q tests/test_sync_cli_lifecycle.py
+          python -m pytest -q tests/test_sync_cli_lifecycle.py tests/test_node.py::test_paired_model_sync_round_trips_through_native_model_download
           ragon-admin audit egress --sync
       - name: Test the Admin UI contract against the built ragon
         env:
@@ -712,6 +738,18 @@ jobs:
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           python -m pytest -q tests/test_admin_ui_contract.py
+      # Off by default; the nightly dry run turns it on. The audit traces the build just installed,
+      # with a stand-in model on loopback, and fails the job when an external connect is injected
+      # and the audit does not report it (the script's negative control). bubblewrap is the Linux
+      # command sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
+      - name: Egress audit (TUI and web, under strace)
+        if: ${{ inputs.audit_egress }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap strace
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          pip install pexpect pyte
+          scripts/ci_egress_audit.sh
       # The compaction audit reads what the built `ragon ledger` hook writes. The `test` job has no
       # binary and skips this file, so it runs here, where the gate turns a skip into a failure.
       - name: Check the compaction audit reads the built ledger hook
@@ -950,6 +988,16 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency -- --ignored --nocapture
+      # The compaction audit on rollouts the built `ragon` writes (tracker #49): its `compacted`
+      # record and its `ragon ledger` hook.
+      - name: Test the compaction audit against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          pip install -e ".[dev]" pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest tests/test_night_shift_compaction_audit_real_rollout.py \
+            tests/test_night_shift_compaction_audit_real_ledger.py -q -rs
       # Use the same candidate and Chromium as the page tests, with a disposable identity provider.
       - name: Test company sign-in with Keycloak
         env:
@@ -962,16 +1010,31 @@ jobs:
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           python scripts/release_check_suites.py --only keycloak keycloak-browser
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
-      # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
-      # binary test is a failure here.
+      # remote-sessions conformance (T1-T12) and remote control (T15, attach-check, bare --remote,
+      # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137). Any skip
+      # in these suites is a failure here.
       - name: Test remote control against the built ragon
         env:
+          RAGON_REQUIRE_CONFORM: "1"
           RAGON_REQUIRE_RELAY_FORWARD: "1"
+          RAGON_CONFORM_HERMETIC_PRIMARY: "1"
         run: |
+          sudo apt-get install -y --no-install-recommends openssl strace
           pip install -e ".[dev]" pytest
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
-          python -m pytest tests/test_remote_control_t15.py -q -rs
+          test -x "$RAGON_CONFORM_RAGON"
+          junit="$(mktemp)"
+          python -m pytest tests/test_remote_conform_t*.py tests/test_remote_control_t15.py tests/test_remote_control_box_proof.py -q -rs -p no:cacheprovider --junitxml="$junit"
+          python - "$junit" <<'PY'
+          from pathlib import Path
+          import sys
+          from scripts.release_check_suites import junit_counts
+
+          tests, skipped, bad = junit_counts(Path(sys.argv[1]))
+          if tests == 0 or skipped or bad:
+              raise SystemExit(f"remote conform/control check failed: tests={tests} skipped={skipped} failed={bad}")
+          PY
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
@@ -1013,6 +1076,29 @@ jobs:
           python -m pip install pytest PyYAML
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           PYTHON=python bash scripts/qa/post_build_sandbox_host_sockets.sh "$bin/ragon"
+      - name: Test one Night Shift task against the built ragon
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          bwrap --unshare-net --bind / / --dev /dev --proc /proc -- \
+            python -m pytest tests/test_night_shift.py::test_one_night_runs_the_release_agent_in_bubblewrap -q
+      # `--adapter`, `/adapter` and `resume` in the built `ragon`, against a stand-in gate
+      # (tracker #679). The test file skips on a binary without adapters; here that is a failure.
+      - name: Test adapters against the built ragon
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          # The `/adapter` test drives the TUI on a pseudo-terminal.
+          python -m pip install pyte pexpect
+          python -m pytest tests/test_adapter_binary.py -q -rs | tee adapters.log
+          ! grep -E "[0-9]+ skipped" adapters.log
+      # What the sandbox of the built `ragon` refuses (a write outside the workspace, a read of a denied
+      # path). A missing binary is a failure here, not a skip.
+      - name: Test the sandbox of the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest tests/test_sandbox_binary.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

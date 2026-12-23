@@ -1059,6 +1059,27 @@ def test_model_probe_uses_overlay_peer_map_and_advertised_numeric_lan(monkeypatc
     assert path.read_bytes() == before
 
 
+def test_monitor_ssh_routes_pin_the_node_and_browse_only_on_a_lookup(monkeypatch):
+    address = socket.inet_ntoa(bytes((192, 168, 50, 2)))
+    path = NodePairing.record_path(NODE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"node": NODE, "name": "paired", "user": "peer"}), encoding="utf-8")
+    browses = []
+
+    def browse(*, merge, local_only):
+        browses.append(NODE)
+        return [{"node": NODE, "address": address, "port": "8000"}]
+
+    monkeypatch.setattr(NodeBrowser, "browse", browse)
+    known = NodePairing.monitor_ssh_routes([NODE, "missing"], lookup=False)
+    assert list(known) == [NODE] and known[NODE]["hosts"] == [] and browses == []
+    found = NodePairing.monitor_ssh_routes([NODE], lookup=True)[NODE]
+    assert found["hosts"] == [address] and found["user"] == "peer" and browses == [NODE]
+    assert f"HostKeyAlias={NodePairing.host_alias(NODE)}" in found["options"]
+    assert "StrictHostKeyChecking=yes" in found["options"]
+    assert "BatchMode=yes" in found["options"]
+
+
 def test_model_probe_refuses_public_overlay_results_and_fixed_dns(monkeypatch):
     external = socket.inet_ntoa(bytes((203, 0, 113, 12)))
     name = f"peer.{NodePairing.overlay_domain()}"
@@ -1533,6 +1554,8 @@ def _build_sshd_rootfs(host_key_dir, password_hash: str) -> bytes:
         "StrictModes yes\n"
         "PermitEmptyPasswords no\n"
         "LogLevel VERBOSE\n"
+        # A folder a test may put commands in, as the release download of `node push` needs one.
+        f"SetEnv PATH=/home/{CONTAINER_USER}/test-bin:/usr/local/bin:/usr/bin:/bin\n"
     ).encode()
     with tarfile.open(fileobj=buf, mode="w") as archive:
         for top in ("bin", "sbin", "lib", "lib64"):
@@ -2580,3 +2603,283 @@ def test_paired_key_check_fails_when_forced_command_restriction_is_dropped(
         _assert_paired_key_refuses_shell(record, container)
     with pytest.raises(AssertionError, match="paired key did not run serve-job info"):
         _assert_paired_key_runs_only_serve_job(record, container)
+
+
+# -- `node push` against the real sshd container -------------------------------------------------------
+
+# Stands in for the release download only: the installer it "downloads" notes its arguments, waits
+# while the test holds it, and leaves the node id a real install leaves.
+PUSH_CURL = """#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cat > "$2" <<'INSTALLER'
+echo "$*" >> "$HOME/installs"
+if [ -e "$HOME/hold" ]; then echo INSTALLER-HELD; sleep 120; fi
+echo NODE-ID > "$HOME/.config/dreamference/node-id"
+INSTALLER
+""".replace("NODE-ID", NODE)
+PUSH_TIMEOUT_S = 90
+PUSH_INSTALL_ARGUMENTS = "--role node --no-advertise --no-app --no-model"
+
+
+def _in_container(container: str, script: str, stdin: str = "") -> subprocess.CompletedProcess:
+    """Runs a shell script in the container as the account the push logs in to."""
+    return subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            "-u",
+            CONTAINER_USER,
+            "-e",
+            f"HOME=/home/{CONTAINER_USER}",
+            container,
+            "sh",
+            "-c",
+            script,
+        ],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=False,
+    )
+
+
+class PushTerminal:
+    """`ragon-admin node push` in a process of its own, on a terminal of its own."""
+
+    def __init__(self, port: int, *extra: str) -> None:
+        import pty
+
+        self.screen = ""
+        self.master, terminal = pty.openpty()
+        code = "from dreamference.cli import main; raise SystemExit(main())"
+        # `setsid --ctty` gives it the controlling terminal ssh reads the password from; it execs,
+        # so the process id is the command's.
+        self.process = subprocess.Popen(
+            [
+                "setsid",
+                "--ctty",
+                sys.executable,
+                "-c",
+                code,
+                "node",
+                "push",
+                "127.0.0.1",
+                "--user",
+                CONTAINER_USER,
+                "--ssh-port",
+                str(port),
+                *extra,
+            ],
+            stdin=terminal,
+            stdout=terminal,
+            stderr=terminal,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        )
+        os.close(terminal)
+
+    def _read(self, deadline: float) -> bool:
+        import select
+        import time
+
+        ready, _, _ = select.select([self.master], [], [], max(0, deadline - time.monotonic()))
+        assert ready, f"node push said nothing more within {PUSH_TIMEOUT_S} s: {self.screen!r}"
+        try:
+            data = os.read(self.master, 65536)
+        except OSError:  # EIO: the last process on the terminal is gone.
+            return False
+        self.screen += data.decode(errors="replace")
+        return bool(data)
+
+    def until(self, text: str) -> None:
+        import time
+
+        deadline = time.monotonic() + PUSH_TIMEOUT_S
+        while text not in self.screen:
+            assert self._read(deadline), f"node push ended before {text!r}: {self.screen!r}"
+
+    def type(self, text: str) -> None:
+        os.write(self.master, text.encode())
+
+    def finish(self) -> int:
+        import time
+
+        deadline = time.monotonic() + PUSH_TIMEOUT_S
+        while self._read(deadline):
+            pass
+        return self.process.wait(timeout=PUSH_TIMEOUT_S)
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=10)
+        os.close(self.master)
+
+
+@pytest.fixture
+def push_primary(real_sshd_container, tmp_path):
+    """This machine as a configured primary that trusts the container's host key, with the switch on."""
+    import contextlib
+
+    from dreamference.node.node_settings import NodeSettings
+
+    container, port = real_sshd_container["container"], real_sshd_container["port"]
+    config = Path.home() / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[features]\nnode_pairing_v2 = true\n")
+    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
+    NodeIdentity.path().write_text(PUSH_PRIMARY + "\n")
+    NodeSettings.set_self_primary()
+    host_key = (tmp_path / "sshd-host" / "host_key.pub").read_text()
+    known = Path.home() / ".ssh" / "known_hosts"
+    known.parent.mkdir(parents=True, exist_ok=True)
+    known.write_text(f"[127.0.0.1]:{port} {host_key}")
+    prepared = _in_container(
+        container,
+        'mkdir -p "$HOME/test-bin" && cat > "$HOME/test-bin/curl" && '
+        'chmod 755 "$HOME/test-bin/curl" && rm "$HOME/.config/dreamference/node-id"',
+        PUSH_CURL,
+    )
+    assert prepared.returncode == 0, prepared.stderr
+    terminals: list[PushTerminal] = []
+
+    def push(*extra: str, password: str | None = None) -> PushTerminal:
+        terminal = PushTerminal(port, *extra)
+        terminals.append(terminal)
+        if password is not None:
+            terminal.until("password:")
+            terminal.type(password + "\n")
+        return terminal
+
+    yield push
+    for terminal in terminals:
+        with contextlib.suppress(OSError):
+            terminal.close()
+
+
+def _sshd_accepted(container: str, method: str) -> int:
+    logs = subprocess.run(
+        ["docker", "logs", container], capture_output=True, text=True, timeout=15, check=True
+    )
+    return f"{logs.stdout}{logs.stderr}".count(f"Accepted {method} for {CONTAINER_USER}")
+
+
+def _assert_pushed_and_locked(container: str) -> dict:
+    [record] = NodePairing.paired()
+    assert record["node"] == NODE and record["paired_by_push"] is True
+    assert record["address"] == "127.0.0.1" and record["user"] == CONTAINER_USER
+    _assert_paired_key_runs_only_serve_job(record, container)
+    return record
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_push_with_a_one_time_password_is_interrupted_and_retried_on_a_real_sshd(
+    real_sshd_container, push_primary
+):
+    import signal
+    import time
+
+    container, password = real_sshd_container["container"], real_sshd_container["password"]
+    assert _in_container(container, 'touch "$HOME/hold"').returncode == 0
+    screens = []
+
+    # Interrupted twice while the installer runs: by Ctrl-C on the terminal, which ssh passes on to
+    # the secondary, and by a signal to the command itself.
+    for number, interrupt in enumerate(("ctrl-c", "signal"), start=1):
+        run = push_primary(password=password)
+        run.until("INSTALLER-HELD")
+        arguments = [
+            path.read_bytes()
+            for path in Path("/proc").glob("[0-9]*/cmdline")
+            if path.exists() and os.access(path, os.R_OK)
+        ]
+        assert any(b"BatchMode=yes" in line for line in arguments), "the session's ssh is running"
+        assert not any(password.encode() in line for line in arguments)
+        if interrupt == "ctrl-c":
+            run.type("\x03")
+        else:
+            run.process.send_signal(signal.SIGINT)
+        assert run.finish() == 1, run.screen
+        screens.append(run.screen)
+        expected = "Node installation failed" if interrupt == "ctrl-c" else "Run it again to resume"
+        assert expected in run.screen
+        assert NodePairing.paired() == []
+        _assert_container_artifact_absent(
+            container, f"/home/{CONTAINER_USER}/.ssh/authorized_keys", allow_empty=True
+        )
+        assert _sshd_accepted(container, "password") == number, "one login for each password"
+        # The installer the interruption left behind has gone, so the next run is not locked out.
+        lock = f"/home/{CONTAINER_USER}/.local/state/dreamference/node-push.lock"
+        deadline = time.monotonic() + 15
+        while _in_container(container, f"flock -n {lock} true").returncode:
+            assert time.monotonic() < deadline, "the interrupted install still holds its lock"
+            time.sleep(0.1)
+
+    assert _in_container(container, 'rm "$HOME/hold"').returncode == 0
+    run = push_primary(password=password)
+    assert run.finish() == 0, run.screen
+    screens.append(run.screen)
+    assert _sshd_accepted(container, "password") == 3
+    installs = _in_container(container, 'cat "$HOME/installs"').stdout.splitlines()
+    assert installs == [PUSH_INSTALL_ARGUMENTS] * 3
+    _assert_pushed_and_locked(container)
+
+    # From here on the locked key alone is used: the same push asks for nothing and installs nothing.
+    run = push_primary()
+    assert run.finish() == 0, run.screen
+    screens.append(run.screen)
+    assert "already paired through the locked key" in run.screen
+    assert "password:" not in run.screen
+    assert _sshd_accepted(container, "password") == 3
+    assert _in_container(container, 'wc -l < "$HOME/installs"').stdout.strip() == "3"
+
+    # The password was used and kept nowhere: not on the screen, on the primary or on the secondary.
+    assert not any(password in screen for screen in screens)
+    kept = [path for path in Path.home().rglob("*") if path.is_file() and not path.is_symlink()]
+    assert NodePairing.record_path(NODE) in kept
+    assert not [path for path in kept if password.encode() in path.read_bytes()]
+    found = _in_container(container, 'grep -rlFf - "$HOME" /tmp', password + "\n")
+    assert (found.returncode, found.stdout) == (1, ""), found.stderr
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_push_with_an_existing_key_on_a_real_sshd_leaves_only_the_locked_key_added(
+    real_sshd_container, push_primary, tmp_path
+):
+    container = real_sshd_container["container"]
+    identity = tmp_path / "existing-key"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "existing", "-f", str(identity)],
+        timeout=15,
+        check=True,
+    )
+    public_key = identity.with_suffix(".pub").read_text()
+    enrolled = _in_container(
+        container,
+        'umask 077; mkdir -p "$HOME/.ssh" && cat > "$HOME/.ssh/authorized_keys"',
+        public_key,
+    )
+    assert enrolled.returncode == 0, enrolled.stderr
+
+    run = push_primary("--identity", str(identity))
+    assert run.finish() == 0, run.screen
+    assert "password:" not in run.screen and _sshd_accepted(container, "password") == 0
+    record = _assert_pushed_and_locked(container)
+    keys = _in_container(container, 'cat "$HOME/.ssh/authorized_keys"').stdout
+    owner, locked = keys.splitlines()
+    assert owner == public_key.strip()
+    assert "node serve-job --key " in locked and "restrict," in locked
+
+    # The owner's key is not needed any more, for the next push or for the node's operations.
+    identity.unlink()
+    assert (
+        _in_container(container, 'sed -i "/ existing$/d" "$HOME/.ssh/authorized_keys"').returncode
+        == 0
+    )
+    _assert_paired_key_runs_only_serve_job(record, container)
+    run = push_primary()
+    assert run.finish() == 0, run.screen
+    assert "already paired through the locked key" in run.screen
