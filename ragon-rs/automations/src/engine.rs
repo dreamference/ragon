@@ -386,6 +386,17 @@ pub(crate) fn file_validate(file: &AutomationFile) -> Result<()> {
                     "heartbeat target_thread_id must not be empty".to_owned(),
                 ));
             }
+            if tid != tid.trim()
+                || tid.len() > MAX_ID_LEN
+                || tid.contains(['/', '\\'])
+                || matches!(tid.as_str(), "." | "..")
+                || tid.contains("://")
+                || tid.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return Err(AutomationError::Validation(format!(
+                    "invalid heartbeat target_thread_id '{tid}'"
+                )));
+            }
             if let Some(dest) = &file.destination
                 && dest != "thread"
             {
