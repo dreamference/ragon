@@ -56,6 +56,8 @@ def runner(request, monkeypatch) -> str:
     `ragon-admin` is a Linux install; Windows and macOS nodes carry no Python `ragon-admin` and run
     `ragon admin-exec`, the launcher's own runner.
     """
+    if request.param == "ragon-admin" and sys.platform != "linux":
+        pytest.skip("ragon-admin runs long Admin actions as systemd jobs: Linux only")
     program = (
         RAGON if request.param == "native" else str(Path(sys.executable).with_name("ragon-admin"))
     )
