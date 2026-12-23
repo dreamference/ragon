@@ -164,6 +164,21 @@ describe("the look", () => {
     expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.page-hero-actions \{ display: flex; \} \}/);
   });
 
+  it("sets a Settings card's label dark over it, its text in a 510px column and its lines in from the edges (tracker #965)", () => {
+    expect(rules).toMatch(/\.setting-card-title \{ margin: 0 0 12px;[^}]*font-size: 14px; font-weight: 500; line-height: 21px; color: var\(--text\); \}/);
+    expect(rules).toMatch(/\.setting-card:has\(> \.setting-card-title\) \{ margin-top: 36px; \}/);
+    expect(rules).toMatch(/\.setting-text \{[^}]*max-width: 510px;/);
+    expect(rules).toMatch(/\.setting-row \+ \.setting-row,[^{]*\{ background: linear-gradient\(var\(--line\), var\(--line\)\) center top \/ calc\(100% - 32px\) 1px no-repeat; \}/);
+    expect(rules).toMatch(/\.settings-page h3:first-child \+ p \{ margin: -12px 0 24px; font-size: 14px; line-height: 24px; color: var\(--muted\); \}/);
+    expect(rules).toMatch(/\.switch \{[^}]*width: 32px; height: 20px;[^}]*transition: background var\(--motion-fast\) cubic-bezier\(0, 0, 0\.2, 1\); \}/);
+    expect(rules).toMatch(/\.switch:checked::after \{ inset-inline-start: 14px; \}/);
+  });
+
+  it("marks the chosen chat and the chosen command with one light grey, and an empty list in quiet 14px (tracker #965)", () => {
+    for (const row of ["\\.thread-row\\.selected", "\\.command-menu li\\.selected, [^{]*"]) expect(rules).toMatch(new RegExp(`\\n${row} ?\\{ background: light-dark\\(color-mix\\(in srgb, var\\(--text\\) 5\\.5%, transparent\\), var\\(--selected\\)\\); \\}`));
+    expect(rules).toMatch(/\n\.empty\.small \{ color: var\(--faint\); font-size: 14px; margin: 0; padding: 8px; \}/);
+  });
+
   it("tints lines, hover and selection with the ink, veils lightly, and keeps corners to one set (tracker #963)", () => {
     const [light, dark] = [block(":root"), block(':root[data-theme="dark"]')];
     expect(["--line", "--line-strong", "--hover", "--selected", "--scrim"].map((token) => light.get(token)))

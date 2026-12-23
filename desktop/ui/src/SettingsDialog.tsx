@@ -639,8 +639,9 @@ function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
   return (
     <>
       <h3>Configuration</h3>
+      <p>What a new chat starts from, shared with ragon.</p>
       <SettingCard>
-        <SettingRow title="Open config.toml" note="Kept in config.toml, shared with ragon; a new chat starts from these.">
+        <SettingRow title="Open config.toml" note="The file these choices are kept in.">
           <button onClick={() => bridge.openConfig().catch(notice)}>Open config.toml</button>
         </SettingRow>
         {select("Approval policy", "When the agent asks before it acts.", "approval_policy", APPROVAL_POLICIES, "on-request")}
@@ -699,7 +700,7 @@ function Personalization(props: SettingsProps) {
           <textarea className="personal" rows={14} value={text} aria-label="Personal instructions" onChange={(event) => { setText(event.target.value); setSaved(false); }}
             placeholder="For example: answer in British English; prefer small commits." />
           <div className="buttons dialog-buttons">
-            <button className="primary" disabled={!loaded} onClick={() => bridge.writePersonal(text).then(() => setSaved(true)).catch(notice)}>Save</button>
+            <button disabled={!loaded} onClick={() => bridge.writePersonal(text).then(() => setSaved(true)).catch(notice)}>Save</button>
             {saved ? <span className="dialog-note">Saved. New chats read it.</span> : null}
           </div>
         </SettingRow>
@@ -1158,7 +1159,7 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
             </label>
             {file.cut ? <p className="dialog-note">Too long to edit here; open it from ~/.ragon/memories/.</p> : (
               <div className="buttons">
-                <button className="primary" disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text).then(() => bridge.memoryFiles.list()).then((list) => {
+                <button disabled={!changed} onClick={() => void bridge.memoryFiles.save(file.name, text).then(() => bridge.memoryFiles.list()).then((list) => {
                   // Only the saved file's draft goes: what is being written in the others stays.
                   setFiles(list);
                   setDrafts(({ [file.name]: _saved, ...rest }) => rest);

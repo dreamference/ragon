@@ -103,6 +103,25 @@ describe("every Settings group is the one card", () => {
     expect(wipe?.querySelector("svg path")).not.toBeNull();
   });
 
+  it("Personalization saves with a plain button, and Configuration says under its title what it is (tracker #965)", async () => {
+    await show("personalization");
+    expect([...main().querySelectorAll("button")].filter((button) => button.textContent === "Save").length).toBeGreaterThan(1);
+    expect(main().querySelector("button.primary")).toBeNull();
+    await show("configuration");
+    expect(main().querySelector("h3 + p")?.textContent).toBe("What a new chat starts from, shared with ragon.");
+  });
+
+  it("Hooks has its line under the title and reads the hooks again on Reload hooks (tracker #965)", async () => {
+    const request = vi.fn(async (_method: string) => ({ data: [] }));
+    await show("hooks", { customize: { client: { request }, listen: () => () => {}, cwd: null, airgapped: false } as unknown as SettingsProps["customize"] });
+    const asked = () => request.mock.calls.filter(([method]) => method === "hooks/list").length;
+    const before = asked();
+    const reload = main().querySelector<HTMLButtonElement>(".page-subtitle > p + button")!;
+    expect(reload.textContent).toBe("Reload hooks");
+    await act(async () => reload.click());
+    expect(asked()).toBe(before + 1);
+  });
+
   it("with memories off the three switches under it wait", async () => {
     await show("personalization", { readConfig: async () => ({}) });
     expect(box("Memories")?.disabled).toBe(false);
