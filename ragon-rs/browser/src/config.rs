@@ -145,11 +145,17 @@ impl OriginAccessTiers {
     }
 }
 
+/// Set to `1` by a chat's own settings (web/policy.json `browserThreadConfig`) on that chat's browser
+/// server: the user named `@Browser` in it while their settings have browser use off (tracker #526).
+pub const CHAT_ON_ENV: &str = "RAGON_BROWSER_CHAT_ON";
+
 /// A snapshot of the user configuration and managed requirements.
 #[derive(Default)]
 pub struct BrowserConfig {
     user: UserDocument,
     managed: RequirementsDocument,
+    /// This process serves a chat that was switched on by name ([`CHAT_ON_ENV`]).
+    chat_on: bool,
 }
 
 impl BrowserConfig {
@@ -159,15 +165,19 @@ impl BrowserConfig {
         Ok(Self {
             user: read_document(&codex_home.join("config.toml"))?,
             managed: read_document(requirements_file)?,
+            chat_on: std::env::var_os(CHAT_ON_ENV).is_some_and(|value| value == "1"),
         })
     }
 
+    /// Whether browser use is on: a managed requirement decides first, then the chat this process
+    /// serves, then the user's settings.
     pub fn enabled(&self) -> bool {
         self.managed.allow_browser_and_computer_use != Some(false)
             && self
                 .managed
                 .features
                 .browser_use
+                .or(self.chat_on.then_some(true))
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
     }
@@ -518,8 +528,31 @@ mod tests {
             let config = BrowserConfig {
                 user: toml::from_str(user).unwrap(),
                 managed: toml::from_str(managed).unwrap(),
+                chat_on: false,
             };
             assert_eq!(config.summaries_enabled(), expected, "{user:?} {managed:?}");
+        }
+    }
+
+    #[test]
+    fn a_chat_switched_on_by_name_beats_the_users_setting_and_never_a_requirement() {
+        let off = "[features]\nbrowser_use = false";
+        for (user, managed, chat_on, expected) in [
+            (off, "", false, false),
+            (off, "", true, true),
+            ("", "", true, true),
+            (off, off, true, false),
+            ("", off, true, false),
+            (off, "[feature_requirements]\nbrowser_use = false", true, false),
+            (off, "allow_browser_and_computer_use = false", true, false),
+            (off, "allow_browser_and_computer_use = false\n[features]\nbrowser_use = true", true, false),
+        ] {
+            let config = BrowserConfig {
+                user: toml::from_str(user).unwrap(),
+                managed: toml::from_str(managed).unwrap(),
+                chat_on,
+            };
+            assert_eq!(config.enabled(), expected, "{user:?} {managed:?} {chat_on}");
         }
     }
 

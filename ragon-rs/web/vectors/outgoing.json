@@ -970,7 +970,8 @@
           "cwd": "/work/repo",
           "config": {
             "features.browser_use": true,
-            "mcp_servers.ragon_browser.enabled": true
+            "mcp_servers.ragon_browser.enabled": true,
+            "mcp_servers.ragon_browser.env.RAGON_BROWSER_CHAT_ON": "1"
           }
         }
       }
