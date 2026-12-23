@@ -31,6 +31,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         let settings = crate::compaction::dreamference_settings();
         env.set_time_limit(&settings, started);
         env.set_short_context(&settings);
+        env.set_effort_rule(&settings);
         bind_trusted_record(&mut env, &discover(), config.as_deref());
     }
     match args.first().map(String::as_str) {

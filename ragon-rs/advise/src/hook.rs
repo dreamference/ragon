@@ -67,6 +67,7 @@ pub struct Env {
     pub skip_file: PathBuf,
     pub cap_chars: usize,
     pub short_context: bool,
+    effort_rule: bool,
 }
 
 impl Env {
@@ -86,12 +87,20 @@ impl Env {
             skip_file: home.join("skip"),
             cap_chars: packet::DEFAULT_CAP_CHARS,
             short_context: false,
+            effort_rule: false,
         }
     }
 
     pub fn set_short_context(&mut self, settings: &toml::Table) {
         self.short_context = settings.get("features")
             .and_then(|features| features.get("advisor_short_context"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+    }
+
+    pub fn set_effort_rule(&mut self, settings: &toml::Table) {
+        self.effort_rule = settings.get("features")
+            .and_then(|features| features.get("advisor_effort_rule"))
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
     }
@@ -164,7 +173,7 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, system: &'static str, user: Option<String>) -> Result<Answer, Ended> {
+fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'static str) -> Result<Answer, Ended> {
     let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
@@ -206,7 +215,7 @@ fn consult(env: &Env, system: &'static str, user: Option<String>) -> Result<Answ
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
         loop {
-            let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, remaining()?) {
+            let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, effort, remaining()?) {
                 Ok(content) => content,
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
@@ -282,7 +291,7 @@ fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce()
         (packet::SYSTEM_PROMPT, full())
     };
     let started = Instant::now();
-    let result = consult(env, system, user);
+    let result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question));
     (result, started.elapsed().as_millis())
 }
 
