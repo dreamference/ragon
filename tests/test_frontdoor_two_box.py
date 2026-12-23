@@ -7,6 +7,7 @@ the suite works and is red when the product is not right. It is no two-box run: 
 """
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -106,12 +107,41 @@ class Control:
         return [sys.executable, "-c", CONTROL, url]
 
 
+class Elsewhere:
+    """A client on another machine, for a node that has only this one: it names its address."""
+
+    def __init__(self, box):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def relay(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                headers = {**dict(self.headers.items()), "X-Ragon-Peer": "192.0.2.9"}
+                link = http.client.HTTPConnection("127.0.0.1", box.port, timeout=30)
+                link.request(self.command, self.path, body, headers)
+                answer = link.getresponse()
+                said = answer.read()
+                link.close()
+                self.send_response(answer.status)
+                self.send_header("Content-Length", str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+
+            do_GET = do_POST = relay  # noqa: N815 - the server's names for it
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+
 class Rig:
     """The cluster and its cluster file."""
 
     def __init__(self, front, boxes, door_port, folder):
         self.front, self.boxes, self.folder = front, boxes, folder
         self.control = Control(boxes)
+        self.elsewhere = {node_id: Elsewhere(box) for node_id, box in boxes.items()}
         self.data = {
             "door": f"https://{HOST}",
             "connect": f"127.0.0.1:{door_port}",
@@ -124,9 +154,9 @@ class Rig:
                 node_id: {
                     "stop": self.control.command("stop", node_id),
                     "start": self.control.command("start", node_id),
-                    "direct": f"http://127.0.0.1:{box.port}",
+                    "direct": self.elsewhere[node_id].url,
                 }
-                for node_id, box in boxes.items()
+                for node_id in boxes
             },
             "slow_prompt_words": 20_000,
             "limit_s": 15,
@@ -178,7 +208,9 @@ def rig(nodes, tmp_path):  # noqa: F811 - the fixture above
         )
         for node_id, name in ((NODE, "a"), (OTHER, "b"))
     }
-    for box in boxes.values():
+    for node_id, box in boxes.items():
+        paired = {"node_id": node_id, "secondary": True, "follows_name": "the primary"}
+        (box.folder / "node.json").write_text(json.dumps(paired))
         box.until(lambda box=box: box.is_open(box.link))
     front.stop()
     front.accounts = accounts.server_address[1]
@@ -204,7 +236,9 @@ def rig(nodes, tmp_path):  # noqa: F811 - the fixture above
         )
     made = Rig(front, boxes, listener.getsockname()[1], tmp_path)
     yield made
-    made.control.server.shutdown()
+    for server in (made.control.server, *(client.server for client in made.elsewhere.values())):
+        server.shutdown()
+        server.server_close()
     door.terminate()
     door.wait(20)
     listener.close()
@@ -296,6 +330,14 @@ def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(r
     code, (row,), said = rig.run("queue-when-all-seats-are-taken")
     assert (code, row["result"]) == (suite.RED, "fail"), said
     assert "a request ran although all seats were taken" in row["detail"], said
+
+
+def test_a_node_that_answers_a_client_is_red(rig):
+    for node_id, box in rig.boxes.items():  # as a machine that is no paired node
+        (box.folder / "node.json").write_text(json.dumps({"node_id": node_id}))
+    code, (row,), said = rig.run("node-takes-the-primary-only")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "a node answers a client" in row["detail"], said
 
 
 def test_a_node_whose_stop_reports_a_failure_is_started_again(rig):
@@ -566,8 +608,11 @@ def self_signed(tmp_path):
 
 
 @pytest.mark.parametrize(("trusted", "result"), [("node", "expected-fail"), ("old", "fail")])
-def test_a_certificate_that_fails_its_check_is_no_refusal(self_signed, trusted, result):
+def test_a_certificate_that_fails_its_check_is_no_refusal(
+    monkeypatch, self_signed, trusted, result
+):
     """The node answers clients; with an outdated `direct_ca` the probe never gets that far."""
+    monkeypatch.setattr(suite, "OPEN_ISSUES", {"node-takes-the-primary-only": 1118})
 
     class Open(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -614,7 +659,8 @@ def test_a_certificate_that_fails_its_check_is_no_refusal(self_signed, trusted, 
         (403, 500, "fail"),
     ],
 )
-def test_a_node_must_refuse_a_model_request_too(lists, answers, result):
+def test_a_node_must_refuse_a_model_request_too(monkeypatch, lists, answers, result):
+    monkeypatch.setattr(suite, "OPEN_ISSUES", {"node-takes-the-primary-only": 1118})
     asked = Told()
     asked.cluster = type("Cluster", (), {"nodes": {"n": {"direct": "https://n"}}, "limit_s": 1})
     asked.takes_requests = lambda _: True
