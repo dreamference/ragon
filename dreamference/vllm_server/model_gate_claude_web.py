@@ -63,7 +63,10 @@ CHARS_A_TOKEN: Final[int] = 4
 CUT_PAGE: Final[str] = "\n\n[The page goes on after this point.]"
 
 SOCKET: Final[tuple[str, str]] = ("runtime", "web.sock")
-SERVICE_TIMEOUT_S: Final[float] = 160.0
+# More than the service's own wait and run together, so that it is the one to answer.
+SERVICE_TIMEOUT_S: Final[float] = 190.0
+# One request's calls in the service at a time: it serves the others beside it.
+AT_ONCE: Final[int] = 4
 ANSWER_LIMIT: Final[int] = 4 << 20
 
 UNAVAILABLE: Final[str] = "unavailable"
@@ -204,6 +207,7 @@ class ModelGateClaudeWeb:
         Raises:
             WebRefusalError: For a tool or a conversation the API refuses.
         """
+        cls.check_blocks(record.get("messages"))
         listed = record.get("tools")
         tools = cls.declared(listed if isinstance(listed, list) else [])
         messages = record.get("messages")
@@ -295,7 +299,7 @@ class ModelGateClaudeWeb:
                 raise WebRefusalError(f"{where}.{key}.type: not a known choice")
             if kind not in filters:
                 continue
-            known = kinds["client" if key == SOURCES[1] else "server"]
+            known = [*kinds["client" if key == SOURCES[1] else "server"]]
             named = rule.get("tools")
             for one in named if isinstance(named, list) else [None]:
                 if not isinstance(one, dict) or one.get("name") not in known:
@@ -305,6 +309,35 @@ class ModelGateClaudeWeb:
         return given
 
     # -- the conversation ----------------------------------------------------------------------
+
+    @classmethod
+    def check_blocks(cls, messages: object) -> None:
+        """Refuses a block whose type, name or ids are no text, before anything is looked up by one.
+
+        Raises:
+            WebRefusalError: For such a block.
+        """
+        for index, message in enumerate(messages if isinstance(messages, list) else []):
+            content = message.get("content") if isinstance(message, dict) else None
+            for place, block in enumerate(content if isinstance(content, list) else []):
+                if isinstance(block, dict) and (wrong := cls.misshapen(block)):
+                    raise WebRefusalError(f"messages.{index}.content.{place}.{wrong}")
+
+    @classmethod
+    def misshapen(cls, block: dict[str, Any]) -> str:
+        """The first field of a block that is not of its type, with what it should be; or ""."""
+        kind = block.get("type")
+        texts = ["type"]
+        if kind == SERVER_USE:
+            texts += ["id", "name"]
+        elif isinstance(kind, str) and kind in RESULT_TYPES:
+            texts.append("tool_use_id")
+        for name in texts:
+            if not isinstance(block.get(name, ""), str):  # One that is missing is no key.
+                return f"{name}: Input should be a valid string"
+        if kind == SERVER_USE and not isinstance(block.get("input", {}), dict):
+            return "input: Input should be an object"
+        return ""
 
     @classmethod
     def blocks(cls, message: object, role: str) -> list[dict[str, Any]]:
@@ -401,14 +434,21 @@ class ModelGateClaudeWeb:
         if tool.max_uses is not None and self.used[tool.name] > tool.max_uses:
             return None, USED_UP
         given = use.get("input")
-        wanted = given.get("url" if tool.name == FETCH else "query") if given else None
+        given = given if isinstance(given, dict) else {}
+        wanted = given.get("url" if tool.name == FETCH else "query")
         if not isinstance(wanted, str) or not wanted.strip():
             return None, INVALID
         code = self.barred(tool, wanted)
         if code:
             return None, code
         if tool.name == FETCH:
-            return {"tool": FETCH, "url": wanted.strip(), "max_chars": tool.page_chars}, ""
+            return {
+                "tool": FETCH,
+                "url": wanted.strip(),
+                "max_chars": tool.page_chars,
+                "allowed": tool.allowed,
+                "blocked": tool.blocked,
+            }, ""
         return {
             "tool": SEARCH,
             "query": self.query(wanted, tool.allowed),
@@ -758,9 +798,13 @@ class ModelGateClaudeWeb:
     async def run(self, state_dir: str, uses: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         """The result blocks of some calls, in their order; those that may run do so together."""
         asked = [(use, *self.request(use)) for use in uses]
-        told = await asyncio.gather(
-            *(self.ask(state_dir, wanted) for _, wanted, _ in asked if wanted is not None)
-        )
+        turn = asyncio.Semaphore(AT_ONCE)
+
+        async def ask(wanted: dict[str, Any]) -> dict[str, Any]:
+            async with turn:
+                return await self.ask(state_dir, wanted)
+
+        told = await asyncio.gather(*(ask(wanted) for _, wanted, _ in asked if wanted is not None))
         answers = iter(told)
         return [
             self.error(use, code) if wanted is None else self.result(use, next(answers))

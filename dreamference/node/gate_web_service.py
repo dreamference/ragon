@@ -4,29 +4,36 @@ The gate runs in a container without `ragon-search`, `ragon-fetch` or the air-ga
 user service runs them for it. It listens on a Unix socket in the folder only this user and the
 gate's container can open, answers one JSON line to one JSON line, and exists only while
 `[features] claude_api` is on. Every request asks for the air-gap level anew, a fetch reaches public
-addresses only (`ragon-fetch --public-only`), and a failure's details stay in this service's log:
-whoever calls the API is told the kind of failure, not what the node's network looks like.
+addresses only (`ragon-fetch --public-only`), and a failure is told by its kind alone: whoever
+calls the API does not learn what the node's network looks like, and the log does not learn what a
+client searched for or read (DREAMFERENCE_LOGGING.md §7.4). A program runs only while its client
+is there: a request whose connection has closed leaves the queue, and its program is ended.
 """
 
 import asyncio
+import contextlib
 import json
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.mcp_server.web_tools import AIRGAPPED_ON, WebTools
+from dreamference.node.gate_web_job import GateWebJob
 
 UNIT: Final[str] = "ragon-gate-web.service"
 SOCKET: Final[str] = "web.sock"
 SYSTEMCTL_TIMEOUT_S: Final[float] = 60.0
 REQUEST_TIMEOUT_S: Final[float] = 10.0
-# The programs one request each; more wait here, so a client cannot fill the node with them.
+# The programs that run at once; a few more requests wait, for a while, and the rest are refused.
 AT_ONCE: Final[int] = 4
-LINE_LIMIT: Final[int] = 1 << 16
+MOST_WAITING: Final[int] = 16
+QUEUE_TIMEOUT_S: Final[float] = 30.0
+LINE_LIMIT: Final[int] = 1 << 20  # A request brings its domain lists.
 MOST_RESULTS: Final[int] = 50
 
 SEARCH: Final[str] = "web_search"
@@ -38,6 +45,7 @@ INVALID: Final[str] = "invalid_tool_input"
 NOT_ALLOWED: Final[str] = "url_not_allowed"
 NOT_ACCESSIBLE: Final[str] = "url_not_accessible"
 UNSUPPORTED: Final[str] = "unsupported_content_type"
+TOO_MANY: Final[str] = "too_many_requests"
 AIRGAPPED: Final[str] = (
     "Web access is off on this node: its air-gap level is on (`/airgapped on`), so nothing was "
     "sent. Only the node's user can change that."
@@ -45,6 +53,19 @@ AIRGAPPED: Final[str] = (
 NO_ANSWER: Final[str] = "The node's web service could not run this."
 NO_SEARCH: Final[str] = "The node's search service did not answer."
 PRIVATE: Final[str] = "The node fetches public addresses only."
+BUSY: Final[dict[str, str]] = {
+    "error_code": TOO_MANY,
+    "message": "The node runs as many searches and fetches as it can. Try again later.",
+}
+# What `ragon-fetch --public-only` says of an address it refused.
+REFUSED: Final[dict[str, tuple[str, str]]] = {
+    "not_public": (NOT_ALLOWED, PRIVATE),
+    "not_allowed": (NOT_ALLOWED, "The address led outside the domains this request allows."),
+    "proxied": (
+        UNAVAILABLE,
+        "This node reaches the web through a proxy, which a fetch for the API does not use.",
+    ),
+}
 NOT_TEXT: Final[str] = "not text: "
 FAILED: Final[str] = "request failed: "
 HTTP_STATUS: Final[re.Pattern[str]] = re.compile(r"request failed: HTTP (\d{3}) ")
@@ -133,17 +154,24 @@ class GateWebService:
         """
         if shutil.which("systemctl") is None or not (cls.unit_dir() / UNIT).is_file():
             return True
-        return cls.systemctl("disable", "--now", UNIT) == 0
+        stopped = cls.systemctl("disable", "--now", UNIT) == 0
+        if not stopped:
+            print(  # noqa: T201 - console output of server start and stop
+                "⚠️  The gate's web service did not stop and still answers on its socket: "
+                f"systemctl --user disable --now {UNIT}"
+            )
+        return stopped
 
     # -- the answers ---------------------------------------------------------------------------
 
     @classmethod
-    def answer(cls, asked: object) -> dict[str, Any]:
+    def answer(cls, asked: object, job: GateWebJob) -> dict[str, Any]:
         """The answer to one request.
 
         Args:
             asked: `{"tool": "web_search", "query", "max_results"}` or
-                `{"tool": "web_fetch", "url", "max_chars"}`.
+                `{"tool": "web_fetch", "url", "max_chars", "allowed", "blocked"}`.
+            job: Takes the program that is run.
 
         Returns:
             dict[str, Any]: What the program printed, or `error_code` (the API's) and `message`.
@@ -153,23 +181,33 @@ class GateWebService:
         if record.get("tool") == SEARCH and isinstance(query, str):
             most = record.get("max_results")
             wanted = min(most, MOST_RESULTS) if type(most) is int else MOST_RESULTS
-            return cls.told(WebTools.search(query, wanted), cls.search_failure)
+            return cls.told(WebTools.search(query, wanted, started=job.started), cls.search_failure)
         if record.get("tool") == FETCH and isinstance(url, str):
             most = record.get("max_chars")
             limit = {"max_chars": most} if type(most) is int else {}
-            return cls.told(WebTools.fetch(url, public_only=True, **limit), cls.fetch_failure)
+            allowed, blocked = (record.get(name, []) for name in ("allowed", "blocked"))
+            if cls.are_domains(allowed) and cls.are_domains(blocked):
+                page = WebTools.fetch_public(
+                    url, domains=(allowed, blocked), started=job.started, **limit
+                )
+                return cls.told(page, cls.fetch_failure)
         return {"error_code": INVALID, "message": "This is not a search or a fetch."}
 
     @classmethod
+    def are_domains(cls, value: object) -> bool:
+        """Whether this is a list of texts; a rule that cannot be read is not dropped."""
+        return isinstance(value, list) and all(isinstance(entry, str) for entry in value)
+
+    @classmethod
     def told(cls, outcome: dict[str, Any], failure: Any) -> dict[str, Any]:  # noqa: ANN401 - a classmethod
-        """An outcome for the gate; a failure's own words go to the log only."""
+        """An outcome for the gate; a failure's own words can name what was read, and go nowhere."""
         if outcome.get("airgapped") == AIRGAPPED_ON:
             return {"error_code": UNAVAILABLE, "message": AIRGAPPED}
         error = outcome.get("error")
         if error is None:
             return outcome
         code, message = failure(outcome, str(error))
-        cls.log(f"{code}: {str(error)[:300]!r}")
+        cls.log(f"{code}: {message}")
         return {"error_code": code, "message": message}
 
     @classmethod
@@ -180,8 +218,8 @@ class GateWebService:
     @classmethod
     def fetch_failure(cls, outcome: dict[str, Any], error: str) -> tuple[str, str]:
         """The API's code and a sentence for a fetch that failed."""
-        if outcome.get("not_public") is True:
-            return NOT_ALLOWED, PRIVATE
+        if (refused := REFUSED.get(str(outcome.get("refused")))) is not None:
+            return refused
         if error.startswith(NOT_TEXT):
             return UNSUPPORTED, "The address does not answer with text."
         if status := HTTP_STATUS.match(error):
@@ -201,21 +239,58 @@ class GateWebService:
     # -- the socket ----------------------------------------------------------------------------
 
     @classmethod
+    async def while_there(
+        cls, reader: asyncio.StreamReader, work: Awaitable[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """The work's answer; None, the work given up, when the client closes the connection."""
+
+        async def left() -> None:
+            with contextlib.suppress(OSError):  # A connection that broke has closed too.
+                while await reader.read(LINE_LIMIT):
+                    pass
+
+        doing, leaving = asyncio.ensure_future(work), asyncio.create_task(left())
+        try:
+            await asyncio.wait({doing, leaving}, return_when=asyncio.FIRST_COMPLETED)
+            return doing.result() if doing.done() else None
+        finally:
+            doing.cancel()
+            leaving.cancel()
+
+    @classmethod
     async def serve(cls, path: Path) -> asyncio.Server:
         """Listens on `path`, open to this user only."""
         turn = asyncio.Semaphore(AT_ONCE)
+        waiting: set[GateWebJob] = set()
+
+        async def queued(asked: object, job: GateWebJob) -> dict[str, Any]:
+            if len(waiting) >= MOST_WAITING:
+                return BUSY
+            waiting.add(job)
+            try:
+                async with asyncio.timeout(QUEUE_TIMEOUT_S):
+                    await turn.acquire()
+            except TimeoutError:
+                return BUSY
+            finally:
+                waiting.discard(job)
+            try:
+                return await asyncio.to_thread(cls.answer, asked, job)
+            finally:
+                turn.release()
 
         async def one(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            job = GateWebJob()
             try:
-                line = await asyncio.wait_for(reader.readline(), REQUEST_TIMEOUT_S)
-                asked = json.loads(line)
-                async with turn:
-                    told = await asyncio.to_thread(cls.answer, asked)
-                writer.write(json.dumps(told).encode("utf-8") + b"\n")
-                await writer.drain()
+                asked = json.loads(await asyncio.wait_for(reader.readline(), REQUEST_TIMEOUT_S))
+                told = await cls.while_there(reader, queued(asked, job))
+                if told is not None:
+                    writer.write(json.dumps(told).encode("utf-8") + b"\n")
+                    await writer.drain()
             except (OSError, ValueError, TimeoutError) as error:
                 cls.log(f"a request was not answered: {type(error).__name__}")
             finally:
+                job.stop()
                 writer.close()
 
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)

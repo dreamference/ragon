@@ -2698,6 +2698,7 @@ class VLLMServerManager:
                     )
                     cmd = self.build_launch_command(**launch, gate=False)
                 ModelGate.remove(port)
+                ModelGate.stop_web()  # One left from a launch with the gate.
 
         _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
 

@@ -5,14 +5,17 @@ engine (`fixtures/recorded_engine.py`), `ragon-search`, `ragon-fetch` and `ragon
 """
 
 import asyncio
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
 import tempfile
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -21,8 +24,10 @@ if os.name == "nt":
     pytest.skip("the gate and its Unix socket run on Linux", allow_module_level=True)
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+from picture_web import PictureWeb, level_off
 from recorded_engine import MODEL, chunks, completion
-from test_model_gate_claude import ASK, Gate
+from test_model_gate import _quiet_start
+from test_model_gate_claude import ASK, OLD, Gate
 from test_model_gate_claude_stream import assembled, kinds, stream
 
 from dreamference.config.airgapped_resolver import AirgappedResolver
@@ -30,10 +35,23 @@ from dreamference.mcp_server import web_tools
 from dreamference.node import gate_web_service
 from dreamference.node.gate_web_service import AIRGAPPED, GateWebService
 from dreamference.node.node_settings import NodeSettings
-from dreamference.vllm_server import model_gate
+from dreamference.vllm_server import model_gate, model_gate_claude_route
 from dreamference.vllm_server import model_gate_claude_web as web
+from dreamference.vllm_server.model_gate_claude_stream import ModelGateClaudeStream
+from dreamference.vllm_server.model_gate_claude_thinking import ModelGateClaudeThinking
 from dreamference.vllm_server.model_gate_claude_web import ModelGateClaudeWeb as Web
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+# As the vendor's reference has them, not as the code under test does.
+VERSIONS = {
+    "web_search": ("web_search_20250305", "web_search_20260209", "web_search_20260318"),
+    "web_fetch": (
+        "web_fetch_20250910",
+        "web_fetch_20260209",
+        "web_fetch_20260309",
+        "web_fetch_20260318",
+    ),
+}
 SEARCH = {"type": "web_search_20250305", "name": "web_search"}
 FETCH = {"type": "web_fetch_20250910", "name": "web_fetch"}
 CLOCK = {"name": "clock", "input_schema": {"type": "object", "properties": {}}}
@@ -76,10 +94,12 @@ class Node:
             GateWebService, "log", classmethod(lambda cls, line: self.lines.append(line))
         )
         self.socket = self.gate.state / "runtime" / "web.sock"
-        serving = asyncio.run_coroutine_threadsafe(
-            GateWebService.serve(self.socket), self.gate.loop
-        )
-        self.service = serving.result(10)
+        self.service = None
+        if switched_on:
+            serving = asyncio.run_coroutine_threadsafe(
+                GateWebService.serve(self.socket), self.gate.loop
+            )
+            self.service = serving.result(10)
 
     def script(self, name, body):
         path = self.bin / name
@@ -110,7 +130,8 @@ class Node:
             self.engine.queue(answer)
 
     def close(self):
-        self.gate.loop.call_soon_threadsafe(self.service.close)
+        if self.service is not None:
+            self.gate.loop.call_soon_threadsafe(self.service.close)
         self.gate.stop()
         shutil.rmtree(self.folder)
 
@@ -139,7 +160,7 @@ def streamed(answer):
     """The same answer as the engine streams it."""
     choice = answer["choices"][0]
     said = choice["message"]
-    deltas = [{"content": said["content"]}] if said.get("content") else []
+    deltas = [{name: said[name]} for name in ("reasoning_content", "content") if said.get(name)]
     for index, call in enumerate(said.get("tool_calls") or []):
         deltas.append({"tool_calls": [{"index": index, **call}]})
     return chunks(*deltas, finish=choice["finish_reason"], usage=answer["usage"])
@@ -277,7 +298,8 @@ def test_a_node_that_cannot_tell_its_level_sends_nothing(node):
 
 
 def test_every_dated_version_is_offered_and_the_wrong_name_refused(node):
-    for kind, name in web.TYPES.items():
+    versions = [(kind, name) for name, kinds in VERSIONS.items() for kind in kinds]
+    for kind, name in versions:
         chat, compat = node.gate.sent(tools=[{"type": kind, "name": name}])
         assert chat["tools"][0]["function"]["name"] == name
         assert compat == f"mapped={kind}"
@@ -304,6 +326,7 @@ def test_with_the_switch_off_there_is_no_route_and_no_service(monkeypatch, tmp_p
         status, _, _ = node.gate.ask(tools=[SEARCH])
         assert status == 404
         assert node.engine.generated == [] and node.ran("ragon-search") == []
+        assert not node.socket.exists()
     finally:
         node.close()
 
@@ -434,7 +457,12 @@ def test_the_domain_lists_hold_for_a_fetch_and_for_where_it_leads(node):
         return body["content"][1]["content"].get("error_code")
 
     assert fetched(allowed_domains=["example.com"]) is None
-    assert fetched(blocked_domains=["other.test"]) is None
+    assert fetched(blocked_domains=["other.test", "b.test"]) is None
+    # The program gets the lists, for it alone sees where each redirect leads.
+    assert [line[2:-4] for line in node.ran("ragon-fetch")] == [
+        ["--allow-domain=example.com"],
+        ["--block-domain=other.test", "--block-domain=b.test"],
+    ]
     runs = len(node.ran("ragon-fetch"))
     assert fetched(allowed_domains=["other.test"]) == "url_not_allowed"
     assert fetched(blocked_domains=["example.com"]) == "url_not_allowed"
@@ -551,7 +579,9 @@ def test_an_address_a_search_or_a_page_gave_may_be_fetched_next(node):
 @pytest.mark.parametrize(
     ("answer", "expected"),
     [
-        ({"error": "Dns Failed", "not_public": True}, "url_not_allowed"),
+        ({"error": "Dns Failed", "refused": "not_public"}, "url_not_allowed"),
+        ({"error": "Dns Failed", "refused": "not_allowed"}, "url_not_allowed"),
+        ({"error": "Dns Failed", "refused": "proxied"}, "unavailable"),
         ({"error": "request failed: HTTP 404 Not Found for url: x"}, "url_not_accessible"),
         ({"error": "request failed: Connection refused 10.1.2.3"}, "url_not_accessible"),
         ({"error": "not text: image/png, 12 bytes"}, "unsupported_content_type"),
@@ -565,8 +595,30 @@ def test_a_failed_fetch_has_the_apis_code_and_no_detail_of_the_node(node, answer
     failed = body["content"][1]["content"]
     assert (failed["type"], failed["error_code"]) == ("web_fetch_tool_result_error", expected)
     assert not re.search(r"10\.1|/home|Dns", failed["message"])
-    assert any(answer["error"] in line for line in node.lines)
+    assert node.lines == [f"{expected}: {failed['message']}"]
     assert body["stop_reason"] == "end_turn"
+
+
+def test_neither_the_answer_nor_the_journal_has_what_a_client_read_or_searched(node):
+    """A program's own words name the address or the query (DREAMFERENCE_LOGGING.md §7.4)."""
+    private = "https://example.com/q7marker"
+    said = f"request failed: HTTP 404 Not Found for url: {private}"
+    node.program("ragon-fetch", {"error": said}, status=1)
+    node.program("ragon-search", {"error": "no answer to q7marker"}, status=1)
+    words = [{"role": "user", "content": private}]
+    wanted = calls(fetch(private), search("q7marker"))
+    body = message(node, False, wanted, completion(), tools=[FETCH, SEARCH], messages=words)
+    failed = [block["content"] for block in body["content"] if "content" in block]
+    assert [one["error_code"] for one in failed] == ["url_not_accessible", "unavailable"]
+    assert failed[0]["message"] == "The page answered HTTP 404."
+    assert "q7marker" not in json.dumps(failed)
+    # Neither when a program dies without an answer, nor for a line that is no request.
+    node.script("ragon-fetch", 'echo "panicked at $*" >&2; exit 3')
+    message(node, False, calls(fetch(private)), completion(), tools=[FETCH], messages=words)
+    with asking(node, b'{"tool": "q7marker'):
+        pass
+    until(lambda: len(node.lines) == 4)
+    assert "q7marker" not in "".join(node.lines)
 
 
 def test_a_ragon_fetch_without_the_guard_fetches_nothing(node):
@@ -596,23 +648,172 @@ def test_a_search_that_found_nothing_is_an_empty_list(node):
     assert "found nothing" in node.engine.generated[-1]["messages"][-1]["content"]
 
 
-def test_the_service_runs_a_few_at_once_and_a_client_that_leaves_stops_the_turn(node):
+def test_a_malformed_block_is_the_clients_error(node):
+    use = {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}}
+    result = {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}
+    wrong = [
+        ("content.0.type", [{**use, "type": ["server_tool_use"]}]),
+        ("content.0.type", [{**use, "type": {}}]),
+        ("content.0.id", [{**use, "id": ["s1"]}, result]),
+        ("content.0.id", [{**use, "id": {"a": 1}}]),
+        ("content.0.name", [{**use, "name": ["web_search"]}]),
+        ("content.0.input", [{**use, "input": ["query"]}]),
+        ("content.0.input", [{**use, "input": "query"}]),
+        ("content.1.type", [use, {**result, "type": []}]),
+        ("content.1.tool_use_id", [use, {**result, "tool_use_id": ["s1"]}]),
+        ("content.1.tool_use_id", [use, {**result, "tool_use_id": None}]),
+    ]
+    for tools in ([SEARCH], []):
+        for place, blocks in wrong:
+            words = [*ASK["messages"], {"role": "assistant", "content": blocks}]
+            said = node.gate.refused(tools=tools, messages=words)
+            assert said.startswith(f"messages.1.{place}: Input should be"), said
+    only = {"client_tool_results": {"type": "only", "tools": [{"name": ["clock"]}]}}
+    assert "url_sources" in node.gate.refused(tools=[{**FETCH, "url_sources": only}, CLOCK])
+
+
+# -- the service's queue ---------------------------------------------------------------------------
+
+
+def until(holds, limit=10.0):
+    """Waits for something the service does on its own."""
+    end = time.monotonic() + limit
+    while not holds():
+        assert time.monotonic() < end, "it did not happen"
+        time.sleep(0.01)
+
+
+def asking(node, asked):
+    """A connection to the service that has sent one line, or a search for a text."""
+    line = asked if isinstance(asked, bytes) else json.dumps({"tool": "web_search", "query": asked})
+    connection = socket.socket(socket.AF_UNIX)
+    connection.settimeout(10)
+    connection.connect(str(node.socket))
+    connection.sendall((line if isinstance(line, bytes) else line.encode()) + b"\n")
+    return connection
+
+
+def answered(connection):
+    with connection, connection.makefile("rb") as lines:
+        return json.loads(lines.readline())
+
+
+@pytest.fixture
+def held(node):
+    """Searches that note their process and their query, and run until `go` is there."""
+    node.script(
+        "ragon-search",
+        f'for last; do :; done; echo "$$ $last" >> {node.folder}/started\n'
+        f"while [ ! -e {node.folder}/go ]; do sleep 0.02; done\n"
+        f"cat {node.folder}/ragon-search.json",
+    )
+
+    def started():
+        path = node.folder / "started"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return {query: int(pid) for pid, query in map(str.split, lines)}
+
+    yield started
+    (node.folder / "go").touch()
+
+
+def runs(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_the_service_runs_a_few_at_once(node, held):
     assert stat.S_IMODE(node.socket.stat().st_mode) == 0o600
-    node.script("ragon-search", f"sleep 0.4; cat {node.folder}/ragon-search.json")
-    many = [search(str(index)) for index in range(gate_web_service.AT_ONCE)]
-    before = time.monotonic()
+    most = gate_web_service.AT_ONCE
+    connections = [asking(node, f"q{index}") for index in range(most + 2)]
+    until(lambda: len(held()) == most)
+    time.sleep(0.2)
+    assert len(held()) == most
+    (node.folder / "go").touch()
+    assert all(answered(one)["results"] == FOUND for one in connections)
+    assert len(held()) == most + 2
+
+
+def test_a_request_whose_client_leaves_the_queue_never_runs(node, held):
+    running = [asking(node, f"q{index}") for index in range(gate_web_service.AT_ONCE)]
+    until(lambda: len(held()) == len(running))
+    gone, stays = asking(node, "gone"), asking(node, "stays")
+    gone.close()
+    time.sleep(0.2)
+    (node.folder / "go").touch()
+    assert answered(stays)["results"] == FOUND
+    assert all(answered(one)["results"] == FOUND for one in running)
+    assert "gone" not in held() and "stays" in held()
+
+
+def test_a_client_that_leaves_ends_its_program_and_frees_its_place(node, held):
+    running = [asking(node, f"q{index}") for index in range(gate_web_service.AT_ONCE)]
+    until(lambda: len(held()) == len(running))
+    waits = asking(node, "waits")
+    pid = held()["q0"]
+    assert runs(pid)
+    running.pop(0).close()
+    until(lambda: not runs(pid))
+    until(lambda: "waits" in held())
+    assert all(runs(held()[f"q{index}"]) for index in range(1, gate_web_service.AT_ONCE))
+    (node.folder / "go").touch()
+    assert all(answered(one)["results"] == FOUND for one in (*running, waits))
+
+
+@both
+def test_an_api_client_that_leaves_ends_its_search(node, held, streaming):
+    answer = calls(search("alone"))
+    node.queue(streamed(answer) if streaming else answer)
+    client = http.client.HTTPConnection("127.0.0.1", node.gate.port, timeout=10)
+    asked = {**ASK, "tools": [SEARCH], "stream": streaming}
+    client.request("POST", "/v1/messages", json.dumps(asked), OLD)
+    until(lambda: "alone" in held())
+    client.close()
+    until(lambda: not runs(held()["alone"]))
+
+
+def test_a_full_queue_and_a_long_wait_are_told(node, held, monkeypatch):
+    monkeypatch.setattr(gate_web_service, "MOST_WAITING", 1)
+    running = [asking(node, f"q{index}") for index in range(gate_web_service.AT_ONCE)]
+    until(lambda: len(held()) == len(running))
+    waits = asking(node, "waits")
+    time.sleep(0.2)
+    assert answered(asking(node, "full"))["error_code"] == "too_many_requests"
+    waits.close()
+    time.sleep(0.2)
+    monkeypatch.setattr(gate_web_service, "QUEUE_TIMEOUT_S", 0.1)
+    # The model and the client are told so, and the turn goes on.
+    body = message(node, False, calls(search("late")), completion(), tools=[SEARCH])
+    assert code(body["content"][1]) == "too_many_requests"
+    assert body["content"][1]["content"]["message"] == gate_web_service.BUSY["message"]
+    (node.folder / "go").touch()
+    assert all(answered(one)["results"] == FOUND for one in running)
+    assert set(held()) == {f"q{index}" for index in range(gate_web_service.AT_ONCE)}
+
+
+def test_the_calls_of_one_answer_do_not_fill_the_queue(node, monkeypatch):
+    monkeypatch.setattr(gate_web_service, "MOST_WAITING", 1)
+    many = [search(str(index)) for index in range(3 * gate_web_service.AT_ONCE)]
     body = message(node, False, calls(*many), completion(), tools=[SEARCH])
-    assert time.monotonic() - before < 0.4 * len(many)
-    assert len([block for block in body["content"] if "content" in block]) == len(many)
+    results = [block["content"] for block in body["content"] if "content" in block]
+    assert len(results) == len(many) and all(isinstance(one, list) for one in results)
+
+
+def test_a_domain_list_that_cannot_be_read_is_not_dropped(node):
+    for wrong in ("example.com", [1], {"a": 1}, None):
+        line = json.dumps({"tool": "web_fetch", "url": PAGE, "allowed": wrong}).encode()
+        assert answered(asking(node, line))["error_code"] == "invalid_tool_input"
+    assert node.ran("ragon-fetch") == []
 
 
 # -- the stream ------------------------------------------------------------------------------------
 
 
 def test_the_events_are_one_messages_and_a_result_comes_whole(node, monkeypatch):
-    from dreamference.vllm_server import model_gate_claude_route as route
-
-    monkeypatch.setattr(route, "PING_S", 0.1)
+    monkeypatch.setattr(model_gate_claude_route, "PING_S", 0.1)
     node.script("ragon-search", f"sleep 0.5; cat {node.folder}/ragon-search.json")
     node.queue(streamed(calls(search(), text="Look.")), streamed(completion({"content": "Sunny."})))
     _, events = stream(node.gate, tools=[SEARCH])
@@ -627,6 +828,22 @@ def test_the_events_are_one_messages_and_a_result_comes_whole(node, monkeypatch)
     start = next(event for event in shown if event.get("index") == 1)["content_block"]
     assert (start["type"], start["input"]) == ("server_tool_use", {})
     assert shown[-2]["usage"]["server_tool_use"]["web_search_requests"] == 1
+
+
+def test_a_stream_without_web_tools_keeps_nothing_of_what_it_passed_on():
+    """It had a copy of all the text made for every piece of it."""
+    relay = ModelGateClaudeStream({}, MODEL, ModelGateClaudeThinking(None, {}))
+    said = [{"choices": [{"delta": {"content": f"{index:0100}"}}]} for index in range(12_000)]
+    relay.feed(said[0])
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        events = sum(len(relay.feed(chunk)) for chunk in said[1:])
+        kept = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    assert events == len(said) - 1
+    assert kept < 50_000  # Of 1.2 MB.
 
 
 # -- the conversation ------------------------------------------------------------------------------
@@ -691,6 +908,40 @@ def test_a_conversation_from_elsewhere_is_read(node):
     assert "unexpected `tool_use_id`" in node.gate.refused(messages=lost)
 
 
+@both
+def test_the_models_reasoning_goes_on_with_it_after_a_search(node, streaming):
+    first, last = calls(search()), completion({"content": "Sunny."})
+    first["choices"][0]["message"]["reasoning_content"] = "I should look."
+    node.queue(*(streamed(answer) if streaming else answer for answer in (first, last)))
+    fields = {"tools": [SEARCH], "thinking": {"type": "adaptive"}}
+    body = assembled(stream(node.gate, **fields)[1]) if streaming else node.gate.ask(**fields)[2]
+    assert types(body) == ["thinking", "server_tool_use", "web_search_tool_result", "text"]
+    asked = node.engine.generated[-1]["messages"][-2]
+    assert asked["reasoning_content"] == "I should look." and len(asked["tool_calls"]) == 1
+
+
+def test_an_image_by_address_is_there_beside_a_call_that_waited(node, monkeypatch):
+    pictures = PictureWeb().start(monkeypatch)
+    node.gate.service.auth.fetch = level_off
+    source = {"type": "url", "url": "http://pictures.example/a.png"}
+    ask = {"role": "user", "content": [{"type": "image", "source": source}]}
+    try:
+        node.queue(calls(search(), ("clock", {})), completion())
+        fields = {"tools": [SEARCH, CLOCK]}
+        _, _, body = node.gate.ask(messages=[ask], **fields)
+        noon = {"type": "tool_result", "tool_use_id": body["content"][1]["id"], "content": "noon"}
+        back = {"role": "assistant", "content": body["content"]}
+        words = [ask, back, {"role": "user", "content": [noon]}]
+        _, _, body = node.gate.ask(messages=words, **fields)
+    finally:
+        pictures.stop()
+    assert types(body) == ["web_search_tool_result", "text"]
+    asked = node.engine.generated[-1]["messages"]
+    assert [m["role"] for m in asked] == ["user", "assistant", "tool", "tool"]
+    assert asked[0]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert len(pictures.seen) == 2  # Once a request.
+
+
 def test_a_prefilled_answer_goes_on_after_a_search(node):
     words = [*ASK["messages"], {"role": "assistant", "content": "The weather"}]
     message(node, False, calls(search(), text=" is"), completion(), tools=[SEARCH], messages=words)
@@ -744,3 +995,78 @@ def test_the_gate_and_the_service_name_the_same_socket():
     folder = model_gate.GATE_DIR
     assert GateWebService.socket_path() == folder.joinpath(*web.SOCKET)
     assert "model_gate_claude_web.py" in [path.name for path in model_gate.CLAUDE_SOURCES]
+
+
+class Systemd:
+    """The user's systemd: whether the service runs, by what it was asked."""
+
+    def __init__(self):
+        self.runs = False
+        self.refuses = False
+
+    def __call__(self, *asked):
+        if self.refuses:
+            return 1
+        if asked[0] == "restart":
+            self.runs = True
+        elif asked[:2] == ("disable", "--now"):
+            self.runs = False
+        return 0
+
+
+@pytest.fixture
+def systemd(units, monkeypatch):
+    """The service as an earlier start with the switch on left it: running."""
+    machine = Systemd()
+    monkeypatch.setattr(GateWebService, "systemctl", classmethod(lambda cls, *a: machine(*a)))
+    monkeypatch.setattr(NodeSettings, "claude_api", classmethod(lambda cls: True))
+    monkeypatch.setattr(model_gate.ModelGate, "stop", classmethod(lambda cls, port: None))
+    monkeypatch.setattr(model_gate.ModelGate, "stop_accounts", classmethod(lambda cls: True))
+    assert model_gate.ModelGate.start_web() and machine.runs
+    return machine
+
+
+def launch(monkeypatch, gate_starts, **options):
+    manager = VLLMServerManager()
+    built, events = _quiet_start(monkeypatch, manager, gate_starts=gate_starts)
+    manager.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False, **options)
+    # Either way the engine serves the port itself, as it did.
+    return built[-1]["gate"], ("docker", "run") in events
+
+
+ENDS = {
+    "a gate that did not start": lambda patch: launch(patch, gate_starts=False),
+    "a start without the gate": lambda patch: launch(patch, gate_starts=True, gate=False),
+    "stop": lambda patch: stopped(patch, "stop_server"),
+    "remove": lambda patch: stopped(patch, "remove_server"),
+    "a launch given up": lambda patch: stopped(patch, "_abandon_launch"),
+}
+
+
+def stopped(monkeypatch, method):
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(model_gate.ModelGate, "remove", classmethod(lambda cls, port: None))
+    getattr(VLLMServerManager(), method)(8000)
+    return False, True
+
+
+@pytest.mark.parametrize("end", ENDS)
+def test_the_service_ends_with_the_gate_however_that_ends(systemd, monkeypatch, capsys, end):
+    assert ENDS[end](monkeypatch) == (False, True)
+    assert not systemd.runs
+    assert "did not stop" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("end", ENDS)
+def test_a_service_that_does_not_stop_is_told_and_holds_nothing_up(
+    systemd, monkeypatch, capsys, end
+):
+    systemd.refuses = True
+    assert ENDS[end](monkeypatch) == (False, True)
+    out = capsys.readouterr().out
+    assert "did not stop" in out and f"disable --now {gate_web_service.UNIT}" in out
+
+
+def test_a_start_behind_the_gate_leaves_the_service_running(systemd, monkeypatch):
+    assert launch(monkeypatch, gate_starts=True) == (True, True)
+    assert systemd.runs
