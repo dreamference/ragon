@@ -371,6 +371,7 @@ def test_a_machine_without_an_ssh_server_sends_no_request(secondary, primary, mo
         (HTTPStatus.NOT_FOUND, None, "no longer accepts this approval", False),
         (HTTPStatus.OK, HTTPStatus.CONFLICT, "could not log in to this machine over SSH", True),
         (HTTPStatus.OK, HTTPStatus.INTERNAL_SERVER_ERROR, "status 500", True),
+        (HTTPStatus.OK, HTTPStatus.SERVICE_UNAVAILABLE, "status 503", True),
         (HTTPStatus.OK, None, "not finished (connection lost)", True),
     ],
 )
