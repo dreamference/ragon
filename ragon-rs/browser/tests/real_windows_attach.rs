@@ -15,8 +15,9 @@
 //!
 //! The test launches real browsers only when `RAGON_LIVE_BROWSER_TESTS=1`; otherwise it skips.
 //! `RAGON_BROWSER_EXECUTABLE` names the binaries (`;`-separated); otherwise the installed Edge
-//! and Chrome are used. It skips, saying so, when none is found; `RAGON_REQUIRE_CHROME=1` turns
-//! the skip into a failure.
+//! and Chrome are used. It skips, saying so, when none is found. With `RAGON_REQUIRE_CHROME=1` it
+//! fails instead, and also when Chrome was not among the browsers it attached to
+//! (`required_chrome.rs`).
 #![cfg(windows)]
 
 use ragon_browser::attach::{
@@ -30,6 +31,9 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[path = "required_chrome.rs"]
+mod required_chrome;
 
 const USER_MARKER: &str = "USER-SECRET-7f3a";
 const AGENT_MARKER: &str = "AGENT-PAGE-91c2";
@@ -448,18 +452,19 @@ fn attaches_to_real_edge_and_chrome_on_windows() {
         eprintln!("skipped: set {LIVE_SWITCH}=1 to launch the installed browsers");
         return;
     }
-    let browsers = browsers();
-    if browsers.is_empty() {
-        assert!(
-            std::env::var_os("RAGON_REQUIRE_CHROME").is_none(),
-            "RAGON_REQUIRE_CHROME is set but no Edge or Chrome was found"
-        );
-        eprintln!("skipped: no Edge or Chrome found; set RAGON_BROWSER_EXECUTABLE");
-        return;
-    }
-    for executable in browsers {
+    let required =
+        required_chrome::chrome_required(std::env::var_os(required_chrome::REQUIRE_SWITCH));
+    let mut attached = Vec::new();
+    for executable in browsers() {
         let product = attach_to(&executable);
         refuses_without_consent(&executable);
         eprintln!("attached: {} = {product}", executable.display());
+        attached.push((executable.display().to_string(), product));
+    }
+    if let Err(error) = required_chrome::check_required(required, &attached) {
+        panic!("{error}");
+    }
+    if attached.is_empty() {
+        eprintln!("skipped: no Edge or Chrome found; set RAGON_BROWSER_EXECUTABLE");
     }
 }
