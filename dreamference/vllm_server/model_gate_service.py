@@ -81,6 +81,13 @@ except ImportError:
     gate_listener = importlib.import_module("model_gate_listener")
 GateTls = gate_tls.ModelGateTls
 GateListener = gate_listener.ModelGateListener
+# The primary's door in front of the gate, and the port on this machine only, copied the same way.
+try:
+    gate_door = importlib.import_module("dreamference.vllm_server.model_gate_door")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_door = importlib.import_module("model_gate_door")
+GateDoor = gate_door.ModelGateDoor
 # The credential check (§10 of the auth spec), copied the same way.
 try:
     gate_auth = importlib.import_module("dreamference.vllm_server.model_gate_auth")
@@ -374,6 +381,11 @@ class ModelGateService:
                 to; by default `default_app_server_socket()`.
         """
         self.listen = listen
+        # Whether the port also follows Docker's gateways, `listen` being loopback
+        # (`model_gate_door.py`); set before `start`.
+        self.local_only = False
+        self.door: asyncio.AbstractServer | None = None
+        self.following: asyncio.Task[None] | None = None
         self.app_server_socket = app_server_socket or self.default_app_server_socket()
         self.upstream = upstream
         self.accounts = accounts
@@ -1155,8 +1167,13 @@ class ModelGateService:
             await self.discard_refused_call(reader)
         return True
 
-    def node_info(self) -> dict[str, Any]:
-        """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint."""
+    def node_info(self, door_ca: str | None = None) -> dict[str, Any]:
+        """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint.
+
+        Args:
+            door_ca: The fingerprint of the cluster's authority, for a client at the door: the
+                certificate it sees there is that one's, not this node's own CA's.
+        """
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
             key: node.get(key)
@@ -1169,6 +1186,9 @@ class ModelGateService:
         info["ca_fingerprint_sha256"] = (
             GateTls.fingerprint(self.ca_pem) if self.ca_pem is not None else None
         )
+        if door_ca is not None:
+            info["tls"] = True
+            info["ca_fingerprint_sha256"] = door_ca
         return info
 
     def desktop_asset(self, name: str) -> Path | None:
@@ -1237,7 +1257,8 @@ class ModelGateService:
                 writer, (200, "OK", SCRIPT_TYPE), INSTALL_SCRIPT, head_only=head_only
             )
         elif route == INFO_PATH:
-            await self.respond(writer, 200, "OK", self.node_info(), head_only=head_only)
+            door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
+            await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
         elif self.ca_pem is None:
             await self.respond(
                 writer,
@@ -3458,12 +3479,29 @@ class ModelGateService:
                 self.listen, self.handle, self.tls_context, HEAD_LIMIT
             )
             self.server = listener
-            return int(listener.sockets[0].getsockname()[1])
-        server = await asyncio.start_server(
-            self.handle, self.listen[0], self.listen[1], limit=HEAD_LIMIT, reuse_address=True
-        )
-        self.server = server
-        return int(server.sockets[0].getsockname()[1])
+            port = int(listener.sockets[0].getsockname()[1])
+        else:
+            server = await asyncio.start_server(
+                self.handle, self.listen[0], self.listen[1], limit=HEAD_LIMIT, reuse_address=True
+            )
+            self.server = server
+            port = int(server.sockets[0].getsockname()[1])
+        await self.start_door(port)
+        if self.local_only:
+            self.following = asyncio.create_task(
+                GateDoor.follow_docker(port, self.handle, HEAD_LIMIT, self.log)
+            )
+        return port
+
+    async def start_door(self, port: int) -> None:
+        """Listens for the primary's door; a gate that cannot still serves its own port."""
+        path = GateDoor.socket_path(self.state_dir, port)
+        if not hasattr(asyncio, "start_unix_server") or not path.parent.is_dir():
+            return
+        try:
+            self.door = await GateDoor.serve(path, self.handle, HEAD_LIMIT)
+        except OSError as error:
+            self.log(f"the door cannot reach this gate: {error}")
 
     async def serve(self) -> None:
         """Serves until cancelled."""
@@ -3502,6 +3540,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--tls", help="The directory with server.pem, server.key and ca.pem (default: <state>/tls)"
     )
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Also listen on Docker's gateways; --listen is then loopback",
+    )
     parser.add_argument("--link", help="The address of the port that only the primary may ask")
     parser.add_argument("--cluster-tls", help="The directory of this node's cluster certificate")
     args = parser.parse_args(argv)
@@ -3511,6 +3554,7 @@ def main(argv: list[str] | None = None) -> int:
         args.state,
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
+    service.local_only = args.local_only
     if args.link and args.cluster_tls:
         # The node's report to its primary (FRONTDOOR R35, R66), copied beside this file too. It is
         # loaded here because it needs `dreamference.node`, which imports this module's package.

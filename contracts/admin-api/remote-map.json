@@ -130,6 +130,7 @@
     "job-cancel"
    ],
    "node.disable": "local",
+   "node.door": "local",
    "node.drain": "no-cli",
    "node.emergency": "local",
    "node.emergency-code": "local",

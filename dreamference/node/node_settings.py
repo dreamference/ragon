@@ -117,6 +117,16 @@ class NodeSettings:
         Path(staging).replace(path)
 
     @classmethod
+    def read_value(cls, key: str) -> object:
+        """Returns one setting of the file as it is written; None when it is absent."""
+        return cls._raw().get(key)
+
+    @classmethod
+    def write_value(cls, key: str, value: object) -> None:
+        """Sets one setting of the file and keeps the others; None removes it."""
+        cls._write({key: value})
+
+    @classmethod
     def auth_primary(cls) -> bool:
         """Whether this node is the authentication primary (specs/DREAMFERENCE_AUTH.md §7)."""
         data = cls._read_role_object(warn=False)
