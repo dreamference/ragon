@@ -231,6 +231,41 @@ OPENAI_CORE_FIELDS = {
     "response_format",
     "voice",
 }
+# What the node does with a path the words in it do not tell; the first pattern that fits counts.
+# The betas' own types and the streamed copies of an answer's parts are read as the plain ones.
+MESSAGE = r"<Message>\.(<RawMessage(Start|Delta)Event>\.(message\.|delta\.)?)?"
+BLOCK = (
+    r"<Message>\.(<RawContentBlockStartEvent>\.content_block"
+    r"|(<RawMessageStartEvent>\.message\.)?content)"
+)
+STREAM_PARTS = (
+    r"\.(index|delta|content_block)"
+    r"(\.<(TextDelta|InputJSONDelta|TextBlock)>(\.partial_json)?)?"
+)
+CLAUDE_KNOWN = (
+    (r"thinking\.<ThinkingConfig\w+>\.display\.=omitted", PARTLY),
+    (
+        r"messages\.<\w+MessageParam>\.content\.<(ContainerUpload|Fallback)BlockParam>.*",
+        UNSUPPORTED,
+    ),
+    (r"400:(available_tools_limit_exceeded|image_dimensions_too_large)", UNSUPPORTED),
+    (rf"<Message>(\.<Raw\w+Event>({STREAM_PARTS})?)?", WORKS),
+    (r"<Message>\.<RawContentBlockDeltaEvent>\.delta\.<SignatureDelta>(\.signature)?", PARTLY),
+    (
+        r"<Message>\.<RawContentBlockDeltaEvent>\.delta\.<ThinkingDelta>\.estimated_tokens",
+        UNSUPPORTED,
+    ),
+    (
+        rf"{BLOCK}\.<(MCPTool\w+|AdvisorToolResultBlock|FallbackBlock|ContainerUploadBlock)>.*",
+        UNSUPPORTED,
+    ),
+    (rf"{BLOCK}\.<ToolUseBlock>\.(caller|toolset_name).*", UNSUPPORTED),
+    (rf"{MESSAGE}(input_transformations|usage\.fallback_credit)(\..*)?", UNSUPPORTED),
+    (rf"{MESSAGE}stop_reason\.=schema_enforcement_failed", UNSUPPORTED),
+    (r"<MessageTokensCount>", PARTLY),
+    (r"<ModelInfo>(\.lifecycle(\.=active)?)?", WORKS),
+    (r"data\.(allowed_fallback_models|line\.=.*|lifecycle\.=(deprecated|retired))", UNSUPPORTED),
+)
 # A vendor's untyped payload (tool input, schema, metadata) has a row for the map itself.
 # OpenAPI component references have their target rows in the same table.
 
@@ -238,6 +273,10 @@ OPENAI_CORE_FIELDS = {
 def claude_state(route, kind, path):
     if route.split("?")[0] not in CLAUDE_TARGETS:
         return UNSUPPORTED
+    plain = path.replace("<Beta", "<")
+    for pattern, target in CLAUDE_KNOWN:
+        if re.fullmatch(pattern, plain):
+            return target
     words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", path).lower()
     if any(re.search(rf"\b{re.escape(key)}\b", words) for key in CLAUDE_IGNORED):
         return UNSUPPORTED
@@ -450,6 +489,7 @@ def claude_beta_state(beta):
         "web-search-",
         "output-300k-",
         "effort-",
+        "mid-conversation-system-clear-at-",
     )
     return PARTLY if beta.startswith(mapped) else UNSUPPORTED
 
@@ -579,9 +619,7 @@ def openai_rows(source):
 
 
 CLAUDE_VALIDATION_CODES = {
-    "available_tools_limit_exceeded",
     "invalid_max_tokens",
-    "image_dimensions_too_large",
     "image_too_large",
     "prompt_too_long",
     "request_too_large",
@@ -598,6 +636,7 @@ CLAUDE_CORE_ERRORS = {
     "request_too_large",
     "api_error",
     "overloaded_error",
+    "rate_limit_error",
 }
 OPENAI_BILLING_CODES = {
     "credit_balance_exhausted",
@@ -655,7 +694,7 @@ def supplement(rows, folder):
             "response",
             "HTTP error",
             field,
-            PARTLY if field.startswith("error.details") else WORKS,
+            UNSUPPORTED if field.startswith("error.details") else WORKS,
         )
     for status, description in re.findall(
         r"^\| \[?(\d{3}) - ([^|]+)", read("openai-errors.md"), re.M

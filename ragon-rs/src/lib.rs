@@ -397,6 +397,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `--adapter <name>` is Ragon's too (adapter.rs), taken out before the subcommand is found:
     // Codex does not know it, so its value would be taken for the subcommand.
     let (args, adapter_flag) = adapter::without_flag(args);
+    // Two `--remote` could send the account's token to the second address (remote_default.rs):
+    // refused before anything about the session is looked up.
+    if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        remote_default::refuse_two(command, &args).map_err(anyhow::Error::msg)?;
+    }
     // `--watch <host id>` beside `--remote` is Ragon's (relay_forward.rs; REMOTE_SESSIONS §7.4):
     // `--remote` goes through a loopback listener that names the watched host in the upgrade.
     let args = relay_forward::with_watch(args).await.map_err(anyhow::Error::msg)?;

@@ -12,7 +12,9 @@
 //    `ragon automations` accepts (`valid: true`, `validation_error: null`), preserving comments,
 //    unknown `extra` keys, `sidecar`, multi-line prompt and schedule across an in-place
 //    PATCH (`patchTomlPreservingFormat`).
-// Skipped on non-Linux or where any required binary is absent, unless RAGON_REQUIRE_REAL=1.
+// Skipped where any required binary is absent, unless RAGON_REQUIRE_REAL=1. On macOS and Windows
+// `ragon web` runs no scheduler and the release has no `ragon-automations`: there the last test
+// expects the bridge to refuse a new automation (tracker #1296), and needs no binary.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -419,4 +421,19 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
     await expect(ask("POST", "/api/automations/runs/run-9/read", { value: true })).rejects.toThrow(/run-9|not found/i);
     expect(automation).toMatchObject({ id: "bridge-check", foreign: false });
   }, 90_000);
+});
+
+describe.skipIf(process.platform === "linux")("the Automations bridge on macOS and Windows", () => {
+  it("refuses a new automation, which nothing here would run, and writes nothing", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-real-"));
+    const codexHome = path.join(home, ".ragon");
+    fs.mkdirSync(codexHome);
+    try {
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY)).rejects.toThrow(/run on Linux only/);
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations")).toMatchObject({ automations: [], not_run_here: expect.any(String) });
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

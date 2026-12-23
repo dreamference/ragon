@@ -34,6 +34,34 @@ test("R17: Ctrl+, shows the Settings navigation in the sidebar, grouped, and its
   }
 });
 
+test("R17: the rail stays beside Settings, its menu opens over the page, and a tile leaves Settings", async () => {
+  const { page, close } = await open();
+  try {
+    const settings = page.getByRole("region", { name: "Settings" });
+    const rail = page.locator(".rail");
+    for (const hidden of [false, true]) {
+      if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
+      await page.keyboard.press("ControlOrMeta+,");
+      await expect(settings).toBeVisible();
+      expect((await rail.boundingBox())?.x).toBe(0);
+      expect((await settings.boundingBox())?.x).toBe(52);
+      await rail.getByRole("button", { name: "More" }).click();
+      await page.locator(".rail-menu").getByRole("menuitem", { name: "Activity" }).click({ trial: true });
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".rail-menu")).toHaveCount(0);
+      await expect(settings).toBeVisible();
+      // The page beside the rail takes the pointer, not the chats under it.
+      await settings.getByRole("button", { name: "Appearance" }).click();
+      await expect(settings.getByRole("heading", { name: "Appearance" })).toBeVisible();
+      await rail.getByRole("button", { name: "Scheduled" }).click();
+      await expect(settings).toHaveCount(0);
+      await rail.getByRole("button", { name: "Home" }).click();
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("R29: General holds the file and terminal destinations and a Notifications group; no Notifications or Project page", async () => {
   const { page, home, close } = await open();
   try {
@@ -42,6 +70,13 @@ test("R29: General holds the file and terminal destinations and a Notifications 
     await expect(settings.getByRole("combobox", { name: "Default file open destination" })).toBeVisible();
     await settings.getByRole("combobox", { name: "Default terminal location" }).selectOption("tabs");
     await expect.poll(() => readPrefs(home).terminalPlace).toBe("tabs");
+    const change = settings.getByRole("button", { name: "Change the terminal shell" });
+    expect((await change.boundingBox())?.height).toBe(28);
+    await change.click();
+    await settings.getByRole("textbox", { name: "Terminal shell" }).fill("/bin/sh");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => readPrefs(home).terminalShell).toBe("/bin/sh");
+    await expect(settings.locator("code.setting-path", { hasText: "/bin/sh" })).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     await expect(nav.getByRole("button", { name: "Project and terminal" })).toHaveCount(0);
     // Owner answer 12: the notices have a page of their own, with the messenger bridges.

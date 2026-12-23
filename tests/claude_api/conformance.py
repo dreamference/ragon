@@ -29,6 +29,7 @@ VERSION: Final = {"anthropic-version": "2023-06-01"}
 KEY: Final = {"x-api-key": "sk-ragon-test"}  # which `test_model_gate_claude.Gate` knows
 SIGNED: Final = VERSION | KEY
 WRONG_KEY: Final = "sk-ragon-wrong"  # which the suite's gate knows to be refused
+PICTURE: Final = "http://example.com/a.png"  # the image given by URL; no run fetches it there
 ASK: Final = {"model": MODEL, "max_tokens": 64, "messages": [{"role": "user", "content": "ping"}]}
 WEATHER: Final = {"name": "weather", "input_schema": {"type": "object"}}
 SERVED_SCOPES: Final = {
@@ -105,7 +106,7 @@ class Rule:
         )
         assert self.expect and not unfit, f"{self}: {unfit} is no verdict for {self.target}"
         assert bool(self.today) == bool(self.why), f"{self}: a gap needs `today` and `why`"
-        assert re.fullmatch(r"\d*|table|no issue", self.why), f"{self}: whose gap is it?"
+        assert re.fullmatch(r"\d*", self.why), f"{self}: whose gap is it?"
         assert self.today not in self.expect, f"{self}: this is no gap"
         assert "refused" not in (*self.expect, self.today) or self.says, f"{self}: says what?"
 

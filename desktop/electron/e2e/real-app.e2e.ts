@@ -542,7 +542,8 @@ code_mode = false
       await expect(auto).toBeEnabled();
       await auto.click();
     } else {
-      await expect(auto).toBeDisabled();
+      await expect(page.getByRole("menuitemradio", { name: /^Ask for approval/ })).toBeVisible();
+      await expect(auto).toHaveCount(0);
       await page.keyboard.press("Escape");
     }
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
