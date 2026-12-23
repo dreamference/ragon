@@ -1057,6 +1057,7 @@
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
+/dreamference/admin/telemetry_export_actions.py  @dreamference/security @dreamference/web
 /dreamference/admin/availability.py              @dreamference/security @dreamference/web
 /dreamference/admin/chat_actions.py              @dreamference/security @dreamference/web
 /tests/test_admin_x14_2.py                       @dreamference/security @dreamference/web

@@ -11,6 +11,17 @@ use serde_json::{Value, json};
 pub const SWITCH: &str = "telemetry_export";
 pub const FILE: &str = "settings.json";
 pub const STATUS_FILE: &str = "status.json";
+/// Locked by the process that may connect, for as long as it may. The system lets go when it ends.
+const RUNNING_FILE: &str = "running.lock";
+
+/// The file whose lock says that an export runs.
+pub fn running(dir: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(dir.join(RUNNING_FILE))
+}
 const MAX_BYTES: u64 = 256 * 1024;
 
 /// `https://host[:port]` and nothing else.

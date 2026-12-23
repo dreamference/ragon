@@ -2127,6 +2127,65 @@ async fn a44_node_list_picker_and_diag_bundle_node_match() {
     assert_eq!(last_audit(&env)["result"], "refused: wrong node");
 }
 
+/// The collector of a node's telemetry (#185): an admin, the password for exactly these inputs, once.
+#[tokio::test]
+async fn telemetry_export_is_set_only_by_an_admin_with_a_step_up_for_these_inputs() {
+    let env = env("telemetry-export", true, &[]).await;
+    real_step_up(&env);
+    let set = "telemetry.export.set";
+    let to = |collector: &str| json!({ "collector": collector, "token": "0123456789abcdef", "ownCollector": true });
+    let inputs = to("https://otel.example.org:4318");
+
+    // Without the password nothing runs, from the home network as from anywhere.
+    for (nonce, peer) in [(1, "192.168.1.9"), (2, "100.100.100.100")] {
+        let asked = Spec::post("run", run_body(N1, set, inputs.clone(), nonce)).from(peer);
+        let (status, body) = send(&env, &asked).await;
+        assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{peer}: {body}");
+        assert_eq!((&json_of(&body)["stepUp"], &json_of(&body)["risk"]), (&json!("required"), &json!("danger")));
+    }
+
+    // The password typed for one collector admits no other one, no other node and no other admin.
+    let others = [
+        (N1, to("https://otel.example.org:4319"), ANA),
+        (N1, to("https://other.example.org:4318"), ANA),
+        (N2, inputs.clone(), ANA),
+        (N1, inputs.clone(), BO),
+    ];
+    for (index, (node, asked, who)) in others.into_iter().enumerate() {
+        let token = token_for(&env, set, N1, &inputs).await;
+        let (status, body) = send(&env, &run_with(set, node, asked, 10 + index as u32, &token).as_token(who)).await;
+        assert_ne!(status, StatusCode::OK, "case {index}: {body}");
+    }
+
+    // An account that is no admin, and an admin's key, reach neither change.
+    let token = token_for(&env, set, N1, &inputs).await;
+    env.users.lock().unwrap().insert("tok-user".into(), json!({ "user_id": "u7", "username": "eve", "role": "user" }));
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
+    let keys = Arc::new(KeySet(vec![("ci", "telemetry.export.set"), ("ci", "telemetry.export.off")]));
+    env.server.admin.set_parts(move |parts| parts.keys = keys);
+    for who in ["tok-user", "tok-key"] {
+        let (status, _) = send(&env, &run_with(set, N1, inputs.clone(), 20, &token).as_token(who)).await;
+        assert!(status.is_client_error(), "{who}: {status}");
+        let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), 21)).as_token(who);
+        assert!(send(&env, &off).await.0.is_client_error(), "{who}");
+    }
+    assert_eq!(runs(&env), 0);
+
+    // The request the password was typed for runs once, and the token stays out of the record.
+    let token = token_for(&env, set, N1, &inputs).await;
+    let (status, body) = send(&env, &run_with(set, N1, inputs.clone(), 30, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(last_audit(&env)["stepUp"], true);
+    assert!(!last_audit(&env).to_string().contains("0123456789abcdef"));
+    assert_eq!(send(&env, &run_with(set, N1, inputs, 31, &token)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), 1);
+
+    // Stopping it needs no password.
+    let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), 40));
+    assert_eq!(send(&env, &off).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 2);
+}
+
 #[tokio::test]
 async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     let env = env("a51-sidecars-airgap", true, &[]).await;
