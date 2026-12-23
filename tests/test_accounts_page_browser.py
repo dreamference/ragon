@@ -132,11 +132,11 @@ def stack(tmp_path):
 
 def drive(stack, action, **extra):
     extra.setdefault("USER", "alice")
+    extra.setdefault("PASSWORD", PASSWORD)
     env = dict(
         os.environ,
         BASE=stack["base"],
         STATE=stack["state"],
-        PASSWORD=PASSWORD,
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
         PLAYWRIGHT_BROWSERS_PATH=os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "0"),
         **extra,
@@ -228,6 +228,20 @@ def test_password_change_through_the_form_replaces_the_credential(stack):
     drive(stack, "change-password", NEW_PASSWORD="second-password-long-enough")
     assert store.verify_password("alice", "second-password-long-enough")
     assert not store.verify_password("alice", PASSWORD)
+    # A fresh browser signs in through the form with the new password.
+    again = drive(stack, "signin", PASSWORD="second-password-long-enough")["stored"]
+    assert refresh_status(stack, again["refresh"]) == 200
+
+
+def test_the_usage_table_shows_the_recorded_requests_and_tokens_of_this_account_only(stack):
+    # Alice is an admin: her own Account page must still leave out the other account's row.
+    store = stack["store"]
+    store.record_usage("alice", "codex", 1200, 34)
+    store.record_usage("alice", "codex", 800, 7)
+    store.record_usage("bystander", "codex", 55, 5)
+    day = next(row["day"] for row in store.usage() if row["username"] == "alice")
+    drive(stack, "signin")
+    assert drive(stack, "usage")["rows"] == [[day, "alice", "2", "2041"]]
 
 
 def test_self_delete_removes_that_account_and_not_the_other(stack):
