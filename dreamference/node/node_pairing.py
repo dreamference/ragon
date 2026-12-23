@@ -8,6 +8,7 @@ sets the key up once; the user never types an SSH command.
 
 import base64
 import contextlib
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -20,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -129,6 +131,8 @@ def _say(line: str) -> None:
 
 class NodePairing:
     """Creates the key, installs it on a node, and builds the SSH commands that use it."""
+
+    _node_locks = threading.local()
 
     @classmethod
     def key_path(cls) -> Path:
@@ -780,16 +784,25 @@ class NodePairing:
     def node_lock(cls, node_id: str) -> Iterator[None]:
         """Serializes what gives a node something with what takes it away.
 
-        Under it a certificate is signed or revoked, a pairing published or removed. It is not
-        reentrant, and nothing that asks the node runs inside it.
+        Under it a certificate is signed or revoked, a pairing published or removed. Nothing that
+        asks a node runs inside it, and nothing in it waits for the locks of the advisor stage:
+        a removal takes those first (`LinkAuthorization`). A thread that holds it passes it again.
         """
         from dreamference.config.file_lock import FileLock
 
         path = cls.record_path(node_id).with_name(f".{node_id}.lock")
+        held: set[Path] = cls._node_locks.__dict__.setdefault("held", set())
+        if path in held:
+            yield
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a+b") as lock:
             FileLock.lock(lock)
-            yield
+            held.add(path)
+            try:
+                yield
+            finally:
+                held.discard(path)
 
     @classmethod
     def is_member(cls, node_id: str) -> bool:
@@ -813,10 +826,20 @@ class NodePairing:
 
     @classmethod
     def _drop_unconfirmed(cls, node_id: str) -> None:
-        """Removes the record of a pairing the node did not confirm; an open removal goes on."""
-        with cls.node_lock(node_id):
-            if not cls.removal_path(node_id).is_file():
-                cls.record_path(node_id).unlink(missing_ok=True)
+        """Removes the record of a pairing the node did not confirm; an open removal goes on.
+
+        The node may have been paired before, and an advisor stage set up with it: that ends too.
+        If it does not, the record stays, and `node remove` can end both.
+        """
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        record = cls.stored({"node": node_id}) or {"node": node_id}
+        try:
+            with cls.stage_ended(record, lambda: None):
+                if not cls.removal_path(node_id).is_file():
+                    cls.record_path(node_id).unlink(missing_ok=True)
+        except StageStopError as error:
+            _say(f"⚠️  The pairing record was kept: {error}")
 
     @classmethod
     def _hold_pin(cls, node_id: str) -> None:
@@ -1604,7 +1627,7 @@ class NodePairing:
         return LOCAL_ONLY_GUIDANCE.format(name=shlex.quote(name))
 
     @staticmethod
-    def _node_reason(stderr: str | None) -> str:
+    def node_reason(stderr: str | None) -> str:
         """The last line a node, or ssh, gave for a refusal, fit for a terminal; "" without one."""
         lines = (stderr or "").strip().splitlines()
         said = "".join(char for char in lines[-1] if char.isprintable()) if lines else ""
@@ -1647,7 +1670,8 @@ class NodePairing:
     ) -> contextlib.AbstractContextManager[str]:
         """Runs its body once the advisor setup that was made with a node is gone.
 
-        A `node_lock` is taken inside it, never around it.
+        The node's `node_lock` is held from `check` to the end of the body, so nobody saves a new
+        pairing in between.
 
         Args:
             record: The node's record.
@@ -1665,12 +1689,28 @@ class NodePairing:
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
         root = Path.home() / STATE_REL
-        return LinkAuthorization.interval(
-            root, record["node"], cls._stage_peer, end=end, check=check
-        )
+        node_id, removed = record["node"], cls._identity(record)
+
+        def recorded(stage: "OwnStage") -> str:
+            peer = stage.state.peer_node
+            return removed if peer == node_id else peer
+
+        @contextlib.contextmanager
+        def checked() -> Iterator[None]:
+            with LinkAuthorization.or_busy(cls.node_lock(node_id)):
+                check()
+                yield
+
+        return LinkAuthorization.interval(root, removed, recorded, end=end, pairing=checked())
+
+    @staticmethod
+    def _identity(record: dict[str, Any]) -> str:
+        """Names one pairing with a node: its next one has another id and another wipe token."""
+        made = "\n".join(str(record.get(name) or "") for name in (PAIRING_ID, WIPE_TOKEN))
+        return f"{record['node']} {hashlib.sha256(made.encode()).hexdigest()}"
 
     @classmethod
-    def _stored(cls, record: dict[str, Any]) -> dict[str, Any] | None:
+    def stored(cls, record: dict[str, Any]) -> dict[str, Any] | None:
         """The pairing's record as it is now; None when it is gone or cannot be read."""
         try:
             stored = json.loads(cls.record_path(record["node"]).read_text(encoding="utf-8"))
@@ -1687,9 +1727,9 @@ class NodePairing:
         """
         from dreamference.advisor.stage_stop_error import StageStopError
 
-        stored = cls._stored(record)
-        if stored is not None and any(
-            stored.get(name, "") != record.get(name, "") for name in (PAIRING_ID, WIPE_TOKEN)
+        stored = cls.stored(record)
+        if stored is not None and cls._identity({**stored, "node": record["node"]}) != (
+            cls._identity(record)
         ):
             raise StageStopError(PAIRED_AGAIN.format(name=record["name"]))
 
@@ -1704,11 +1744,7 @@ class NodePairing:
         record[what] = True
         with cls.node_lock(record["node"]):
             cls._check_same(record)
-            cls._save({**(cls._stored(record) or record), what: True})
-
-    @staticmethod
-    def _stage_peer(stage: "OwnStage") -> str:
-        return stage.state.peer_node
+            cls._save({**(cls.stored(record) or record), what: True})
 
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
@@ -1746,7 +1782,7 @@ class NodePairing:
             if answer.returncode != 0:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
-                    f"{cls._node_reason(answer.stderr)}"
+                    f"{cls.node_reason(answer.stderr)}"
                     "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
                     f"{cls.local_only_guidance(record['name'])}{stopped}"
                 )
@@ -1757,12 +1793,7 @@ class NodePairing:
                 )
             cls.note_confirmed(record, UNPAIR_CONFIRMED)
 
-        def same() -> None:
-            cls._check_same(record)
-
-        # An advisor setup trusts the record under the first lock.
-        with cls.stage_ended(record, same), cls.node_lock(node_id):
-            same()
+        with cls.stage_ended(record, lambda: cls._check_same(record)):
             (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             known_hosts = cls.known_hosts()
             if known_hosts.exists():

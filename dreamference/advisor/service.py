@@ -92,8 +92,7 @@ class AdvisorService:
             if not self._unchanged():
                 return 1
             state = AdvisorState.read(self.env.root)
-            state.half, state.peer, state.link = half, peer, link
-            state.peer_node = peer_node
+            state.begin_setup(half, peer, peer_node, link)
             return self._start(state, peer_key, keep_desktop, fetched)
 
     def _peer_node(self, peer: str) -> str:
@@ -332,8 +331,7 @@ class AdvisorService:
                 if now != peer_node:
                     raise ValueError(PEER_CHANGED)
                 state = AdvisorState.read(root)
-                state.half, state.peer, state.link = half, peer, link
-                state.peer_node = peer_node
+                state.begin_setup(half, peer, peer_node, link)
                 state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
                 self._register_windows_stage(manager, state, peer_key, install)
                 if self.windows_control("start"):

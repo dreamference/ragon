@@ -1,11 +1,12 @@
 """Guards every change of the advisor stage, and ends the stage of a pairing that is removed."""
 
+import os
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import IO, Final
 
@@ -49,6 +50,8 @@ class LinkAuthorization:
 
     A local change lies in one interval, from the check that allows it to its last write. Nothing
     asks another box or downloads inside; what was checked before that is checked again after it.
+
+    The locks have one order for every path: the box, the profile, the pairing's own.
     """
 
     _held = threading.local()
@@ -63,14 +66,15 @@ class LinkAuthorization:
         they can change a service. A thread that holds a lock passes it again.
 
         Yields:
-            Whether the lock of the box is held.
+            Whether a stage was registered when this asked, or is being registered. The lock of the
+            box is then held; it is held, too, when another profile registered one meanwhile.
 
         Raises:
             StageStopError: The lock of the box cannot be taken, or the service manager did not
                 answer.
         """
-        with ExitStack() as profile, cls._locks(root, profile, installing=installing) as box_held:
-            yield box_held
+        with ExitStack() as profile, cls._locks(root, profile, installing=installing) as asked:
+            yield asked
 
     @classmethod
     @contextmanager
@@ -82,7 +86,7 @@ class LinkAuthorization:
         *,
         end: bool,
         wipe: bool = False,
-        check: Callable[[], None] = lambda: None,
+        pairing: AbstractContextManager[None] = nullcontext(),  # noqa: B008 (it has no state)
     ) -> Iterator[str]:
         """Runs its body with the stage of a removed pairing stopped and every other change held off.
 
@@ -91,12 +95,15 @@ class LinkAuthorization:
 
         Args:
             root: The advisor directory.
-            removed: The id, or the key's tag, of the node whose pairing ends; "" when no stage can
-                be set up with it.
-            recorded: Gives the same of the node that the setup recorded; "" when it kept none.
+            removed: Names the pairing that ends, and no later one with the same node; "" when no
+                stage can be set up with it.
+            recorded: Gives `removed` when the setup recorded its node, another text when it
+                recorded another one, and "" when it kept none.
             end: Clear the setup too. Else it is kept and can be started again.
             wipe: This profile's data goes too, so its stage stops whichever node is the peer.
-            check: Raises when the pairing is not the one to remove; asked before the stage stops.
+            pairing: The lock under which a new pairing with the node is saved, if this box keeps
+                one. It is taken last, before the stage stops, and held to the end of the body. It
+                raises when the pairing is not the one to remove, and that stays true.
 
         Yields:
             str: How to start a stage that was stopped and kept, for a removal that does not finish.
@@ -105,8 +112,7 @@ class LinkAuthorization:
             StageUnprovenError: Nothing proves whose the stage is, or with which node it was set up.
             StageStopError: The stage does not stop, or the lock cannot be taken.
         """
-        with ExitStack() as profile, cls._locks(root, profile):
-            check()
+        with ExitStack() as profile, cls._locks(root, profile), pairing:
             how = ""
             if end and (removed or wipe):
                 cls._end(root, removed, recorded, wipe=wipe)
@@ -121,43 +127,86 @@ class LinkAuthorization:
     @classmethod
     @contextmanager
     def _locks(cls, root: Path, profile: ExitStack, *, installing: bool = False) -> Iterator[bool]:
-        """Takes the lock of the profile, which `profile` releases, and then the lock of the box."""
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        profile.enter_context(cls._hold((root / LOCK_NAME).open("a+b")))
-        box = cls._box(installing=installing) if WindowsServiceManager.here() else None
-        if box is None:
-            yield False
+        """Takes the lock of the box and then that of the profile, which `profile` releases.
+
+        Who waits for the box has no file of the profile open: Windows could not delete it, and the
+        wipe that holds the box deletes that folder.
+        """
+        path, held = root / LOCK_NAME, cls._names()
+        if str(path) in held:
+            yield any(Path(name).name == BOX_LOCK_NAME for name in held)
             return
-        with cls._hold(box, BOX_WAIT_S):
-            yield True
+        windows, asked = WindowsServiceManager.here(), True
+        while True:
+            with ExitStack() as locks:
+                box = cls._box(installing=installing) if windows else None
+                if box is not None:
+                    locks.enter_context(cls._hold(box, BOX_WAIT_S))
+                root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                handle = path.open("a+b")
+                profile.enter_context(cls._hold(handle))
+                # While this waited, a stage was registered here, or a wipe deleted the lock's file.
+                late = windows and box is None and cls._registered()
+                if not late and cls._still_at(path, handle):
+                    yield asked and box is not None
+                    return
+                asked = asked and not late
+                profile.close()
 
     @staticmethod
-    def _box(*, installing: bool) -> IO[bytes] | None:
-        """The open lock file of the box; None while no stage is registered."""
+    def _still_at(path: Path, handle: IO[bytes]) -> bool:
         try:
-            if not (installing or WindowsServiceManager().exists()):
-                return None
+            return os.path.samestat(os.fstat(handle.fileno()), path.stat())
+        except FileNotFoundError:
+            return False
+
+    @staticmethod
+    @contextmanager
+    def or_busy(lock: AbstractContextManager[None]) -> Iterator[None]:
+        """Holds the lock of a pairing; says that another command has it when the system does not let it wait."""
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(lock)
+            except OSError as error:
+                raise StageStopError(BUSY) from error
+            yield
+
+    @staticmethod
+    def _registered() -> bool:
+        try:
+            return WindowsServiceManager().exists()
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
+
+    @classmethod
+    def _box(cls, *, installing: bool) -> IO[bytes] | None:
+        """The open lock file of the box; None while no stage is registered."""
+        if not (installing or cls._registered()):
+            return None
         try:
             return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
         except OSError as error:
             raise StageStopError(NOT_ALLOWED) from error
 
     @classmethod
+    def _names(cls) -> set[str]:
+        """The files whose locks this thread holds."""
+        names: set[str] = cls._held.__dict__.setdefault("names", set())
+        return names
+
+    @classmethod
     @contextmanager
     def _hold(cls, handle: IO[bytes], wait_s: float | None = None) -> Iterator[None]:
-        held: set[str] = cls._held.__dict__.setdefault("names", set())
         with handle:
-            if handle.name in held:
+            if handle.name in cls._names():
                 yield
                 return
             cls._take(handle, wait_s)
-            held.add(handle.name)
+            cls._names().add(handle.name)
             try:
                 yield
             finally:
-                held.discard(handle.name)
+                cls._names().discard(handle.name)
                 FileLock.unlock(handle)
 
     @staticmethod
@@ -182,13 +231,18 @@ class LinkAuthorization:
             stage = OwnStage(root)
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
-        peer = recorded(stage)
+        peer, state = recorded(stage), stage.state
         if stage.anothers():
             if wipe:
                 raise StageStopError(ANOTHERS_MODEL)
         elif stage.here and not (stage.ours() and (peer or wipe)):
             raise StageUnprovenError
-        return stage, wipe or bool(peer and peer == removed)
+        if state.ending:
+            its = removed == state.ending
+        else:
+            # A peer without a half is what an end left that did not say whose it was: nobody's.
+            its = bool(peer) and peer == removed and (stage.here or state.half is not None)
+        return stage, wipe or its
 
     @classmethod
     def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], str]) -> str:
@@ -210,8 +264,9 @@ class LinkAuthorization:
     ) -> None:
         """Stops the stage as `_stop` does, then clears its credentials and its record.
 
-        The Windows service manager deregisters the stage first. The record of the peer goes last:
-        an end that was cut off is found by it, or by a record without a half, and finished.
+        The Windows service manager deregisters the stage first. The first write says which pairing
+        ends, and the last one clears that: an end that was cut off is finished by the removal of
+        the same pairing (or a wipe, `advisor remove`, a new setup), and no other touches it.
         """
         stage, its = cls._proved(root, removed, recorded, wipe=wipe)
         state = stage.state
@@ -223,14 +278,16 @@ class LinkAuthorization:
                     stage.stop()
                 if stage.service:
                     stage.service.uninstall(stage.recorded())
-        cut_off = not stage.ours() and state.half is None and bool(state.peer)
-        if not (its or cut_off):
+        if not its:
             return
+        setup_id = state.setup_id
         state.forget_setup()
+        # The id still tells another profile's stage, registered meanwhile, from an unproven one.
+        state.ending, state.setup_id = removed, setup_id
         state.write(root)
         for name in (KEY_NAME, BIND_NAME, PEERS_NAME):
             (root / name).unlink(missing_ok=True)
-        state.peer, state.peer_node, state.link = "", "", ""
+        state.peer, state.peer_node, state.link, state.ending, state.setup_id = ("",) * 5
         state.write(root)
 
     @staticmethod

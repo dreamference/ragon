@@ -156,9 +156,8 @@ class RemovedNodes:
             if cls._stored(removal) is None:
                 raise OSError("the node was paired again meanwhile")
 
-        # An advisor setup trusts the record under the first lock.
-        with NodePairing.stage_ended(removal, still), NodePairing.node_lock(node_id):
-            still()
+        # The entry has no wipe token; with it the record names the pairing.
+        with NodePairing.stage_ended(NodePairing.stored(removal) or removal, still):
             (NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             NodePairing.record_path(node_id).unlink(missing_ok=True)
 
