@@ -282,23 +282,44 @@ def test_the_list_merges_both_nodes_and_the_second_node_is_dialled_with_a_ticket
     assert methods == ["initialize", "initialized", "thread/list"]  # the handshake was replayed
 
 
-def test_a_thread_is_placed_by_the_rule_on_the_secondary_while_other_requests_stay_home(tmp_path):
+@pytest.mark.parametrize("state", ["last", "full", "maintenance"])
+def test_a_new_thread_starts_on_the_primary_whatever_the_last_node_was(tmp_path, state):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
             set_router(c)
-            reader, writer, _ = await routed(c)  # takes the primary's one place
-            # the account's last node is now the secondary: the rule (§7.2) puts the thread there
+            reader, writer, _ = await routed(c)
             c.nodes["P"]["gate"].placement.remember_last("alice", "S")
+            if state == "full":
+                c.nodes["P"]["gate"].placement.sessions = 5
+            elif state == "maintenance":
+                path = c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE
+                path.write_text(json.dumps({"active": True}))
             started = await call(reader, writer, 2, "thread/start", {"model": None})
-            read = await call(reader, writer, 3, "fs/readFile", {"path": "/x"})
-            result = (started, read, c.nodes["P"]["app"].methods(), c.nodes["S"]["app"].methods())
             writer.close()
-            return result
+            return started, c.nodes["S"]["app"].methods()
 
-    started, read, primary, secondary = run(go())
-    assert started["result"]["thread"]["id"] == "S-t1"
-    assert read["result"] == {"node": "P"}  # no threadId: the home node
-    assert "thread/start" in secondary and "thread/start" not in primary
+    started, secondary = run(go())
+    assert started["result"]["thread"]["id"] == "P-t1"
+    assert "thread/start" not in secondary
+
+
+def test_a_node_keeps_its_older_threads_and_a_fork_of_one_is_refused_with_the_reason(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            set_router(c)
+            reader, writer, _ = await routed(c)
+            await call(reader, writer, 2, "thread/list", {"limit": 10})
+            read = await call(reader, writer, 3, "thread/read", {"threadId": "S-old"})
+            forked = await call(reader, writer, 4, "thread/fork", {"threadId": "S-old"})
+            # The connection goes on, and the refused id is free again.
+            again = await call(reader, writer, 4, "thread/start", {"model": None})
+            writer.close()
+            return read, forked, again, c.nodes["S"]["app"].methods()
+
+    read, forked, again, secondary = run(go())
+    assert "error" not in read and "thread/read" in secondary
+    assert forked["error"]["message"] == mgr.FORK_REFUSED and "thread/fork" not in secondary
+    assert again["result"]["thread"]["id"] == "P-t1"
 
 
 def set_rules(c, rules, node="P"):
@@ -345,51 +366,6 @@ def test_the_routed_ticket_source_refuses_a_node_the_account_may_not_use(tmp_pat
     assert refused is None and isinstance(minted, str) and minted
 
 
-@pytest.mark.parametrize("state_file", ["models", "maintenance"])
-def test_an_unreadable_model_table_or_maintenance_keeps_a_new_thread_on_the_home_node(
-    tmp_path, state_file
-):
-    async def go():
-        async with cluster(tmp_path) as c:
-            set_router(c)
-            reader, writer, _ = await routed(c)
-            state = c.nodes["P"]["state"]
-            c.nodes["P"]["gate"].placement.remember_last("alice", "S")
-            if state_file == "models":
-                (state / mgp.MODELS_FILE).write_text("{not json")
-            else:
-                (state / mgp.MAINTENANCE_FILE).write_text(json.dumps({"active": True}))
-            started = await call(reader, writer, 2, "thread/start", {"model": None})
-            writer.close()
-            return started, c.nodes["S"]["app"].methods()
-
-    started, secondary = run(go())
-    assert started["result"]["thread"]["id"] == "P-t1"
-    assert "thread/start" not in secondary
-
-
-def test_the_thread_model_never_overrides_the_accounts_assigned_model(tmp_path, monkeypatch):
-    models = []
-    original = mgp.Rule.choose
-
-    def record(last, views, model):
-        models.append(model)
-        return original(last, views, model)
-
-    monkeypatch.setattr(mgp.Rule, "choose", staticmethod(record))
-
-    async def go():
-        async with cluster(tmp_path) as c:
-            gate = c.nodes["P"]["gate"]
-            (c.nodes["P"]["state"] / mgp.MODELS_FILE).write_text(json.dumps({"alice": "a"}))
-            place = gate.routed_place(gate.placement.config(), "alice")
-            await place({"model": "b"})
-            await gate.routed_place(gate.placement.config(), "bob")({"model": "b"})
-
-    run(go())
-    assert models == ["a", "b"]  # the assigned model wins; an account without one asks freely
-
-
 def test_a_router_attach_is_remembered_as_the_accounts_last_node(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
@@ -404,11 +380,16 @@ def test_a_router_attach_is_remembered_as_the_accounts_last_node(tmp_path):
     assert run(go()) == (None, "P")
 
 
-def test_an_attach_the_primary_hands_to_a_secondary_has_that_node_as_home(tmp_path):
+def test_a_routed_attach_on_a_full_primary_is_taken_for_an_account_that_was_last_there(tmp_path):
+    """A full primary refuses other accounts: test_model_gate_placement_choice.py."""
+
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
             set_router(c)
-            first = await attach_at(c.nodes["P"], ALICE)  # a plain hold: it fills the primary
+            last = c.nodes["P"]["state"] / mgp.LAST_FILE
+            last.write_text(json.dumps({"bob": "P"}))
+            c.nodes["P"]["gate"].placement.last = None
+            first = await attach_at(c.nodes["P"], ALICE)
             await until(lambda: c.nodes["P"]["gate"].placement.sessions == 1)
             reader, writer, _ = await routed(c, BOB)
             read = await call(reader, writer, 2, "fs/readFile", {"path": "/x"})
@@ -418,9 +399,9 @@ def test_an_attach_the_primary_hands_to_a_secondary_has_that_node_as_home(tmp_pa
             return read, listing, c.nodes["S"]["app"].heads
 
     read, listing, heads = run(go())
-    assert read["result"] == {"node": "S"}
+    assert read["result"] == {"node": "P"}
     assert [t["id"] for t in listing["result"]["data"]] == ["S-old", "P-old"]
-    assert len(heads) == 1  # the one placement ticket served the one dial of the home node
+    assert len(heads) == 1  # one ticket, one dial
 
 
 def test_a_client_that_closes_leaves_no_session_counted(tmp_path):
@@ -716,8 +697,6 @@ def test_input_left_for_a_node_goes_out_on_the_users_next_attach_and_never_for_a
             _, bob, _ = await routed(c, BOB)
             await asyncio.sleep(0.3)
             after_bob = list(c.nodes["S"]["app"].methods())
-            # alice's home is the primary (else the least loaded S would be her home and dialled too)
-            c.nodes["P"]["gate"].placement.remember_last("alice", "P")
             _, alice, _ = await routed(c)
             app = c.nodes["S"]["app"]
             await until(lambda: "turn/steer" in app.methods())

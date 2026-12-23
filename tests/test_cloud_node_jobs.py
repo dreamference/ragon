@@ -487,7 +487,10 @@ def test_no_node_means_failed_not_silently_local(tmp_path):
     assert not asyncio.run(tasks.dispatch("alice", task_id, never, launch))
     detail = tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[1]
     assert detail["current_assistant_turn"]["turn_status"] == "failed"
-    assert detail["current_assistant_turn"]["error"]["message"] == "No node took the job."
+    assert (
+        detail["current_assistant_turn"]["error"]["message"]
+        == "The primary could not take the job."
+    )
 
 
 def test_a_node_that_refuses_the_job_or_a_bad_node_id_fails_it(tmp_path):

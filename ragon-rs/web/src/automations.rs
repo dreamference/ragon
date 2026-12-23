@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ragon_automations_sched::api::{PairedOwners, owner_collection};
+use ragon_automations_sched::host::{node_refusal, primary_of_node};
 use ragon_automations_sched::serve::now_ms;
 use ragon_automations_sched::{Api, ApiResponse};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -442,11 +443,15 @@ impl SchedulerRoutes {
                 self.api
                     .handle_primary(&peers, method, path, query, body, now)?
             }
+            NodeMode::Member if method == "POST" && (rest.is_empty() || starts_run(rest)) => {
+                let primary = primary_of_node(&self.home).unwrap_or_default();
+                return Some((409, json!({ "error": node_refusal(&primary) })));
+            }
             NodeMode::Local | NodeMode::Member => {
                 if method == "POST"
                     && rest.is_empty()
                     && let Some(refused) =
-                        check_local_create_owner(self.api.machine(), body, mode == NodeMode::Member)
+                        check_local_create_owner(self.api.machine(), body)
                 {
                     return Some((refused.status, refused.body));
                 }
@@ -457,7 +462,12 @@ impl SchedulerRoutes {
     }
 }
 
-fn check_local_create_owner(machine: &str, body: &[u8], is_member: bool) -> Option<ApiResponse> {
+/// Whether `rest` (after `/api/automations`) is `/<id>/run`: a new run of an automation.
+fn starts_run(rest: &str) -> bool {
+    matches!(rest.trim_start_matches('/').split('/').collect::<Vec<_>>().as_slice(), [id, "run"] if *id != "runs")
+}
+
+fn check_local_create_owner(machine: &str, body: &[u8]) -> Option<ApiResponse> {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return None;
     };
@@ -466,11 +476,7 @@ fn check_local_create_owner(machine: &str, body: &[u8], is_member: bool) -> Opti
         Some(owner) if owner == machine => None,
         Some(owner) if !owner.is_empty() => Some(api_error(
             409,
-            if is_member {
-                "foreign create requires the primary"
-            } else {
-                "foreign create requires an owner-scoped route"
-            },
+            "foreign create requires an owner-scoped route",
         )),
         _ if node.is_null() => None,
         _ => Some(api_error(400, "sidecar: invalid node")),
@@ -540,6 +546,8 @@ struct VerifiedPairing {
     tls_roots: Option<Arc<rustls::RootCertStore>>,
     account_id: Option<String>,
     fingerprint: String,
+    /// A paired node, not a user's own computer.
+    is_node: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -627,6 +635,10 @@ impl PairedOwners for ProductionPairedOwners<'_> {
         let Some(pairing) = pairings.iter().find(|p| p.owner == owner) else {
             return api_error(403, "owner is not paired");
         };
+        // What a node already has can still be changed and deleted.
+        if pairing.is_node && matches!(target_op, DispatchOp::Create | DispatchOp::Run) {
+            return api_error(409, &node_refusal(self.local_machine));
+        }
         let reply = match send_owner_once(pairing, method, path, body) {
             Ok(reply) => reply,
             Err(OwnerSendError::Offline) => {
@@ -918,6 +930,7 @@ impl ProductionPairedOwners<'_> {
                 tls_roots,
                 account_id: pairing.account_id,
                 fingerprint,
+                is_node: !node_stamp.is_empty(),
             });
         }
 

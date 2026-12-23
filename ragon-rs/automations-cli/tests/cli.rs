@@ -1567,3 +1567,22 @@ fn cli_run_uses_the_port_in_local_server_json() {
         [("POST".into(), format!("/api/automations/{id}/run"))]
     );
 }
+
+#[test]
+fn a_node_of_a_primary_takes_no_new_automation() {
+    let h = Harness::new();
+    let config = h.env.home.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    let add = |name: &str| h.run(&["add", "--name", name, "--rrule", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "--cwd", ".", "--prompt", "Check."]);
+
+    // The user's own computer keeps its automations.
+    let kept = add("Own computer");
+    assert_eq!(kept.exit_code, 0, "stderr: {}", kept.stderr);
+
+    std::fs::write(config.join("node-advertise.json"), "{\"primary\":\"primary-id\"}").unwrap();
+    let refused = add("On a node");
+    assert_eq!(refused.exit_code, 1);
+    assert!(refused.stderr.contains("run on the primary, primary-id,"), "stderr: {}", refused.stderr);
+    let listed = h.run(&["list"]).stdout;
+    assert!(listed.contains("Own computer") && !listed.contains("On a node"), "{listed}");
+}

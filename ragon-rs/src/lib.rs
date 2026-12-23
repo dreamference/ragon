@@ -2024,7 +2024,7 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
 fn remote_down_advice(host: &str, waited: Duration) -> String {
     format!(
         "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
-         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
+         💡 Check that the primary is up and on your network, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }

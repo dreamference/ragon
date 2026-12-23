@@ -1,8 +1,11 @@
-"""Night tasks worked by another node (specs/DREAMFERENCE_RAGON_NODE.md §13.3, §13.5, §13.7).
+"""Night tasks handed to the primary (specs/DREAMFERENCE_RAGON_NODE.md §13.3, §13.5, §13.7).
 
-`/night add --on <node>` records the node with the task. At night this machine's runner does not
-run it: it pushes the task's base commit to that node's job repository over the pairing and asks
-the node to queue the task in its own Night Shift queue. The node's own runner then works it with
+Nodes only compute the model: a paired node takes no task from here, and the primary keeps its own.
+What a node already holds it finishes, and its result is still fetched.
+
+`/night add --on <primary>` records the primary with the task. At night this machine's runner does
+not run it: it pushes the task's base commit to that machine's job repository over the pairing and
+asks it to queue the task in its own Night Shift queue. Its own runner then works it with
 its own `ragon exec` against its own model server over loopback, inside a sandbox that hides the
 node owner's home folder and gives the task a `CODEX_HOME` of its own. When the node has finished
 it, the branch `night/<id>` is fetched back here and the morning report lists the task with the
@@ -19,11 +22,13 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
+from dreamference.night_shift.night_shift_recurring import NightShiftRecurring
+from dreamference.node.node_settings import ROLE_PRIMARY, ROLE_SECONDARY, NodeSettings
 from dreamference.runner.safe_git import SafeGit
 
 # How often a waiting run asks the nodes about the tasks it sent.
@@ -39,11 +44,21 @@ KEEP_UNFETCHED: Final[timedelta] = timedelta(days=14)
 
 # Statuses on this machine of a task that another node holds.
 CANCEL_REQUESTED: Final[str] = "cancel-requested"
-SENT_STATUSES: Final[tuple] = ("sent", CANCEL_REQUESTED)
+SENT: Final[str] = "sent"
+SENT_STATUSES: Final[tuple] = (SENT, CANCEL_REQUESTED)
 SSH_FAILED: Final[int] = 255
+QUEUED: Final[str] = "queued"
 OP_SUBMIT: Final[str] = "night-submit"
 OP_STATUS: Final[str] = "night-status"
 OP_CANCEL: Final[str] = "night-cancel"
+NODE_REFUSED: Final[str] = (
+    "a Night Shift task cannot run on a node: nodes only compute the model, and every task runs on "
+    "the primary; queue it on the primary, {primary}"
+)
+NOTHING_NEW: Final[str] = (
+    "Repeating tasks and autofill queue nothing on this node: nodes only compute the model. Create "
+    "them on the primary, {primary}."
+)
 NO_SUCH_TASK: Final[str] = "no such task from another node"
 
 # `night-submit -`: the request comes on standard input. One argument of a Linux command holds at
@@ -101,6 +116,9 @@ class NightShiftRemote:
     ) -> list[dict[str, Any]]:
         """Hands every pending task queued with `--on` to its node.
 
+        The primary hands nothing over: nodes only compute the model, so a task queued for a node
+        before that rule runs here, unless the node already took it (`_settle_named`).
+
         Args:
             night_dir: The queue directory.
             pending: The night's runnable tasks.
@@ -112,6 +130,8 @@ class NightShiftRemote:
         from dreamference.node.node_job_sender import NodeJobSender
         from dreamference.node.node_pairing import NodePairing
 
+        if NodeSettings.role() == ROLE_PRIMARY:
+            return cls._settle_named(night_dir, pending, notes)
         sent = []
         for task in [task for task in pending if task.get("on")]:
             record = NodePairing.find(task["on"])
@@ -168,7 +188,7 @@ class NightShiftRemote:
                     },
                 )
                 continue
-            fields = {"sent_to": {"node": record["node"], "name": record["name"], "slug": slug}}
+            fields = {"sent_to": cls._sent_to(record, task)}
             NightShiftQueue.transition(
                 night_dir, task["id"], "sent", note=f"handed to {record['name']}", **fields
             )
@@ -176,6 +196,84 @@ class NightShiftRemote:
                 notes.append(f"{task['id']} on {record['name']}: {reply['note']}")
             sent.append(dict(task, status="sent", **fields))
         return sent
+
+    @classmethod
+    def _settle_named(
+        cls, night_dir: Path, pending: list[dict[str, Any]], notes: list[str]
+    ) -> list[dict[str, Any]]:
+        """Decides, on the primary, each task that was queued for a node before nodes took none.
+
+        The node may have taken it while its answer was lost, so it is asked first. A task it holds
+        counts as sent, and its result is fetched. One it does not know runs here. When the node
+        cannot say, the task stays queued for it: running it here could do the work twice.
+
+        Returns:
+            list[dict[str, Any]]: The tasks a node holds.
+        """
+        held = []
+        for task in [task for task in pending if task.get("on")]:
+            record, holds, why = cls._ask_holder(task)
+            if record is not None and holds:
+                fields = {"sent_to": cls._sent_to(record, task)}
+                note = f"{record['name']} already holds it"
+                if NightShiftQueue.transition(night_dir, task["id"], SENT, note, **fields) == SENT:
+                    held.append(dict(task, status=SENT, **fields))
+                continue
+            if why:
+                notes.append(
+                    f"{task['id']}: {why}, so it is not known whether that node already works on "
+                    f"it; the task waits. To run it here anyway, drop it and queue it again."
+                )
+                continue
+            reason = f"queued for {task['on']}, but nodes only compute the model: it runs here"
+            status = NightShiftQueue.transition(night_dir, task["id"], QUEUED, note=reason, on=None)
+            if status == QUEUED:
+                task["on"] = None
+                notes.append(f"{task['id']}: {reason}.")
+        return held
+
+    @classmethod
+    def _ask_holder(cls, task: dict[str, Any]) -> tuple[dict[str, Any] | None, bool, str]:
+        """Asks the node a task names whether it holds it.
+
+        Returns:
+            tuple[dict[str, Any] | None, bool, str]: The node's pairing record, whether it holds the
+            task, and why that is not known (empty when it is).
+        """
+        from dreamference.node.node_pairing import NodePairing
+
+        record = NodePairing.find(task["on"])
+        if record is None:
+            return None, False, f"{task['on']} is no longer paired"
+        answer = NodePairing.run(record, f"{OP_STATUS} {task['id']}")
+        reply = cls.json_line(answer.stdout) or {}
+        if answer.returncode == 0 and reply.get("status"):
+            return record, True, ""
+        if answer.returncode == 1 and reply.get("error") == NO_SUCH_TASK:
+            return record, False, ""
+        return record, False, f"{record['name']} did not answer about it"
+
+    @classmethod
+    def _sent_to(cls, record: dict[str, Any], task: dict[str, Any]) -> dict[str, str]:
+        """Where a task went, as its record keeps it: the node, its name and the repository there."""
+        from dreamference.node.node_job_sender import NodeJobSender
+
+        slug = NodeJobSender.repo_slug(task["repo"])
+        return {"node": record["node"], "name": record["name"], "slug": slug}
+
+    @classmethod
+    def nothing_new(cls, night_dir: Path, autofill: bool) -> list[str] | None:
+        """The report's note when this node queues no repeating or autofilled task; None elsewhere.
+
+        The note is there only when something would have been queued.
+        """
+        if NodeSettings.role() != ROLE_SECONDARY:
+            return None
+        today = date.today()
+        templates = NightShiftRecurring.templates(night_dir)
+        if not autofill and not any(NightShiftRecurring.due(one, today) for one in templates):
+            return []
+        return [NOTHING_NEW.format(primary=NodeSettings.primary_name())]
 
     @classmethod
     def submit(cls, record: dict[str, Any], payload: str) -> subprocess.CompletedProcess:
@@ -451,6 +549,14 @@ class NightShiftRemote:
         return {"status": existing.get("status") or "queued", "note": "this node already holds it"}
 
     @classmethod
+    def _place_for(cls, night_dir: Path, task_id: str) -> Path:
+        """The file of a task sent here; a node takes no new one, only what it already holds."""
+        path = night_dir / "tasks" / f"{task_id}.json"
+        if not path.exists() and NodeSettings.role() == ROLE_SECONDARY:
+            raise ValueError(NODE_REFUSED.format(primary=NodeSettings.primary_name()))
+        return path
+
+    @classmethod
     def accept(cls, request: dict[str, Any]) -> dict[str, Any]:
         """Queues a task from another machine in this node's own Night Shift queue.
 
@@ -472,6 +578,8 @@ class NightShiftRemote:
         task_id = str(request.get("id") or "")
         if not JOB_ID.fullmatch(task_id):
             raise ValueError("not a task id")
+        night_dir = NightShiftQueue.night_dir()
+        path = cls._place_for(night_dir, task_id)
         repo = NodeJob.repo_path(str(request.get("repo") or ""))
         base = str(request.get("base") or "")
         if not COMMIT.fullmatch(base):
@@ -489,10 +597,7 @@ class NightShiftRemote:
         blocked = NodeJob.sandbox_blocker()
         if blocked:
             raise ValueError(blocked)
-        night_dir = NightShiftQueue.night_dir()
-        tasks_dir = night_dir / "tasks"
-        tasks_dir.mkdir(parents=True, exist_ok=True)
-        path = tasks_dir / f"{task_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             return cls._held(night_dir, task_id, base, text, str(request.get("sender") or "")[:100])
         raw_author = request.get("author")
@@ -530,7 +635,7 @@ class NightShiftRemote:
                 "sender_name": str(request.get("sender_name") or "")[:100],
             },
         }
-        staging = tasks_dir / f".{task_id}.{os.getpid()}.tmp"
+        staging = path.parent / f".{task_id}.{os.getpid()}.tmp"
         staging.write_text(
             json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

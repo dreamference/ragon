@@ -782,3 +782,61 @@ fn heartbeat_blocker_pauses_a_heartbeat_whose_thread_was_archived_outside_the_we
     let saved = store.load("hb-gone").unwrap().file.unwrap();
     assert_eq!(saved.status, AutomationStatus::Paused);
 }
+
+#[test]
+fn a_node_of_a_primary_starts_no_automation_and_still_works_off_its_night_window() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, Sidecar, SidecarKind,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    let config = home.join(".config/dreamference");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let file = |id: &str, kind: AutomationKind| {
+        let heartbeat = kind == AutomationKind::Heartbeat;
+        AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind,
+                name: id.to_string(),
+                prompt: "Check.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: heartbeat.then(|| "thr-live".to_string()),
+                destination: heartbeat.then(|| "thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap()
+    };
+    let cron = file("cron", AutomationKind::Cron);
+    let heartbeat = file("beat", AutomationKind::Heartbeat);
+    let night = |role| Sidecar { kind: Some(SidecarKind::Night), role: Some(role), ..Sidecar::default() };
+    let refused = |file: &AutomationFile, sidecar: &Sidecar| {
+        host::HostMachine::new(&home, &codex_home).launch_blocker(file, sidecar).is_some_and(|reason| reason.contains("run on the primary, primary-id,"))
+    };
+
+    // The user's own computer, the primary and an unreadable role are not nodes.
+    let role = config.join("node-advertise.json");
+    for text in [None, Some("{\"auth\":\"primary\"}"), Some("{\"primary\":\" \"}"), Some("not json")] {
+        if let Some(text) = text {
+            std::fs::write(&role, text).unwrap();
+        }
+        assert!(!refused(&cron, &Sidecar::default()), "{text:?}");
+        assert!(!refused(&heartbeat, &Sidecar::default()), "{text:?}");
+    }
+
+    std::fs::write(&role, "{\"primary\":\"primary-id\"}").unwrap();
+    assert!(refused(&cron, &Sidecar::default()));
+    assert!(refused(&heartbeat, &Sidecar::default()));
+    assert!(refused(&cron, &night(NightRole::Template)), "a nightly template queues new work");
+    assert!(!refused(&cron, &night(NightRole::Window)), "the window finishes the tasks the node holds");
+}
