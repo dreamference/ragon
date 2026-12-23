@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Run after publishing a stable release and verifying the signature on SHA256SUMS.
+# With --formula first, print the formula instead: no token, no tap, any published release.
 set -euo pipefail
 
-if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+print_formula=false
+if [[ "${1:-}" == --formula ]]; then
+    print_formula=true
+    shift
+elif [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
     echo "::notice::Skipping Homebrew publish: HOMEBREW_TAP_TOKEN is not set."
     exit 0
 fi
@@ -15,6 +20,10 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
 fi
 mac_clients="$(awk '$2 ~ /^ragon-(aarch64|x86_64)-apple-darwin[.]gz$/ { print $2 }' "$sums")"
 if [[ -z "$mac_clients" ]]; then
+    if [[ "$print_formula" == true ]]; then
+        echo "::error::Release $version has no macOS terminal client." >&2
+        exit 1
+    fi
     echo "::notice::Skipping Homebrew publish: this release has no macOS terminal client."
     exit 0
 fi
@@ -22,10 +31,12 @@ fi
 release_repo=dreamference/ragon
 tap=dreamference/homebrew-tap
 tag="v$version"
-latest="$(GH_TOKEN="${RELEASE_READ_TOKEN:-}" gh api "repos/$release_repo/releases/latest" --jq .tag_name)"
-if [[ "$tag" != "$latest" ]]; then
-    echo "::notice::Skipping Homebrew publish: $tag is not GitHub's latest stable release."
-    exit 0
+if [[ "$print_formula" == false ]]; then
+    latest="$(GH_TOKEN="${RELEASE_READ_TOKEN:-}" gh api "repos/$release_repo/releases/latest" --jq .tag_name)"
+    if [[ "$tag" != "$latest" ]]; then
+        echo "::notice::Skipping Homebrew publish: $tag is not GitHub's latest stable release."
+        exit 0
+    fi
 fi
 
 formula="$(mktemp)"
@@ -103,6 +114,10 @@ RUBY
 end
 RUBY
 } > "$formula"
+if [[ "$print_formula" == true ]]; then
+    cat "$formula"
+    exit 0
+fi
 
 # Read the current blob SHA for either the first write or a conditional update.
 export GH_TOKEN="$HOMEBREW_TAP_TOKEN"

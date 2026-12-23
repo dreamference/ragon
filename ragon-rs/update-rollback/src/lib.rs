@@ -1,22 +1,28 @@
-//! Update rollback on Linux (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md, tracker #216).
+//! Update rollback (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md, trackers #216 and #217).
 //!
 //! A version lives in a sealed generation folder. One record names the installed generation; an
 //! update or a rollback changes the record, not the programs. [`Engine`] runs both and finishes or
-//! reverses an interrupted one, [`entry`] tells a guarded entry what it may start, and [`cli`] is the
+//! reverses an interrupted one, [`program`] tells a guarded entry what it may start, and [`cli`] is the
 //! command line of `ragon-rescue`. Everything that touches services, images or stores goes through
 //! [`Host`].
 //!
-//! There is no function here that creates the first record: turning the switch on is blocked by R1 of
-//! the spec's §8. Without a record an update works as it did before and a rollback is refused.
+//! [`Engine::adopt`] creates the first record. No installed program calls it: the switch stays off until
+//! #219 has proven the set-up on real machines (§8 of the spec). Without a record an update works as it
+//! did before and a rollback is refused.
 
+mod adopt;
 pub mod cli;
 mod engine;
 mod files;
+mod os;
+mod platform;
 mod record;
 
+pub use adopt::Adopt;
 pub use engine::{Engine, Outcome, Plan, Update};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
-pub use record::{FORMAT, Generation, Operation, Record, State, entry};
+pub use platform::{Folders, Installed};
+pub use record::{Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program};
 
 use std::collections::BTreeMap;
 use std::io;
@@ -37,6 +43,24 @@ pub struct Layout {
     /// The lock of today's updater, held together with the shared one.
     pub install_lock: PathBuf,
     pub reserve_bytes: u64,
+    /// The paths of before the first generation. Nothing here ever writes to them.
+    pub old: Vec<Old>,
+}
+
+/// One old path, a file or a folder, and its name in a generation folder.
+#[derive(Clone, Debug)]
+pub struct Old {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+impl Old {
+    pub fn new(path: PathBuf, name: &str) -> Self {
+        Self {
+            path,
+            name: name.into(),
+        }
+    }
 }
 
 impl Layout {
@@ -72,6 +96,16 @@ pub trait Host {
     /// Every service starts through its guarded entry, boot recovery is enabled, and no container
     /// restarts on its own (§7). An error refuses before the first hold.
     fn guards(&self) -> Result<()>;
+    /// Make every service start through its guarded entry, enable the boot job and give the containers
+    /// in scope the restart policy `no`; or, with `on` false, put back what was there. Repeatable.
+    fn guard_starts(&mut self, on: bool) -> Result<()>;
+    /// Close the old paths of `layout` to every writer, administrators included, or open them again.
+    /// The updater's lock file stays writable. Repeatable, and durable when it returns.
+    fn fence(&mut self, layout: &Layout, on: bool) -> Result<()>;
+    /// Every old path is closed.
+    fn fenced(&self, layout: &Layout) -> Result<()>;
+    /// A name for the present boot of the machine; another one after every restart.
+    fn boot(&self) -> Result<String>;
     /// Whether the image with this local ID is present. Never pulls.
     fn image_present(&self, id: &str) -> bool;
     /// Every live store and its format, opened read-only. An unreadable store is an error.
@@ -88,6 +122,6 @@ pub trait Host {
     fn alert(&mut self, message: &str);
     /// Replace the record. Returns only when the new one survives loss of power.
     fn write_record(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        atomic_write(path, bytes, 0o644)
+        atomic_write(path, bytes)
     }
 }
