@@ -1334,6 +1334,16 @@ mod tests {
         }
     }
 
+    /// The snapshot hook runs before every edit: Codex starts `ragon` itself for it, also from a
+    /// folder with spaces in its name.
+    #[test]
+    fn the_windows_snapshot_hook_starts_ragon_without_a_shell() {
+        let exe = r"C:\Program Files\Ragon\ragon.exe";
+        let (program, args) = crate::compaction::direct_windows_hook(&snapshot_group(Path::new(exe), true).handlers[0].command).unwrap();
+        assert_eq!(program, exe);
+        assert_eq!(args[..2], ["desk", "snapshot"]);
+    }
+
     /// A trusted hook made of our line with a logging command in front is the user's own: the
     /// shell writes the log, and the hook ends with the shell's exit status.
     #[test]
