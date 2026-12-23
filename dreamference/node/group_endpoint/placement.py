@@ -71,15 +71,24 @@ class Placement:
         self._arrivals = 0
 
     def arrive(
-        self, user: str, session: str | None, length: int, klass: str = INTERACTIVE
+        self,
+        user: str,
+        session: str | None,
+        length: int,
+        klass: str = INTERACTIVE,
+        group: str | None = None,
     ) -> tuple[int, PlacementStep]:
         """A request arrived.
 
         Args:
             user: The user id.
-            session: The session id; None or empty when the request has none.
+            session: The history key, for the session table and the home; None or empty when the
+                request has none.
             length: Its length in tokens, compared with the nodes' limits.
             klass: ``INTERACTIVE`` or ``BACKGROUND``.
+            group: The session group, used only by the user cap: requests of one group count as
+                one session. None or empty: the history key serves, and without both the request
+                is a session of its own.
 
         Returns:
             The request's id for the later events, and the step.
@@ -91,7 +100,9 @@ class Placement:
             raise ValueError(f"unknown request class: {klass!r}")
         now = self._read_clock()
         self._arrivals += 1
-        request = PlacementRequest(self._arrivals, user, session or None, klass, length)
+        request = PlacementRequest(
+            self._arrivals, user, session or None, klass, length, group=group or None
+        )
         self._queue.add(request, now)
         return request.request_id, self._run(now)
 
@@ -255,7 +266,7 @@ class Placement:
         return self._running_on[node_id] < seats
 
     def _at_user_cap(self, request: PlacementRequest) -> bool:
-        """Rule 1: the user's other running sessions already fill the cap."""
+        """Rule 1: the user's other running session groups already fill the cap."""
         sessions: Mapping[str | int, int] = self._sessions.get(request.user, {})
         others = len(sessions) - (_session_slot(request) in sessions)
         return others >= self._user_sessions
@@ -296,8 +307,8 @@ class Placement:
 
 
 def _session_slot(request: PlacementRequest) -> str | int:
-    """What the request counts as for the user cap; without a session id, a session of its own."""
-    return request.session if request.session is not None else request.request_id
+    """What the request counts as for the user cap: its group, else its history key, else itself."""
+    return request.group or request.session or request.request_id
 
 
 def _checked_user_sessions(user_sessions: int) -> int:

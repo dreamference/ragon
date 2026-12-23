@@ -160,6 +160,24 @@ def test_the_user_cap_counts_sessions_not_requests() -> None:
     assert door.policy.set_user_sessions(3) == sent((fourth, "a", LEAST_LOADED))
 
 
+def test_a_parent_and_its_sub_agents_are_one_session_of_the_user() -> None:
+    door = Door(user_sessions=1, a=9)
+    family = [door.send(session=thread, group="parent")[0] for thread in ("p", "s1", "s2")]
+    family += [door.send(session=thread, group="parent")[0] for thread in ("s3", "s4")]
+    other = door.ask(session="o", group="other")
+    for request_id in family[:-1]:
+        assert door.policy.end(request_id) == PlacementStep()
+    assert door.policy.end(family[-1]) == sent((other, "a", LEAST_LOADED))
+
+
+def test_without_a_group_the_history_key_counts_for_the_user_cap() -> None:
+    door = Door(user_sessions=1, a=9)
+    door.send(session="s", group="s")
+    door.send(session="s")
+    door.ask(session="t")
+    door.ask()
+
+
 def test_the_same_session_id_of_two_users_is_two_sessions() -> None:
     door = Door(a=2, b=2)
     assert door.send("u", "s")[1] == "a"

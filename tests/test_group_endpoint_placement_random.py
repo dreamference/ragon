@@ -38,6 +38,10 @@ class Req:
     failed: set[str] = field(default_factory=set)
     home_full_since: float | None = None
     stays: list[list[float]] = field(default_factory=list)  # [entered, left] of the queue
+    g: str | None = None  # the session group, for the user cap only
+
+    def counts_as(self) -> str | int:
+        return self.g or self.s or self.a
 
 
 class Reference:
@@ -95,10 +99,9 @@ class Reference:
         return self.R(n) < cap - reserve
 
     def running_sessions(self, r: Req) -> int:
-        """The user's running sessions without the session of ``r`` itself."""
-        mine = [q for q, _ in self.running if q.u == r.u]
-        named = {q.s for q in mine if q.s is not None} - {r.s}
-        return len(named) + sum(1 for q in mine if q.s is None)
+        """The user's running session groups without the group of ``r`` itself."""
+        mine = {q.counts_as() for q, _ in self.running if q.u == r.u}
+        return len(mine - {r.counts_as()})
 
     def home(self, r: Req) -> str | None:
         h = self.T.get((r.u, r.s)) if r.s is not None else None
@@ -202,9 +205,9 @@ class Reference:
     def on_advance(self, now: float) -> None:
         self.now = now
 
-    def on_arrive(self, u: str, s: str | None, length: int, k: str) -> None:
+    def on_arrive(self, u: str, s: str | None, length: int, k: str, g: str | None) -> None:
         self.arrivals += 1
-        r = Req(self.arrivals, u, s, k, length)
+        r = Req(self.arrivals, u, s, k, length, g=g)
         r.stays.append([self.now, self.now])
         self.waiting.append(r)
 
@@ -314,7 +317,9 @@ class Generator:
         rng = self.rng
         klass = BACKGROUND if rng.random() < 0.3 else INTERACTIVE
         session = rng.choice(("s", "t", "x", None))
-        return ("arrive", rng.choice("abc"), session, rng.choice((10, 10, 10, 80)), klass)
+        group = rng.choice(("g", "h", None, None))
+        length = rng.choice((10, 10, 10, 80))
+        return ("arrive", rng.choice("abc"), session, length, klass, group)
 
     def learn(self, event: Event, step: PlacementStep) -> None:
         if event[0] == "arrive":
@@ -548,7 +553,7 @@ def test_r26_no_user_gets_more_sessions_than_the_cap() -> None:
     for run in runs():
 
         def before(world: Reference, r: Req, n: str, seed: int = run.seed) -> None:
-            sessions = {q.s or q.a for q, _ in [*world.running, (r, n)] if q.u == r.u}
+            sessions = {q.counts_as() for q, _ in [*world.running, (r, n)] if q.u == r.u}
             assert len(sessions) <= world.K, f"seed={seed} {r} gives {r.u} {sessions}"
 
         replay(run, before)

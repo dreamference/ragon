@@ -2,7 +2,7 @@
 
 import pytest
 
-from dreamference.node.group_endpoint.session_key import session_key
+from dreamference.node.group_endpoint.session_key import session_group, session_key
 
 CHAT = {"messages": [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]}
 
@@ -76,3 +76,21 @@ def test_leading_hash_ignores_bytes_past_the_window():
     a = {"messages": [{"role": "user", "content": "x" * 9000 + "a"}]}
     b = {"messages": [{"role": "user", "content": "x" * 9000 + "b"}]}
     assert key(body=a) == key(body=b)
+
+
+def test_a_sub_agent_has_its_parents_group() -> None:
+    parent = {"session-id": "a", "thread-id": "a"}
+    child = {"Session-Id": "a", "thread-id": "b"}
+    assert session_group(parent, "u") == session_group(child, "u") == session_group(
+        {"session_id": "a"}, "u"
+    )
+    assert session_group({"session-id": "b"}, "u") != session_group(parent, "u")
+
+
+def test_users_never_share_a_group() -> None:
+    assert session_group({"session-id": "a"}, "u1") != session_group({"session-id": "a"}, "u2")
+
+
+@pytest.mark.parametrize("headers", [{}, {"session-id": " "}, {"thread-id": "t"}])
+def test_no_session_header_means_no_group(headers: dict[str, str]) -> None:
+    assert session_group(headers, "u") is None
