@@ -11,17 +11,15 @@ A node's certificate is for a server only. The primary's is for a client too. So
 refuses another node's certificate in the handshake, by its purpose, as it refuses no
 certificate, another authority's and a revoked one.
 
-At import it uses the standard library only (and the two small modules of its types).
+At import it uses the standard library only and nothing of Ragon, so the gate's container can load
+this one file beside `model_gate_tls.py`.
 """
 
 import os
 import ssl
 import time
 from pathlib import Path
-from typing import Final
-
-from dreamference.node.certificate_status import CertificateStatus
-from dreamference.node.cluster_tls_error import ClusterTlsError
+from typing import Final, TypedDict
 
 DIRECTORY: Final[str] = "~/.local/share/dreamference/cluster-tls"
 NODE_FILE: Final[str] = "node.pem"
@@ -40,6 +38,18 @@ RENEW: Final[str] = "renew"
 EXPIRED: Final[str] = "expired"
 MISSING: Final[str] = "missing"
 Generation = tuple[tuple[int, int], ...]
+
+
+class ClusterTlsError(Exception):
+    """The link has no usable certificate or trust. Never a reason to go on without TLS."""
+
+
+class CertificateStatus(TypedDict):
+    """One certificate of this machine, for the health checks."""
+
+    role: str
+    state: str
+    days_left: int | None
 
 
 class ClusterTls:
@@ -219,24 +229,3 @@ class ClusterTls:
             staging.replace(path)
         finally:
             staging.unlink(missing_ok=True)
-
-
-__all__ = [
-    "DAY_S",
-    "DIRECTORY",
-    "EXPIRED",
-    "MAX_LABEL",
-    "MISSING",
-    "NODE_FILE",
-    "NODE_SUFFIX",
-    "OK",
-    "PRIMARY_FILE",
-    "PRIVATE_DIR_MODE",
-    "PRIVATE_MODE",
-    "RENEW",
-    "RENEW_DAYS",
-    "TRUST_FILE",
-    "CertificateStatus",
-    "ClusterTls",
-    "ClusterTlsError",
-]

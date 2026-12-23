@@ -582,9 +582,7 @@
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
-/dreamference/node/certificate_status.py         @dreamference/nodes
 /dreamference/node/cluster_authority_error.py    @dreamference/nodes
-/dreamference/node/cluster_tls_error.py          @dreamference/nodes
 /dreamference/node/node_certificate_record.py    @dreamference/nodes
 /dreamference/node/cluster_tls.py                @dreamference/nodes
 /dreamference/node/cluster_authority.py          @dreamference/nodes
