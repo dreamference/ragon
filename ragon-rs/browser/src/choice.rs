@@ -76,6 +76,9 @@ pub enum Kind {
     Clean,
 }
 
+/// The line an unattended read-only run gets, here and in `ragon browser status`.
+pub const UNATTENDED_NOTICE: &str = "Unattended run: this is the clean browser, read-only. Nothing is clicked, typed or downloaded.";
+
 /// The one line shown when the clean browser is used and the person did not ask for it.
 pub fn fallback_notice(reason: &str) -> String {
     format!("the agent uses its own clean browser: {reason}; you are not signed in there")
@@ -238,7 +241,7 @@ pub fn choose_runtime(
         return clean(
             seams,
             situation.clean_mode(),
-            Some("Unattended run: this is the clean browser, read-only. Nothing is clicked, typed or downloaded.".to_owned()),
+            Some(UNATTENDED_NOTICE.to_owned()),
         );
     }
     if !situation.attended {

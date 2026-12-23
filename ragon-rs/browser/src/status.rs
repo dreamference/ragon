@@ -12,7 +12,7 @@ use crate::attach::{
     AttachOptions, AttachReason, LINUX_PROFILE_ROOTS, MACOS_PROFILE_ROOTS,
     check_root, read_profile_file,
 };
-use crate::choice::{attach_reason, fallback_notice};
+use crate::choice::{UNATTENDED_NOTICE, attach_reason, fallback_notice};
 use crate::policy::{BrowserSetting, MutationPolicy};
 use serde_json::{Value, json};
 use std::io::IsTerminal;
@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 pub const MINIMUM_MAJOR_VERSION: u32 = 144;
 const MAX_VERSION_FILE_BYTES: u64 = 256;
 const MAX_PLIST_BYTES: u64 = 1024 * 1024;
+const UNATTENDED_REASON: &str = "unattended run";
 const USAGE: &str = "usage: ragon browser status [--json] [--test-attach]";
 
 /// The operating system the report is for. Chosen by the caller so both can be tested anywhere.
@@ -151,6 +152,9 @@ pub struct Inputs {
     pub managed_setting: BrowserSetting,
     /// `/airgapped on` (read through the fail-closed reader).
     pub airgapped: bool,
+    /// The runner marked this run unattended (`unattended.rs`): the clean browser, whatever else
+    /// is true, a turn channel or a terminal included.
+    pub unattended: bool,
     /// `~/.config/dreamference/node-id` exists.
     pub node: bool,
     /// A display (Linux) or a login not over SSH (macOS).
@@ -402,6 +406,11 @@ pub fn build(inputs: &Inputs) -> Report {
     let selection = if inputs.airgapped {
         // `choose_runtime` starts no browser at all then, the clean one included.
         off_selection()
+    } else if inputs.unattended {
+        Selection {
+            notice: Some(UNATTENDED_NOTICE.to_owned()),
+            ..clean_selection(UNATTENDED_REASON, false)
+        }
     } else if setting == BrowserSetting::Clean {
         clean_selection("browser = \"clean\" in policy.toml", false)
     } else if mode == "node" {
@@ -626,6 +635,7 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
         user_setting,
         managed_setting,
         airgapped,
+        unattended: crate::unattended::is_on(var),
         node,
         screen,
         clean_executable: crate::read_tools::resolve_clean_browser_executable(&codex_home).ok(),
@@ -650,6 +660,9 @@ fn probe_attach(
 ) -> Result<AttachProbe, String> {
     if inputs.airgapped {
         return Err("airgapped".to_owned());
+    }
+    if inputs.unattended {
+        return Err(UNATTENDED_REASON.to_owned());
     }
     if inputs.user_setting == BrowserSetting::Clean || inputs.managed_setting == BrowserSetting::Clean {
         return Err("browser = \"clean\" in policy.toml".to_owned());
@@ -767,6 +780,7 @@ mod tests {
                 user_setting: BrowserSetting::User,
                 managed_setting: BrowserSetting::User,
                 airgapped: false,
+                unattended: false,
                 node: false,
                 screen: true,
                 clean_executable: Some(PathBuf::from("/usr/bin/chromium")),
@@ -934,6 +948,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unattended_run_gets_the_clean_browser_as_the_chooser_gives_it() {
+        let fixture = Fixture::new();
+        fixture.profile(".config/google-chrome", Some(true), Some(PORT_FILE), Some("146.0.1.1"));
+        let mut inputs = fixture.inputs(Os::Linux);
+        assert_eq!(build(&inputs).selection.kind, "own");
+        inputs.unattended = true;
+        // Not even a successful attach test makes it the user's browser.
+        inputs.attach_test = Some(Ok(AttachProbe {
+            browser: "Google Chrome".to_owned(),
+            product: "Chrome/146.0.1.1".to_owned(),
+        }));
+        let report = build(&inputs);
+        assert_eq!(report.selection.kind, "clean");
+        assert_eq!(report.selection.reason.as_deref(), Some("unattended run"));
+        assert_eq!(report.selection.notice.as_deref(), Some(UNATTENDED_NOTICE));
+        inputs.airgapped = true;
+        assert_eq!(build(&inputs).selection.kind, "none");
+    }
+
+    #[test]
     fn airgapped_means_no_browser_and_wins_over_the_other_reasons() {
         let fixture = Fixture::new();
         fixture.profile(".config/google-chrome", Some(true), Some(PORT_FILE), Some("146.0.1.1"));
@@ -1098,6 +1132,8 @@ mod tests {
             (Inputs { airgapped: true, ..inputs.clone() }, true, false),
             (Inputs { user_setting: clean, ..inputs.clone() }, true, false),
             (Inputs { managed_setting: clean, ..inputs.clone() }, true, false),
+            // The marker wins over a turn channel or a terminal, which both make it interactive.
+            (Inputs { unattended: true, ..inputs.clone() }, true, false),
             (inputs.clone(), false, false),
             (inputs, true, true),
         ];
