@@ -1,5 +1,5 @@
 // Drives the shipped web UI's Settings page (Personalization > Memory) in a real browser.
-// usage: node settings_page_driver.js <login-url>; prints one JSON line. Playwright comes from
+// usage: node settings_page_driver.js <sign-in-url>, RAGON_E2E_USER and RAGON_E2E_PASSWORD being the account to sign in with; prints one JSON line. Playwright comes from
 // RAGON_E2E_PLAYWRIGHT_DIR (a directory holding node_modules/playwright); RAGON_CHROMIUM is optional.
 const path = require("path");
 const { chromium } = require(path.join(process.env.RAGON_E2E_PLAYWRIGHT_DIR, "node_modules", "playwright"));
@@ -50,7 +50,11 @@ async function expect(locator, what, checked) {
   const page = await (await browser.newContext()).newPage();
   const out = {};
   page.on("websocket", (ws) => { ws.on("framesent", sent); ws.on("framereceived", received); });
+  // The browser's only way in: the username and password form; the page then replaces itself with "/".
   await page.goto(process.argv[2]);
+  await page.fill("#username", process.env.RAGON_E2E_USER);
+  await page.fill("#password", process.env.RAGON_E2E_PASSWORD);
+  await page.press("#password", "Enter");
   await openPersonalization(page);
   const memories = page.locator('input[aria-label="Memories"]');
   const generate = page.getByLabel(/add to the memories/);
