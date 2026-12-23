@@ -544,6 +544,8 @@ fn with_hooks_in(
     if windows {
         // The launcher's own hook lines start their program without PowerShell (patch 0060).
         let _ = codex_hooks::RAGON_DIRECT.set(crate::compaction::direct_windows_hook);
+        // Everybody else's start in the session's folder, whatever its name (patch 0061).
+        let _ = codex_hooks::RAGON_LINE.set(crate::compaction::windows_hook_line_in);
     }
     let mut plan = plan;
     // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`

@@ -627,6 +627,9 @@ def test_the_patches_stay_small():
     # Tracker #1323: 0060 starts the launcher's own Windows hooks without PowerShell. Its allowance
     # is its own size and gives the rest no extra room.
     assert sizes.pop("0060-hooks-without-shell.patch") <= 1_762
+    # Tracker #1356: 0061 lets the launcher send Windows PowerShell to a hook's folder when its name
+    # has brackets. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0061-hooks-in-bracket-folders.patch") <= 1_051
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
