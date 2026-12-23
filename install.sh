@@ -1062,7 +1062,13 @@ joins_cluster() {
 # for its primary goes on waiting. `node push` and provisioning pair it themselves.
 ask_install_kind() {
     local answer
-    if has_role; then rm -f "$JOINING"; fi
+    if [ -e "$JOINING" ]; then
+        # The request records a first-machine answer before returning to remove the marker.
+        if has_role || { [ -s "$NODE_CONFIG/node-id" ] &&
+            grep -Eq '"unpaired":[[:space:]]*false([[:space:],}]|$)' "$NODE_CONFIG/node-advertise.json" 2>/dev/null; }; then
+            rm -f "$JOINING"
+        fi
+    fi
     if [ -e "$JOINING" ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ]; then
         INSTALL_KIND="join"
         NEW_MACHINE=1
@@ -1075,6 +1081,8 @@ ask_install_kind() {
     fi
     if [ "${RAGON_JOINS_CLUSTER:-0}" = 1 ] || [ "$HOST_SETUP" = 0 ]; then return 0; fi
     NEW_MACHINE=1
+    # A regular output file would hide the question. Keep asking when piped through tee.
+    [ ! -f /dev/stdout ] || return 0
     have_terminal || return 0
     say "❓ $ASK_QUESTION"
     say "   1. $ASK_FIRST: $ASK_FIRST_NOTE"
