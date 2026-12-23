@@ -12,14 +12,14 @@
   "id": "the node's id",
   "name": "its name; the id when it has none",
   "primary": "true for the primary's own row",
-  "state": "one of `states`; `unknown` when the primary's model server does not report the nodes now",
+  "state": "one of `states`",
   "reason": "the word beside the state (`version`, `admin`, ...), empty when there is none",
   "detail": "the reason as a sentence, empty when there is none",
   "drained": "true while Admin's drain is saved, whatever the state is",
   "version": "its Ragon version, null when it is not known",
   "sessions": "sessions that hold a seat now, null when it is not known",
   "seats": "seats of its hardware tier, null when it is not known",
-  "cap": "the lowered cap, null when it is not lowered; above `seats` it changes nothing",
+  "cap": "the lowered cap, null when it is not lowered",
   "lastError": "{when: UTC time, text} or null",
   "secretsLeft": "true: the node is removed and the cluster's secrets are still on it"
  },
@@ -34,8 +34,7 @@
    {"id": "node-e", "name": "epsilon", "primary": false, "state": "draining", "reason": "admin", "detail": "", "drained": true, "version": "0.9.12", "sessions": 2, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false},
    {"id": "node-f", "name": "zeta", "primary": false, "state": "down", "reason": "unreachable", "detail": "The node does not answer.", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": {"when": "2026-12-23T10:01:00Z", "text": "The node does not answer."}, "secretsLeft": false},
    {"id": "node-g", "name": "eta", "primary": false, "state": "certificate", "reason": "node-expired", "detail": "", "drained": false, "version": "0.9.12", "sessions": null, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false},
-   {"id": "node-h", "name": "theta", "primary": false, "state": "unpaired", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": true},
-   {"id": "node-i", "name": "iota", "primary": false, "state": "unknown", "reason": "", "detail": "The primary's model server does not report the state of the nodes now.", "drained": false, "version": "0.9.12", "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": false}
+   {"id": "node-h", "name": "theta", "primary": false, "state": "unpaired", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": true}
   ]
  }
 }

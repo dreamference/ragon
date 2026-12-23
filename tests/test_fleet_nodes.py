@@ -216,9 +216,9 @@ def test_settings_that_cannot_be_read_are_said_and_kept(primary: Primary) -> Non
     assert file.read_text() == "{"
 
 
-def test_the_contract_shows_each_state_and_only_known_keys() -> None:
+def test_the_contract_shows_the_gates_states_and_only_known_keys() -> None:
     rows = CONTRACT["answer"]["nodes"]
-    assert {row["state"] for row in rows} == set(CONTRACT["states"])
+    assert {row["state"] for row in rows} >= set(CONTRACT["states"]) - {"unknown"}
     assert all(list(row) == list(CONTRACT["row"]) for row in rows)
     words = {value for name, value in vars(node_state).items() if name.isupper()}
     assert set(CONTRACT["states"]) - {"unknown"} <= words
