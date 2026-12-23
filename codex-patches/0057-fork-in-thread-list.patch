@@ -1,0 +1,82 @@
+diff --git a/codex-rs/app-server/src/request_processors/thread_processor.rs b/codex-rs/app-server/src/request_processors/thread_processor.rs
+--- a/codex-rs/app-server/src/request_processors/thread_processor.rs
++++ b/codex-rs/app-server/src/request_processors/thread_processor.rs
+@@ -5213,2 +5213,44 @@
+         }
++        if paginated_source && session_configured.rollout_path.is_some() {
++            let mut preview = source_thread.preview.clone();
++            if (preview.is_empty() || last_turn_id.is_some() || before_turn_id.is_some())
++                && let Ok(page) = self
++                    .thread_items_list_response_inner(ThreadItemsListParams {
++                        thread_id: thread_id.to_string(),
++                        turn_id: None,
++                        cursor: None,
++                        limit: None,
++                        sort_direction: None,
++                    })
++                    .await
++            {
++                preview = page
++                    .data
++                    .into_iter()
++                    .find_map(|entry| match entry.item {
++                        ThreadItem::UserMessage { content, .. } => {
++                            let content = content.into_iter().map(V2UserInput::into_core);
++                            codex_protocol::protocol::user_message_preview(
++                                &codex_protocol::items::UserMessageItem::new(
++                                    &content.collect::<Vec<_>>(),
++                                )
++                                .as_legacy_user_message_event(),
++                            )
++                        }
++                        _ => None,
++                    })
++                    .unwrap_or_default();
++            }
++            let patch = StoreThreadMetadataPatch {
++                preview: Some(preview),
++                ..Default::default()
++            };
++            if let Err(err) = self
++                .thread_manager
++                .update_thread_metadata(thread_id, patch, /*include_archived*/ true)
++                .await
++            {
++                warn!("failed to set the preview of fork {thread_id}: {err}");
++            }
++        }
+         let inherited_goal = if defer_goal_continuation
+diff --git a/codex-rs/rollout/src/recorder.rs b/codex-rs/rollout/src/recorder.rs
+--- a/codex-rs/rollout/src/recorder.rs
++++ b/codex-rs/rollout/src/recorder.rs
+@@ -722,3 +722,10 @@
+                 }
+-                if sort_key == ThreadSortKey::RecencyAt {
++                if sort_key == ThreadSortKey::RecencyAt
++                    || (fs_page.next_cursor.is_none() && db_page.next_anchor.is_some())
++                    || db_page.items.iter().any(|item| {
++                        item.history_mode == ThreadHistoryMode::Paginated
++                            && item.first_user_message.is_none()
++                            && !fs_page_thread_ids.contains(&item.id)
++                    })
++                {
+                     if let Some(repaired_db_page) = state_db::list_threads_db(
+diff --git a/codex-rs/thread-store/src/thread_metadata_sync.rs b/codex-rs/thread-store/src/thread_metadata_sync.rs
+--- a/codex-rs/thread-store/src/thread_metadata_sync.rs
++++ b/codex-rs/thread-store/src/thread_metadata_sync.rs
+@@ -220,2 +220,3 @@
+     fn observe_resume_history(&mut self, items: &[RolloutItem]) -> Option<ThreadMetadataPatch> {
++        let seen = (self.first_user_message_seen, self.title_seen);
+         let mut update = self.observe_items_with_update(items, ThreadMetadataPatch::default())?;
+@@ -229,2 +230,11 @@
+             update.memory_mode = None;
++            if let Some(RolloutItem::SessionMeta(line)) = items.first()
++                && line.meta.history_base.is_some()
++            {
++                (self.first_user_message_seen, self.title_seen) = seen;
++                self.preview_seen = self.first_user_message_seen;
++                update.preview = None;
++                update.first_user_message = None;
++                update.title = None;
++            }
+         }
