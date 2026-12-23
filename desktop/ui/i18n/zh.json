@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "任务",
   "admin.shell.catalogueText.fields.join": "允许加入",
   "admin.shell.catalogueText.fields.kind": "类型",
+  "admin.shell.catalogueText.fields.localOnly": "仅在主节点上清理",
   "admin.shell.catalogueText.fields.maxChars": "最大字符数",
   "admin.shell.catalogueText.fields.mesh": "网格网络",
   "admin.shell.catalogueText.fields.model": "模型",

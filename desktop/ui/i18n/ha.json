@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Aiki",
   "admin.shell.catalogueText.fields.join": "Ba da izinin shiga",
   "admin.shell.catalogueText.fields.kind": "Nau'i",
+  "admin.shell.catalogueText.fields.localOnly": "Share a babban node kaɗai",
   "admin.shell.catalogueText.fields.maxChars": "Iyakar haruffa",
   "admin.shell.catalogueText.fields.mesh": "Yanar haɗi",
   "admin.shell.catalogueText.fields.model": "Samfuri",

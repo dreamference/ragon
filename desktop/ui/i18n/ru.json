@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Задача",
   "admin.shell.catalogueText.fields.join": "Разрешить присоединение",
   "admin.shell.catalogueText.fields.kind": "Тип",
+  "admin.shell.catalogueText.fields.localOnly": "Очистить только на основном узле",
   "admin.shell.catalogueText.fields.maxChars": "Максимум символов",
   "admin.shell.catalogueText.fields.mesh": "Mesh-сеть",
   "admin.shell.catalogueText.fields.model": "Модель",

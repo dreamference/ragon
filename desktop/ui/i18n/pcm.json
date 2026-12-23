@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Work job",
   "admin.shell.catalogueText.fields.join": "Gree make dem join",
   "admin.shell.catalogueText.fields.kind": "Wetin kind",
+  "admin.shell.catalogueText.fields.localOnly": "Clean am for di main node only",
   "admin.shell.catalogueText.fields.maxChars": "Highest characters",
   "admin.shell.catalogueText.fields.mesh": "Mesh net",
   "admin.shell.catalogueText.fields.model": "The model",

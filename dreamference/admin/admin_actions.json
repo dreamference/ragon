@@ -475,7 +475,7 @@
       "inputs": {
         "name": "pick:node.list",
         "wipe": "bool",
-        "localOnly": "bool"
+        "localOnly": "bool?"
       },
       "risk": "danger",
       "long": true,

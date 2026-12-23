@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Kazi",
   "admin.shell.catalogueText.fields.join": "Ruhusu kujiunga",
   "admin.shell.catalogueText.fields.kind": "Aina",
+  "admin.shell.catalogueText.fields.localOnly": "Safisha kwenye nodi kuu pekee",
   "admin.shell.catalogueText.fields.maxChars": "Herufi za juu zaidi",
   "admin.shell.catalogueText.fields.mesh": "Mtandao wavu",
   "admin.shell.catalogueText.fields.model": "Mfumo",

@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Tugas",
   "admin.shell.catalogueText.fields.join": "Izinkan bergabung",
   "admin.shell.catalogueText.fields.kind": "Jenis",
+  "admin.shell.catalogueText.fields.localOnly": "Bersihkan hanya di node utama",
   "admin.shell.catalogueText.fields.maxChars": "Karakter maksimum",
   "admin.shell.catalogueText.fields.mesh": "Jaring",
   "admin.shell.catalogueText.fields.model": "Model",

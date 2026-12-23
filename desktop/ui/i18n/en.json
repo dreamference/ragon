@@ -1330,6 +1330,7 @@
   "admin.shell.catalogueText.fields.job": "Job",
   "admin.shell.catalogueText.fields.join": "Allow joining",
   "admin.shell.catalogueText.fields.kind": "Type",
+  "admin.shell.catalogueText.fields.localOnly": "Clean up on the primary only",
   "admin.shell.catalogueText.fields.maxChars": "Maximum characters",
   "admin.shell.catalogueText.fields.mesh": "Mesh",
   "admin.shell.catalogueText.fields.model": "Model",

@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Công việc",
   "admin.shell.catalogueText.fields.join": "Cho phép tham gia",
   "admin.shell.catalogueText.fields.kind": "Loại",
+  "admin.shell.catalogueText.fields.localOnly": "Chỉ dọn dẹp trên nút chính",
   "admin.shell.catalogueText.fields.maxChars": "Số ký tự tối đa",
   "admin.shell.catalogueText.fields.mesh": "Mạng lưới",
   "admin.shell.catalogueText.fields.model": "Mô hình",

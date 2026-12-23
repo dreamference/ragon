@@ -154,6 +154,7 @@ export const catalogueText = localized({
     "join": "Allow joining",
     "kind": "Type",
     "language": "Language",
+    "localOnly": "Clean up on the primary only",
     "maxChars": "Maximum characters",
     "memory": "Memory",
     "mesh": "Mesh",

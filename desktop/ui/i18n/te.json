@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "జాబ్",
   "admin.shell.catalogueText.fields.join": "చేరడానికి అనుమతించు",
   "admin.shell.catalogueText.fields.kind": "రకం",
+  "admin.shell.catalogueText.fields.localOnly": "ప్రాథమిక నోడ్‌లో మాత్రమే శుభ్రపరచండి",
   "admin.shell.catalogueText.fields.maxChars": "గరిష్ఠ అక్షరాలు",
   "admin.shell.catalogueText.fields.mesh": "మెష్",
   "admin.shell.catalogueText.fields.model": "మోడల్",

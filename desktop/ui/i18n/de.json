@@ -1325,6 +1325,7 @@
   "admin.shell.catalogueText.fields.job": "Auftrag",
   "admin.shell.catalogueText.fields.join": "Beitritt erlauben",
   "admin.shell.catalogueText.fields.kind": "Typ",
+  "admin.shell.catalogueText.fields.localOnly": "Nur auf dem Primärknoten bereinigen",
   "admin.shell.catalogueText.fields.maxChars": "Maximale Zeichenzahl",
   "admin.shell.catalogueText.fields.mesh": "Mesh-Netz",
   "admin.shell.catalogueText.fields.model": "Modell",
