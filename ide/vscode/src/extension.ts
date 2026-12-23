@@ -24,7 +24,7 @@ import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { extensionReleaseVersion, sessionCompatibility, versionCheckEnabled } from "./session";
-import { NATIVE_STRINGS, stringsFor } from "./strings";
+import { fillText, stringsFor } from "./strings";
 import { MEDIA_DIR, PRELOAD_FILE, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
 export const VIEW_ID = "ragon.panel";
@@ -435,7 +435,7 @@ function attachSurface(
 
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
 export function activate(context: vscode.ExtensionContext, options: ExtensionOptions = {}): void {
-  const documents = nativeDiffsEnabled(options.env ?? process.env) ? new DiffDocuments() : null;
+  const documents = nativeDiffsEnabled(options.env ?? process.env) ? new DiffDocuments(options.locale) : null;
   if (documents) {
     const setContext = (enabled: boolean) => vscode.commands.executeCommand("setContext", "ragon.nativeDiffs", enabled);
     void setContext(true);
@@ -446,18 +446,18 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       vscode.commands.registerCommand(UNDO_TURN_COMMAND, async () => {
         const choices = [...documents.sessions].flatMap((session) => {
           const turn = session.undoChoice();
-          return turn ? [{ label: NATIVE_STRINGS.nativeUndoTurn(turn.id), session, turn }] : [];
+          return turn ? [{ label: fillText(documents.strings.nativeUndoTurn, { id: turn.id }), session, turn }] : [];
         });
         if (!choices.length) {
-          await vscode.window.showInformationMessage(NATIVE_STRINGS.nativeUndoUnavailable);
+          await vscode.window.showInformationMessage(documents.strings.nativeUndoUnavailable);
           return;
         }
         const picked = choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices);
         if (!picked) return;
         const confirmed = await vscode.window.showWarningMessage(
-          NATIVE_STRINGS.nativeUndoTurn(picked.turn.id), { modal: true, detail: NATIVE_STRINGS.nativeUndoDetail }, NATIVE_STRINGS.nativeUndoConfirm,
+          fillText(documents.strings.nativeUndoTurn, { id: picked.turn.id }), { modal: true, detail: documents.strings.nativeUndoDetail }, documents.strings.nativeUndoConfirm,
         );
-        if (confirmed === NATIVE_STRINGS.nativeUndoConfirm && documents.sessions.has(picked.session)) {
+        if (confirmed === documents.strings.nativeUndoConfirm && documents.sessions.has(picked.session)) {
           await picked.session.undo(picked.turn);
         }
       }),

@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: Mở trong tab trình soạn thảo",
   "ragon.description": "Viết mã trong trình soạn thảo cùng Ragon, người bạn lập trình chạy trên máy của bạn.",
-  "ragon.executableSetting": "Đường dẫn tuyệt đối đến tệp thực thi `ragon` (`~` không được mở rộng). Để trống để tìm trong PATH hoặc trong các thư mục của trình cài đặt. Phạm vi máy: không gian làm việc không thể đặt giá trị này."
+  "ragon.executableSetting": "Đường dẫn tuyệt đối đến tệp thực thi `ragon` (`~` không được mở rộng). Để trống để tìm trong PATH hoặc trong các thư mục của trình cài đặt. Phạm vi máy: không gian làm việc không thể đặt giá trị này.",
+  "ragon.openNativeDiff": "Ragon: Mở bản so sánh tích hợp",
+  "ragon.undoTurnChanges": "Ragon: Hoàn tác thay đổi của lượt",
+  "ragon.acceptDiff": "Chấp nhận",
+  "ragon.declineDiff": "Từ chối"
 }

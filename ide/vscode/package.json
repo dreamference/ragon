@@ -61,21 +61,21 @@
       },
       {
         "command": "ragon.openNativeDiff",
-        "title": "Ragon: Open native diff"
+        "title": "%ragon.openNativeDiff%"
       },
       {
         "command": "ragon.undoTurnChanges",
-        "title": "Ragon: Undo turn’s changes"
+        "title": "%ragon.undoTurnChanges%"
       },
       {
         "command": "ragon.acceptDiff",
-        "title": "Accept",
+        "title": "%ragon.acceptDiff%",
         "category": "Ragon",
         "icon": "$(check)"
       },
       {
         "command": "ragon.declineDiff",
-        "title": "Decline",
+        "title": "%ragon.declineDiff%",
         "category": "Ragon",
         "icon": "$(close)"
       }
