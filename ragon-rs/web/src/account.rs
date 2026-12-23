@@ -229,6 +229,8 @@ mod tests {
         assert!(!is_export_path("/ragon/v1/export/a/b"));
         assert!(is_uncached_path("/ragon/v1/export/abc123"));
         assert!(is_uncached_path("/ragon/v1/users/me/notices"));
+        assert!(is_uncached_path(PAIRING_MESSENGER_PATH));
+        assert!(!is_uncached_path("/ragon/v1/nodes/pairing/messengers"));
         assert!(!is_uncached_path("/ragon/v1/users/me"));
     }
 }
