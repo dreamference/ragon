@@ -192,6 +192,24 @@ def test_the_caps_and_the_drains_are_saved_where_the_gate_reads_them(primary: Pr
     assert primary.run("fleet.nodes")["fields"]["userCap"] == 4
 
 
+def test_a_primary_without_nodes_shows_no_default_cap_on_a_users_sessions(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate counts sessions there only once Admin saved a cap (test_front_door_gate)."""
+
+    def cap() -> int | None:
+        return primary.run("fleet.nodes")["fields"]["userCap"]
+
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda _cls: []))
+    (primary.gate / NODES_FILE).unlink()
+    assert cap() is None
+    assert primary.run("fleet.user-cap.set", cap=2)["fields"]["userCap"] == cap() == 2
+    cleared = primary.run("fleet.user-cap.set")
+    assert cleared["fields"]["userCap"] is cap() is None and "no cap" in cleared["summary"]
+    assert primary.run("fleet.cap.set", node=OWN, cap=3)["ok"]
+    assert cap() == 4, "with a cap of its own model the primary schedules, and so it counts"
+
+
 @pytest.mark.parametrize(
     ("action", "inputs"),
     [
