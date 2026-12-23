@@ -52,6 +52,8 @@ def test_the_workflow_has_read_only_permissions():
 
 
 def test_the_accounts_service_of_the_live_pairing_test_finds_its_packages():
-    builder = next(s for s in workflow()["jobs"]["launcher"]["steps"] if s.get("name") == "Builder")["run"]
+    builder = next(
+        s for s in workflow()["jobs"]["launcher"]["steps"] if s.get("name") == "Builder"
+    )["run"]
     for package in ("argon2-cffi", "cryptography"):
         assert f"'{package}>=" in builder, package
