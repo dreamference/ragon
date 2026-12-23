@@ -202,8 +202,9 @@ pub struct Login {
     handoff: Mutex<Option<Handoff>>,
     generations: AtomicU64,
     /// The sessions (`session_of`) signed out here, or replaced by a newer sign-in of the same browser,
-    /// newest last: a hand-over of one of them that arrives late opens nothing.
-    ended: Mutex<VecDeque<u64>>,
+    /// newest last: a hand-over of one of them that arrives late opens nothing. With a replaced one goes
+    /// the sign-in that replaced it, for `discard`.
+    ended: Mutex<VecDeque<(u64, Option<u64>)>>,
     /// Counts the answers that brought a token set (`Refresh::issued`).
     issues: AtomicU64,
     verified: Mutex<HashMap<String, (Instant, Identity)>>,
@@ -449,13 +450,13 @@ impl Login {
             return None;
         }
         if let Some(sid) = session_of(access_token) {
-            if self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&sid) {
+            if self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(over, _)| *over == sid) {
                 return None;
             }
             // Session numbers only grow: of two sign-ins of one browser the greater is the newer one.
             match slot.as_ref().filter(|held| held.given_to(had)).and_then(|held| session_of(&held.access_token)) {
                 Some(held) if held > sid => return None,
-                Some(held) if held < sid => self.end(held),
+                Some(held) if held < sid => self.end(held, Some(sid)),
                 _ => {}
             }
         }
@@ -544,7 +545,7 @@ impl Login {
     pub fn sign_out(&self, access_token: &str, had: Option<&str>) {
         let Some(sid) = session_of(access_token) else { return self.clear_session() };
         let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.end(sid);
+        self.end(sid, None);
         let other = slot.as_ref().is_some_and(|held| session_of(&held.access_token).is_some_and(|of| of != sid && !(of < sid && held.given_to(had))));
         if !other {
             self.generations.fetch_add(1, Ordering::Relaxed);
@@ -553,13 +554,28 @@ impl Login {
     }
 
     /// Remembers that the session `sid` is over: the last 1024 are enough for requests on their way.
-    fn end(&self, sid: u64) {
+    fn end(&self, sid: u64, by: Option<u64>) {
         let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !ended.contains(&sid) {
-            if ended.len() == 1024 {
-                ended.pop_front();
-            }
-            ended.push_back(sid);
+        if let Some(over) = ended.iter_mut().find(|(over, _)| *over == sid) {
+            // Signed out as well: no `discard` brings it back.
+            over.1 = over.1.and(by);
+            return;
+        }
+        if ended.len() == 1024 {
+            ended.pop_front();
+        }
+        ended.push_back((sid, by));
+    }
+
+    /// The browser did not keep the sign-in `sid`: another one of its own had overtaken it. It is over
+    /// here, and what it had replaced may be handed over again. Another sign-in held here stays.
+    pub fn discard(&self, sid: u64) {
+        let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.end(sid, None);
+        self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(_, by)| *by != Some(sid));
+        if slot.as_ref().is_some_and(|held| session_of(&held.access_token) == Some(sid)) {
+            self.generations.fetch_add(1, Ordering::Relaxed);
+            *slot = None;
         }
     }
 

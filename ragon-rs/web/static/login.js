@@ -138,33 +138,33 @@
     if (error) console.warn("sign-in:", error.message || error);
     return t("access.js.requestFailedPlain", "Request failed.");
   }
-  // Stores a new sign-in, or with `renewed` (the stored text it was asked for) that session's next tokens.
-  function store(set, browserGrant, renewed) {
+  // Stores a new sign-in that was sent when the browser held `then` (`tabs.submitted`), or with `renewed`
+  // (the stored text it was asked for) that session's next tokens.
+  function store(set, browserGrant, renewed, then) {
     forgetPasswords();
-    var ours, replaced;
+    var ours, parts = browserGrant ? ["session", "account"] : ["session"];
     return tabs.exclusive(function () {
-      if (renewed && stored() !== renewed) return false;
+      if (renewed ? stored() !== renewed : !tabs.replaces(then, parts)) return false;
       if (renewed) tabs.renewed(set);
       // A browser grant is stored only once the node has taken it: until then the session there now stays.
       else if (!browserGrant) tabs.add(set);
       ours = stored();
-      replaced = tabs.held();
       return true;
     }).then(function (written) {
       // Signed out, signed in anew or renewed by another tab meanwhile: this answer is for a session that is no more.
-      if (!written) return { ok: true, session: saved(), body: {} };
+      if (!written && renewed) return { ok: true, session: saved(), body: {} };
+      if (!written) return overtaken(set);
       if (!useAppSession) return { ok: true, session: set, body: {} };
       return handOver(set).then(function (r) {
         return tabs.exclusive(function () {
           // A renewal by another tab does not overtake a new sign-in: it renewed the one replaced here.
-          var now = tabs.held();
-          if (browserGrant ? now.session !== replaced.session || now.account !== replaced.account : stored() !== ours) return null;
+          if (browserGrant ? !tabs.replaces(then, parts) : stored() !== ours) return null;
           if (!r.ok) {
             if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
               return { ok: true, session: set, body: {} };
             }
             // Only a refusal of the token ends the session; one that could not be checked is kept.
-            if (!browserGrant && r.status === 401) tabs.end([now.session]);
+            if (!browserGrant && r.status === 401) tabs.end([tabs.held().session]);
             // Another account's home refused the session; the Account page's own sign-in is still good.
             if (!browserGrant && r.status === 403) localStorage.removeItem(KEY);
             return { ok: false, session: null, body: r.body || {} };
@@ -173,14 +173,26 @@
           return { ok: true, session: set, body: r.body || {} };
         }).then(function (res) {
           if (res) return res;
+          if (browserGrant) return overtaken(set, r.ok);
           if (r.ok) realign(set).catch(requestFailed);
-          var now = saved();
-          return now || renewed ? { ok: true, session: now, body: {} } : { ok: false, session: null, body: { error_description: UI.signedOut } };
+          return instead(renewed);
         });
       });
     }).catch(function (error) {
       return { ok: false, session: null, body: { error_description: requestFailed(error) } };
     });
+  }
+  // What the page goes on with when its own answer was not stored: the sign-in the browser holds now.
+  function instead(renewed) {
+    var now = saved();
+    return now || renewed ? { ok: true, session: now, body: {} } : { ok: false, session: null, body: { error_description: UI.signedOut } };
+  }
+  // A grant that another sign-in or a sign-out overtook ends, and no other sign-in with it. A node that
+  // had taken it over (`attached`) gets back what this browser holds.
+  function overtaken(set, attached) {
+    return tabs.discard(set).then(function () {
+      if (attached && saved()) return realign(saved());
+    }).catch(requestFailed).then(function () { return instead(); });
   }
   function handOver(set) {
     return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token);
@@ -273,9 +285,17 @@
   function hasBrowserAccount() {
     return useAppSession && path === "/signin" && Boolean(localStorage.getItem("ragon.account.token"));
   }
+  // What the browser held when the person began the company sign-in, which leaves the page and comes back.
+  var BEGUN_KEY = "ragon.signin.begun", begun = tabs.submitted();
+  try { begun = JSON.parse(sessionStorage.getItem(BEGUN_KEY)) || begun; } catch (e) { /* no storage */ }
+  function begin() {
+    begun = tabs.submitted();
+    try { sessionStorage.setItem(BEGUN_KEY, JSON.stringify(begun)); } catch (e) { /* no storage */ }
+  }
   function storeCompany(set) {
+    try { sessionStorage.removeItem(BEGUN_KEY); } catch (e) { /* no storage */ }
     // A company grant can replace the web account after attachment, but has no browser-device cookie.
-    return store(set, hasBrowserAccount() ? "company" : undefined);
+    return store(set, hasBrowserAccount() ? "company" : undefined, undefined, begun);
   }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
@@ -283,6 +303,7 @@
     var rememberBrowser = browserSignIn || (!create && hasBrowserAccount());
     if (rememberBrowser) request.remember_device = true;
     if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
+    var then = tabs.submitted();
     post(BASE + "/logins", request).then(function (r) {
       var code = r.body && r.body.error && (r.body.error.code || r.body.error);
       if (!r.ok && code === "password_change_required") {
@@ -297,40 +318,20 @@
       if (!r.ok && code === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
       if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
       if (!r.ok) { say(refusal(r.body, signInRefusal(r.body, create)), true); return; }
-      store(r.body, rememberBrowser ? "device" : undefined).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
+      store(r.body, rememberBrowser ? "device" : undefined, undefined, then).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
 
-  // The node forgets a plain session. One whose access token ran out is named by its next one.
-  function detach(gone) {
-    return post(BASE + "/session", null, gone.access_token, "DELETE").then(function (r) {
-      if (r.status !== 401 || !gone.refresh_token) return;
-      return post(BASE + "/refresh", { refresh_token: gone.refresh_token }).then(function (next) {
-        if (next.ok && next.body.access_token) return post(BASE + "/session", null, next.body.access_token, "DELETE");
-      });
-    });
-  }
-  // Ends the sign-in this browser holds at the click, whatever another tab stores before the answers.
+  // Ends the sign-in this browser holds at the click, whatever another tab stores before the answers. The
+  // page says so once the node has ended it; until then all that a next try needs stays stored.
   function signOut() {
     var s = saved(), was = tabs.held().session;
-    function failed(error) { say(requestFailed(error), true); }
-    if (s && s.device) {
-      post(BASE + "/session", null, s.access_token, "DELETE").then(function (r) {
-        // 401: an earlier try ended it at the service already.
-        if (!r.ok && r.status !== 401) { failed(); return; }
-        return tabs.exclusive(function () { tabs.end([was]); }).then(function () { location.replace("/"); });
-      }).catch(failed);
-      return;
-    }
-    tabs.exclusive(function () {
-      if (tabs.held().session === was) s = saved();
-      tabs.end([was]);
-    }).then(function () {
-      if (s && s.access_token) detach(s).catch(requestFailed);
+    (s ? tabs.signOut(was, function () { return tabs.leave(s); }) : Promise.resolve()).then(function () {
+      if (s && s.device) { location.replace("/"); return; }
       forgetPasswords();
       say(UI.signedOut, false);
       show("signin");
-    }).catch(failed);
+    }).catch(function (error) { say(requestFailed(error), true); });
   }
   if ($("signin-form")) {
     $("signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); signIn(false); });
@@ -462,6 +463,7 @@
     });
   }
   function startCompany() {
+    begin();
     if (isHome) { startHome(); return; }
     remember(path === "/device" ? codeValue() : "");
     post("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }).then(function (r) {

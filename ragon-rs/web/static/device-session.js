@@ -5,6 +5,8 @@
   const key = "ragon.session";
   const token = "ragon.account.token";
   const refresh = "ragon.account.refresh";
+  const leaving = "ragon.session.leaving";
+  const node = "/api/admin/v1/access";
   let pending;
   function saved() {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -51,6 +53,93 @@
     const session = saved();
     const account = localStorage.getItem(token);
     return { session: signin(session), account: session && session.access_token === account ? signin(session) : account };
+  }
+  // What a sign-in replaces is settled when the person sends it: `submitted` then, `replaces` when its
+  // answer is to be stored. It replaces the sign-in that was there, also when that one was already being
+  // signed out and has gone since. A sign-in stored meanwhile, or a sign-out clicked meanwhile, is the
+  // person's newer word: the answer is not stored then, and `discard` ends it. `leaving` holds the latest
+  // click on a sign-out, of the session or of the Account page's own sign-in (which it does not name).
+  function submitted() {
+    let mark = null;
+    try { mark = JSON.parse(localStorage.getItem(leaving)); } catch { /* none */ }
+    return { ...held(), mark };
+  }
+  const label = (then, part) => (part === "session" || then.account === then.session ? then[part] : "account");
+  const turn = (then, part) => (then.mark && (then[part] === null || then.mark.of === label(then, part)) ? then.mark.turn : null);
+  function replaces(then, parts) {
+    const now = submitted();
+    return parts.every((part) => {
+      const clicked = turn(now, part);
+      if (now[part] === then[part]) return clicked === null || clicked === turn(then, part);
+      return now[part] === null && clicked !== null && clicked === turn(then, part);
+    });
+  }
+  // The number the tokens of a sign-in carry through all renewals.
+  function number(access) {
+    try {
+      return JSON.parse(atob(access.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")))["https://ragon.dev/auth"].sid;
+    } catch { return undefined; }
+  }
+  function ask(method, url, access, body, more) {
+    const headers = body ? { "Content-Type": "application/json" } : { ...more };
+    if (access) headers.Authorization = "Bearer " + access;
+    return fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined })
+      .then((r) => r.json().catch(() => null).then((said) => ({ ok: r.ok, status: r.status, body: said || {} })));
+  }
+  const drop = (sessions, access) => ask("DELETE", node + "/session", access, null, { "Admin-Overtaken-Sessions": sessions.join() });
+  // Ends a grant that is not stored: at the node by its own number, so that no other sign-in of this
+  // browser goes with it, and at the accounts service.
+  async function discard(set) {
+    const of = number(set.access_token);
+    if (of) await drop([of], set.access_token);
+    if (set.refresh_token) await ask("POST", "/api/admin/v1/account:sign-out", null, { token: set.refresh_token });
+  }
+  // The click on a sign-out of `id`: `run` is what asks for it, and only its success ends the sign-in here.
+  async function signOut(id, run) {
+    const mark = JSON.stringify({ of: id === held().session ? id : "account", turn: Math.random() });
+    await exclusive(() => localStorage.setItem(leaving, mark));
+    try {
+      await run();
+      await exclusive(() => end([id]));
+    } catch (error) {
+      await exclusive(() => { if (localStorage.getItem(leaving) === mark) localStorage.removeItem(leaving); }).catch(() => {});
+      throw error;
+    }
+  }
+  // The node ends `session`, the stored one at the click. Resolved once it has said so; rejected when it
+  // could not be asked, and then everything is still stored for the next try, renewed tokens too.
+  async function leave(session) {
+    const id = signin(session);
+    const latest = () => exclusive(() => { const now = saved(); return signin(now) === id ? now : null; });
+    let first = true;
+    for (let at = (await latest()) || session; ;) {
+      const said = await ask("DELETE", node + "/session", at.access_token);
+      // What was newer than this sign-in at the click, while the browser still held this one: grants that
+      // were overtaken, or whose page was closed. They must not keep the browser signed in.
+      if (first && said.ok && said.body.newer?.length && (await latest())) {
+        if (!(await drop(said.body.newer)).ok) throw new Error();
+      }
+      first = false;
+      if (said.ok) return;
+      if (said.status !== 401) throw new Error();
+      // The access token ran out, or the node holds nothing of it: the next one tells.
+      if (at.spent || !at.refresh_token) return;
+      const next = await ask("POST", node + "/refresh", null, { refresh_token: at.refresh_token });
+      if (next.ok && next.body.access_token && next.body.refresh_token) {
+        const from = at;
+        await exclusive(() => {
+          const now = saved();
+          if (signin(now) === id && now.refresh_token === from.refresh_token) renewed(next.body);
+        });
+        at = { access_token: next.body.access_token, spent: true };
+        continue;
+      }
+      if (next.status !== 400 && next.status !== 401) throw new Error();
+      // Refused: the service ended this sign-in, unless another tab has renewed it meanwhile.
+      const now = await latest();
+      if (!now || now.refresh_token === at.refresh_token) return;
+      at = now;
+    }
   }
   function write(set, id, device, account) {
     localStorage.setItem(key, JSON.stringify({
@@ -117,5 +206,5 @@
     return pending;
   }
   const access = async () => (await check()).token;
-  window.ragonDeviceSession = { access, check, exclusive, held, add, remember, renewed, end, active: () => saved()?.device === true };
+  window.ragonDeviceSession = { access, check, exclusive, held, add, remember, renewed, end, submitted, replaces, discard, leave, signOut, active: () => saved()?.device === true };
 })();

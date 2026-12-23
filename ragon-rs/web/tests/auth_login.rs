@@ -1239,10 +1239,10 @@ async fn a_hand_over_during_an_outage_of_the_account_check_is_refused_as_unavail
     }
 }
 
-/// `at{n}` as the accounts service names it: an access token of the session 5 or 6.
+/// `at{n}` as the accounts service names it: an access token of the session 5, 6, 7 or 8.
 fn at(n: u64, session: u64) -> String {
-    let claims = if session == 5 { "eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6NX19" } else { "eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6Nn19" };
-    format!("at{n}.{claims}.s")
+    let last = ["NX19", "Nn19", "N319", "OH19"][session as usize - 5];
+    format!("at{n}.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6{last}.s")
 }
 
 const SESSION_ROUTES: [&str; 2] = ["/api/auth/session", "/api/admin/v1/access/session"];
@@ -1312,46 +1312,210 @@ async fn a_replaced_sign_in_changes_nothing_any_more() {
     }
 }
 
-/// The service is slow to end a remembered browser; meanwhile that browser signs in anew. The answer to
-/// the sign-out takes the new sign-in's cookie from nobody.
-#[tokio::test]
-async fn a_slow_sign_out_leaves_the_cookie_of_a_newer_sign_in() {
+/// The accounts service for the browser's own sign-ins: each gets the next number of `numbers`; `alive`
+/// are the numbers whose cookie it still takes, and `down` answers every question about one with 503.
+struct Browsers {
+    numbers: Mutex<Vec<u64>>,
+    alive: Mutex<Vec<u64>>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+fn device_secret(n: u64) -> String {
+    n.to_string().repeat(43)
+}
+
+async fn browsers(tag: &str, numbers: &[u64], alive: &[u64]) -> (Arc<Browsers>, Arc<Server>, Scratch) {
+    use axum::http::HeaderMap;
     use axum::routing::post;
-    let (asked, may_answer) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
-    let service = axum::Router::new()
-        .route("/oauth/token", post(|| async { json!({"access_token": "at1", "refresh_token": "rt1", "browser_cookie": "n".repeat(43)}).to_string() }))
-        .route("/oauth/browser/session", axum::routing::delete({
-            let (asked, may_answer) = (asked.clone(), may_answer.clone());
-            move || async move {
-                asked.notify_one();
-                may_answer.notified().await;
-                "{}"
-            }
-        }).post(|| async { json!({"user_id": "7"}).to_string() }));
+    let service = Arc::new(Browsers { numbers: Mutex::new(numbers.to_vec()), alive: Mutex::new(alive.to_vec()), down: false.into() });
+    let (tokens, asked, profile) = (service.clone(), service.clone(), service.clone());
+    let ask = move |end: bool, headers: HeaderMap| {
+        let secret = headers[header::AUTHORIZATION].to_str().unwrap().trim_start_matches("Bearer ").to_string();
+        let mut alive = asked.alive.lock().unwrap();
+        if asked.down.load(Ordering::SeqCst) {
+            return (StatusCode::SERVICE_UNAVAILABLE, "{}".to_string());
+        }
+        if !alive.iter().any(|n| device_secret(*n) == secret) {
+            return (StatusCode::UNAUTHORIZED, "{}".to_string());
+        }
+        if end {
+            alive.retain(|n| device_secret(*n) != secret);
+        }
+        (StatusCode::OK, json!({"user_id": "7"}).to_string())
+    };
+    let end = ask.clone();
+    let routes = axum::Router::new()
+        .route("/oauth/token", post(move || async move {
+            let n = tokens.numbers.lock().unwrap().remove(0);
+            tokens.alive.lock().unwrap().push(n);
+            json!({"access_token": at(1, n), "refresh_token": "rt1", "browser_cookie": device_secret(n)}).to_string()
+        }))
+        .route("/ragon/v1/users/me", axum::routing::get(move || async move {
+            if profile.down.load(Ordering::SeqCst) { (StatusCode::SERVICE_UNAVAILABLE, "{}".to_string()) }
+            else { (StatusCode::OK, json!({"user_id": "7", "username": "ann", "role": "user"}).to_string()) }
+        }))
+        .route("/oauth/browser/session", post(move |headers: HeaderMap| async move { ask(false, headers) }).delete(move |headers: HeaderMap| async move { end(true, headers) }));
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap().to_string();
-    let task = tokio::spawn(async move { axum::serve(socket, service).await.unwrap() });
-    let (server, _dir) = server_for_at("slow-out", addr).await;
-    let old = format!("ragon_browser_device={}", "o".repeat(43));
-    let leave = |cookie: &str| {
-        let request = req("DELETE", SESSION_ROUTES[1]).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
-        tokio::spawn(server::router(server.clone()).oneshot(request))
-    };
-    for signs_in in [false, true] {
-        let leaving = leave(&old);
-        asked.notified().await;
-        if signs_in {
-            let mut login = post_json("/api/admin/v1/access/logins", None, json!({"username": "ann", "password": "pw", "remember_device": true}));
-            login.headers_mut().insert(header::COOKIE, old.parse().unwrap());
-            let answer = server::router(server.clone()).oneshot(login).await.unwrap();
-            assert!(answer.headers()[header::SET_COOKIE].to_str().unwrap().contains(&"n".repeat(43)));
-        }
-        may_answer.notify_one();
-        let answer = leaving.await.unwrap().unwrap();
-        assert_eq!(answer.status(), StatusCode::OK);
-        assert_eq!(answer.headers().contains_key(header::SET_COOKIE), !signs_in, "signed in meanwhile: {signs_in}");
+    tokio::spawn(async move { axum::serve(socket, routes).await.unwrap() });
+    let (server, dir) = server_for_at(tag, addr).await;
+    (service, server, dir)
+}
+
+/// A browser's cookies: what an answer sets or deletes takes effect when the answer arrives.
+#[derive(Clone, Default)]
+struct Jar(std::collections::BTreeMap<String, String>);
+
+impl Jar {
+    fn with(sessions: &[u64]) -> Self {
+        Jar(sessions.iter().map(|n| (if *n == 0 { "ragon_browser_device".into() } else { format!("ragon_browser_device_{n}") }, device_secret(*n))).collect())
     }
-    task.abort();
+
+    fn arrives(&mut self, answer: &axum::response::Response) {
+        for set in answer.headers().get_all(header::SET_COOKIE) {
+            let set = set.to_str().unwrap();
+            let (name, value) = set.split(';').next().unwrap().split_once('=').unwrap();
+            if set.contains("Max-Age=0") { self.0.remove(name); } else { self.0.insert(name.into(), value.into()); }
+        }
+    }
+
+    async fn send(&self, server: &Arc<Server>, mut request: axum::http::Request<Body>) -> axum::response::Response {
+        let cookies = self.0.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ");
+        request.headers_mut().insert(header::COOKIE, cookies.parse().unwrap());
+        server::router(server.clone()).oneshot(request).await.unwrap()
+    }
+
+    async fn opens(&self, server: &Arc<Server>) -> StatusCode {
+        self.send(server, req("GET", "/healthz").body(Body::empty()).unwrap()).await.status()
+    }
+}
+
+fn device_login() -> axum::http::Request<Body> {
+    post_json("/api/admin/v1/access/logins", None, json!({"username": "ann", "password": "pw", "remember_device": true}))
+}
+
+fn leave(uri: &str, session: u64) -> axum::http::Request<Body> {
+    req("DELETE", uri).header(header::AUTHORIZATION, format!("Bearer {}", at(1, session))).body(Body::empty()).unwrap()
+}
+
+fn overtaken(session: u64) -> axum::http::Request<Body> {
+    req("DELETE", SESSION_ROUTES[1]).header(header::AUTHORIZATION, format!("Bearer {}", at(1, session)))
+        .header("Admin-Overtaken-Sessions", session.to_string()).body(Body::empty()).unwrap()
+}
+
+/// The finished answers to a sign-out and to a newer sign-in of one browser arrive in either order: the
+/// new sign-in opens the UI afterwards, on both sign-out routes, also when the old cookie has no number.
+#[tokio::test]
+async fn a_sign_out_answer_leaves_the_cookie_of_a_newer_sign_in_whenever_it_arrives() {
+    for (n, uri) in SESSION_ROUTES.into_iter().enumerate() {
+        for old in [0, 5] {
+            for out_first in [true, false] {
+                let (service, server, _dir) = browsers(&format!("jar-{n}-{old}-{out_first}"), &[6], &[old]).await;
+                let mut jar = Jar::with(&[old]);
+                assert_eq!(jar.opens(&server).await, StatusCode::OK);
+                let out = jar.send(&server, leave(uri, 5)).await;
+                let new = jar.send(&server, device_login()).await;
+                assert_eq!((out.status(), new.status()), (StatusCode::OK, StatusCode::OK));
+                for answer in if out_first { [&out, &new] } else { [&new, &out] } {
+                    jar.arrives(answer);
+                }
+                assert_eq!(jar.0, Jar::with(&[6]).0, "{uri}, old {old}, sign-out first: {out_first}");
+                assert_eq!(jar.opens(&server).await, StatusCode::OK);
+                assert_eq!(*service.alive.lock().unwrap(), [6]);
+            }
+        }
+    }
+}
+
+/// Two sign-ins of one browser at once: whichever the page did not keep ends alone, by its own number,
+/// be it the higher or the lower one, and in either order of the answers.
+#[tokio::test]
+async fn an_overtaken_sign_in_ends_without_the_one_the_browser_kept() {
+    for (kept, lost) in [(6, 7), (7, 6)] {
+        for lost_first in [true, false] {
+            let (service, server, _dir) = browsers(&format!("two-{kept}-{lost_first}"), &[6, 7], &[]).await;
+            let mut jar = Jar::default();
+            let answers = [jar.send(&server, device_login()).await, jar.send(&server, device_login()).await];
+            for answer in &answers { jar.arrives(answer); }
+            let (gone, again) = (jar.send(&server, overtaken(lost)).await, Jar::with(&[kept]));
+            assert_eq!(gone.status(), StatusCode::OK);
+            let mut late = Jar::default();
+            for answer in if lost_first { [&answers[(lost - 6) as usize], &gone, &answers[(kept - 6) as usize]] } else { [&answers[(kept - 6) as usize], &answers[(lost - 6) as usize], &gone] } {
+                late.arrives(answer);
+            }
+            assert_eq!((late.0, service.alive.lock().unwrap().clone()), (again.0.clone(), vec![kept]));
+            assert_eq!(again.opens(&server).await, StatusCode::OK, "kept {kept}");
+        }
+    }
+}
+
+/// The newest sign-in counts alone: a browser removed under the account stays out, although the cookie of
+/// the sign-in it had before is still alive, and a new sign-in clears what opened nothing any more.
+#[tokio::test]
+async fn a_refused_browser_is_not_let_in_by_an_older_sign_in() {
+    let (service, server, _dir) = browsers("removed", &[8], &[0, 5, 6]).await;
+    let mut jar = Jar::with(&[0, 5, 6]);
+    assert_eq!(Jar::with(&[5]).opens(&server).await, StatusCode::OK, "the older one was confirmed just now");
+    assert_eq!(jar.opens(&server).await, StatusCode::OK);
+    service.alive.lock().unwrap().retain(|n| *n != 6);
+    assert_eq!(jar.opens(&server).await, StatusCode::UNAUTHORIZED);
+    let new = jar.send(&server, device_login()).await;
+    jar.arrives(&new);
+    assert_eq!(jar.0, Jar::with(&[6, 8]).0);
+    assert_eq!(jar.opens(&server).await, StatusCode::OK);
+}
+
+/// A sign-out ends its own sign-in and the older ones of this browser, and names the newer ones. While the
+/// service does not answer, nothing is deleted and nothing is called signed out.
+#[tokio::test]
+async fn a_sign_out_names_what_it_left_and_reports_an_outage() {
+    for (n, uri) in SESSION_ROUTES.into_iter().enumerate() {
+        let (service, server, _dir) = browsers(&format!("newer-{n}"), &[], &[5, 6, 7]).await;
+        let mut jar = Jar::with(&[5, 6, 7]);
+        service.down.store(true, Ordering::SeqCst);
+        let out = jar.send(&server, leave(uri, 6)).await;
+        assert_eq!((out.status(), out.headers().contains_key(header::SET_COOKIE)), (StatusCode::BAD_GATEWAY, false), "{uri}");
+        service.down.store(false, Ordering::SeqCst);
+        let out = jar.send(&server, leave(uri, 6)).await;
+        jar.arrives(&out);
+        assert_eq!((out.status(), jar.0.clone()), (StatusCode::OK, Jar::with(&[7]).0), "{uri}");
+        assert_eq!(*service.alive.lock().unwrap(), [7]);
+        let body = axum::body::to_bytes(out.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["newer"], json!([7]), "{uri}");
+
+        // A plain session: the node still holds it while its token cannot be checked.
+        let (service, server, _dir) = browsers(&format!("plain-out-{n}"), &[], &[]).await;
+        assert_eq!(hand_over(&server, uri, &at(1, 5), "").await.0, StatusCode::OK);
+        service.down.store(true, Ordering::SeqCst);
+        let another = req("DELETE", uri).header(header::AUTHORIZATION, format!("Bearer {}", at(2, 5))).body(Body::empty()).unwrap();
+        assert_eq!(call(&server, another).await.0, StatusCode::BAD_GATEWAY, "{uri}");
+        assert!(server.login.has_session(), "{uri}");
+        service.down.store(false, Ordering::SeqCst);
+        assert_eq!(call(&server, leave(uri, 5)).await.0, StatusCode::OK);
+        assert!(!server.login.has_session(), "{uri}");
+    }
+}
+
+/// The node had taken a sign-in over that its browser then did not keep: the one it had replaced is handed
+/// over again. One that was signed out, or that another browser brought, is not touched.
+#[tokio::test]
+async fn a_discarded_hand_over_gives_way_to_the_sign_in_it_had_replaced() {
+    let (_service, server, _dir) = browsers("discard", &[], &[]).await;
+    let uri = SESSION_ROUTES[0];
+    let (_, cookie) = hand_over(&server, uri, &at(1, 5), "").await;
+    let (status, newer) = hand_over(&server, uri, &at(1, 6), &cookie).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hand_over(&server, uri, &at(1, 5), &newer).await.0, StatusCode::CONFLICT);
+    assert_eq!(call(&server, overtaken(6)).await.0, StatusCode::OK);
+    assert!(!server.login.has_session());
+    assert_eq!(hand_over(&server, uri, &at(1, 6), &newer).await.0, StatusCode::CONFLICT, "it is over");
+    let (status, cookie) = hand_over(&server, uri, &at(1, 5), &newer).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(call(&server, overtaken(7)).await.0, StatusCode::OK);
+    assert!(server.login.has_session(), "another sign-in stands");
+    sign_out(&server, uri, &at(1, 5), &cookie).await;
+    assert_eq!(call(&server, overtaken(7)).await.0, StatusCode::OK);
+    assert_eq!(hand_over(&server, uri, &at(1, 5), "").await.0, StatusCode::CONFLICT, "signed out stays signed out");
 }
 
 /// A new token of another account reaches no browser, and the session ends.
@@ -1495,7 +1659,7 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
 
     let password = auth::random_hex(16);
     let ticket = auth::random_hex(22)[..43].to_owned();
-    let access = auth::random_hex(24);
+    let access = at(1, 5);
     let refresh = auth::random_hex(24);
     let lookup_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
     let local_accounts = axum::Router::new()

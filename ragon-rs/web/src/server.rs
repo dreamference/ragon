@@ -52,8 +52,60 @@ pub const DEFAULT_PORT: u16 = 3100;
 pub const IMAGE_CAP: u64 = 20 * 1024 * 1024;
 /// The largest other file `/api/upload` takes.
 pub const FILE_CAP: u64 = 100 * 1024 * 1024;
-/// How long a device cookie lasts: as long as browsers allow.
+/// The account sign-in cookie of a browser. Each sign-in has its own, `ragon_browser_device_<session>`,
+/// named by the number its tokens carry (`session_of`): an answer that sets or deletes one touches no
+/// other sign-in's, in whatever order the answers arrive. Earlier releases had one cookie without a
+/// number; it is read as the oldest and deleted, never set.
 pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
+
+/// The account sign-in cookies a request brings with their session numbers, the newest first.
+pub(crate) fn browser_cookies(headers: &HeaderMap) -> Vec<(u64, &str)> {
+    let mut found: Vec<(u64, &str)> = header_str(headers, header::COOKIE).unwrap_or("").split(';').filter_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        let session = match name.trim().strip_prefix(BROWSER_DEVICE_COOKIE)? {
+            "" => 0,
+            numbered => numbered.strip_prefix('_')?.parse::<u64>().ok().filter(|n| *n > 0 && numbered[1..] == n.to_string())?,
+        };
+        Some((session, value.trim()))
+    }).collect();
+    found.sort_by_key(|(session, _)| std::cmp::Reverse(*session));
+    found
+}
+
+/// The one that counts, the newest sign-in's. When it is refused, an older one opens nothing instead:
+/// a device removed under the account must not come back by the sign-in it had before.
+pub(crate) fn browser_cookie(headers: &HeaderMap) -> Option<&str> {
+    browser_cookies(headers).first().map(|(_, value)| *value)
+}
+
+pub(crate) fn browser_cookie_name(session: u64) -> String {
+    if session == 0 { BROWSER_DEVICE_COOKIE.to_string() } else { format!("{BROWSER_DEVICE_COOKIE}_{session}") }
+}
+
+pub(crate) fn browser_cookie_shaped(cookie: &str) -> bool {
+    cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+pub(crate) fn delete_browser_cookies(response: &mut Response, sessions: impl IntoIterator<Item = u64>) {
+    for session in sessions {
+        let gone = format!("{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", browser_cookie_name(session));
+        response.headers_mut().append(header::SET_COOKIE, HeaderValue::from_str(&gone).expect("a cookie name is ASCII"));
+    }
+}
+
+/// The session number of the Bearer's token, which need not be a live one.
+fn bearer_session(headers: &HeaderMap) -> Option<u64> {
+    crate::app_session::session_of(crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))?)
+}
+
+/// The sign-ins of this browser that are newer than the one the Bearer names: a sign-out leaves them,
+/// and tells the page, which knows whether one of them is the sign-in it holds now.
+pub(crate) fn newer_browsers(headers: &HeaderMap) -> Vec<u64> {
+    let Some(of) = bearer_session(headers) else { return Vec::new() };
+    browser_cookies(headers).into_iter().map(|(session, _)| session).filter(|session| *session > of).collect()
+}
+
+/// How long a device cookie lasts: as long as browsers allow.
 /// What proves that a refresh comes from the browser that handed its session to the app-server
 /// (`Login::browser_presents`). It opens nothing by itself.
 pub const HANDOFF_COOKIE: &str = "ragon_handoff";
@@ -139,9 +191,6 @@ pub struct Server {
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
     verified_browsers: Mutex<HashMap<String, std::time::Instant>>,
-    /// Hashes of the account sign-in cookies a newer sign-in of the same browser replaced: the answer
-    /// to a sign-out begun before that takes no cookie away.
-    pub(crate) replaced_browsers: Mutex<std::collections::VecDeque<String>>,
     pub(crate) pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -234,7 +283,6 @@ impl Server {
             app_sessions: crate::app_session::AppSessions::new(),
             answers_sessions: Mutex::default(),
             verified_browsers: Mutex::new(HashMap::new()),
-            replaced_browsers: Mutex::default(),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
@@ -462,11 +510,11 @@ impl Server {
         self.session_token(headers).is_some() || self.signed_in_browser(headers)
     }
 
-    /// Whether the request's `ragon_browser_device` cookie is one `guard` confirmed with the
+    /// Whether the request's account sign-in cookie (`browser_cookie`) is one `guard` confirmed with the
     /// accounts service within the last minute (it confirms every request it passes).
     pub fn signed_in_browser(&self, headers: &HeaderMap) -> bool {
         let verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).any(|cookie| {
+        browser_cookie(headers).is_some_and(|cookie| {
             verified.get(&auth::sha256_hex(cookie)).is_some_and(|at| at.elapsed() < Duration::from_secs(60))
         })
     }
@@ -654,7 +702,7 @@ impl Server {
     async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
         use BrowserDeviceStatus::{Alive, Refused, Unavailable};
         let Some(account) = self.served_account() else { return Refused };
-        if cookie.len() != 43 || !cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        if !browser_cookie_shaped(cookie) {
             return Refused;
         }
         let status = match self.login.as_user("POST", "/oauth/browser/session", cookie, None).await {
@@ -683,21 +731,23 @@ impl Server {
         }
     }
 
-    /// The sign-in the Bearer names is over on this node. False: the token is not one of the account served.
-    pub(crate) async fn sign_out(&self, headers: &HeaderMap) -> bool {
-        let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return false };
-        if self.verify_served(token).await.is_none() {
-            return false;
+    /// The sign-in the Bearer names is over on this node. False: the token is not one of the account
+    /// served, so nothing of it is held here. Err: it could not be checked now, and nothing changed.
+    pub(crate) async fn sign_out(&self, headers: &HeaderMap) -> Result<bool, String> {
+        let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return Ok(false) };
+        let Some(identity) = self.login.check(token).await? else { return Ok(false) };
+        if self.served_account().as_ref() != Some(&identity.user_id) {
+            return Ok(false);
         }
         self.login.sign_out(token, auth::cookie(header_str(headers, header::COOKIE), HANDOFF_COOKIE));
-        true
+        Ok(true)
     }
 
     /// Hands a checked session to the app-servers. None when someone signed in or out since `mark`
     /// (`Login::mark`, taken before the check), or this session was signed out or replaced: the session stays as that left it. Otherwise how many
     /// app-servers were told, and the cookie to set in the browser that gave the session.
     pub(crate) fn attach_login(&self, mark: u64, headers: &HeaderMap, extensions: &axum::http::Extensions, token: &str, refresh: &str, identity: crate::web_login::Identity) -> Option<(usize, Option<HeaderValue>)> {
-        if auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE).is_some() {
+        if browser_cookie(headers).is_some() {
             // The browser owns this refresh token. Keep it out of the node-wide handoff.
             return Some((0, None));
         }
@@ -709,16 +759,6 @@ impl Server {
         let mut cookie = HeaderValue::from_str(&cookie).expect("a generated cookie is ASCII");
         cookie.set_sensitive(true);
         Some((told, Some(cookie)))
-    }
-
-    /// A browser that brought an account sign-in cookie is given a new one.
-    pub(crate) fn browser_replaced(&self, headers: &HeaderMap) {
-        let Some(old) = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) else { return };
-        let mut replaced = self.replaced_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if replaced.len() == 1024 {
-            replaced.pop_front();
-        }
-        replaced.push_back(auth::sha256_hex(old));
     }
 
     /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
@@ -930,7 +970,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // An account sign-in cookie is checked with the accounts service first, on every request, so
     // a device removed under the account, a removed account or a session unused for 30 days opens
     // nothing from its next request on; `owner_session` below sees this answer.
-    let (browser, browser_unavailable) = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
+    let (browser, browser_unavailable) = match browser_cookie(headers) {
         Some(cookie) => match server.browser_device_status(cookie).await {
             BrowserDeviceStatus::Alive => (Some(BrowserDevice(cookie.to_owned())), false),
             BrowserDeviceStatus::Refused => (None, false),
@@ -2300,24 +2340,47 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, ext
     response
 }
 
-/// End only the account session bound to this cookie, even after its access token expires.
-pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    let cookie = auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE)?;
-    let status = if cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-        match server.login.as_user("DELETE", "/oauth/browser/session", cookie, None).await {
-            Ok((200 | 401, _)) => StatusCode::OK,
-            _ => StatusCode::BAD_GATEWAY,
-        }
-    } else {
-        StatusCode::OK
-    };
-    let mut response = json_response(status, json!({ "ok": status.is_success(), "state": if status.is_success() { "signed_out" } else { "unavailable" } }));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let replaced = server.replaced_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&auth::sha256_hex(cookie));
-    if status.is_success() && !replaced {
-        response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("ragon_browser_device=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
+/// Ends account sign-ins of this browser at the accounts service, each by its own cookie, even after its
+/// access token expired: those numbered in `only`, else the one the Bearer names with the older ones of
+/// this browser, else all of them. None: the request brings no such cookie. The answer deletes the cookies
+/// of the ended sign-ins by their own names, so it takes no other sign-in's, whenever it arrives.
+pub(crate) async fn browser_logout(server: &Server, headers: &HeaderMap, only: Option<&[u64]>) -> Option<Response> {
+    let of = bearer_session(headers).unwrap_or(u64::MAX);
+    let ending: Vec<_> = browser_cookies(headers).into_iter()
+        .filter(|(session, _)| only.map_or(*session <= of, |only| only.contains(session))).collect();
+    if ending.is_empty() {
+        return None;
     }
+    let (mut status, mut ended) = (StatusCode::OK, Vec::new());
+    for (session, cookie) in ending {
+        let over = !browser_cookie_shaped(cookie)
+            || matches!(server.login.as_user("DELETE", "/oauth/browser/session", cookie, None).await, Ok((200 | 401, _)));
+        if over { ended.push(session) } else { status = StatusCode::BAD_GATEWAY }
+    }
+    let mut response = json_response(status, json!({ "ok": status.is_success(), "state": if status.is_success() { "signed_out" } else { "unavailable" }, "newer": newer_browsers(headers) }));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    delete_browser_cookies(&mut response, ended);
     Some(response)
+}
+
+/// The sign-in pages name here the sign-ins to end that another one of this browser overtook before they
+/// were stored: their numbers, separated by commas. Nobody ever used them.
+pub(crate) const OVERTAKEN_HEADER: &str = "admin-overtaken-sessions";
+
+/// Ends exactly the sign-ins the request names as overtaken. None: it names none, so it is a sign-out.
+pub(crate) async fn end_overtaken(server: &Server, headers: &HeaderMap) -> Option<Response> {
+    let named = headers.get(OVERTAKEN_HEADER)?.to_str().unwrap_or("");
+    let Ok(only) = named.split(',').map(|n| n.trim().parse()).collect::<Result<Vec<u64>, _>>() else {
+        return Some(json_response(StatusCode::BAD_REQUEST, json!({ "error": { "code": "invalid_request", "message": "Session numbers are required." } })));
+    };
+    // The node's own hand-over of such a sign-in goes with the token that proves it.
+    if let Some(session) = bearer_session(headers).filter(|session| only.contains(session))
+        && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
+        && server.verify_served(token).await.is_some()
+    {
+        server.login.discard(session);
+    }
+    Some(browser_logout(server, headers, Some(&only)).await.unwrap_or_else(|| json_response(StatusCode::OK, json!({ "ok": true, "state": "signed_out" }))))
 }
 
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
@@ -2325,11 +2388,12 @@ async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
     // Signing out ends the Ask Ragon conversation (and any review) of the credential presented, even
     // one the accounts service no longer knows: only its holder can name that session.
     server.admin.conversations.end_session(&crate::admin::ask::session_of(&headers));
-    if let Some(response) = browser_logout(&server, &headers).await { return response; }
-    if !server.sign_out(&headers).await {
-        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
+    if let Some(response) = browser_logout(&server, &headers, None).await { return response; }
+    match server.sign_out(&headers).await {
+        Ok(true) => json_response(StatusCode::OK, json!({ "ok": true, "newer": newer_browsers(&headers) })),
+        Ok(false) => json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
+        Err(reason) => forwarded(Err(reason)),
     }
-    json_response(StatusCode::OK, json!({ "ok": true }))
 }
 
 /// Approves a device user code for the signed-in user (AUTH §5.5): the accounts service
