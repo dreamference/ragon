@@ -281,6 +281,8 @@ describe("F19 backup sections", () => {
 
   it("gives Restore its own section with source, target and consequence", () => {
     const html = render(h(RestoreIntro, { destination: "member-share", node: "Member", entries: [] }));
+    // Said before the person confirms (tracker #1125).
+    expect(html).toContain("This revokes the old primary&#x27;s certificate");
     expect(html).toContain("<h3>Restore</h3><dl><dt>From</dt><dd>member-share</dd><dt>Into</dt><dd>Member</dd></dl>");
     expect(html).toContain("Replaces the accounts and settings on Member with those in the chosen backup. Changes made on Member since that backup are lost.");
     expect(render(h(RestoreIntro, { destination: "", node: "Member", entries: [] }))).toContain("<dd>No destination is set yet.</dd>");

@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Lance une sauvegarde sur chacun des {count} nœuds vers sa propre destination. À utiliser uniquement lorsque chaque nœud doit être sauvegardé maintenant.",
   "admin.backups.backupsText.restoreTarget": "Vers",
   "admin.backups.backupsText.restoreConsequence": "Remplace les comptes et paramètres sur {node} par ceux de la sauvegarde choisie. Les modifications apportées sur {node} depuis cette sauvegarde sont perdues.",
+  "admin.backups.backupsText.restorePrimary": "La sauvegarde d'un nœud principal fait d'une nouvelle machine le nœud principal. Le certificat de l'ancien principal est alors révoqué : les nœuds n'acceptent plus l'ancienne machine.",
   "admin.backups.backupsText.restoreFiles": "Fichiers de sauvegarde ({count})",
   "admin.backups.backupsText.needsPassphrase": "phrase secrète requise",
   "admin.backups.backupsText.restoreChooseUtc": "Choisir une sauvegarde (heures UTC)",

@@ -84,7 +84,8 @@ TICKET_VERBS: Final[tuple[str, ...]] = tuple(
 # How the usage line shows a verb that takes an argument.
 VERB_USAGE: Final[dict[str, str]] = {
     "sysctl": "sysctl NAME",
-    "cluster-ca": "cluster-ca init-or-trust-or-sign-node-or-sign-primary-or-revoke-node-or-revoke-primary"
+    "cluster-ca": "cluster-ca init-or-trust-or-sign-node-or-sign-primary-or-revoke-node"
+    "-or-revoke-primary-or-backup-key-or-export-or-check-import-or-import"
     " [NODE-ID-or-NAME...]",
     "mdns-service": "mdns-service on-or-off",
     "bridge-unit": "bridge-unit install-or-remove NAME",
@@ -383,6 +384,7 @@ ca_open() {
     cd @CLUSTER_CA_DIR@
     exec 7>> lock
     flock 7
+    [ ! -d import.due ] || ca_import_finish
     install -d -m 0700 -o root -g root issued
     # Without its database the authority would forget what it revoked.
     [ -e index.txt ] || [ ! -e ca.pem ] \
@@ -456,6 +458,101 @@ ca_init() {
     [ -s crl.pem ] || ca_crl
     [ ! -s revoke.due ] || ca_revoke "$(cat revoke.due)"
 }
+# The authority in a backup (FRONTDOOR R37). The backup is made by the primary's service, which
+# must not get the key: the authority leaves this folder only encrypted to backup.pem, whose
+# private half exists nowhere; it is computed from the backup passphrase at a restore.
+ca_backup_key() {
+    # The first certificate stays. Another one could be the service's own, so replacing it needs
+    # a person with real root: `sudo rm @CLUSTER_CA_DIR@/backup.pem`.
+    head -c 16384 > "$work/sent"
+    [ -s "$work/sent" ] || return 0
+    openssl x509 -in "$work/sent" -out "$work/backup.pem" 2> /dev/null \
+        || die "refused: not a certificate"
+    openssl x509 -in "$work/backup.pem" -noout -text | grep -q 'NIST CURVE: P-256$' \
+        || die "refused: the backup key is not EC P-256"
+    if [ -s backup.pem ]; then
+        [ "$(openssl x509 -in backup.pem -pubkey -noout)" \
+            = "$(openssl x509 -in "$work/backup.pem" -pubkey -noout)" ] \
+            || die "refused: the authority is sealed with another backup passphrase"
+        return 0
+    fi
+    cp "$work/backup.pem" backup.new
+    mv -f backup.new backup.pem
+}
+ca_export() {
+    [ -s backup.pem ] || die "no backup passphrase is set for the authority"
+    # The list is one the restored authority replaces; the names are those ca_unseal takes.
+    tar -cf "$work/authority.tar" ca.key ca.pem index.txt crlnumber backup.pem issued
+    ca_openssl cms -encrypt -binary -aes-256-gcm -outform PEM -in "$work/authority.tar" \
+        -out "$work/sealed" backup.pem
+}
+ca_unseal() {
+    # Standard input, never an argument: the private key, then the sealed authority.
+    head -c 67108864 > "$work/sent"
+    awk '/^-----BEGIN PRIVATE KEY-----$/,/^-----END PRIVATE KEY-----$/' "$work/sent" > "$work/opener"
+    awk '/^-----BEGIN CMS-----$/,/^-----END CMS-----$/' "$work/sent" > "$work/sealed"
+    openssl cms -decrypt -binary -inform PEM -in "$work/sealed" -inkey "$work/opener" \
+        -out "$work/authority.tar" 2> /dev/null \
+        || die "refused: the passphrase does not open the authority in this backup"
+    # What it holds is checked before it is unpacked: these names, plain files, one folder.
+    tar -tvf "$work/authority.tar" > "$work/list" 2> /dev/null \
+        || die "refused: the authority in this backup is damaged"
+    tar -tf "$work/authority.tar" > "$work/names"
+    ! grep -qv '^[-d]' "$work/list" || die "refused: the authority in this backup is damaged"
+    ! grep -Eqv '^(ca\.key|ca\.pem|index\.txt|crlnumber|backup\.pem|issued/([0-9A-F]+\.pem)?)$' \
+        "$work/names" || die "refused: the authority in this backup is damaged"
+    mkdir "$work/found"
+    tar -xf "$work/authority.tar" -C "$work/found" --no-same-owner --no-same-permissions
+    for name in ca.key ca.pem index.txt crlnumber backup.pem; do
+        [ -f "$work/found/$name" ] || die "refused: the authority in this backup is damaged"
+    done
+    public=$(openssl pkey -in "$work/found/ca.key" -pubout 2> /dev/null) && [ -n "$public" ] \
+        && [ "$public" = "$(openssl x509 -in "$work/found/ca.pem" -pubkey -noout 2> /dev/null)" ] \
+        || die "refused: the authority in this backup is damaged"
+    same=
+    if [ -s ca.pem ]; then
+        [ "$public" != "$(openssl x509 -in ca.pem -pubkey -noout)" ] || same=1
+        # Replacing it would cut off the nodes that hold its certificates.
+        [ -n "$same" ] || ! awk -F '\t' '$1 == "V" && $6 ~ /^\/O=ragon-node\//' index.txt | grep -q . \
+            || die "refused: this machine's own authority has given certificates to nodes"
+    fi
+}
+ca_import() {
+    # The same authority: what is here is newer than any backup of it, revocations included.
+    [ -z "$same" ] || return 0
+    # A node refuses a list with a lower number than its own, and the lost machine may have made
+    # some after this backup. It made fewer than one a second, so the time is above them all.
+    number=$(cat "$work/found/crlnumber")
+    case "$number" in "" | *[!0-9A-Fa-f]*) number=0 ;; esac
+    [ ${#number} -le 12 ] || die "refused: the authority in this backup is damaged"
+    number=$((0x$number + 1))
+    now=$(date +%s)
+    [ "$number" -gt "$now" ] || number=$now
+    number=$(printf '%X' "$number")
+    [ $((${#number} % 2)) -eq 0 ] || number=0$number
+    printf '%s\n' "$number" > "$work/found/crlnumber"
+    rm -rf import.new
+    cp -R "$work/found" import.new
+    # An authority that no node knows is set aside, never deleted.
+    if [ -e ca.key ] || [ -e ca.pem ]; then
+        aside=replaced.$(date +%s).$$
+        mkdir "$aside"
+        for name in ca.pem ca.key index.txt index.txt.attr crlnumber crl.pem backup.pem issued; do
+            [ ! -e "$name" ] || mv "$name" "$aside/"
+        done
+    fi
+    mv import.new import.due
+    ca_import_finish
+}
+ca_import_finish() {
+    # A run that was cut off here is finished by the next one, before it does anything else.
+    rm -rf crl.pem index.txt.attr
+    [ ! -d import.due/issued ] || { rm -rf issued; mv import.due/issued issued; }
+    for name in index.txt crlnumber backup.pem ca.key ca.pem; do
+        [ ! -e "import.due/$name" ] || mv -f "import.due/$name" "$name"
+    done
+    rmdir import.due
+}
 ca_sign() {
     head -c 16384 > "$work/request"
     openssl req -in "$work/request" -noout -verify > /dev/null 2>&1 \
@@ -502,7 +599,9 @@ case "$verb" in
     cluster-ca)
         [ $# -ge 1 ] || usage
         case "$1" in
-            init | trust | revoke-primary) [ $# -eq 1 ] || usage ;;
+            init | trust | revoke-primary | backup-key | export | check-import | import)
+                [ $# -eq 1 ] || usage
+                ;;
             sign-node | revoke-node)
                 [ $# -eq 2 ] || usage
                 case "$2" in "" | -* | *- | *[!A-Za-z0-9-]*) usage ;; esac
@@ -643,9 +742,28 @@ case "$verb" in
     cluster-ca)
         # No ticket: the primary's own service asks, on the machine that holds the authority.
         ca_open
-        ca_init
         step=$1
+        # Before ca_init, which would make a new authority where there is none.
         case "$step" in
+            check-import | import)
+                ca_unseal
+                [ "$step" = import ] || { cat "$work/found/ca.pem"; exit 0; }
+                ca_import
+                ;;
+        esac
+        ca_init
+        case "$step" in
+            backup-key)
+                ca_backup_key
+                cat ca.pem
+                [ ! -s backup.pem ] || cat backup.pem
+                exit 0
+                ;;
+            export)
+                ca_export
+                cat ca.pem backup.pem "$work/sealed"
+                exit 0
+                ;;
             sign-node)
                 ca_sign "/O=ragon-node/CN=$2" serverAuth "DNS:$2@NODE_SUFFIX@"
                 ;;

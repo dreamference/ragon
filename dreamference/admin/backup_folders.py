@@ -1,0 +1,165 @@
+"""The users' folders in the primary's backup (FRONTDOOR R38): conversations, results and sessions.
+
+They can be hundreds of megabytes, so they do not go into the backup file, which is made in memory.
+They are written as a stream into a file of their own beside it: a compressed tar in a `SealedFile`.
+Its key is random and is kept in the encrypted backup.
+"""
+
+import contextlib
+import io
+import os
+import shutil
+import tarfile
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path, PurePosixPath
+from typing import IO, Final
+
+from dreamference.admin.backup_error import BackupError
+from dreamference.admin.sealed_file import CHUNK, DAMAGED, SealedFile
+
+SUFFIX: Final[str] = ".folders"
+HOME: Final[str] = ".ragon"
+NAMES: Final[tuple[str, ...]] = ("ask", "sessions", "archived_sessions", "session_index.jsonl")
+PARENT: Final[str] = ".."
+RESERVE_BYTES: Final[int] = 2 * 1024**3
+
+
+class BackupFolders:
+    """Writes and reads the file with the users' folders of one home."""
+
+    class Exactly(io.RawIOBase):
+        """Reads exactly `size` bytes of a file: what is missing at its end is zeros."""
+
+        def __init__(self, source: IO[bytes], size: int) -> None:
+            """Binds the open file and the size its header promised."""
+            super().__init__()
+            self.source, self.left = source, size
+
+        def read(self, size: int = -1) -> bytes:
+            """Reads up to `size` bytes, all that is left when it is negative."""
+            wanted = self.left if size < 0 else min(size, self.left)
+            data = self.source.read(wanted)
+            self.left -= wanted
+            return data.ljust(wanted, b"\0")
+
+    def __init__(self, home: Path) -> None:
+        """Binds the user's home; the folders are in its Ragon home."""
+        self.root = home / HOME
+
+    def _files(self) -> Iterator[tuple[str, Path]]:
+        for name in NAMES:
+            top = self.root / name
+            if top.is_file() and not top.is_symlink():
+                yield name, top
+            found = (Path(folder) / file for folder, _, files in os.walk(top) for file in files)
+            for path in sorted(found):
+                if path.is_file() and not path.is_symlink():
+                    yield path.relative_to(self.root).as_posix(), path
+
+    def size(self) -> int:
+        """Returns how many bytes there are to back up."""
+        total = 0
+        for _, path in self._files():
+            with contextlib.suppress(OSError):  # a session that was deleted meanwhile
+                total += path.stat().st_size
+        return total
+
+    def write(self, folder: Path, name: str, key: bytes) -> str:
+        """Writes the file `name` into `folder`, whole or not at all.
+
+        Returns:
+            str: Empty, or why the folders are not in this backup.
+        """
+        size = self.size()
+        if size + RESERVE_BYTES > shutil.disk_usage(folder).free:
+            return f"the users' folders ({size // 10**6} MB) are left out: not enough free space"
+        handle, staged = tempfile.mkstemp(dir=folder, prefix=".tmp-")
+        try:
+            with os.fdopen(handle, "wb") as target:
+                self._write_all(SealedFile.Writer(target, key, name))
+                target.flush()
+                os.fsync(target.fileno())
+            Path(staged).chmod(0o600)
+            Path(staged).replace(folder / name)
+        except BaseException:
+            Path(staged).unlink(missing_ok=True)
+            raise
+        return ""
+
+    def _write_all(self, sealed: SealedFile.Writer) -> None:
+        with tarfile.open(fileobj=sealed, mode="w|gz", compresslevel=6) as archive:
+            for inner, path in self._files():
+                self._add(archive, inner, path)
+        sealed.finish()
+
+    def _add(self, archive: tarfile.TarFile, inner: str, path: Path) -> None:
+        try:
+            source = path.open("rb")
+        except FileNotFoundError:
+            return
+        with source:
+            found = os.fstat(source.fileno())
+            entry = tarfile.TarInfo(inner)
+            entry.size, entry.mtime, entry.mode = found.st_size, int(found.st_mtime), 0o600
+            # A session that is running grows meanwhile: only the size in the header is read. One
+            # that was cut short is filled up, or every file after it would be lost.
+            archive.addfile(entry, self.Exactly(source, found.st_size))
+
+    def check(self, folder: Path, name: str, key: bytes) -> None:
+        """Reads the whole file and raises `BackupError` when anything in it was changed."""
+        for _entry, _source in self._entries(folder, name, key):
+            pass
+
+    def restore(self, folder: Path, name: str, key: bytes) -> int:
+        """Puts the folders back; a file that is there already stays as it is.
+
+        Returns:
+            int: How many files were not put back because they were there.
+        """
+        kept = 0
+        for entry, source in self._entries(folder, name, key):
+            target = self.root / entry.name
+            if target.exists() or target.is_symlink():
+                kept += 1
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not target.parent.resolve().is_relative_to(self.root.resolve()):
+                raise BackupError(DAMAGED.format(file=name))
+            handle, staged = tempfile.mkstemp(dir=target.parent, prefix=".tmp-")
+            try:
+                with os.fdopen(handle, "wb") as out:
+                    shutil.copyfileobj(source, out, CHUNK)
+                os.utime(staged, (entry.mtime, entry.mtime))
+                Path(staged).replace(target)
+            except BaseException:
+                Path(staged).unlink(missing_ok=True)
+                raise
+        return kept
+
+    @classmethod
+    def _entries(
+        cls, folder: Path, name: str, key: bytes
+    ) -> Iterator[tuple[tarfile.TarInfo, IO[bytes]]]:
+        try:
+            with (folder / name).open("rb") as file:
+                reader = io.BufferedReader(SealedFile.Reader(file, key, name), CHUNK)
+                with tarfile.open(fileobj=reader, mode="r|gz") as archive:
+                    yield from ((entry, cls._content(archive, entry)) for entry in archive)
+                # To the last chunk: a file that was cut short ends before it.
+                while reader.read(CHUNK):
+                    pass
+        except (OSError, ValueError, tarfile.TarError, EOFError) as error:
+            raise BackupError(DAMAGED.format(file=name)) from error
+
+    @staticmethod
+    def _content(archive: tarfile.TarFile, entry: tarfile.TarInfo) -> IO[bytes]:
+        """A plain file under one of `NAMES`; anything else was never written by `write`."""
+        inner = PurePosixPath(entry.name)
+        source = archive.extractfile(entry) if entry.isreg() else None
+        if source is None or PARENT in inner.parts or inner.parts[0] not in NAMES:
+            raise ValueError(entry.name)
+        return source
+
+
+__all__ = ["SUFFIX", "BackupFolders"]

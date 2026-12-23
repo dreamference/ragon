@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Inicia um backup em cada um dos {count} nós para seu próprio destino. Use apenas quando todos os nós devam ter backup agora.",
   "admin.backups.backupsText.restoreTarget": "Em",
   "admin.backups.backupsText.restoreConsequence": "Substitui as contas e configurações em {node} pelas do backup escolhido. As alterações feitas em {node} desde esse backup serão perdidas.",
+  "admin.backups.backupsText.restorePrimary": "O backup de um nó primário torna uma máquina nova o primário. Isso revoga o certificado do primário antigo: os nós deixam de aceitar a máquina antiga.",
   "admin.backups.backupsText.restoreFiles": "Arquivos de backup ({count})",
   "admin.backups.backupsText.needsPassphrase": "requer frase-senha",
   "admin.backups.backupsText.restoreChooseUtc": "Escolha um backup (horários em UTC)",

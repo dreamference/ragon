@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "{count} 台すべてのノードでそれぞれの保存先へバックアップを開始します。全ノードを今すぐバックアップする場合にのみ使用してください。",
   "admin.backups.backupsText.restoreTarget": "復元先",
   "admin.backups.backupsText.restoreConsequence": "{node} のアカウントと設定を選択したバックアップの内容で置き換えます。そのバックアップ以降に {node} で行われた変更は失われます。",
+  "admin.backups.backupsText.restorePrimary": "プライマリのバックアップを復元すると、新しいマシンがプライマリになります。その際、古いプライマリの証明書は失効し、各ノードは古いマシンを受け入れなくなります。",
   "admin.backups.backupsText.restoreFiles": "バックアップファイル（{count}）",
   "admin.backups.backupsText.needsPassphrase": "パスフレーズが必要",
   "admin.backups.backupsText.restoreChooseUtc": "バックアップを選択（時刻は UTC）",

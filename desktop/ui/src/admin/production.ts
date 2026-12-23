@@ -568,7 +568,7 @@ const backupActions: Action[] = [
   { id: "backup.restore", area: "backups", label: backupsText.restoreButton, risk: "danger",
     inputs: { backup: { label: backupsText.restore, kind: "pick:backup.list" },
       passphrase: { label: backupsText.restorePassphrase, kind: "secret?" } },
-    effect: (node, inputs) => backupsText.restoreEffect(String(inputs.backup), node), command: () => "" },
+    effect: (node, inputs) => `${backupsText.restoreEffect(String(inputs.backup), node)} ${backupsText.restorePrimary}`, command: () => "" },
 ];
 
 const accountsActions: Action[] = [

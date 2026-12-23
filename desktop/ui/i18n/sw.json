@@ -1591,6 +1591,7 @@
   "admin.backups.backupsText.fleetNote": "Inaanzisha nakala rudufu kwenye kila moja ya nodi {count}, kila moja kwenda mahali pake. Itumie tu wakati kila nodi inapaswa kuhifadhiwa sasa.",
   "admin.backups.backupsText.restoreTarget": "Kwenda kwenye",
   "admin.backups.backupsText.restoreConsequence": "Inabadilisha akaunti na mipangilio kwenye {node} na ile iliyo kwenye nakala rudufu iliyochaguliwa. Mabadiliko yaliyofanywa kwenye {node} tangu nakala hiyo yatapotea.",
+  "admin.backups.backupsText.restorePrimary": "Nakala rudufu ya nodi kuu hufanya mashine mpya kuwa nodi kuu. Hii hubatilisha cheti cha nodi kuu ya zamani: nodi nyingine hazitaikubali tena mashine ya zamani.",
   "admin.backups.backupsText.restoreFiles": "Mafaili ya nakala rudufu ({count})",
   "admin.backups.backupsText.needsPassphrase": "inahitaji nenosiri la siri",
   "admin.backups.backupsText.restoreChooseUtc": "Chagua nakala rudufu (nyakati kwa UTC)",

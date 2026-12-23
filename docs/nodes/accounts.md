@@ -206,6 +206,44 @@ primary to install its Admin signing key. Changing primary (including `--self`) 
 the previous Admin pairing. Selecting the same primary again keeps it. For an older
 pairing, repeat `node add` from the current primary to bind its ID to its key.
 
+### Moving the primary to another machine
+
+The primary's backup holds the accounts, the settings, the users' folders (Ask and sessions), the
+pairing with its nodes and the certificate authority. Restored on another machine, it makes that
+machine the primary. The nodes accept it without being paired again.
+
+1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose a mounted share as
+   the destination, set the passphrase and back up now. The result names anything that is not in
+   the backup. A primary that was updated from an older version needs its passphrase set once more.
+2. **Turn the old primary off.** Two machines must not both be the primary.
+3. **On the new machine** (Linux), install Ragon and mount the same share. Do not pair any node
+   with it. Then run:
+
+    ```bash
+    sudo ragon-admin host root-helper install
+    ragon-admin node primary --self
+    ```
+
+4. Sign in there, open Backups, pick the backup, enter the passphrase and restore.
+5. **Restart the new machine** so that every service reads what was restored.
+6. Check the nodes: `ragon-admin node certificates --renew`. A node that was off gets the new
+   revocation list on the next daily run.
+
+What to know:
+
+- **The passphrase is the only way to the certificate authority.** Nothing on the primary can open
+  it, and a lost passphrase cannot be replaced. Without the authority every node needs a new certificate.
+- **After a change of passphrase** the authority is still sealed with the earlier one and is left
+  out of new backups. The result says so, with the command that lets you set the new one.
+- **A file that is already there is kept.** A restore never overwrites a session or an Ask result.
+- **Later changes are lost:** a node paired after the backup has to be paired again, and a node
+  removed after it has to be removed again.
+- **A machine that follows another primary, or has nodes of its own,** gets only the accounts, the
+  settings and the folders.
+- **Users with their own Linux account** (`node user home`): their folders are not in the backup.
+- **Space:** each backup has its own copy of the users' folders, compressed, in a `.folders` file beside
+  the `.bak` file. Both are needed for a restore. Ragon does not delete old backups.
+
 ## Admin commands
 
 On the primary, `ragon-admin node user` manages accounts (the full list is in
