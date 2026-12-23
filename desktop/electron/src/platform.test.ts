@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { command, pathKey, programOnPath, realPath, resolvedPath, samePath, slashed, taskShell } from "./platform";
+import { command, pathKey, programOnPath, realPath, resolvedPath, samePath, slashed, taskShell, withPathFirst } from "./platform";
 
 let dir = "";
 beforeEach(() => {
@@ -90,5 +90,27 @@ describe("taskShell", () => {
   it("uses ComSpec or cmd.exe on Windows", () => {
     expect(taskShell("dir", "win32", { ComSpec: "C:\\w\\cmd.exe" })).toEqual({ file: "C:\\w\\cmd.exe", args: ["/d", "/s", "/c", "dir"] });
     expect(taskShell("dir", "win32", {}).file).toBe("cmd.exe");
+  });
+});
+
+describe("withPathFirst", () => {
+  it("keeps what Windows calls Path, as the one path variable", () => {
+    const env = { Path: "C:\\Windows;C:\\Git\\cmd", HOME: "C:\\u" };
+    expect(withPathFirst(env, "C:\\app", "win32")).toEqual({ PATH: "C:\\app;C:\\Windows;C:\\Git\\cmd", HOME: "C:\\u" });
+    expect(env).toEqual({ Path: "C:\\Windows;C:\\Git\\cmd", HOME: "C:\\u" });
+  });
+
+  it("joins two spellings on Windows, and names a value they share once", () => {
+    expect(withPathFirst({ Path: "C:\\b", PATH: "C:\\a" }, "C:\\app", "win32")).toEqual({ PATH: "C:\\app;C:\\a;C:\\b" });
+    expect(withPathFirst({ Path: "C:\\a", PATH: "C:\\a" }, "C:\\app", "win32")).toEqual({ PATH: "C:\\app;C:\\a" });
+  });
+
+  it("is the folder alone when Windows has no path variable", () => {
+    expect(withPathFirst({ HOME: "C:\\u" }, "C:\\app", "win32")).toEqual({ PATH: "C:\\app", HOME: "C:\\u" });
+  });
+
+  it("changes only PATH off Windows, where Path is another variable", () => {
+    expect(withPathFirst({ Path: "/x", PATH: "/usr/bin" }, "/app", "linux")).toEqual({ Path: "/x", PATH: "/app:/usr/bin" });
+    expect(withPathFirst({}, "/app", "linux")).toEqual({ PATH: "/app:" });
   });
 });

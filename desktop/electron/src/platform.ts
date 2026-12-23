@@ -77,6 +77,27 @@ export function programOnPath(name: string, platform: NodeJS.Platform = process.
   return null;
 }
 
+/**
+ * A copy of `env` with `folder` first on the program path, for a child process. `process.env` finds
+ * `Path` by any spelling on Windows, but a plain copy of it does not, and of two spellings a child
+ * gets only one: there the copy holds a single `PATH`, with the value of every spelling after
+ * `folder`. That name because Codex's `shell_environment_policy.set.PATH` (a desk folder's) must
+ * replace it, not stand beside it.
+ */
+export function withPathFirst(env: NodeJS.ProcessEnv, folder: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (!windows(platform)) return { ...env, PATH: `${folder}:${env.PATH ?? ""}` };
+  const copy = { ...env };
+  const values = new Set<string>();
+  // Sorted, so `PATH` comes before `Path`, as Node picks between them.
+  for (const name of Object.keys(env).sort()) {
+    if (name.toUpperCase() !== "PATH") continue;
+    if (env[name]) values.add(env[name]);
+    delete copy[name];
+  }
+  copy.PATH = [folder, ...values].join(";");
+  return copy;
+}
+
 /** The shell a project's task runs in, and how it is handed a script: the user's login shell, or cmd.exe on Windows. */
 export function taskShell(script: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
   if (windows(platform)) return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", script] };

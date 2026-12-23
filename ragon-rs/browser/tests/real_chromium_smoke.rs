@@ -1040,7 +1040,9 @@ fn a_real_chromium_starts_with_its_background_traffic_off() {
         return;
     };
     let _environment = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // The launcher refuses a home below a folder that others may write to, whatever the umask.
     let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap();
     use ragon_browser::clean::{CleanBrowser, Mode};
@@ -1080,6 +1082,75 @@ fn a_real_chromium_starts_with_its_background_traffic_off() {
         }
         eprintln!("background suppression on, {launch} profile: launched and closed");
     }
+}
+
+/// What an idle real browser asks the network for. A local proxy notes each request and refuses it,
+/// so nothing leaves this computer. Each host seen in two and a half minutes was first asked for
+/// within 4 s.
+#[test]
+fn a_real_chromium_with_its_background_traffic_off_asks_for_no_host() {
+    let Some(real) = find_browser() else {
+        assert_ne!(std::env::var("RAGON_REQUIRE_CHROME").as_deref(), Ok("1"), "no browser found");
+        eprintln!("SKIP real_chromium_smoke: no Chrome/Chromium binary installed");
+        return;
+    };
+    let _environment = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // The launcher refuses a home below a folder that others may write to, whatever the umask.
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    use ragon_browser::clean::{CleanBrowser, Mode};
+    let asked = |layers: bool| {
+        let home = root.path().join(format!("layers-{layers}"));
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[features]\nbrowser_airgap_layers = {layers}\n"),
+        )
+        .unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let (sender, requests) = channel_pair();
+        std::thread::spawn(move || {
+            for stream in proxy.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut line = String::new();
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 502 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                if sender.send(line.trim_end().to_owned()).is_err() {
+                    return;
+                }
+            }
+        });
+        // An unresponsive desktop bus holds every request that carries cookies, and the proxy would
+        // miss it. The browser needs no bus.
+        let wrapper = home.join("chrome.sh");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nunset DBUS_SESSION_BUS_ADDRESS\nexec '{}' --proxy-server=127.0.0.1:{port} '--proxy-bypass-list=<-loopback>' \"$@\"\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let browser = CleanBrowser::launch(&wrapper, &home, Mode::Headless).unwrap();
+        std::thread::sleep(Duration::from_secs(8));
+        assert!(browser.is_running().unwrap());
+        browser.close().unwrap();
+        requests.try_iter().collect::<Vec<_>>()
+    };
+    // The control: without the switch the proxy sees the browser's own requests.
+    let control = asked(false);
+    eprintln!("background traffic on: {control:#?}");
+    assert!(!control.is_empty(), "the proxy saw nothing with the background traffic on");
+    let left = asked(true);
+    assert!(left.is_empty(), "asked for with the background traffic off: {left:#?}");
 }
 
 fn channel_pair() -> (Sender<String>, Receiver<String>) {

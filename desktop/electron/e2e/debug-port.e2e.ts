@@ -4,7 +4,7 @@ import { chromium, expect, test } from "@playwright/test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { endpointFromActivePort, inUseNodeProblem, installedAppCandidates, nodesTableInUseProblem, servingProblem, writeResult } from "./debug-port";
+import { endpointFromActivePort, inUseNodeProblem, installedAppCandidates, nodesTableInUseProblem, servingProblem, versionLine, writeResult } from "./debug-port";
 
 test("the DevToolsActivePort file names the browser endpoint, and nothing else passes", () => {
   expect(endpointFromActivePort("41235\n/devtools/browser/0f5c-11aa\n")).toBe("ws://127.0.0.1:41235/devtools/browser/0f5c-11aa");
@@ -13,6 +13,13 @@ test("the DevToolsActivePort file names the browser endpoint, and nothing else p
   expect(endpointFromActivePort("41235\n")).toBeNull();
   expect(endpointFromActivePort("x1\n/devtools/browser/a\n")).toBeNull();
   expect(endpointFromActivePort("41235\n/devtools/page/a\n")).toBeNull();
+});
+
+// #1396: a Windows app prints an empty line first, and an empty version made a check pass on nothing.
+test("the version is the first line with text, and an output without one fails", () => {
+  expect(versionLine("Ragon 0.9.0\nragon 0.9.0\n")).toBe("Ragon 0.9.0");
+  expect(versionLine("\r\nRagon 0.9.0\r\nragon 0.9.0\r\n")).toBe("Ragon 0.9.0");
+  for (const nothing of ["", "\r\n", " \n\n"]) expect(() => versionLine(nothing)).toThrow(/no version/);
 });
 
 test("the installed app is looked for where each platform's installer puts it", () => {
