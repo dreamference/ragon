@@ -1286,7 +1286,7 @@ mod tests {
             ("# note\nusing namespace System.IO\nfindstr absent answer", 1, ""),
             ("using namespace System.IO; [Console]::Error.WriteLine('no'); exit 2", 2, ""),
             ("param($a) 'ok' # note", 0, "ok"),
-            ("begin { 'first' } end { 'last' }", 0, "last"),
+            ("begin { 'first' } end { 'last' }", 0, "first\r\nlast"),
             ("cmd /c exit 3", 1, ""),
             ("cmd /c exit 3; 'ok'", 0, "ok"),
             ("cmd /c exit 2; exit $LASTEXITCODE", 2, ""),
@@ -1296,14 +1296,17 @@ mod tests {
             ("$input | findstr tool", 0, "{\"tool\": 1}"),
             ("$inputText = [Console]::In.ReadToEnd(); $inputText", 0, "{\"tool\": 1}"),
             ("function f { $input }; [Console]::ReadLine() | f", 0, "{\"tool\": 1}"),
+            ("$input | findstr tool; [IO.File]::ReadAllText((Resolve-Path -LiteralPath answer).ProviderPath)", 0, "{\"tool\": 1}\r\ndeny"),
+            ("[Console]::In.ReadToEnd() # not $input", 0, "{\"tool\": 1}"),
+            ("1 | % { $input }; [Console]::In.ReadToEnd()", 0, "{\"tool\": 1}"),
             ("findstr tool", 0, "{\"tool\": 1}"),
         ] {
             let sent = windows_hook_line_in("powershell.exe", line, &brackets).unwrap();
-            for (line, folder) in [(line, &plain), (sent.as_str(), &brackets)] {
-                let (status, stdout, stderr) = run(line, folder);
-                assert_eq!(status, Some(code), "{line}: {stdout}: {stderr}");
-                assert!(stdout.ends_with(printed) && stdout.is_empty() == printed.is_empty(), "{line}: {stdout}: {stderr}");
+            let (own, ours) = (run(line, &plain), run(&sent, &brackets));
+            for (status, stdout, stderr) in [&own, &ours] {
+                assert_eq!((*status, stdout.as_str()), (Some(code), printed), "{line}: {stderr}");
             }
+            assert_eq!(own.2.is_empty(), ours.2.is_empty(), "{line}: {}: {}", own.2, ours.2);
         }
     }
 
