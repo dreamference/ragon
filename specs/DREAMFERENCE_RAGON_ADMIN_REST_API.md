@@ -416,6 +416,9 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `monitor.status` | `GET monitor/status` | — | Report |
 | `monitor.history` | `GET monitor/history` | window duration, item pick:monitor.items? | Report |
 | `audit.egress` | `POST audit:egress` | surface tui/app/web/compat/docs/sync, prompt text? | Operation |
+| `telemetry.export.status` | `GET telemetry-export` | — | Report |
+| `telemetry.export.set` | `POST telemetry-export:set` | collector, token, authority?, ownCollector | Outcome |
+| `telemetry.export.off` | `POST telemetry-export:off` | — | Outcome |
 | `airgap.status` | `GET air-gap` | — | AirGap |
 | `airgap.set` | `POST air-gap:set` | level off/on | Outcome |
 | `searxng.start` | `POST sidecars/searxng:start` | — | Operation |

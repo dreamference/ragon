@@ -10498,6 +10498,141 @@
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
   },
   {
+   "id": "telemetry.export.status",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "telemetry.export.status",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/telemetry-export",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "telemetry.export.status",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "telemetry.export.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "telemetry.export.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/telemetry-export:set",
+    "scope": null,
+    "authority": "Admin"
+   },
+   "risk": "danger",
+   "when": [],
+   "inputs": {
+    "collector": {
+     "kind": "text",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "telemetry.export.set.collector"
+    },
+    "token": {
+     "kind": "secret",
+     "optional": false,
+     "pageOnly": true,
+     "help": "",
+     "helpKey": "telemetry.export.set.token"
+    },
+    "authority": {
+     "kind": "upload:pem:65536",
+     "optional": true,
+     "pageOnly": true,
+     "help": "",
+     "helpKey": "telemetry.export.set.authority"
+    },
+    "ownCollector": {
+     "kind": "bool",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "telemetry.export.set.ownCollector"
+    }
+   },
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none",
+    "noKey": true
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "typed",
+    "effect": "page",
+    "cancel": true,
+    "destructive": true,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    }
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "telemetry.export.set",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "telemetry.export.off",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "telemetry.export.off",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/telemetry-export:off",
+    "scope": null,
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {},
+   "scope": "node",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none",
+    "noKey": true
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "telemetry.export.off",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
    "id": "airgap.status",
    "cli": null,
    "help": "",
