@@ -1745,6 +1745,50 @@ mod tests {
         assert_ne!(given, runner_gets(&store, "u1"), "given to the tab: {given}; one of the two has the request");
     }
 
+    /// Another process has the store until the page's receiver is gone; the claim waits meanwhile.
+    #[cfg(unix)]
+    fn page_goes_during_the_claim(store: &AutomationStore, rx: mpsc::UnboundedReceiver<Value>, start: impl FnOnce(), wait: Duration) {
+        let store_lock = std::fs::File::open(store.lock_path()).unwrap();
+        store_lock.lock().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(wait + Duration::from_millis(500));
+                drop(rx);
+                std::thread::sleep(Duration::from_millis(300));
+                store_lock.unlock().unwrap();
+            });
+            start();
+        });
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_page_that_goes_during_the_claim_leaves_the_request_to_the_heartbeat() {
+        let (server, store) = heartbeat_server("hb-page-midclaim");
+        undecided_run(&store);
+        let (mut tab, rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        page_goes_during_the_claim(&store, rx, || ask(&tab, "u1"), OWNER_WAIT);
+        assert!(runner_gets(&store, "u1"), "nobody else is left to answer");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_page_that_goes_leaves_another_tab_the_request_it_was_given() {
+        let (server, store) = heartbeat_server("hb-second-tab");
+        undecided_run(&store);
+        let (mut first, mut first_rx) = open_tab(&server);
+        let _first_upstream = connect(&mut first);
+        ask(&first, "u1");
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut first_rx), 1);
+        let (mut second, rx) = open_tab(&server);
+        let _second_upstream = connect(&mut second);
+        page_goes_during_the_claim(&store, rx, || ask(&second, "u1"), Duration::ZERO);
+        assert!(!runner_gets(&store, "u1"), "the first tab has the request");
+    }
+
     #[tokio::test]
     async fn a_request_asked_again_on_a_new_connection_is_not_lost_to_the_old_one() {
         let (server, store) = heartbeat_server("hb-reconnect");
