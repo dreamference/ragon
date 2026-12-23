@@ -14,6 +14,10 @@ export const primariesOf = (list: NodeList, self: string | null): NodeEntry[] =>
 
 const title = (node: NodeEntry) => node.name || node.id;
 
+/** Said instead of the command, which reads that id: only the installer writes one. */
+const NO_NODE_ID = "This machine has no node id, by which a primary adds it (--no-advertise leaves it out). "
+  + "Run the installer again without --no-advertise, then open Ragon again.";
+
 type Found = { state: "asking" | "looking" } | { state: "found"; primaries: NodeEntry[] } | { state: "failed"; why: string };
 
 export function InstallQuestionPage(props: {
@@ -82,7 +86,8 @@ export function InstallQuestionPage(props: {
             </div>
           </>
         ) : null}
-        {chosen ? (
+        {chosen && props.question.command === null ? <p role="alert">{NO_NODE_ID}</p> : null}
+        {chosen && props.question.command !== null ? (
           <>
             <p>{WORDS.finish.replace("{primary}", title(chosen))}</p>
             <pre><code>{props.question.command}</code></pre>

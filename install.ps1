@@ -545,6 +545,8 @@ function Get-NodeKindWords {
 # cluster" is kept in $Joining until this PC is paired, or is the first machine after all.
 function Get-NodeInstallKind($Control, [string]$Joining, [bool]$SetUp) {
     $Words = Get-NodeKindWords
+    # Paired since then, by the command that a stopped install names.
+    if ((Test-Path -LiteralPath $Joining) -and (& $Control.Paired)) { Remove-Item -Force -LiteralPath $Joining }
     if (Test-Path -LiteralPath $Joining) {
         & $Control.Tell "Going on with `"$($Words.join)`", as answered before (to leave it a machine that works alone: Remove-Item '$Joining')."
         return "join"
@@ -578,6 +580,15 @@ function Invoke-NodeLook([string]$Program, [string]$Words) {
     return (Start-Process -FilePath $Program -ArgumentList $Words -NoNewWindow -Wait -PassThru).ExitCode
 }
 
+# Shows a request in a window of its own and returns its exit code once it has ended: a request that
+# waits for the admin is not paired yet, and whoever asks right after its start would hear "no".
+function Invoke-NodeWindow([string]$Program, [string]$Words, $Login) {
+    $Options = @{ FilePath = "$env:SystemRoot\System32\cmd.exe"; ArgumentList = (Get-NodeWindowWords $Program $Words)
+                  WorkingDirectory = (Split-Path -Parent $Program) }
+    if ($Login) { $Options.Credential = $Login; $Options.LoadUserProfile = $true }
+    return (Start-Process @Options -Wait -PassThru).ExitCode
+}
+
 # "Add to my cluster", at the end of the install. First the look for a primary (ragon-rs/src/
 # node_request.rs), as the person here: with none on the network it offers a first machine instead,
 # which needs neither SSH nor the job account. Then the request itself, which lists the primaries and
@@ -603,11 +614,12 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
         try {
             # Somebody who just said no to a first machine is not offered it again.
             $Join = if ("$Look" -in @("", "0")) { "--join " } else { "" }
-            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
-            else {
+            if (-not $Secret) {
                 & $Control.Tell "Type the password of $NodeJobAccount to ask a primary (it was shown at the end of the install; to set a new one: net user $NodeJobAccount * in an elevated shell)."
-                & $Control.RunAsAsked $NodeJobAccount $Line | Out-Null
+                $Secret = & $Control.AskSecret "Password of $NodeJobAccount"
             }
+            # Not runas.exe, which returns as soon as the window is open.
+            if ($Secret) { $Code = & $Control.RunAs $NodeJobAccount $Secret $Ragon "node request $Join--switched-on" }
         } catch { & $Control.Tell "The pairing request did not start: $($_.Exception.Message)" }
     }
     if ("$Code" -eq "4") {
@@ -1650,6 +1662,7 @@ try {
                     if ($Service) { @{ Status = [string]$Service.Status; Startup = [string]$Service.StartType } }
                 }
                 Ask = { param($Question) Read-Host $Question }
+                AskSecret = { param($Question) (New-Object Net.NetworkCredential "", (Read-Host $Question -AsSecureString)).Password }
                 Tell = { param($Text) Say $Text }
                 Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }
                 # The first login makes the account's profile, where its pairing key is kept. The window
@@ -1657,11 +1670,8 @@ try {
                 RunAs = {
                     param($Name, $Password, $Program, $Words)
                     $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
-                    (Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList (Get-NodeWindowWords $Program $Words) `
-                        -WorkingDirectory (Split-Path -Parent $Program) -Credential $Login -LoadUserProfile -Wait -PassThru).ExitCode
+                    Invoke-NodeWindow $Program $Words $Login
                 }
-                # Asks for the account's password at this console, then opens the window.
-                RunAsAsked = { param($Name, $Line) & "$env:SystemRoot\System32\runas.exe" "/user:$Name" $Line | Out-Host; $LASTEXITCODE }
                 # The job account keeps the key of the primary it follows (ragon-rs/remote-node/src/primary_pin.rs).
                 Paired = {
                     $User = Get-LocalUser -Name $NodeJobAccount -ErrorAction SilentlyContinue
@@ -1720,7 +1730,6 @@ try {
 
         # An install that was stopped after "Add to my cluster" goes on with it. With the SSH consent
         # recorded the node itself is complete, and only the pairing is missing.
-        if ((Test-Path -LiteralPath $NodeJoinFile) -and (& $NodeHooks.SshControl.Paired)) { Remove-Item -Force -LiteralPath $NodeJoinFile }
         $NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile (Test-Path -LiteralPath $NodePaths.Record)
         if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {
             Save-NodeInstallKind $NodeKindFile (Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon "" $NodeHooks.SshControl $NodeJoinFile)

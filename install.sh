@@ -1941,6 +1941,11 @@ mac_join_cluster() {
         0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster"; return 0 ;;
         4) rm -f "$JOINING"; INSTALL_KIND="first"; return 0 ;;
     esac
+    # The request names the node id, so the command alone would refuse at every run.
+    if [ "$MAC_NO_ID" = 1 ]; then
+        step todo "not paired yet: a primary finds this Mac by its node id, which --no-advertise leaves out. Run this installer again without --no-advertise; it goes on with your answer."
+        return 0
+    fi
     if [ "$(mac_remote_login_state)" != on ]; then
         step todo "not paired yet: a primary reaches this Mac over Remote Login (SSH). Switch it on in $MAC_SSH_SETTINGS, then run \`$again\` here."
         return 0
@@ -2009,10 +2014,12 @@ if [ "$MAC_NODE" = 1 ]; then
     # The engine listens on the LAN either way (the LAN is trusted, §7); --no-advertise only keeps
     # it out of the clients' browse.
     MAC_ID="$MAC_STATE/.config/dreamference/node-id"
+    MAC_NO_ID=0
     if [ "$ADVERTISE" = 0 ]; then
         if $SUDO test -s "$MAC_ID" < /dev/null 2>/dev/null; then
             step off "advertisement: --no-advertise, but $MAC_ID from an earlier install still offers the node (\`sudo rm\` it to stop)"
         else
+            MAC_NO_ID=1
             step off "advertisement: --no-advertise (no node id, so clients do not find this node by themselves)"
         fi
     elif [ "${MAC_BROKEN#*account}" != "$MAC_BROKEN" ]; then

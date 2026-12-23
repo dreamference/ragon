@@ -42,6 +42,9 @@ const FIRST_MACHINE: i32 = 4;
 const FOUND: &str = "Primaries on this network:";
 const NONE_FOUND: &str = "No primary was found on this network. A first machine is listed once its first account is made.";
 const OFFER_FIRST: &str = "Make this the first machine instead? [Y/n] ";
+const NOT_ALONE: &str = "Pairing requires an installed node without a primary or its own accounts.";
+const NO_NODE_ID: &str = "This machine has no node id, by which a primary finds it: --no-advertise leaves it out. \
+                          To add it to a cluster, run the installer again without --no-advertise.";
 const RUN_AGAIN: &str = "run `ragon node request` again to finish it.";
 const STOPPED: i32 = 130;
 
@@ -274,7 +277,7 @@ impl<'a> Flow<'a> {
         {
             return finished;
         }
-        match self.open(&id, installer) {
+        match self.open(id.as_deref(), installer) {
             Ok((link, record)) => self.request(&link, record),
             Err(Ending::Exit(code)) => code,
             Err(Ending::Stopped) => self.console.said("\nPairing cancelled.", STOPPED),
@@ -282,16 +285,19 @@ impl<'a> Flow<'a> {
         }
     }
 
-    /// This node's id, or why it cannot ask.
-    fn available(&self, id: Option<String>, record: Option<&Record>) -> Result<String, &'static str> {
+    /// This node's id, or why it cannot ask. A node that joins may have none: it can still be the first
+    /// machine, and only a request needs the id.
+    fn available(&self, id: Option<String>, record: Option<&Record>) -> Result<Option<String>, &'static str> {
         if !self.node.enabled() {
             return Err("Node pairing requests are switched off.");
         }
         let follows = self.pin();
         // Stopped after the last step but one: this node follows the primary of its open request.
         let finishing = record.is_some_and(|record| follows.as_ref().is_some_and(|pin| pin.primary == record.primary_id));
-        let id = id.filter(|id| wire::is_node_id(id) && (finishing || !self.pin_path().exists()));
-        let id = id.ok_or("Pairing requires an installed node without a primary or its own accounts.")?;
+        let id = id.filter(|id| wire::is_node_id(id));
+        if (id.is_none() && !self.joining) || (self.pin_path().exists() && !finishing) {
+            return Err(NOT_ALONE);
+        }
         if self.node.terminal() { Ok(id) } else { Err("Open a terminal to request pairing.") }
     }
 
@@ -304,7 +310,7 @@ impl<'a> Flow<'a> {
     }
 
     /// Asks for the primary and checks both ends.
-    fn open(&mut self, id: &str, installer: bool) -> Result<(PrimaryLink, Record), Ending> {
+    fn open(&mut self, id: Option<&str>, installer: bool) -> Result<(PrimaryLink, Record), Ending> {
         if installer {
             let answer = self.console.ask("Request pairing with an existing primary? [y/N] ").ok_or(Ending::Stopped)?;
             if !["y", "yes"].contains(&answer.to_lowercase().as_str()) {
@@ -319,6 +325,7 @@ impl<'a> Flow<'a> {
                 return Err(Ending::Exit(FIRST_MACHINE));
             }
         }
+        let Some(id) = id else { return Err(Ending::Exit(self.console.said(NO_NODE_ID, 1))) };
         let Some(host_key) = self.node.host_key() else {
             let missing = self.node.no_ssh_server();
             return Err(Ending::Exit(self.console.said(&missing, 1)));

@@ -331,6 +331,28 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "a look leaves nothing behind");
     }
 
+    /// tracker #1455: `ragon node request --join` on a Mac installed with --no-advertise.
+    #[test]
+    fn a_node_without_an_id_looks_and_can_be_the_first_machine() {
+        let home = tempfile::tempdir().unwrap();
+        let ask = |join: bool, answer: &str| {
+            let machine = Machine {
+                home: home.path().into(),
+                account: "someone".into(),
+                node_id: None,
+                terminal: true,
+                browse: Vec::new,
+                only_looks: false,
+                found: Cell::new(false),
+                stop: Arc::new(AtomicBool::new(false)),
+            };
+            let options = Options { join, switched_on: true, installer: false };
+            machine.ask(options, &mut answer.as_bytes(), &mut Vec::new())
+        };
+        assert_eq!([ask(true, "\n"), ask(true, "n\n"), ask(false, "\n")], [4, 1, 1]);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "and gets no id by it");
+    }
+
     #[test]
     fn the_host_key_is_the_running_servers() {
         let scan = "# 127.0.0.1:22 SSH-2.0-OpenSSH_10.2\n127.0.0.1 ssh-ed25519 AAAAhost\n";

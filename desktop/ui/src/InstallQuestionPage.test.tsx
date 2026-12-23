@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import contract from "../../../contracts/install-question.json";
-import type { InstallKind, NodeEntry, NodeList } from "./bridge";
+import type { InstallKind, InstallQuestion, NodeEntry, NodeList } from "./bridge";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { INSTALL_WORDS as WORDS } from "./installWords";
 
@@ -44,11 +44,11 @@ describe("the page", () => {
   const save = vi.fn(async (_kind: InstallKind) => undefined);
   const done = vi.fn();
   const join = vi.fn();
-  const show = async (list: () => Promise<NodeList>) => {
+  const show = async (list: () => Promise<NodeList>, question: InstallQuestion = QUESTION) => {
     save.mockClear();
     done.mockClear();
     join.mockClear();
-    await act(async () => root.render(<InstallQuestionPage question={QUESTION} list={list} save={save} onDone={done} onJoin={join} />));
+    await act(async () => root.render(<InstallQuestionPage question={question} list={list} save={save} onDone={done} onJoin={join} />));
   };
 
   it("asks the one question with two answers, and says these machines cannot have others yet", async () => {
@@ -73,6 +73,20 @@ describe("the page", () => {
     expect(host.textContent).toContain("run this on office");
     expect(host.querySelector("pre")?.textContent).toBe(COMMAND);
     expect(host.textContent).not.toMatch(/paired/i);
+  });
+
+  it("names the way to a node id instead of a command that would fail without one (#1455)", async () => {
+    await show(async () => listOf(OFFICE), { ask: true, self: null, command: null });
+    await click(WORDS.join);
+    await click("office");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Run the installer again without --no-advertise");
+    expect(host.querySelector("pre")).toBeNull();
+    await act(async () => root.render(null));
+    // Nobody to join: it can be the first machine all the same.
+    await show(async () => listOf(), { ask: true, self: null, command: null });
+    await click(WORDS.join);
+    await click(WORDS.first);
+    expect(save.mock.calls).toEqual([["first"]]);
   });
 
   it("keeps no answer when a primary was only chosen: nothing is paired yet (#1410)", async () => {

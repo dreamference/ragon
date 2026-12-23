@@ -1025,7 +1025,7 @@ export function createMessageHandler({
       }
       case "node/install-question":
         return installQuestion({
-          platform: process.platform, home: app.getPath("home"), hostname: os.hostname(), user: os.userInfo().username, env: process.env,
+          platform: process.platform, home: app.getPath("home"), user: os.userInfo().username, env: process.env,
         });
       case "node/install-kind":
         saveInstallKind(app.getPath("home"), message.kind);

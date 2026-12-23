@@ -1290,6 +1290,32 @@ def test_a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on(
     assert pairing_calls(tmp_path) == [REQUEST] * 2 and saved(tmp_path, "joins-cluster") is None
 
 
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_mac_without_a_node_id_is_told_how_to_get_one(
+    tmp_path, release_server, remote_login, terminal
+):
+    """Tracker #1455: the request would refuse again, so the command alone is no way on."""
+    remote_login[0].write_text("on\n")
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    if not terminal:
+        (tmp_path / ".config/dreamference").mkdir(parents=True)
+        (tmp_path / ".config/dreamference/joins-cluster").touch()
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        "--no-advertise",
+        release=release,
+        kind="2\n",
+        terminal_input="" if terminal else None,
+        FAKE_REQUEST_EXIT="1",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Run this installer again without --no-advertise" in result.stdout
+    assert BY_HAND not in result.stdout and saved(tmp_path, "joins-cluster") is not None
+    assert pairing_calls(tmp_path) == ([REQUEST] if terminal else [])
+
+
 @pytest.mark.parametrize("resumed", [False, True])
 def test_a_mac_with_no_primary_around_can_be_the_first_machine_without_remote_login(
     tmp_path, release_server, remote_login, resumed

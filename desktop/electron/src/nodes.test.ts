@@ -93,7 +93,7 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
       write(path.join(root, "Program Files/Ragon/current/bin/ragon.exe"), "");
     }
     return {
-      platform, home: path.join(root, "home"), hostname: "desk-mac.local", user: "someone",
+      platform, home: path.join(root, "home"), user: "someone",
       env: { ProgramData: programData, ProgramFiles: path.join(root, "Program Files") }, root,
       jobProfile: async () => path.join(root, "Users/RagonJob"),
     };
@@ -110,10 +110,9 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
     }
   });
 
-  it("names a Mac that is not advertised by its host name, and keeps shell characters out of the command", async () => {
-    const quiet = machine("darwin", true, false);
-    expect(await installQuestion(quiet)).toMatchObject({ self: null, command: "ragon-admin node add desk-mac.local --user someone" });
-    expect((await installQuestion({ ...quiet, hostname: "a; rm", user: "$(id)" })).command).toBe("ragon-admin node add <this machine> --user <account>");
+  it("names no command that would fail for a Mac without a node id (#1455), and keeps shell characters out of the others", async () => {
+    expect(await installQuestion(machine("darwin", true, false))).toEqual({ ask: true, self: null, command: null });
+    expect((await installQuestion({ ...machine("darwin", true), user: "$(id)" })).command).toBe(`ragon-admin node add ${ID} --user <account>`);
   });
 
   it("asks once: a saved answer, the installer's or the app's, ends it, and a damaged one does not", async () => {

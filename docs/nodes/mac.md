@@ -40,7 +40,7 @@ It checks the chip, macOS version, memory, FileVault and Remote Login, then asks
 - a hidden account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
 - the model, about 22 GB. A stopped download resumes when you run the install again (`--no-model` skips it);
 - a background service, `ai.dreamference.ragon-node`, that starts at every boot. With FileVault on, it waits until someone unlocks the disk;
-- a node id, so the Mac announces itself on your network (`--no-advertise` turns that off).
+- a node id, so the Mac announces itself on your network (`--no-advertise` turns that off; such a Mac works alone, and needs a run of the installer without that option before it can be added to a cluster).
 
 [Node pairing](connect.md#pairing-by-request) is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions. With Remote Login on, it then offers to ask an existing primary to pair with this Mac; `ragon node request` does the same later ([A Mac or Windows node](connect.md#pairing-request-mac-windows)).
 

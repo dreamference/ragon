@@ -427,7 +427,6 @@ def test_the_question_comes_after_the_checks_and_the_request_after_the_install()
     order = [
         "if ($Uninstall) {",
         '"the node cannot be installed: "',
-        "(& $NodeHooks.SshControl.Paired)) { Remove-Item -Force -LiteralPath $NodeJoinFile }",
         "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile",
         # Complete but for the pairing: an install over a recorded SSH consent is refused.
         'if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {',

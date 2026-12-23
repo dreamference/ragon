@@ -143,7 +143,6 @@ export interface InstallQuestion {
 export interface Machine {
   platform: NodeJS.Platform;
   home: string;
-  hostname: string;
   user: string;
   env: NodeJS.ProcessEnv;
   /** The root the system paths hang from; the tests point it at their own folder. */
@@ -239,10 +238,10 @@ export async function installQuestion(machine: Machine): Promise<InstallQuestion
   const answered = ["first", "join"].includes(readWord(installKindFile(machine.home))) || fs.existsSync(joining);
   if (!files || answered || !files.installed.every((file) => fs.existsSync(file)) || await isPaired(machine)) return { ask: false, self: null, command: null };
   const id = readWord(files.id);
-  const self = NODE_ID.test(id) ? id : null;
+  // `node add` asks this machine for its id, whatever name it is given: without one it can only refuse.
+  if (!NODE_ID.test(id)) return { ask: true, self: null, command: null };
   const user = machine.platform === "win32" ? WINDOWS_JOB_ACCOUNT : machine.user;
-  const name = self ?? (WORD.test(machine.hostname) ? machine.hostname : "<this machine>");
-  return { ask: true, self, command: `ragon-admin node add ${name} --user ${WORD.test(user) ? user : "<account>"}` };
+  return { ask: true, self: id, command: `ragon-admin node add ${id} --user ${WORD.test(user) ? user : "<account>"}` };
 }
 
 /** Saves the answer where the installers save theirs, so that neither asks again. */
