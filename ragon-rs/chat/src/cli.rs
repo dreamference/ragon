@@ -927,6 +927,7 @@ pub async fn serve_with_dirs(
     let mut hooks_media = None;
     let mut kakao_transport = None;
     let relay_config = if messenger_groups && hooks_config.is_none() { crate::relay_client::ClientConfig::load(&dir) } else { None };
+    let relay_configured = relay_config.is_some();
     let mut _relay_tunnel = None;
     if let Some(config) = kakao_config {
         if hooks_config.is_none() && relay_config.is_none() {
@@ -946,7 +947,6 @@ pub async fn serve_with_dirs(
             hooks_media = adapter.media();
             kakao_transport = Some((adapter, out_tx, out_rx, rx));
             if let Some(relay) = relay_config {
-                eprintln!("ragon chat: KakaoTalk: answering through the shared relay (outbound tunnel)");
                 _relay_tunnel = Some(crate::relay_client::run_watched(Some(dir.clone()), relay, hooks_handler.clone(), None));
             }
         }
@@ -972,12 +972,14 @@ pub async fn serve_with_dirs(
         eprintln!("ragon chat: WeChat: answering as bot {bot}");
     }
     let mut kakao = None;
-    if (hooks.is_some() || _relay_tunnel.is_some()) && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
+    if let Some(way_in) = kakao_way_in(hooks.is_some(), relay_configured)
+        && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport
+    {
         tokio::spawn(adapter.run(out_rx));
         hub.add_adapter(crate::kakao::ADAPTER, out_tx);
         kakao = Some(rx);
         adapters += 1;
-        eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+        eprintln!("ragon chat: KakaoTalk: answering through {}", way_in.describe());
     }
     if let Some(config) = wecom_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -1007,6 +1009,35 @@ pub async fn serve_with_dirs(
         tg.stop();
     }
     exit_code
+}
+
+/// How KakaoTalk's requests reach a serving node.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum KakaoWayIn {
+    /// The node's own hooks listener, which is up. Only this one also serves images.
+    HooksListener,
+    /// The shared relay's outbound tunnel; nothing is open on this node.
+    SharedRelay,
+}
+
+impl KakaoWayIn {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::HooksListener => "the hooks listener",
+            Self::SharedRelay => "the shared relay (outbound tunnel)",
+        }
+    }
+}
+
+/// The way in for KakaoTalk: the shared relay when it is configured (it is read only on a node
+/// without a hooks setup), else the hooks listener if it started. With neither, the adapter stays
+/// off: a bridge no request can reach must not look like one that is on.
+fn kakao_way_in(hooks_listening: bool, relay_configured: bool) -> Option<KakaoWayIn> {
+    if relay_configured {
+        Some(KakaoWayIn::SharedRelay)
+    } else {
+        hooks_listening.then_some(KakaoWayIn::HooksListener)
+    }
 }
 
 /// `[chat] kakao_answer_seconds` (default 150, between 30 and 180): KakaoTalk's answer bound, so the
@@ -2070,6 +2101,19 @@ async fn discord_off(dir: &Path, accounts: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kakao_comes_in_by_the_relay_when_configured_else_by_a_listener_that_is_up_else_not_at_all() {
+        // A hooks setup whose listener did not start, and no relay: nothing may look on.
+        assert_eq!(kakao_way_in(false, false), None);
+        assert_eq!(kakao_way_in(true, false), Some(KakaoWayIn::HooksListener));
+        assert_eq!(kakao_way_in(false, true), Some(KakaoWayIn::SharedRelay));
+        // The two are never set up together; if they were, the relay is what was asked for.
+        assert_eq!(kakao_way_in(true, true), Some(KakaoWayIn::SharedRelay));
+        // The line in the bridge's log names the way that is used.
+        assert!(KakaoWayIn::SharedRelay.describe().contains("shared relay"));
+        assert!(KakaoWayIn::HooksListener.describe().contains("hooks listener"));
+    }
 
     #[test]
     fn a_command_refuses_an_unknown_flag_and_a_stray_word() {
