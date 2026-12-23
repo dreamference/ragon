@@ -350,7 +350,11 @@ fn a_terminated_supervisor_stops_the_engine_and_exits_cleanly() {
 fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
     use ragon_log::telemetry::{Operation, Producer, Record, Severity};
     for on in [true, false] {
-        let dir = state_dir(if on { "tel-on" } else { "tel-off" });
+        // Not state_dir: a macOS temporary folder (/var/folders/...) makes the sockets' paths longer
+        // than a Unix socket's name may be (104 bytes there), and the writer rightly does not start.
+        let dir = PathBuf::from(format!("/tmp/ragon-tel-{on}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let port = free_port();
         std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
         let mut sup = Command::new(SUPERVISOR)
