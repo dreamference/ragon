@@ -17,9 +17,11 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -395,9 +397,11 @@ def stand_in_terminal(typed):
     def read():
         while True:
             ready, _, _ = select.select([controller], [], [], 0.05)
-            if ready:
-                printed.extend(os.read(controller, 65536))
-            elif finished.is_set():
+            text = os.read(controller, 65536) if ready else b""
+            printed.extend(text)
+            # Once the session that held the terminal is gone, macOS reports it ready for ever and
+            # gives nothing to read.
+            if not text and finished.wait(0.05 if ready else 0):
                 return
 
     reader = threading.Thread(target=read, daemon=True)
@@ -415,6 +419,66 @@ def stand_in_terminal(typed):
             reader.join()
         os.close(terminal)
         os.close(controller)
+
+
+def run_on_terminal(command, typed, *, env=None, limit=120):
+    """Runs a command with a stand-in terminal as its standard input.
+
+    Returns its result and what it printed on the terminal. A command that is not done after `limit`
+    seconds is ended with everything it started, and the test fails with the output so far.
+    """
+    with stand_in_terminal(typed) as (terminal, printed):
+        child = subprocess.Popen(
+            command,
+            env=env,
+            stdin=terminal,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        late = False
+        try:
+            stdout, stderr = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            late = True
+            # The whole session: a process left behind would keep the pipes open.
+            os.killpg(child.pid, signal.SIGKILL)
+            stdout, stderr = child.communicate()
+    shown = printed.decode(errors="replace")
+    if late:
+        pytest.fail(
+            f"{command[0]} was not done after {limit} s. Its output so far:\n{stdout}{stderr}\n"
+            f"On the terminal:\n{shown}"
+        )
+    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr), shown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
+def test_a_child_that_fills_the_terminal_just_before_its_exit_ends():
+    """More than any terminal buffer holds, with nobody else reading it (ragon-tracker#1234)."""
+    lines = 20_000
+    script = f"""
+import os
+os.write(1, b"done")
+text = b"0123456789\\n" * {lines}
+while text:
+    text = text[os.write(0, text):]
+"""
+    result, shown = run_on_terminal([sys.executable, "-I", "-c", script], "y\n", limit=60)
+    assert (result.returncode, result.stdout) == (0, "done"), result.stderr
+    assert shown.count("0123456789") == lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
+def test_a_child_that_never_ends_fails_the_test_with_its_output_so_far():
+    """Also when the process that hangs is a grandchild that keeps the pipes open."""
+    script = "echo on the pipe; echo on the terminal >&0; sleep 300 & wait"
+    started = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match="not done after 2 s") as failure:
+        run_on_terminal(["bash", "-c", script], "", limit=2)
+    assert time.monotonic() - started < 60
+    assert "on the pipe" in str(failure.value) and "on the terminal" in str(failure.value)
 
 
 def run_install(
@@ -507,19 +571,11 @@ def run_install(
             check=False,
             start_new_session=True,
         )
-    with stand_in_terminal(terminal_input) as (terminal, printed):
-        result = subprocess.run(
-            ["bash", str(KEYS["installer"]), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=terminal,
-            timeout=120,
-            check=False,
-            start_new_session=True,
-        )
+    result, printed = run_on_terminal(
+        ["bash", str(KEYS["installer"]), *args], terminal_input, env=env
+    )
     if capture_terminal:
-        result.stdout += printed.decode()
+        result.stdout += printed
     return result
 
 
