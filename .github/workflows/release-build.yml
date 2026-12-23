@@ -519,6 +519,8 @@ jobs:
           "$app_dir/install-sandbox-profile.sh"
           # real-app-desk opens a Word file: the app converts it with LibreOffice.
           sudo apt-get install -y --no-install-recommends libreoffice-writer
+          # Tracker #841: real-accounts.e2e.ts signs in to a real gate and accounts service of this checkout.
+          export RAGON_E2E_ACCOUNTS_PYTHON="$RUNNER_TEMP/night-admin/bin/python"
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
           # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
@@ -1122,6 +1124,7 @@ jobs:
             ~/.cargo/bin/cargo build --release -p ragon-web-server --example signin_node
           python "$GITHUB_WORKSPACE/scripts/web_signin_browser_run.py" \
             --node "$CARGO_TARGET_DIR/release/examples/signin_node" \
+            --ragon "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
             --electron "$GITHUB_WORKSPACE/desktop/electron"
       - name: Test desktop protocol types and parity against the built ragon
         env:
