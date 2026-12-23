@@ -1054,7 +1054,8 @@ INSTALL_KIND="first"   # first, or join: a node of a primary that is already the
 UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 KIND_ANSWERED=0        # 1: somebody answered the question
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
-PAIRED=0               # 1: this run made the machine a node of a primary
+PAIRED=0               # 1: the machine is a node of the primary it was to join
+GOING_ON=""            # what a run says that goes on with an earlier "Add to my cluster"
 NODE_CONFIG="$HOME/.config/dreamference"
 # There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
 JOINING="$NODE_CONFIG/joins-cluster"
@@ -1063,6 +1064,12 @@ JOINING="$NODE_CONFIG/joins-cluster"
 has_role() {
     grep -Eq '"(auth|primary)": *"' "$NODE_CONFIG/node-advertise.json" 2>/dev/null \
         || { [ "$MAC_NODE" = 1 ] && [ -e "$NODE_CONFIG/primary-jwt.pub.pem" ]; }
+}
+# The installed daemon keeps that key in its own state folder (ragon-rs/remote-node/src/node_account.rs),
+# closed to the person here: only root can say whether it is there. For use once root was asked for.
+mac_daemon_pinned() {
+    [ "$MAC_NODE" = 1 ] \
+        && $SUDO test -e "$MAC_STATE/node/.config/dreamference/primary-jwt.pub.pem" < /dev/null 2>/dev/null
 }
 # As NodeSettings.unpaired(): the setting stays in the file after pairing, where a role overrides it.
 waits_for_primary() {
@@ -1089,7 +1096,9 @@ ask_install_kind() {
         INSTALL_KIND="join"
         KIND_ANSWERED=1
         NEW_MACHINE=1
-        say "Going on with \"$ASK_JOIN\", as answered before ($undo: rm $JOINING)."
+        GOING_ON="Going on with \"$ASK_JOIN\", as answered before ($undo: rm $JOINING)."
+        # A Mac may have been paired since: only root can see that, so mac_settle_join says it.
+        [ "$MAC_NODE" = 1 ] || say "$GOING_ON"
         return 0
     fi
     # A Mac's node lives outside the home folder: its engine says that it was set up before.
@@ -1166,6 +1175,19 @@ https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\
         KEEPALIVE=$!
     fi
 fi
+
+# "Add to my cluster" of an earlier run on a Mac: done with when the Mac was paired since.
+mac_settle_join() {
+    [ -n "$GOING_ON" ] || return 0
+    if mac_daemon_pinned; then
+        PAIRED=1
+        rm -f "$JOINING"
+        say "This Mac was added to the cluster."
+    else
+        say "$GOING_ON"
+    fi
+}
+if [ "$MAC_NODE" = 1 ]; then mac_settle_join; fi
 
 # -- system updates, asked about once ----------------------------------------------------------
 
@@ -1941,6 +1963,12 @@ mac_join_cluster() {
         0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster"; return 0 ;;
         4) rm -f "$JOINING"; INSTALL_KIND="first"; return 0 ;;
     esac
+    # It follows a primary now, and a new request would be refused. Only the last step is missing.
+    if has_role || mac_daemon_pinned; then
+        rm -f "$JOINING"
+        step todo "this Mac follows its primary now, but the pairing is not complete: the primary sends the certificate within a day, or at once with \`ragon-admin node certificates --renew\` there"
+        return 0
+    fi
     # The request names the node id, so the command alone would refuse at every run.
     if [ "$MAC_NO_ID" = 1 ]; then
         step todo "not paired yet: a primary finds this Mac by its node id, which --no-advertise leaves out. Run this installer again without --no-advertise; it goes on with your answer."
@@ -2065,7 +2093,7 @@ if [ "$MAC_NODE" = 1 ]; then
         *)
             mac_offer_remote_login
             if [ "$INSTALL_KIND" = join ]; then
-                mac_join_cluster
+                if [ "$PAIRED" = 0 ]; then mac_join_cluster; fi
             elif [ "$KIND_ANSWERED" = 0 ]; then
                 mac_offer_pairing
             fi
