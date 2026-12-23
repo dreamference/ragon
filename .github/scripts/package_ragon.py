@@ -20,7 +20,11 @@ REQUIRED = ("ragon", "codex-code-mode-host")
 OPTIONAL = ("ragon-search", "ragon-fetch", "ragon-code")
 # The update rollback cannot be set up without it.
 WINDOWS_REQUIRED = ("ragon-rescue",)
-WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
+WINDOWS_ONLY = (
+    "codex-windows-sandbox-setup",
+    "codex-command-runner",
+    "ragon-telemetry-export",
+)
 
 
 def main() -> None:

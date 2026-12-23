@@ -13140,6 +13140,7 @@ dependencies = [
  "ragon-skills",
  "ragon-supervisor",
  "ragon-sync",
+ "ragon-telemetry-export",
  "ragon-test-home-macros",
  "ragon-tools",
  "ragon-update-rollback",
@@ -13341,6 +13342,22 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "toml_edit 0.24.0+spec-1.1.0",
  "zstd",
+]
+
+[[package]]
+name = "ragon-telemetry-export"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ragon-airgapped",
+ "ragon-log",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "socket2 0.6.3",
+ "tempfile",
+ "toml 0.9.11+spec-1.1.0",
 ]
 
 [[package]]

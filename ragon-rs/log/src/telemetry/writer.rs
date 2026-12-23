@@ -11,8 +11,9 @@ use crate::time::now_ms;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -27,11 +28,16 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 const HOUSEKEEPING: Duration = Duration::from_secs(3600);
 /// How long a stop goes on reading a producer that keeps sending.
 const LAST_ROUNDS: Duration = Duration::from_millis(500);
+/// Records that may wait for the follower of [`Writer::follow`]; the rest pass it by.
+const FOLLOWER_MAX: usize = 1024;
+
+type Follower = Arc<Mutex<Option<SyncSender<String>>>>;
 
 /// The running writer; dropping it stores what has arrived and removes the endpoints.
 pub struct Writer {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    follower: Follower,
 }
 
 impl Writer {
@@ -85,9 +91,11 @@ impl Writer {
             endpoints,
             unavailable: 0,
             exhausted: 0,
+            follower: Follower::default(),
             _lock: WriterLock(lock),
         };
         let theirs = stop.clone();
+        let follower = serving.follower.clone();
         let thread = std::thread::Builder::new()
             .name("telemetry-write".into())
             .spawn(move || serving.run(&theirs))
@@ -95,7 +103,17 @@ impl Writer {
         Ok(Some(Writer {
             stop,
             thread: Some(thread),
+            follower,
         }))
+    }
+
+    /// The records stored from now on, as lines of JSON; never one from before. There is one
+    /// follower: a second call ends the first. The writer does not wait for it, so what it does not
+    /// take in time is only stored.
+    pub fn follow(&self) -> Receiver<String> {
+        let (give, lines) = sync_channel(FOLLOWER_MAX);
+        *self.follower.lock().unwrap_or_else(PoisonError::into_inner) = Some(give);
+        lines
     }
 
     /// Whether its thread still runs.
@@ -137,6 +155,7 @@ struct Serving {
     /// Drops the producers reported and no `telemetry.write` event has told of yet.
     unavailable: u64,
     exhausted: u64,
+    follower: Follower,
     // Last, so it is freed after the endpoints are gone.
     _lock: WriterLock,
 }
@@ -220,7 +239,11 @@ impl Serving {
                     Ok(Said::Record(r)) if r.component() != endpoint.component => {
                         self.store.count(reason::NOT_AUTHORIZED, 1);
                     }
-                    Ok(Said::Record(r)) => self.store.append(&r.to_json(), now_ms()),
+                    Ok(Said::Record(r)) => {
+                        let line = r.to_json();
+                        self.store.append(&line, now_ms());
+                        pass_on(&self.follower, line);
+                    }
                     Ok(Said::Dropped(drops)) => {
                         for (why, n) in drops {
                             self.store.count(why, n);
@@ -258,8 +281,18 @@ impl Serving {
                 .outcome(Outcome::Error)
                 .error_kind(kind)
                 .count(n);
-            self.store.append(&event.to_json(), now);
+            let line = event.to_json();
+            self.store.append(&line, now);
+            pass_on(&self.follower, line);
         }
+    }
+}
+
+fn pass_on(follower: &Follower, line: String) {
+    let mut follower = follower.lock().unwrap_or_else(PoisonError::into_inner);
+    let sent = follower.as_ref().map(|give| give.try_send(line));
+    if let Some(Err(TrySendError::Disconnected(_))) = sent {
+        *follower = None;
     }
 }
 
