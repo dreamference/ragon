@@ -17,6 +17,7 @@
 .rail-button.active .icon-house { fill: currentColor; }
 .rail-button.active .icon-house path:last-child { stroke: var(--canvas); }
 .rail-button .tip { top: 50%; right: auto; left: calc(100% + 8px); transform: translateY(-50%); }
+[dir="rtl"] .rail-button .tip { left: auto; right: calc(100% + 8px); }
 .rail-line { flex: none; width: 24px; height: 1px; background: var(--line); }
 .rail-badge { position: absolute; top: 1px; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--on-accent, #fff); font-size: 10px; line-height: 14px; text-align: center; }
 .rail-spacer { flex: 1; }
