@@ -487,6 +487,19 @@ def test_the_own_engine_of_a_held_primary_serves_the_run_and_nobody_else(machine
     assert a.engine.bodies == b.engine.bodies == []
 
 
+def test_the_own_model_is_held_by_a_run_and_by_maintenance_and_not_by_a_paused_run(tmp_path):
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    held = ModelGateNodes(gate, None, tmp_path).held
+    assert held() == ""
+    run = {"run": "r", "heartbeat": time.time(), "networks": ["10.0.0.0/8"]}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    assert held().startswith("The model is running a benchmark (SWE-bench run r)")
+    (tmp_path / "pause.json").write_text(json.dumps({"until": time.time() + 60}))
+    assert held() == ""
+    (tmp_path / "maintenance.json").write_text('{"active": true, "message": "New disk."}')
+    assert held() == "New disk."
+
+
 def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
     seen = []
     for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
