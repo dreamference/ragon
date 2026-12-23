@@ -768,6 +768,8 @@
 /tests/test_admin_fleet.py                       @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
 /tests/test_admin_exec.py                         @dreamference/security @dreamference/web
+/tests/admin_pages_driver.js                      @dreamference/web
+/tests/test_admin_pages_browser.py                @dreamference/web
 /tests/test_admin_api_disposable.py               @dreamference/security @dreamference/web
 /tests/test_admin_availability.py                @dreamference/security @dreamference/web
 /tests/test_admin_ascii_digits.py                @dreamference/security @dreamference/web
