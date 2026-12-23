@@ -1,8 +1,11 @@
-"""Night tasks worked by another node (specs/DREAMFERENCE_RAGON_NODE.md §13.3, §13.5, §13.7).
+"""Night tasks handed to the primary (specs/DREAMFERENCE_RAGON_NODE.md §13.3, §13.5, §13.7).
 
-`/night add --on <node>` records the node with the task. At night this machine's runner does not
-run it: it pushes the task's base commit to that node's job repository over the pairing and asks
-the node to queue the task in its own Night Shift queue. The node's own runner then works it with
+Nodes only compute the model: a paired node takes no task from here, and the primary keeps its own.
+What a node already holds it finishes, and its result is still fetched.
+
+`/night add --on <primary>` records the primary with the task. At night this machine's runner does
+not run it: it pushes the task's base commit to that machine's job repository over the pairing and
+asks it to queue the task in its own Night Shift queue. Its own runner then works it with
 its own `ragon exec` against its own model server over loopback, inside a sandbox that hides the
 node owner's home folder and gives the task a `CODEX_HOME` of its own. When the node has finished
 it, the branch `night/<id>` is fetched back here and the morning report lists the task with the
@@ -24,6 +27,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
+from dreamference.node.node_settings import ROLE_PRIMARY, ROLE_SECONDARY, NodeSettings
 from dreamference.runner.safe_git import SafeGit
 
 # How often a waiting run asks the nodes about the tasks it sent.
@@ -41,9 +45,14 @@ KEEP_UNFETCHED: Final[timedelta] = timedelta(days=14)
 CANCEL_REQUESTED: Final[str] = "cancel-requested"
 SENT_STATUSES: Final[tuple] = ("sent", CANCEL_REQUESTED)
 SSH_FAILED: Final[int] = 255
+QUEUED: Final[str] = "queued"
 OP_SUBMIT: Final[str] = "night-submit"
 OP_STATUS: Final[str] = "night-status"
 OP_CANCEL: Final[str] = "night-cancel"
+NODE_REFUSED: Final[str] = (
+    "a Night Shift task cannot run on a node: nodes only compute the model, and every task runs on "
+    "the primary; queue it on the primary"
+)
 NO_SUCH_TASK: Final[str] = "no such task from another node"
 
 # `night-submit -`: the request comes on standard input. One argument of a Linux command holds at
@@ -101,6 +110,9 @@ class NightShiftRemote:
     ) -> list[dict[str, Any]]:
         """Hands every pending task queued with `--on` to its node.
 
+        The primary hands nothing over: nodes only compute the model, so a task queued for a node
+        before that rule runs here instead.
+
         Args:
             night_dir: The queue directory.
             pending: The night's runnable tasks.
@@ -112,6 +124,9 @@ class NightShiftRemote:
         from dreamference.node.node_job_sender import NodeJobSender
         from dreamference.node.node_pairing import NodePairing
 
+        if NodeSettings.role() == ROLE_PRIMARY:
+            cls._keep_here(night_dir, pending, notes)
+            return []
         sent = []
         for task in [task for task in pending if task.get("on")]:
             record = NodePairing.find(task["on"])
@@ -176,6 +191,16 @@ class NightShiftRemote:
                 notes.append(f"{task['id']} on {record['name']}: {reply['note']}")
             sent.append(dict(task, status="sent", **fields))
         return sent
+
+    @classmethod
+    def _keep_here(cls, night_dir: Path, pending: list[dict[str, Any]], notes: list[str]) -> None:
+        """Makes the primary's own tasks of those queued for a node, and says so in the report."""
+        for task in [task for task in pending if task.get("on")]:
+            reason = f"queued for {task['on']}, but nodes only compute the model: it runs here"
+            status = NightShiftQueue.transition(night_dir, task["id"], QUEUED, note=reason, on=None)
+            if status == QUEUED:
+                task["on"] = None
+                notes.append(f"{task['id']}: {reason}.")
 
     @classmethod
     def submit(cls, record: dict[str, Any], payload: str) -> subprocess.CompletedProcess:
@@ -451,6 +476,14 @@ class NightShiftRemote:
         return {"status": existing.get("status") or "queued", "note": "this node already holds it"}
 
     @classmethod
+    def _place_for(cls, night_dir: Path, task_id: str) -> Path:
+        """The file of a task sent here; a node takes no new one, only what it already holds."""
+        path = night_dir / "tasks" / f"{task_id}.json"
+        if not path.exists() and NodeSettings.role() == ROLE_SECONDARY:
+            raise ValueError(NODE_REFUSED)
+        return path
+
+    @classmethod
     def accept(cls, request: dict[str, Any]) -> dict[str, Any]:
         """Queues a task from another machine in this node's own Night Shift queue.
 
@@ -472,6 +505,8 @@ class NightShiftRemote:
         task_id = str(request.get("id") or "")
         if not JOB_ID.fullmatch(task_id):
             raise ValueError("not a task id")
+        night_dir = NightShiftQueue.night_dir()
+        path = cls._place_for(night_dir, task_id)
         repo = NodeJob.repo_path(str(request.get("repo") or ""))
         base = str(request.get("base") or "")
         if not COMMIT.fullmatch(base):
@@ -489,10 +524,7 @@ class NightShiftRemote:
         blocked = NodeJob.sandbox_blocker()
         if blocked:
             raise ValueError(blocked)
-        night_dir = NightShiftQueue.night_dir()
-        tasks_dir = night_dir / "tasks"
-        tasks_dir.mkdir(parents=True, exist_ok=True)
-        path = tasks_dir / f"{task_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
             return cls._held(night_dir, task_id, base, text, str(request.get("sender") or "")[:100])
         raw_author = request.get("author")
@@ -530,7 +562,7 @@ class NightShiftRemote:
                 "sender_name": str(request.get("sender_name") or "")[:100],
             },
         }
-        staging = tasks_dir / f".{task_id}.{os.getpid()}.tmp"
+        staging = path.parent / f".{task_id}.{os.getpid()}.tmp"
         staging.write_text(
             json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

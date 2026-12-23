@@ -37,6 +37,7 @@ use base64::Engine as _;
 use chrono::DateTime;
 use chrono::Local;
 use chrono::NaiveTime;
+use ragon_node_locator::NodeRole;
 use serde_json::Value;
 use serde_json::json;
 
@@ -65,6 +66,8 @@ pub const MAX_REQUEST_CHARS: usize = 1_000_000;
 /// Why an air-gapped task is refused: as for jobs, the node cannot cut a network yet.
 pub const AIRGAP_REFUSAL: &str =
     "this node cannot cut a task's network yet, so it does not take air-gapped Night Shift tasks";
+/// Why a node takes no task (`NODE_REFUSED` in night_shift_remote.py).
+pub const NODE_REFUSED: &str = "a Night Shift task cannot run on a node: nodes only compute the model, and every task runs on the primary; queue it on the primary";
 const NO_SUCH_TASK: &str = "no such task from another node";
 
 /// The queue's folders that hold one task's own files: its `CODEX_HOME`, its logs (the judge's, the
@@ -133,6 +136,8 @@ pub struct Places {
     pub jobs: PathBuf,
     /// The node's config file (`[night] window`).
     pub config: PathBuf,
+    /// This machine is a node of a primary: it finishes the tasks it holds and takes no new one.
+    pub member: bool,
 }
 
 impl Places {
@@ -146,12 +151,15 @@ impl Places {
             worktrees: jobs.join("night-worktrees"),
             jobs: jobs.to_path_buf(),
             config: state.join("config.toml"),
+            member: false,
         }
     }
 
     /// This node's: beside `%ProgramData%\Ragon\jobs`.
     pub fn node() -> Places {
-        Places::for_jobs(&ragon_supervisor::job_cli::default_jobs_dir())
+        let member = ragon_node_locator::home_dir()
+            .is_some_and(|home| matches!(ragon_node_locator::node_role(&home), NodeRole::Secondary { .. }));
+        Places { member, ..Places::for_jobs(&ragon_supervisor::job_cli::default_jobs_dir()) }
     }
 
     fn task_path(&self, id: &str) -> PathBuf {
@@ -240,6 +248,9 @@ fn decode(encoded: &str) -> Result<Value, String> {
 fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Value, String> {
     let record = check(places, request)?;
     let id = night::text(&record, "id");
+    if places.member && places.remote_task(&id).is_none() && !places.drop_path(&id, "submit.json").exists() {
+        return Err(NODE_REFUSED.into());
+    }
     if let Some(existing) = places.remote_task(&id) {
         return held(&existing, &record);
     }

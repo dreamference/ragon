@@ -125,8 +125,8 @@ export function nodeName(value: unknown): string | null {
 export const MAX_BEST_OF = 9;
 
 /**
- * Queues a task for tonight in `repo` (`ragon night add [--test <cmd>] [--on <node>] [--best-of N] <task>`);
- * resolves with what it printed. A node works a task sent to it once, so `on` and `bestOf` exclude
+ * Queues a task for tonight in `repo` (`ragon night add [--test <cmd>] [--on <primary>] [--best-of N] <task>`);
+ * resolves with what it printed. The primary works a task sent to it once, so `on` and `bestOf` exclude
  * each other, as the launcher says.
  */
 export async function addTask(ragon: string, repo: unknown, task: unknown, test: unknown, on: unknown = null, bestOf: unknown = null): Promise<string> {

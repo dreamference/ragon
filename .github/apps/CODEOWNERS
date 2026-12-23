@@ -1397,3 +1397,4 @@
 /desktop/ui/src/ComposerView.test.tsx              @dreamference/desktop
 /tests/test_remote_public_web_cli.py @dreamference/nodes @dreamference/security
 /tests/test_egress_audit_cluster.py @dreamference/quality
+/tests/test_agent_work_on_primary.py @dreamference/nodes @dreamference/security
