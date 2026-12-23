@@ -259,30 +259,57 @@ fn air_gap_on_ends_the_run_and_the_next_one_waits_without_a_socket() {
 
 /// What the air gap waits for before it says that it is on.
 #[test]
-fn ended_returns_only_when_no_export_runs() {
+fn ended_returns_only_when_no_export_runs_and_the_next_one_reads_the_air_gap_as_on() {
     let home = Home::new();
     let ended = || home.command("ended").output().unwrap();
     assert!(ended().status.success(), "there never was an export");
     assert!(home.enable("https://192.0.2.7").status.success());
-    assert!(ended().status.success(), "no export was started");
 
     let mut run = Running::of(&mut home.command("run"));
     assert_eq!(run.says(), "ready");
+    assert_eq!(home.status()["running"], true);
     assert_eq!(error(&ended()), "the export has not ended");
 
     home.policy("ragon_airgapped = \"on\"\n");
-    assert!(ended().status.success());
-    // Said before the process leaves, so it is there at once.
-    assert_eq!(
-        home.status()["last"]["state"],
-        "ended: the machine is air-gapped"
-    );
+    assert_eq!(run.says(), "ended: the machine is air-gapped");
     run.leaves();
-
-    // One that waits for the air gap to end counts as none.
+    assert_eq!(home.status()["running"], false);
+    // The export has ended, but nobody has said how the next one reads the policy.
+    assert_eq!(
+        error(&ended()),
+        "no telemetry export has answered that it reads the air gap as on"
+    );
     let held = Running::of(&mut home.command("run"));
     assert_eq!(held.says(), "held: the machine is air-gapped");
     assert!(ended().status.success());
+    // Each question needs an answer of its own.
+    drop(held);
+    assert!(!ended().status.success());
+    // With the switch off there is no next export.
+    home.config("[features]\ntelemetry = true\n");
+    assert!(ended().status.success());
+}
+
+/// Ruling 2 of #185: the next export inherits a value of the environment that beats the file. "It
+/// ended" is not enough then: the air gap is confirmed by the next export's own reading.
+#[test]
+fn the_air_gap_is_not_confirmed_while_the_next_export_reads_it_as_off() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    let overridden = || {
+        let mut command = home.command("run");
+        command.env("DREAMFERENCE_RAGON_AIRGAPPED", "off");
+        Running::of(&mut command)
+    };
+    let mut run = overridden();
+    assert_eq!(run.says(), "ready");
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert_eq!(run.says(), "ended: the configuration changed");
+    run.leaves();
+    let ended = home.command("ended").spawn().unwrap();
+    let _next = overridden();
+    let said = error(&ended.wait_with_output().unwrap());
+    assert!(said.contains("DREAMFERENCE_RAGON_AIRGAPPED"), "{said}");
 }
 
 /// Ruling 3 of #185: "off" is said after the export that ran has let go.

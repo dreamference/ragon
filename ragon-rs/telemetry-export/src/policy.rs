@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use ragon_airgapped::Level;
+use ragon_airgapped::{Level, Source};
 
 use crate::settings::{self, Settings};
 use crate::wire::MOVED;
@@ -64,6 +64,20 @@ impl Files {
             }
         }
         Ok(())
+    }
+
+    /// Why this process does not read the air gap as on, or `None` when it does. An environment
+    /// variable is named, because it beats what Admin writes.
+    pub fn air_gap_is_off(&self) -> Option<String> {
+        self.network_allowed().ok()?;
+        Some(match ragon_airgapped::resolve(&[]).source {
+            Source::Environment => format!(
+                "the environment variable {} says off where the telemetry export runs, and it \
+                 overrides this setting; remove it there and restart Ragon",
+                ragon_airgapped::ENV_VAR
+            ),
+            _ => "the telemetry export still reads the air gap as off".into(),
+        })
     }
 
     /// The air gap is off, and nothing about it was unclear.

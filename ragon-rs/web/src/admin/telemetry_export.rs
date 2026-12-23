@@ -20,7 +20,8 @@ pub fn act(home: &Path, action: &str, inputs: &Value) -> Value {
     act_with(&program(), home, action, inputs)
 }
 
-/// Returns once no export runs: `airgap.set` asks this after it wrote the policy (O6).
+/// Returns once no export runs and the next one has answered that it reads the air gap as on:
+/// `airgap.set` asks this after it wrote the policy (O6).
 pub fn ended(home: &Path) -> Result<(), String> {
     ended_with(&program(), home)
 }
@@ -30,6 +31,20 @@ fn ended_with(program: &Path, home: &Path) -> Result<(), String> {
         return Ok(());
     }
     run(program, home, "ended", None).map(|_| ())
+}
+
+/// Whether an export that may connect runs now, for `airgap.status`.
+pub fn runs(home: &Path) -> bool {
+    runs_with(&program(), home)
+}
+
+fn runs_with(program: &Path, home: &Path) -> bool {
+    let state = |text: String| serde_json::from_str::<Value>(&text).ok();
+    program.is_file()
+        && run(program, home, "status", None)
+            .ok()
+            .and_then(state)
+            .is_some_and(|state| state["running"] == true)
 }
 
 fn program() -> PathBuf {
@@ -186,6 +201,16 @@ mod tests {
         assert_eq!(status["summary"], "Telemetry export is off: no collector is set.");
         let missing = act_with(&home.path().join("nothing"), home.path(), STATUS, &json!({}));
         assert_eq!(missing["refused"], "not_installed");
+    }
+
+    #[test]
+    fn an_export_runs_when_the_program_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!runs_with(&home.path().join("nothing"), home.path()));
+        for running in [true, false] {
+            let program = stand_in(home.path(), &format!("echo '{{\"running\":{running}}}'"));
+            assert_eq!(runs_with(&program, home.path()), running);
+        }
     }
 
     #[test]

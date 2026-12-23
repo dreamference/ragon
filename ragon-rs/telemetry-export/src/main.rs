@@ -1,9 +1,9 @@
 //! `ragon-telemetry-export run`: records on standard input, to the collector in the settings.
 //! `enable` takes the settings as JSON on standard input, `disable` removes them, `status` shows
-//! where export stands, and `ended` returns once no export runs any more. The admin actions run these
-//! four; nobody has to start `run` by hand.
+//! where export stands, and `ended` returns once no export runs any more and the next one reads the air gap
+//! as on. The admin actions run these four; nobody has to start `run` by hand.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,11 +11,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ragon_log::telemetry::TraceContext;
+use ragon_telemetry_export::addresses;
 use ragon_telemetry_export::export::{GATHER, Generation, WATCH, next_line, now_ns};
 use ragon_telemetry_export::net::System;
 use ragon_telemetry_export::policy::{Closed, Files, Policy};
-use ragon_telemetry_export::settings::{self, FILE, MOVED_FILE, STATUS_FILE, Settings};
-use ragon_telemetry_export::addresses;
+use ragon_telemetry_export::settings::{
+    self, ANSWER_FILE, ASKED_FILE, FILE, MOVED_FILE, STATUS_FILE, Settings,
+};
 use serde_json::{Value, json};
 
 /// Every variable this program may see. The rest is removed before anything reads it: proxies, the
@@ -58,7 +60,7 @@ fn main() -> ExitCode {
         (Some("enable"), None) => enable(&files),
         (Some("disable"), None) => disable(&files.dir),
         (Some("status"), None) => status(&files),
-        (Some("ended"), None) => ended(&files.dir),
+        (Some("ended"), None) => ended(&files),
         _ => Err("usage: ragon-telemetry-export <run|enable|disable|status|ended>".into()),
     };
     match result {
@@ -95,7 +97,10 @@ fn disable(dir: &Path) -> Result<(), String> {
     let _stopped = stopped(dir)?;
     // What it said last goes after it.
     remove(dir, STATUS_FILE)?;
-    remove(dir, MOVED_FILE)
+    for name in [MOVED_FILE, ASKED_FILE, ANSWER_FILE] {
+        remove(dir, name)?;
+    }
+    Ok(())
 }
 
 fn remove(dir: &Path, name: &str) -> Result<(), String> {
@@ -115,16 +120,56 @@ fn status(files: &Files) -> Result<(), String> {
         "why_not": permission.as_ref().err().map(Closed::to_string),
         "collector": settings.as_ref().map(|s| s.collector.authority()),
         "approved": settings.map(|s| s.approved),
+        "running": settings::is_running(&files.dir),
         "last": last,
     });
     println!("{shown}");
     Ok(())
 }
 
-/// Waits until the export that ran has ended, sockets and queue included. One that starts later reads
-/// the policy again while it holds the lock, so it sees what was written before this was asked.
-fn ended(dir: &Path) -> Result<(), String> {
-    stopped(dir).map(|_| ())
+/// Waits until the export that ran has ended, sockets and queue included, and until the next one has
+/// answered that it reads the air gap as on. It runs in another environment than this process, so
+/// nobody else can say that. Until then the lock is kept: no export begins in between.
+fn ended(files: &Files) -> Result<(), String> {
+    let dir = &files.dir;
+    let _stopped = stopped(dir)?;
+    // Without a collector, or with a switch off, there is no next one.
+    if !dir.join(FILE).exists() || files.switched_on().is_err() {
+        return Ok(());
+    }
+    let question = TraceContext::root().map_err(|e| e.to_string())?.trace_id();
+    settings::replace(dir, ASKED_FILE, &question).map_err(|e| e.to_string())?;
+    let end = Instant::now() + ANSWERED;
+    let answer = loop {
+        let answer = std::fs::read_to_string(dir.join(ANSWER_FILE)).ok();
+        let answer: Option<Value> = answer.and_then(|text| serde_json::from_str(&text).ok());
+        if let Some(answer) = answer.filter(|answer| answer["asked"] == question.as_str()) {
+            break answer;
+        }
+        if Instant::now() > end {
+            let _ = remove(dir, ASKED_FILE);
+            return Err("no telemetry export has answered that it reads the air gap as on".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = remove(dir, ASKED_FILE);
+    match &answer["off"] {
+        Value::Null => Ok(()),
+        why => Err(why.as_str().unwrap_or("the answer cannot be read").into()),
+    }
+}
+
+/// Answers `ended`, once for each question.
+fn answer(files: &Files, answered: &mut String) {
+    let Ok(question) = std::fs::read_to_string(files.dir.join(ASKED_FILE)) else {
+        return;
+    };
+    if question != *answered {
+        let answer = json!({ "asked": question, "off": files.air_gap_is_off() });
+        if settings::replace(&files.dir, ANSWER_FILE, &answer.to_string()).is_ok() {
+            *answered = question;
+        }
+    }
 }
 
 /// The exporter's lock, once nobody holds it: no export runs, and none begins while it is kept.
@@ -144,6 +189,9 @@ fn stopped(dir: &Path) -> Result<Option<File>, String> {
     Ok(Some(running))
 }
 
+/// How long `ended` waits for the next export's answer: the supervisor starts it within 5 seconds.
+const ANSWERED: Duration = Duration::from_secs(15);
+
 /// Waits for the permission, then exports until it ends. Leaving is what closes the rest: a lookup
 /// that hangs, a connection that is being made.
 fn run(files: Files) -> Result<(), String> {
@@ -156,17 +204,24 @@ fn run(files: Files) -> Result<(), String> {
     let mut said = String::new();
     // Held while an export may connect. Opened once there are settings, and so a folder for it.
     let mut running = None;
+    let mut answered = String::new();
     let (settings, stamp) = loop {
+        answer(&files, &mut answered);
         // Asked again under the lock: see `ended`.
         let permission = files.read().and_then(|_| {
             let off = |e: std::io::Error| Closed::Off(e.to_string());
             let lock = settings::running(&files.dir).map_err(off)?;
-            lock.lock().map_err(off)?;
-            running = Some(lock);
-            files.read()
+            match lock.try_lock() {
+                Ok(()) => running = Some(lock),
+                // Another export ends, or `ended` waits for this one's answer.
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(off(e)),
+            }
+            files.read().map(Some)
         });
         match permission {
-            Ok(permission) => break permission,
+            Ok(Some(permission)) => break permission,
+            Ok(None) => {}
             Err(Closed::Off(why)) => return Err(why),
             Err(held) => {
                 running = None;
