@@ -2599,8 +2599,7 @@ def inert():
     path.parent.mkdir(parents=True)
     path.write_text("ssh-ed25519 AAAApeer")
     _let_in("ssh-ed25519 AAAApeer")
-    yield path
-    path.chmod(0o600)
+    return path
 
 
 @pytest.mark.parametrize("available", [True, False])
