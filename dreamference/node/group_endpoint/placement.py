@@ -178,9 +178,10 @@ class Placement:
     ) -> tuple[PlacementStep, bool]:
         """A node's report names the histories it dropped (R66).
 
-        The report and a request can cross. A session that was sent to the node after the report
-        was asked for, or that has a request running there, keeps its entry: that request makes
-        the history anew.
+        The report and a request can cross. A named session that was sent to the node after the
+        report was asked for, or that has a request running there, keeps its entry: that request
+        makes the history anew. When all were dropped every entry goes, those too: no later report
+        would name one of them again, and a home forgotten in vain costs one slower turn.
 
         Args:
             node_id: The node.
@@ -197,11 +198,13 @@ class Placement:
 
         def gone(user: str, session: str, sent: int) -> bool:
             nonlocal kept
-            if sessions is not None and session not in sessions:
+            if sessions is None:
+                return True
+            if session not in sessions:
                 return False
             if sent <= asked_at and (user, session) not in busy:
                 return True
-            kept = sessions is not None
+            kept = True
             return False
 
         self._table.drop_where(node_id, gone)
@@ -329,15 +332,16 @@ class Placement:
         self._gives += 1
         self._given[node_id] = self._gives
         if request.session is not None:
-            running = {(r.user, r.session) for r, _ in self._running.values()}
-            self._table.put(request.user, request.session, node_id, self._gives, running)
+            self._table.put(
+                request.user, request.session, node_id, self._gives, self._running_sessions()
+            )
 
     def _release(self, request_id: int) -> tuple[PlacementRequest, str]:
         """Free the seat of a running request."""
         request, node_id = self._running.pop(request_id)
         self._running_on[node_id] -= 1
         if request.session is not None:
-            self._table.touch(request.user, request.session)
+            self._table.touch(request.user, request.session, self._running_sessions())
         sessions = self._sessions[request.user]
         slot = _session_slot(request)
         sessions[slot] -= 1
@@ -346,6 +350,9 @@ class Placement:
         if not sessions:
             del self._sessions[request.user]
         return request, node_id
+
+    def _running_sessions(self) -> set[tuple[str, str | None]]:
+        return {(r.user, r.session) for r, _ in self._running.values()}
 
 
 def _session_slot(request: PlacementRequest) -> str | int:
