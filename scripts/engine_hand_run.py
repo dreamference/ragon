@@ -112,7 +112,9 @@ def processes(output: Path, engine: Path) -> list[tuple[list[str], int | None, l
         for name, node, phase, outcome in lines:
             path = Path(name)
             inside = path.is_relative_to(root)
-            shown = path.relative_to(root) if inside else f"outside the engine: {path.name}"
+            shown = (
+                path.relative_to(root).as_posix() if inside else f"outside the engine: {path.name}"
+            )
             reports.append([f"{shown}::{node}", phase, outcome])
         found.append((command, code, reports))
     return found
@@ -342,8 +344,8 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         (socket.gethostname(), "gb10"),
     ):
         text, pytests = text.replace(private, public), pytests.replace(private, public)
-    (folder / "results.xml").write_text(text, encoding="utf-8")
-    (folder / "pytest.json").write_text(pytests, encoding="utf-8")
+    (folder / "results.xml").write_text(text, encoding="utf-8", newline="\n")
+    (folder / "pytest.json").write_text(pytests, encoding="utf-8", newline="\n")
     record = {
         "engine_commit": commit,
         "tests": contracts(build / "registered.json"),

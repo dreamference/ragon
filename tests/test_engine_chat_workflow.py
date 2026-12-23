@@ -568,12 +568,13 @@ class Build:
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
+        cmake = Path(shutil.which("cmake")).as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.
-                f'add_test({name} "{shutil.which("cmake")}" -E env RAGON_SERVE_BIN=server '
+                f'add_test({name} "{cmake}" -E env RAGON_SERVE_BIN=server '
                 f'"{python}" -B -m pytest -q -s {options} -p no:cacheprovider '
-                f'"{self.engine}/tests/server/{name}.py")'
+                f'"{self.engine.as_posix()}/tests/server/{name}.py")'
                 for name in names
             )
         )

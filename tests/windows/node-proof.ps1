@@ -237,6 +237,8 @@ function Get-NodeProofInventory($Spec) {
             foreach ($Item in ($Items | Sort-Object FullName)) {
                 $Full = [IO.Path]::GetFullPath($Item.FullName)
                 $Rel = $Full.Substring($BaseFull.Length).TrimStart('\', '/').Replace('\', '/')
+                # PowerShell writes this itself, at any start of it; no installer does.
+                if ($Rel -like '*Microsoft/PowerShell/StartupProfileData-*') { continue }
                 $UserFiles["$($BasePair.Prefix)/$Rel"] = (Get-FileSha256 $Full)
             }
         }

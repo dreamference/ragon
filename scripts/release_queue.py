@@ -64,7 +64,7 @@ def github_get(path: str) -> dict[str, Any]:
     result = subprocess.run(
         ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=30,
         check=True,
     )
@@ -113,7 +113,7 @@ def git(*args: str) -> str:
     return subprocess.run(
         ["git", "--no-replace-objects", *args],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
     ).stdout
 

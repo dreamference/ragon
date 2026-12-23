@@ -168,6 +168,8 @@ def test_each_distinct_pin_runs_once_and_unknown_platform_revisions_fail(tmp_pat
     for script in [resolve, run_suite]:
         result = step(script, tmp_path, RUNNER_TEMP=str(tmp_path), PYTHONPATH=str(tmp_path))
         assert result.returncode == 0, result.stderr
+        revisions = tmp_path / "engine-revisions"  # the runner is Linux: no CR at a line's end
+        revisions.write_text(revisions.read_text(), newline="\n")
     assert (tmp_path / "tested").read_text().splitlines() == [first, second, third]
 
     git(engine, "checkout", "-q", "--detach", first)
