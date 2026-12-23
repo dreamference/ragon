@@ -72,12 +72,14 @@ export class ThreadLoader {
 
 /**
  * The content of a thread the window has just selected. Read, not resumed (above); one that is `live`
- * (loaded already, or running, from another client too) is resumed, so its events stream here.
+ * (loaded already, or running, from another client too) is resumed, so its events stream here. The
+ * answer is "loaded", not "opened": Back or another click may have moved on before it comes, and
+ * selecting this thread again would undo that and drop the places Forward leads to.
  */
 export async function readThread(client: Pick<RpcClient, "request">, loader: ThreadLoader, dispatch: (action: Action) => void, threadId: string, live: boolean, model: string | null): Promise<void> {
   const answer = live
     ? await client.request("thread/resume", { threadId, model })
     : await client.request("thread/read", { threadId, includeTurns: true });
   if (live) loader.markLoaded(threadId);
-  dispatch({ type: "opened", thread: answer.thread });
+  dispatch({ type: "loaded", thread: answer.thread });
 }
