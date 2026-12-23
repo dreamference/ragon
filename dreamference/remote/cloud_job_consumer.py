@@ -34,7 +34,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.admin.jobs import FINAL_STATES, STATE_DONE, STATE_FAILED, AdminJobs
+from dreamference.admin.jobs import FINAL_STATES, OPEN_STATES, STATE_DONE, STATE_FAILED, AdminJobs
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.live_runs import CLOUD, LiveRuns
@@ -102,6 +102,7 @@ SYSTEM_ADMIN: Final[dict[str, str]] = {"id": "system", "username": "cloud-task"}
 HANDOVER_LIMIT_S: Final[float] = JOB_LIMIT_S
 HANDOVER_RETRY_S: Final[float] = 10.0
 RESULT_FIELD: Final[str] = "result"  # of an `AdminJobs` record whose worker came to its end
+NOTE_FIELD: Final[str] = "note"  # of one that failed otherwise once its unit was asked for: why
 NO_UNIT: Final[str] = "The node could not start the job unit."
 WORKER_DIED: Final[str] = (
     "The task's worker stopped before it finished: the primary restarted, or the task reached its "
@@ -681,7 +682,8 @@ class CloudJobConsumer:
         """Give up the claim of a job whose worker never began.
 
         The job waits again and has kept its place. Only one whose unit was refused ends here: the
-        consumer died, or could not report it, right after that.
+        consumer died, or could not report it, right after that. A record that failed and says
+        nothing more is no refusal: its claim could not be written, and no unit was asked for.
 
         Raises:
             OSError: When that could not be reported.
@@ -689,7 +691,11 @@ class CloudJobConsumer:
         record = None
         with contextlib.suppress(ValueError):
             record = AdminJobs.read(claim.job_id)
-        if record is not None and record.get("state") == STATE_FAILED:
+        if (
+            record is not None
+            and record.get("state") == STATE_FAILED
+            and (NOTE_FIELD in record or RESULT_FIELD in record)
+        ):
             self._refuse(claim.task_id, claim.secret, NO_UNIT)
         self.claims.drop(claim.task_id)
 
@@ -909,6 +915,9 @@ class CloudJobConsumer:
 
         On a node only what its gate kept before nodes stopped taking tasks is there.
         """
+        live = LiveRuns()
+        queue = PrimaryRuns.queue(live)
+        self._count_unlisted(queue, live)
         role, config = _placement(self.state_dir)
         if not CloudTasks(str(self.state_dir)).enabled() or role not in (PRIMARY, SECONDARY):
             return 0
@@ -917,21 +926,47 @@ class CloudJobConsumer:
         if dfd is None:
             return 0
         try:
-            return self._start_in_turn(dfd, node_id, contained=role == PRIMARY)
+            return self._start_in_turn(dfd, node_id, (queue, live), contained=role == PRIMARY)
         finally:
             os.close(dfd)
 
-    def _start_in_turn(self, dfd: int, node_id: str, *, contained: bool) -> int:
+    def _count_unlisted(self, queue: AgentRunQueue, live: LiveRuns) -> None:
+        """Count every task that runs and is not spooled, whoever started it.
+
+        A version from before the queue took a job out of the spool and told no queue of it. Its
+        worker holds a place all the same, for the other kinds of runs too, also when no task waits.
+
+        Raises:
+            OSError: When that cannot be written down; nothing may start then.
+        """
+        tasks = [
+            str(record["inputs"].get("task_id"))
+            for record in AdminJobs.records()
+            if record.get("action") == AdminJobs.CLOUD_JOB_ACTION
+            and record.get("state") in OPEN_STATES
+        ]
+        runs = [AgentRun(task_id, CLOUD, RUN_MEMORY, self.clock()) for task_id in tasks]
+        unlisted = [
+            run for run in runs if not self._spooled(run.run_id) and live.used(run) is not None
+        ]
+        for run in unlisted:
+            queue.add(run)
+        if unlisted:
+            queue.running()  # one that is up leaves the line at once, else its end would hold it up
+
+    def _start_in_turn(
+        self, dfd: int, node_id: str, runs: tuple[AgentRunQueue, LiveRuns], *, contained: bool
+    ) -> int:
         """Queue every spooled job and start those that may start now.
 
         Args:
             dfd: The open spool folder.
             node_id: This machine's id.
+            runs: The queue, and this pass's look at the running runs.
             contained: Whether this machine's tasks run in a container (Linux only).
         """
         waiting = self._waiting_jobs(dfd)
-        live = LiveRuns()
-        queue = PrimaryRuns.queue(live)
+        queue, live = runs
         self._leave_line(queue, live, {task_id for task_id, _ in waiting})
         if not waiting:
             return 0

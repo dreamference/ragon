@@ -18,6 +18,7 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.live_runs import AUTOMATION
 from dreamference.node.agent_runs.primary_runs import RUN_MEMORY, PrimaryRuns
+from dreamference.node.agent_runs.run_queue import STATE_FILE
 from dreamference.remote import cloud_job_consumer as cjc
 from dreamference.remote.cloud_job_consumer import CloudJobConsumer
 from dreamference.remote.cloud_task_claims import TaskClaims
@@ -312,6 +313,24 @@ def test_a_refused_unit_is_reported_once_also_when_the_consumer_dies_before_it_s
     assert line.claimed() == ["b"] and line.box.launched == ["b"]
 
 
+def test_a_task_whose_claim_failed_waits_again_also_when_the_consumer_dies_before_it_drops_it(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    """Its record has failed, as a refused unit's has, but no unit was ever asked for (#1510)."""
+    line.ask("a", "b")
+
+    def fails(*_args: object) -> None:
+        raise OSError(errno.EIO, "x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TaskClaims, "_reserve", fails)
+        line.killed(monkeypatch, TaskClaims, "drop")
+    assert line.claimed() == ["a"] and line.box.file("a").exists() and line.box.launched == []
+    assert [record["state"] for record in AdminJobs.records()] == ["failed"]
+    run_out(line, "a", "b")
+    assert line.ran == line.box.launched == ["a", "b"] and line.claimed() == []
+
+
 @pytest.mark.parametrize("full", [False, True])
 def test_a_claim_that_cannot_be_written(line: Line, monkeypatch: pytest.MonkeyPatch, full: bool):
     """A full disk is said at once, as before the queue; after any other error the task waits."""
@@ -353,3 +372,43 @@ def test_a_result_that_waits_is_not_ended_by_the_hour_under_the_one_rule(line: L
     assert shown(line.gate, "a") == mgc.RUNNING
     held.unlink()
     assert shown(line.gate, "a") == mgc.FAILED
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+def test_a_worker_that_an_older_version_started_counts_until_it_ends(line: Line, claimed: bool):
+    """It left the spool before its unit started, and the queue has never heard of it (#1511)."""
+    line.ask("a")
+    line.tick()
+    (PrimaryRuns.folder() / STATE_FILE).unlink()
+    if not claimed:  # a version from before the claims
+        line.claims.drop("a")
+    assert line.box.running() == ["a"] and not line.box.file("a").exists()
+    line.ask("b")
+    for _ in range(2):
+        assert line.tick() == 0
+        assert line.box.running() == ["a"], "b waits for a's place"
+    line.work("a")
+    run_out(line, "b")
+    assert line.box.launched == ["a", "b"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_older_versions_worker_counts_for_an_automation_while_no_task_waits(
+    line: Line, enabled: bool
+):
+    """Also when cloud tasks were turned off meanwhile; its end leaves nobody in the line."""
+    line.ask("a")
+    line.tick()
+    (PrimaryRuns.folder() / STATE_FILE).unlink()
+    (line.box.state / mgc.CLOUD_FILE).write_text(json.dumps({"enabled": enabled}))
+    assert line.tick() == 0
+
+    def automation() -> list[str]:
+        queue = PrimaryRuns.queue()
+        assert queue.add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
+        started = queue.start(lambda _run: True, mine=lambda run: run.run_id == "auto")
+        return [run.run_id for run in started]
+
+    assert automation() == []
+    line.work("a")
+    assert automation() == ["auto"]
