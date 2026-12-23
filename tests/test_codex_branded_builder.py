@@ -621,6 +621,9 @@ def test_the_patches_stay_small():
     # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
     # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    # Tracker #1323: 0060 starts the launcher's own Windows hooks without PowerShell. Its allowance
+    # is its own size and gives the rest no extra room.
+    assert sizes.pop("0060-hooks-without-shell.patch") <= 1_762
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

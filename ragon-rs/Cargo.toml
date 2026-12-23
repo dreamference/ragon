@@ -35,6 +35,8 @@ codex-features = { workspace = true }
 codex-extension-api = { workspace = true }
 # The name-to-address binding and pin-only roots of a session over the overlay (patch 0047).
 codex-http-client = { workspace = true }
+# The hook runner starts the launcher's own Windows hooks without a shell (patch 0060).
+codex-hooks = { workspace = true }
 codex-models-manager = { workspace = true }
 # The desktop approval reviewer answers with Codex's own decision types (src/approval_review.rs).
 codex-protocol = { workspace = true }
