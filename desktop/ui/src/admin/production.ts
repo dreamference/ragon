@@ -860,6 +860,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // Ask's mode on the node (`askMode` on the nodes answer): read at connect and before a review card sends;
   // any `ask_advisor` refusal also says the node is an advisor. Unknown is `advisor` (fail closed).
   let askMode: AskMode = "advisor";
+  // The browser reads the public files and downloads itself; the app asks its bridge.
+  const inBrowser = sendRaw === webAdminMessage;
   const askModeListeners = new Set<() => void>();
   const setAskMode = (next: AskMode) => {
     if (askMode === next) return;
@@ -1517,7 +1519,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       return parseOperationStatus(body.job ?? body);
     },
     async authority(): Promise<Authority> {
-      if (sendRaw === webAdminMessage) return webAuthority();
+      if (inBrowser) return webAuthority();
       const body = successful(await send({ type: "admin/public/authority" }));
       if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
       return { pem: body.pem, api: reported(body.api), web: reported(body.web) };
@@ -1526,7 +1528,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
       // The page's own send, not the wrapper above: the browser downloads over its own route.
-      if (sendRaw === webAdminMessage) {
+      if (inBrowser) {
         return webDownloadBundle(node, jobId);
       }
       const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));
