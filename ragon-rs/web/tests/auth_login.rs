@@ -285,8 +285,8 @@ async fn the_page_signs_in_with_the_password_grant() {
 #[tokio::test]
 async fn the_socket_and_the_voice_upload_take_the_jwt_as_bearer() {
     let (server, _dir) = server_for("bearer").await;
-    for path in ["/ws", "/api/transcribe"] {
-        let method = if path == "/ws" { "GET" } else { "POST" };
+    for path in ["/ws", "/ws/answers", "/api/transcribe"] {
+        let method = if path.starts_with("/ws") { "GET" } else { "POST" };
         let (status, _) = call(&server, req(method, path).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} without a credential");
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer nope").body(Body::empty()).unwrap()).await;
@@ -726,6 +726,7 @@ async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_
         let bearer = format!("Bearer {token}");
         for (method, path) in [
             ("GET", "/ws"),
+            ("GET", "/ws/answers"),
             ("POST", "/api/transcribe"),
             ("GET", "/api/ask/files"),
             ("GET", "/api/airgapped"),
@@ -748,8 +749,8 @@ async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_
 #[tokio::test]
 async fn a_server_that_serves_one_account_refuses_every_other_account() {
     let (server, _dir) = server_for("served").await;
-    for path in ["/ws", "/api/transcribe"] {
-        let method = if path == "/ws" { "GET" } else { "POST" };
+    for path in ["/ws", "/ws/answers", "/api/transcribe"] {
+        let method = if path.starts_with("/ws") { "GET" } else { "POST" };
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: another account");
     }

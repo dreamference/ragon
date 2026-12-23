@@ -62,6 +62,9 @@ pub struct ChatSettings {
     /// The folder desk tasks started from a phone run in (DESK_WORK DK-7), chosen here on the
     /// primary and never by a message. None: `/desk` is refused.
     pub desk_folder: Option<String>,
+    /// `[features] messenger_groups`, for the Signal bridge: whether a tag of someone who is not a
+    /// named member gets an answer in an allowed group (MESSENGER_GROUPS GR-9).
+    pub messenger_groups: bool,
 }
 
 impl Default for ChatSettings {
@@ -77,6 +80,7 @@ impl Default for ChatSettings {
             sync_notices_to: vec!["signal".to_string(), "matrix".to_string()],
             desk_work: false,
             desk_folder: None,
+            messenger_groups: false,
         }
     }
 }
@@ -100,6 +104,7 @@ impl ChatSettings {
         let mut settings = ChatSettings::default();
         let Ok(document) = toml::from_str::<toml::Table>(text) else { return settings };
         settings.desk_work = ragon_apps::desk_work_enabled_in(&document);
+        settings.messenger_groups = document.get("features").and_then(|table| table.get("messenger_groups")?.as_bool()).unwrap_or(false);
         let Some(chat) = document.get("chat").and_then(toml::Value::as_table) else { return settings };
         if let Some(gap) = seconds(chat, "new_thread_after_hours", 3600.0) {
             settings.new_thread_after = gap;
@@ -150,6 +155,7 @@ impl ChatSettings {
     pub fn to_json(&self) -> Value {
         json!({
             "deskWork": self.desk_work,
+            "messengerGroups": self.messenger_groups,
             "newThreadAfterSeconds": self.new_thread_after.map_or(0, |gap| gap.as_secs()),
             "answerSeconds": self.answer_budget.map_or(0, |budget| budget.as_secs()),
             "toolCalls": self.tool_calls.unwrap_or(0),
@@ -164,6 +170,7 @@ impl ChatSettings {
     pub fn from_json(value: &Value) -> ChatSettings {
         let mut settings = ChatSettings::default();
         settings.desk_work = value["deskWork"].as_bool().unwrap_or(false);
+        settings.messenger_groups = value["messengerGroups"].as_bool().unwrap_or(false);
         let duration = |key: &str| value.get(key).and_then(Value::as_u64).map(|n| (n > 0).then(|| Duration::from_secs(n)));
         if let Some(gap) = duration("newThreadAfterSeconds") {
             settings.new_thread_after = gap;
@@ -230,6 +237,14 @@ mod tests {
     }
 
     #[test]
+    fn messenger_groups_is_the_features_switch_and_off_unless_it_is_true() {
+        assert!(ChatSettings::from_toml("[features]\nmessenger_groups = true\n").messenger_groups, "without a [chat] table too");
+        for text in ["", "[features]\nmessenger_groups = false\n", "[features]\nmessenger_groups = 'true'\n", "[chat]\nmessenger_groups = true\n", "messenger_groups = true\n"] {
+            assert!(!ChatSettings::from_toml(text).messenger_groups, "{text}");
+        }
+    }
+
+    #[test]
     fn a_time_too_long_for_a_duration_is_the_default() {
         assert_eq!(ChatSettings::from_toml("[chat]\nnew_thread_after_hours = 1e16\n"), ChatSettings::default());
         assert_eq!(ChatSettings::from_toml("[chat]\nanswer_seconds = 1e300\n"), ChatSettings::default());
@@ -245,6 +260,7 @@ mod tests {
             tool_calls: Some(3),
             command_timeout: Some(Duration::from_secs(5)),
             night_report_to: vec!["telegram".to_string()],
+            messenger_groups: true,
             ..ChatSettings::default()
         };
         for settings in [ChatSettings::default(), off, short] {
