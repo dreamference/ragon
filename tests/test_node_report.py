@@ -490,8 +490,10 @@ def _next(policy, session):
 def test_all_dropped_leaves_no_home_not_even_of_a_running_request():
     policy = _policy("s")
     asked_at = policy.sent
-    policy.arrive("u", "running", 1)
-    step, kept = policy.histories_dropped("a", None, asked_at)
+    policy.node_out("b")
+    assert _next(policy, "running") == LEAST_LOADED  # it runs on "a" until the end
+    policy.node_ready("b", seats=9, max_length=99)
+    _, kept = policy.histories_dropped("a", None, asked_at)
     assert not kept
     assert [_next(policy, s) for s in ("s", "running")] == [LEAST_LOADED, LEAST_LOADED]
 
