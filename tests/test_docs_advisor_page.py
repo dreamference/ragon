@@ -19,7 +19,7 @@ def test_advisor_page_is_listed_says_preview_and_is_not_thin() -> None:
 
 
 def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None:
-    """The page states what the build does: no engine yet, no hook registration, the diff is sent."""
+    """The page states what the build does: no engine program, no hook registration, the diff is sent."""
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
     launcher = "".join(
@@ -27,8 +27,9 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     )
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
 
-    # When the engine or the automatic consultations land, the page has to say so.
-    assert "StubAdvisorEngine()" in engine
+    # When a release brings the engine program or the automatic consultations, the page has to say so.
+    assert "ProcessAdvisorEngine(" in engine
+    assert "`ragon-glm53-pair`, and releases do not include it yet" in page
     assert "hook_registration" not in launcher
     assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::command(cwd, &args)" in ask
