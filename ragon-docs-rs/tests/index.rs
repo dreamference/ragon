@@ -2348,6 +2348,8 @@ fn a_citation_whose_file_became_a_folder_is_not_opened() {
     assert!(err.to_string().contains("is not a file"), "{err}");
 }
 
+// The budget comes from /proc/meminfo; ragon-docs ships on Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn removing_a_collection_deletes_only_its_index_and_leaves_the_files() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
