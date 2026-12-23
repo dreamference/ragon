@@ -226,13 +226,14 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
              onkeydown=\"if(event.key==='Enter')fetch('/chat-sent')\">other draft</textarea>\
              <textarea id=\"box\" aria-label=\"Message\">hi team</textarea>{CHAT_SCRIPT}"
         )),
-        "/chat-rich" | "/chat-prewrap" | "/chat-splits-lines" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
+        "/chat-rich" | "/chat-prewrap" | "/chat-plaintext-only" | "/chat-splits-lines" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
         | "/chat-rewrites-rich" | "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites"
         | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
         | "/chat-unsupported" => {
             let editor = match path {
                 "/chat-exact-area" | "/chat-rewrites-area" => "<textarea id=box aria-label=Message></textarea>",
                 "/chat-prewrap" => "<div id=box role=textbox aria-label=Message contenteditable style='white-space:pre-wrap'></div>",
+                "/chat-plaintext-only" => "<div id=box role=textbox aria-label=Message contenteditable=plaintext-only></div>",
                 // Keeps one paragraph in the box, as chat editors do, so that Chromium splits it
                 // for each line of one insertion.
                 "/chat-splits-lines" => "<div id=box role=textbox aria-label=Message contenteditable></div>\
@@ -871,7 +872,9 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         ("/chat-splits-lines", "one\ntwo", true),
         ("/chat-splits-lines", "one\n\ntwo", true),
         ("/chat-splits-lines", "a  b", false),
+        ("/chat-prewrap", "one\ntwo", true),
         ("/chat-prewrap", "a  b \n\n  c", true),
+        ("/chat-plaintext-only", "one\n\n  two", true),
         ("/chat-exact-area", "a  b \n\n  c", true),
     ] {
         let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
