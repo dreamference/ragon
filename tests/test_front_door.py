@@ -499,13 +499,14 @@ async def sessions(made, *groups, user="u"):
         yield
 
 
-async def refused(made, browser, **fields):
+async def refused(made, **fields):
     """The error of a request that no node got, and after how many seconds it came."""
     started = time.monotonic()
-    work = made.ask(browser, **fields)
-    status, head = await browser.head()
-    error = json.loads(await browser.body())["error"]
-    assert (await work).outcome == "refused"
+    async with Browser() as browser:
+        work = made.ask(browser, **fields)
+        status, head = await browser.head()
+        error = json.loads(await browser.body())["error"]
+        assert (await work).outcome == "refused"
     assert status != 503 or "retry-after: 0" in head
     return status, error["code"], error["message"], time.monotonic() - started
 
@@ -516,17 +517,17 @@ def test_a_request_over_the_cap_of_its_user_waits_and_a_sub_agent_does_not_count
             made.own_up = False
             made.a.said["cap"] = 9
             await soon(made.ready(NODE))
-            async with Browser() as fifth:
-                async with sessions(made, "g1", "g2", "g3", "g4"):
-                    work = made.ask(fifth, "g5", group="g5", text="fifth")
-                    async with made.running(made.a, "sub-agent", group="g1"):
-                        async with made.running(made.a, "g1", user="v", group="g1"):
-                            assert made.a.running == 6, "three seats are free"
-                            assert not work.done()
-                    assert "fifth" not in [r["input"] for r in made.a.requests]
-                    made.a.hold.set()
-                    assert (await soon(fifth.head()))[0] == 200
-                    assert (await work).outcome == "finished"
+            async with Browser() as fifth, sessions(made, "g1", "g2", "g3", "g4"):
+                work = made.ask(fifth, "g5", group="g5", text="fifth")
+                sub_agent = made.running(made.a, "sub-agent", group="g1")
+                async with sub_agent, made.running(made.a, "g1", user="v", group="g1"):
+                    assert made.a.running == 6, "three seats are free"
+                    assert not work.done()
+                assert "fifth" not in [r["input"] for r in made.a.requests]
+                made.a.hold.set()
+                assert (await fifth.head())[0] == 200
+                assert await fifth.body() == ANSWER
+                assert (await work).outcome == "finished"
 
     run(scenario())
 
@@ -565,13 +566,13 @@ def test_each_class_has_its_longest_wait_and_a_running_answer_has_none(cluster, 
             made.own_up = False
             await soon(made.ready(NODE))
             made.a.hold.clear()
-            async with Browser() as one, Browser() as two, Browser() as soonest, Browser() as later:
+            async with Browser() as one, Browser() as two:
                 runs = [made.ask(one, "g1", text="one"), made.ask(two, "g2", text="two")]
                 while made.a.running < 2:
                     await asyncio.sleep(0.01)
                 answers = await asyncio.gather(
-                    refused(made, soonest, text="typed"),
-                    refused(made, later, text="night", klass=BACKGROUND),
+                    refused(made, text="typed"),
+                    refused(made, text="night", klass=BACKGROUND),
                 )
                 assert [answer[:2] for answer in answers] == [(503, "server_overloaded")] * 2
                 typed, night = (answer[3] for answer in answers)
@@ -598,18 +599,15 @@ def test_a_client_that_repeats_a_request_does_not_wait_again(cluster, monkeypatc
             made.saved = {"user_cap": 1, "nodes": {}}
             await soon(made.ready(NODE))
             async with sessions(made, "g1"):
-                async with Browser() as browser:
-                    first = await refused(made, browser, session="g2", group="g2")
+                first = await refused(made, session="g2", group="g2")
                 assert first[:2] == (503, "user_sessions_busy")
                 assert "1 session running" in first[2] and "waited 1 s" in first[2]
                 assert first[3] >= 0.6
                 for _ in range(3):
-                    async with Browser() as browser:
-                        again = await refused(made, browser, session="g2", group="g2")
+                    again = await refused(made, session="g2", group="g2")
                     assert again[:3] == first[:3]
                     assert again[3] < 0.3
-                async with Browser() as browser:
-                    other = await refused(made, browser, session="g2", group="g2", text="other")
+                other = await refused(made, session="g2", group="g2", text="other")
                 assert other[3] >= 0.6
                 made.a.hold.set()
             made.a.hold.set()
@@ -629,13 +627,13 @@ def test_a_waiting_request_that_no_node_has_room_for_any_more_hears_the_length(
             made.own_up = False
             made.b.said["longest"] = 700
             await soon(made.ready(NODE, OTHER))
-            async with made.running(made.a, text="x" * 16 * 800):
-                async with made.running(made.a, text="x" * 16 * 800), Browser() as browser:
-                    waits = asyncio.ensure_future(refused(made, browser, text="x" * 16 * 800))
-                    await asyncio.sleep(0.05)
-                    made.follow(made.b)
-                    status, code, message, _ = await soon(waits)
-                    assert (status, code) == (400, "context_length_exceeded")
-                    assert "700 tokens" in message
+            long = "x" * 16 * 800
+            async with made.running(made.a, text=long), made.running(made.a, text=long):
+                waits = asyncio.ensure_future(refused(made, text=long))
+                await asyncio.sleep(0.05)
+                made.follow(made.b)
+                status, code, message, _ = await waits
+                assert (status, code) == (400, "context_length_exceeded")
+                assert "700 tokens" in message
 
     run(scenario())
