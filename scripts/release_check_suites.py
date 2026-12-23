@@ -11,7 +11,8 @@ from the environment of the real node it runs on), runs the suite, and fails whe
   * any test of the group was skipped (a `skip` in the junit file).
 
 One exception, for the release NAMED_NOT_RUN names and no other: its live searches at public engines may
-stay off. They are printed by name as NOT RUN; every other skip and every failure still fails the suite.
+stay off (the machine then says RAGON_SIDECAR_LIVE_SEARCH_OK=0). They are printed by name as NOT RUN;
+every other skip and every failure still fails the suite.
 
     release_check_suites.py [--only NAME ...] [--list]
 
@@ -61,7 +62,7 @@ class Suite:
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
 # 0.9.11: a public engine that refuses stops the live searches after the first one, by their own rule
-# (stop at the first refusal, no retry). (release, suite) -> (the switch that may be off, its skip message).
+# (stop at the first refusal, no retry). (release, suite) -> (the switch that may say 0, its skip message).
 NAMED_NOT_RUN = {
     ("0.9.11", "sidecars"): (
         "RAGON_SIDECAR_LIVE_SEARCH_OK",
@@ -206,7 +207,7 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
     switch, text = NAMED_NOT_RUN.get(
         (environ.get("RAGON_CANDIDATE_VERSION", ""), suite.name), ("", "")
     )
-    missing = [name for name in unarmed(suite, environ) if name != switch]
+    missing = unarmed(suite, environ)
     if missing:
         return verdict(suite, missing, None, None)
     wrong = identity_error(suite, environ)
@@ -222,7 +223,7 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
         if not report.is_file():
             return f"pytest wrote no report (exit {proc.returncode})"
         allowed = suite.allowed_skips
-        if switch and unarmed(suite, environ):
+        if environ.get(switch) == "0":
             allowed += (text,)
             names = skipped_with(report, text)
             print(
