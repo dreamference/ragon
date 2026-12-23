@@ -415,6 +415,72 @@ async fn monitor_notices_reports_heartbeat_age_without_new_notices() {
     }
 }
 
+/// Tracker #190: the notices of a service repair meet the admins' alert settings.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn repair_notices_keep_to_the_mute_and_the_quiet_hours() {
+    use ragon_node_monitor::fleet_alerts::{BROADCAST, Event, Notice, Urgency};
+    use ragon_node_monitor::store::Store;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let (mut server, dir) = server_without_account("monitor-notices-repair").await;
+    let db = dir.0.join("fixture.sqlite");
+    let home = dir.0.join("alert-home");
+    let config = &mut Arc::get_mut(&mut server).unwrap().config;
+    config.monitor_store = Some(db.clone());
+    config.user_config = Some(home.join(".config/dreamference/config.toml"));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let mut store = Store::open(&db).unwrap();
+    for (component, urgency) in [("web", Urgency::Waits), ("chat", Urgency::Now)] {
+        let mut event = Event::notice("node-a", component, "fixture");
+        event.repair = Some(urgency);
+        store
+            .enqueue_notice(
+                now - 600,
+                &Notice {
+                    recipient: BROADCAST,
+                    events: vec![event],
+                },
+            )
+            .unwrap();
+    }
+    drop(store);
+    let clock = |at: i64| format!("{:02}:{:02}", at / 3600 % 24, at / 60 % 60);
+    let quiet = (clock(now - 7200), clock(now + 7200));
+    let awake = (clock(now + 7200), clock(now + 10_800));
+    let folder = home.join(".local/state/dreamference");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (channel, (from, to), told) in [
+        ("dashboardAndPhone", &awake, json!(["web", "chat"])),
+        ("dashboardAndPhone", &quiet, json!(["chat"])),
+        ("dashboard", &awake, json!([])),
+        ("dashboard", &quiet, json!([])),
+    ] {
+        let settings =
+            json!({"channels": {"node-down": channel}, "quietFrom": from, "quietTo": to});
+        std::fs::write(folder.join("admin-alerts.json"), settings.to_string()).unwrap();
+        let request = Request::builder()
+            .uri("/api/monitor/notices")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&server, request).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        let nodes: Vec<&Value> = value["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| &n["events"][0]["component"])
+            .collect();
+        assert_eq!(json!(nodes), told, "{settings}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_outbox() {
@@ -454,6 +520,7 @@ async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_o
         acked: false,
         fresh: false,
         red_secs: 0,
+        repair: None,
     };
     let mut store = Store::open(&db).unwrap();
     let alerts = Alerts::new(Default::default());
