@@ -1,0 +1,70 @@
+name: Pinned server chat
+
+on:
+  push:
+    branches: [main, "next/**"]
+    paths: [ragon-engine, .gitmodules, .github/workflows/engine-chat.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Trusted pushes only. The GB10 runner provides the CUDA build dependencies and Python with pytest.
+concurrency:
+  group: pinned-server-chat-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  engine-chat:
+    runs-on: [self-hosted, linux, ARM64, gb10]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 ragon-engine
+      - name: Build pinned XGrammar
+        run: |
+          RAGON_DEPS_SRC="$RUNNER_TEMP/deps-src" JOBS=6 ragon-engine/scripts/build_xgrammar.sh "$RUNNER_TEMP/xgrammar"
+          test -s "$RUNNER_TEMP/xgrammar/lib/libxgrammar.a"
+      - name: Build the grammar-enabled server
+        run: |
+          cmake -S ragon-engine -B "$RUNNER_TEMP/tiny-build" -DRAGON_SERVE_MINI_HTTP=ON -DRAGON_GRAMMAR=ON -DRAGON_XGRAMMAR_PREFIX="$RUNNER_TEMP/xgrammar"
+          cmake --build "$RUNNER_TEMP/tiny-build" --target ragon-serve --parallel 6
+      - name: Run every real-server contract
+        working-directory: ${{ runner.temp }}/tiny-build
+        run: |
+          test -x ./ragon-serve
+          ctest --no-tests=error --output-on-failure --test-output-size-passed 10000000 -R '^tiny_' --output-junit tiny-results.xml
+      - name: Require each server contract to run
+        working-directory: ${{ runner.temp }}/tiny-build
+        shell: python3 {0}
+        run: |
+          import re
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("tiny-results.xml").findall("testcase")
+          required = {"tiny_chat", "tiny_structured", "tiny_context_limit", "tiny_sessions", "tiny_memory_gate"}
+          missing = required.difference(case.attrib["name"] for case in cases)
+          outcome = r"\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?|reruns?|subtests? passed)"
+          summary = re.compile(
+              rf"^(?:=+ )?({outcome}(?:, {outcome})*) in \d+(?:\.\d+)?s(?: \([\d:]+\))?(?: =+)?$",
+              re.MULTILINE,
+          )
+          cut = re.compile(r"\[This part of the test output was removed since it exceeds the threshold of \d+ bytes\.\]")
+          problems = []
+          for case in cases:
+              name = case.attrib["name"]
+              output = case.findtext("system-out", "")
+              if case.get("status") != "run" or case.find("skipped") is not None:
+                  problems.append(f"{name}: CTest did not run")
+              elif cut.search(output):
+                  problems.append(f"{name}: truncated CTest output")
+              else:
+                  summaries = summary.findall(output)
+                  if not summaries:
+                      problems.append(f"{name}: missing pytest summary")
+                  elif any(re.search(r"\b[1-9]\d* skipped\b", counts) for counts in summaries):
+                      problems.append(f"{name}: pytest skipped cases")
+          if missing or problems:
+              raise SystemExit(f"Missing real-server tests: {sorted(missing)}; contract errors: {problems}")
