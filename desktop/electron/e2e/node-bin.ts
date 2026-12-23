@@ -208,8 +208,11 @@ export async function readConfigFromRealAppServer(
     });
   } finally {
     reader.close();
-    if (child.exitCode === null && child.signalCode === null) {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      // Windows does not delete a running program, and the caller removes its folders next.
+      const ended = new Promise((resolve) => child.once("exit", resolve));
       child.kill();
+      await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
     }
   }
 }
