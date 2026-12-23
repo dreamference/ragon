@@ -215,6 +215,7 @@ _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
+_ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
@@ -2990,6 +2991,19 @@ class DreamferenceCLIController:
             "prepare",
             help="(Run with sudo) the root steps of a node install, for the user who ran sudo, and nothing else",
         )
+        node_certificates = node_subparsers.add_parser(
+            _ARG_CERTIFICATES,
+            help="Show the cluster's certificates and how long they last",
+        )
+        certificate_step = node_certificates.add_mutually_exclusive_group()
+        certificate_step.add_argument(
+            "--renew", action="store_true", help="(On the primary) issue or renew what is due"
+        )
+        certificate_step.add_argument(
+            "--replace-primary",
+            action="store_true",
+            help="(On the primary) revoke its certificate and make a new one, for a copied key",
+        )
         node_subparsers.add_parser("askpass", help=argparse.SUPPRESS)
         node_job_exec_parser = node_subparsers.add_parser(
             "job-exec", help="(Run inside a job's systemd unit) carry out one job"
@@ -5636,6 +5650,12 @@ class DreamferenceCLIController:
 
                 print(NodeIdentity.ensure())
                 sys.exit(0)
+            if args.node_command == _ARG_CERTIFICATES:
+                from dreamference.node.node_certificate import NodeCertificate
+
+                sys.exit(
+                    NodeCertificate.run(renew=args.renew, replace_primary=args.replace_primary)
+                )
             from dreamference.node import NodePairing, NodeRemote, NodeServe
 
             if args.node_command == _ARG_STATUS:

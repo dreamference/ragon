@@ -7,6 +7,9 @@
   "account/companyStart": {
    "ide": "none"
   },
+  "account/replacePassword": {
+   "ide": "none"
+  },
   "account/signIn": {
    "ide": "real"
   },
@@ -359,6 +362,9 @@
    "ide": "none"
   },
   "recall/prune": {
+   "ide": "none"
+  },
+  "remote-sessions": {
    "ide": "none"
   },
   "recall/write": {

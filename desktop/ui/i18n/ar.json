@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "تم إنشاء المشروع، لكن {count, plural, one {ملفًا واحدًا لم تتم إضافته} two {ملفين لم تتم إضافتهما} few {# ملفات لم تتم إضافتها} many {# ملفًا لم تتم إضافتها} other {# ملف لم تتم إضافتها}}.",
   "admin.shell.en.serverResidentSessions": "الجلسات في الذاكرة",
   "admin.shell.en.serverActiveRequests": "الطلبات النشطة",
-  "admin.power.powerText.onTheNode": "لا يستطيع خادم الويب إعادة تشغيل جهاز أو إيقافه. اكتب الأمر في طرفية على {node}، وانتظر انتهاء المهام الجارية أولاً."
+  "admin.power.powerText.onTheNode": "لا يستطيع خادم الويب إعادة تشغيل جهاز أو إيقافه. اكتب الأمر في طرفية على {node}، وانتظر انتهاء المهام الجارية أولاً.",
+  "admin.placement.placementText.admin.placement.setAside": "تم تنحية قواعد العُقد التي حفظها إصدار أقدم، وهي غير مطبَّقة."
 }

@@ -10,6 +10,7 @@ export function PlacementBody({ view, toggleAccepts, toggleDrain, offered }: {
   view: PlacementView; offered?(id: string): boolean; toggleAccepts(node: string, accepts: boolean): void; toggleDrain(node: string, drain: boolean): void;
 }) {
   return <>
+    {view.setAside && <p role="status">{t["admin.placement.setAside"]}</p>}
     <h3>{t["admin.placement.nodes"]}</h3>
     {offered && !offered("node.drain") && !offered("node.undrain") && <p>{t["admin.placement.drainUnavailable"]}</p>}
     <table><tbody>{view.nodes.map(n => <tr key={n.node}>
@@ -32,7 +33,11 @@ export function Placement({ transport, confirm, offered }: {
 }) {
   const [state, setState] = useState<Loaded>({ phase: "loading" });
   const [error, setError] = useState(false);
-  const reload = () => { void loadPlacement(transport).then(setState); };
+  const [setAside, setSetAside] = useState(false);
+  const reload = () => { void loadPlacement(transport).then(loaded => {
+    if (loaded.phase === "ready" && loaded.view.setAside) setSetAside(true);
+    setState(loaded);
+  }); };
   useEffect(reload, [transport]);
   const after = (ok: boolean) => { setError(!ok); reload(); };
   return <section>
@@ -40,9 +45,9 @@ export function Placement({ transport, confirm, offered }: {
     {state.phase === "loading" && <p role="status">{t["admin.placement.loading"]}</p>}
     {state.phase === "failed" && <p role="alert">{t["admin.placement.failed"]}</p>}
     {error && <p role="alert">{t["admin.placement.setFailed"]}</p>}
-    {state.phase === "ready" && <PlacementBody offered={offered} view={state.view}
+    {state.phase === "ready" && <PlacementBody offered={offered} view={setAside ? { ...state.view, setAside: true } : state.view}
       toggleAccepts={(name, accepts) => { const row = state.view.nodes.find(n => n.node === name);
-        void setRule(transport, name, accepts, row?.reservedFor ?? null).then(after); }}
+        void setRule(transport, name, accepts, row?.reservedFor ?? null, () => setSetAside(true)).then(after); }}
       toggleDrain={(name, drain) => { void setDrain(transport, name, drain, confirm).then(after); }} />}
   </section>;
 }

@@ -30,6 +30,33 @@ If your bot is configured with a Ragon web address over private HTTPS, send `/ap
 
 If you only need browser access from your phone, follow [Web UI](../web.md). For the Telegram app button, set `telegram_mini_app_url` under `[chat]` in `~/.config/dreamference/config.toml` to your private HTTPS address and run `ragon chat start` again.
 
+## Answer in a Telegram group {#telegram-groups}
+
+The bot leaves every group it is added to. To let it stay, add this to the node's configuration and
+restart the bridge with `ragon chat start`:
+
+```toml
+[features]
+messenger_groups = true
+
+[chat]
+telegram_groups = true
+```
+
+1. Add the bot to the group and send `/ask@your_bot hello`. The bot answers once, with the command that allows this group and the group's ID.
+2. Run that command on the primary. Everyone in the group can read the answers, and Telegram keeps them.
+3. Name each member who may ask, by their Telegram user ID: `ragon chat telegram group members add <group> <user id>`. The ID of a person who asked and was refused is in `ragon chat telegram group log <group>`.
+
+Named members, and you once your own account is paired with `ragon pair`, then ask with `/ask@your_bot` and a question, or
+by replying to one of the bot's messages. With the bot's privacy mode on, which is Telegram's default, Telegram sends the bot only those.
+If the bot is an administrator or its privacy mode is off, a mention works too, and Telegram sends
+the bot every message; Ragon still reads only the ones that address it.
+
+`/stop@your_bot` stops the running answer, for the same people. The bot reads no files, forwarded
+messages or edits in a group, and declines every approval there: use a direct message for work that
+needs one. A message sent anonymously as an administrator or as a channel is ignored. When
+Telegram turns a group into a supergroup its ID changes, so allow it again.
+
 ## Manage access
 
 - `ragon chat status` shows whether the bridge is running.

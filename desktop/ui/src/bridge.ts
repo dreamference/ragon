@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import type {
@@ -14,6 +15,13 @@ import type {
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+import type { RemoteControlClientsListResponse } from "./protocol/v2/RemoteControlClientsListResponse";
+import type { RemoteControlPairingStartResponse } from "./protocol/v2/RemoteControlPairingStartResponse";
+import type { RemoteControlPairingStatusResponse } from "./protocol/v2/RemoteControlPairingStatusResponse";
+import type { RemoteControlStatusReadResponse } from "./protocol/v2/RemoteControlStatusReadResponse";
+import type { Transport } from "./rpc";
+import type { TerminalSession } from "./terminal";
+import type { WindowsState } from "./windows";
 
 export type {
   CloudCreateInput,
@@ -23,9 +31,6 @@ export type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 };
-import type { Transport } from "./rpc";
-import type { TerminalSession } from "./terminal";
-import type { WindowsState } from "./windows";
 
 export interface Started {
   served_model: string | null;
@@ -217,6 +222,30 @@ function send<T>(message: object): Promise<T> {
   const bridge = window.electronBridge;
   if (!bridge) return Promise.reject(new Error("this page is not inside Ragon's desktop app"));
   return bridge.sendMessageFromView(message) as Promise<T>;
+}
+
+export const remoteSessions = {
+  status: () => send<RemoteControlStatusReadResponse | null>({ type: "remote-sessions", action: "status" }),
+  access: (enabled: boolean) => send<RemoteControlStatusReadResponse>({ type: "remote-sessions", action: enabled ? "enable" : "disable" }),
+  pair: () => send<RemoteControlPairingStartResponse>({ type: "remote-sessions", action: "pair" }),
+  pairStatus: (code: string) => send<RemoteControlPairingStatusResponse>({ type: "remote-sessions", action: "pair-status", code }),
+  clients: (environmentId: string, cursor: string | null) => send<RemoteControlClientsListResponse>({ type: "remote-sessions", action: "clients", environmentId, cursor }),
+  revoke: (environmentId: string, clientId: string) => send<Record<string, never>>({ type: "remote-sessions", action: "revoke", environmentId, clientId }),
+  controllerStatus: () => send<boolean>({ type: "remote-sessions", action: "controller-status" }),
+  claim: (code: string) => send<null>({ type: "remote-sessions", action: "claim", code }),
+  devices: () => send<{ id: string; name: string }[]>({ type: "remote-sessions", action: "devices" }),
+  open: <T>(device: string) => send<T>({ type: "remote-sessions", action: "open", device }),
+  resume: <T>(thread: string) => send<T>({ type: "remote-sessions", action: "resume", thread }),
+  send: (thread: string, turn: string | null, text: string) => send<unknown>({ type: "remote-sessions", action: "send", thread, turn, text }),
+  close: () => send<void>({ type: "remote-sessions", action: "close" }),
+};
+
+export function listenRemoteSession(listener: (event: RemoteSessionEvent) => void): () => void {
+  const receive = (event: MessageEvent) => {
+    if (event.origin === "ragon-desktop" && event.data?.channel === "remote-sessions://event") listener(event.data.payload);
+  };
+  window.addEventListener("message", receive);
+  return () => window.removeEventListener("message", receive);
 }
 
 export const adminMessage = (message: { type: string }) =>
@@ -863,6 +892,8 @@ export const account = {
   available: () => host() !== "web",
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
+  replacePassword: (username: string, password: string, newPassword: string) =>
+    send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),

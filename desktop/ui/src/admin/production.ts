@@ -1331,7 +1331,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const once = onceValues(request, result.once);
       return {
         summary: typeof result.summary === "string" ? result.summary : "",
-        ...(object(actions[request.action]).risk === "read" && result.fields != null ? { fields: object(result.fields) } : {}),
+        ...((object(actions[request.action]).risk === "read" || request.action === "placement.set") && result.fields != null ? { fields: object(result.fields) } : {}),
         ...(once && Object.keys(once).length ? { once } : {}),
       };
     },

@@ -17959,6 +17959,23 @@
    "action": "node.prepare"
   },
   {
+   "path": "node certificates",
+   "help": "Show the cluster's certificates and how long they last",
+   "options": [
+    {
+     "name": "--renew",
+     "dest": "renew",
+     "help": "(On the primary) issue or renew what is due"
+    },
+    {
+     "name": "--replace-primary",
+     "dest": "replace_primary",
+     "help": "(On the primary) revoke its certificate and make a new one, for a copied key"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node job-exec",
    "help": "(Run inside a job's systemd unit) carry out one job",
    "options": [

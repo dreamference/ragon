@@ -13,6 +13,7 @@
   "dreamference/node/node_job_sender.py",
   "dreamference/node/node_lanes.py",
   "dreamference/node/node_model_sync.py",
+  "dreamference/node/node_certificate.py",
   "dreamference/node/node_pairing.py",
   "dreamference/node/node_power_cycle.py",
   "dreamference/node/node_provisioner.py",
@@ -295,7 +296,11 @@
    "update.restart": "no-cli",
    "update.roll": "no-cli",
    "update.rollback": "no-cli",
-   "update.run": "no-cli"
+   "update.run": "no-cli",
+   "node.certificates": [
+    "certificate-read",
+    "certificate-install"
+   ]
   }
  },
  "other_ssh": {
@@ -374,6 +379,38 @@
     "log": "GET operations/{id}/log",
     "cancel": "POST operations/{id}:cancel"
    }
+  },
+  {
+   "verb": "certificate-install",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "node add",
+    "node push",
+    "node provision",
+    "node certificates"
+   ],
+   "actions": [],
+   "note": "Primary-signed, on standard input. Stays on the pairing's SSH, so an expired certificate can be replaced.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "certificate-read",
+   "class": "peer",
+   "scope": "read",
+   "cli": [
+    "node add",
+    "node push",
+    "node provision",
+    "node certificates"
+   ],
+   "actions": [],
+   "note": "The node's certificate request and what it holds.",
+   "served_by": [
+    "python"
+   ]
   },
   {
    "verb": "forge-backup-receive",
@@ -921,7 +958,9 @@
    "dreamference/node/node_remote.py::NodeRemote.set_model": 1,
    "dreamference/node/node_remote.py::NodeRemote.start": 1,
    "dreamference/node/node_remote.py::NodeRemote.stop": 1,
-   "dreamference/node/node_remove.py::NodeRemove.remove": 1
+   "dreamference/node/node_remove.py::NodeRemove.remove": 1,
+   "dreamference/node/node_certificate.py::NodeCertificate._read": 1,
+   "dreamference/node/node_certificate.py::NodeCertificate._send": 1
   }
  }
 }

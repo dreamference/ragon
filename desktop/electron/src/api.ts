@@ -3,6 +3,7 @@
 // (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §3). `desktop/ui/src/bridge.ts` holds the page's
 // copy of these shapes.
 
+import type { RemoteSessionEvent, RemoteSessionMessage } from "../../shared/remote-sessions";
 import type { WorkTarget } from "./args";
 import type { TerminalSession } from "./terminal-mirror";
 import type { WindowsState } from "./windows";
@@ -33,6 +34,7 @@ export type FromView =
   | { type: "ssh-project/open"; host: string; cwd: string }
   | { type: "ssh-project/send"; message: unknown }
   | { type: "ssh-project/close" }
+  | RemoteSessionMessage
   | { type: "work/start" }
   | { type: "work/send"; message: unknown }
   | { type: "work/stop" }
@@ -43,6 +45,7 @@ export type FromView =
    */
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
+  | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
@@ -260,6 +263,7 @@ export type FromView =
 export type ForView =
   | { channel: "ssh-project://message"; payload: unknown }
   | { channel: "ssh-project://exit"; payload: string }
+  | { channel: "remote-sessions://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
   | { channel: "work://protocol-error"; payload: string }

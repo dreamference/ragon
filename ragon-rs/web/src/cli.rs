@@ -1187,9 +1187,19 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         server.set_node_ca_dir(tls_dir.clone());
     }
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
+    let (tls, desktop_certificate) = match crate::tls::with_desktop_identity(tls.clone()) {
+        Ok((config, certificate)) => (Some(config), Some(certificate)),
+        Err(err) => {
+            eprintln!("Could not prepare the desktop sign-in certificate: {err}");
+            (tls, None)
+        }
+    };
     let _ = auth::write_private(
         &server_file(&state),
-        &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
+        &json!({
+            "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
+            "desktop_certificate": desktop_certificate,
+        }).to_string(),
     );
     if let Some(primary) = &secondary {
         let id = primary.clone();
