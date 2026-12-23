@@ -15,6 +15,8 @@ use std::process::Stdio;
 
 use base64::Engine;
 use hmac::Mac;
+use ragon_remote_node::cluster_certificate;
+use ragon_remote_node::primary_pin;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -411,6 +413,9 @@ pub fn split_request(request: &str) -> Option<Vec<String>> {
 pub enum Served {
     /// `info`: the node's id and name, as JSON.
     Info,
+    /// `certificate-read` and `certificate-install`: the node's half of its cluster certificate
+    /// (ragon_remote_node::cluster_certificate).
+    Certificate(String),
     /// `unpair`: remove the connecting key's own line.
     Unpair,
     /// `status`, `start`, `stop` and the job operations: `ragon server <these words>` on this node
@@ -448,6 +453,7 @@ pub fn route(words: &[String]) -> Option<Served> {
     let word = |w: &String| !w.is_empty() && !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '='));
     match (operation.as_str(), arguments) {
         ("info", []) => Some(Served::Info),
+        (op, []) if cluster_certificate::OPERATIONS.contains(&op) => Some(Served::Certificate(operation.clone())),
         ("model-sync-version" | "model-sync-v2", [key]) if word(key) => Some(Served::ModelTransfer {
             key: key.clone(), probe: operation == "model-sync-version",
         }),
@@ -474,7 +480,7 @@ pub const JOB_OPERATIONS: [&str; 6] = ["job-submit", "job-list", "job-logs", "jo
 
 /// What the node says to a request it does not carry out.
 pub const REFUSAL: &str = "ragon node serve-job: this key may only ask for Ragon node operations \
-(info, status, start, stop, unpair, the jobs' and git's push and fetch of jobs/<name>.git).";
+(info, status, start, stop, unpair, certificate-read, certificate-install, the jobs' and git's push and fetch of jobs/<name>.git).";
 
 /// The tag in the forced command's own arguments: `serve-job --key <tag>`.
 pub fn serve_key(args: &[String]) -> Option<&str> {
@@ -495,9 +501,17 @@ pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: 
 
 /// This node's id, or None when it is not a node (no id file, or an empty one).
 fn own_node_id() -> Option<String> {
-    let text = std::fs::read_to_string(ragon_node_locator::node_id_file()?).ok()?;
-    let id = text.trim().to_string();
-    is_node_id(&id).then_some(id)
+    let read = |path: PathBuf| {
+        let id = std::fs::read_to_string(path).ok()?.trim().to_string();
+        is_node_id(&id).then_some(id)
+    };
+    // A Mac node advertises the id in its daemon's home (install.sh `mac_node_id`), so that is the
+    // id a pairing looks for; the account that is logged in to has one only on other nodes.
+    #[cfg(target_os = "macos")]
+    if let Some(id) = read(Path::new(ragon_supervisor::macos_launchd::NODE_HOME).join(".config/dreamference/node-id")) {
+        return Some(id);
+    }
+    read(ragon_node_locator::node_id_file()?)
 }
 
 fn host_name() -> String {
@@ -537,16 +551,8 @@ pub fn run_serve_job(args: &[String]) -> i32 {
     };
     match served {
         Served::ModelTransfer { key, probe } => crate::node_model_transfer::receive_windows(&key, tag, probe),
-        Served::Info => match own_node_id() {
-            Some(id) => {
-                println!("{}", info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT));
-                0
-            }
-            None => {
-                eprintln!("This machine is not a Ragon node (no node id).");
-                1
-            }
-        },
+        Served::Info => serve_info(),
+        Served::Certificate(operation) => serve_certificate(&operation),
         Served::Unpair => {
             let Some(home) = home() else {
                 eprintln!("Could not locate authorized_keys; retry unpair.");
@@ -562,6 +568,38 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
         }
     }
+}
+
+/// The two requests a pairing itself needs, which a Mac node's forced command (node_job_macos.rs)
+/// answers here too; None for any other request.
+pub fn serve_pairing(request: &str) -> Option<i32> {
+    match split_request(request).and_then(|words| route(&words))? {
+        Served::Info => Some(serve_info()),
+        Served::Certificate(operation) => Some(serve_certificate(&operation)),
+        _ => None,
+    }
+}
+
+fn serve_info() -> i32 {
+    match own_node_id() {
+        Some(id) => {
+            println!("{}", info_json(&id, &host_name(), &user_name(), env!("CARGO_PKG_VERSION"), ragon_node_locator::DEFAULT_MODEL_PORT));
+            0
+        }
+        None => {
+            eprintln!("This machine is not a Ragon node (no node id).");
+            1
+        }
+    }
+}
+
+fn serve_certificate(operation: &str) -> i32 {
+    let Some(home) = home() else {
+        eprintln!("no profile directory");
+        return 1;
+    };
+    let node = cluster_certificate::ClusterNode::new(&home, own_node_id());
+    node.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 /// `model-receive <key> <bytes>`: the copy on standard input, into the service's models folder
@@ -652,13 +690,22 @@ pub fn run_node_side(args: &[String]) -> i32 {
         [cmd] if cmd == "authorize" => {
             let mut key = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut key);
-            match authorize(&path, &key, &serve_command) {
-                Ok(()) => {
+            // A primary's key says whom this node follows from now on; checked before the key counts.
+            let mut refused_key = None;
+            let pinned = primary_pin::keep(&primary_pin::path(&home), &key, own_node_id().as_deref(), || {
+                authorize(&path, &key, &serve_command).inspect_err(|error| refused_key = Some(error.clone()))
+            });
+            match (pinned, refused_key) {
+                (Ok(()), _) => {
                     println!("Authorised for Ragon node operations only ({}).", path.display());
                     0
                 }
-                Err(e) => {
+                (Err(_), Some(e)) => {
                     println!("{e}");
+                    1
+                }
+                (Err(reason), None) => {
+                    eprintln!("❌ {reason}");
                     1
                 }
             }
@@ -1025,6 +1072,10 @@ mod tests {
     fn only_the_node_operations_are_served_and_nothing_reaches_a_shell() {
         assert_eq!(route(&words(&["info"])), Some(Served::Info));
         assert_eq!(route(&words(&["unpair"])), Some(Served::Unpair));
+        for operation in ["certificate-read", "certificate-install"] {
+            assert_eq!(route(&words(&[operation])), Some(Served::Certificate(operation.into())));
+            assert_eq!(route(&words(&[operation, "x"])), None);
+        }
         assert_eq!(route(&words(&["status"])), Some(Served::Server(words(&["status"]))));
         assert_eq!(route(&words(&["job-list"])), Some(Served::Server(words(&["job-list"]))));
         assert_eq!(route(&words(&["job-logs", "20261125-1000-abc", "42"])), Some(Served::Server(words(&["job-logs", "20261125-1000-abc", "42"]))));
@@ -1053,6 +1104,13 @@ mod tests {
         for request in ["git-receive-pack '/jobs/demo-1a2b.git'", "git-upload-pack 'jobs/demo-1a2b.git'"] {
             let asked = split_request(request).unwrap();
             assert_eq!(route(&asked), Some(Served::Server(asked.clone())), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_mac_nodes_other_requests_are_not_the_pairings() {
+        for request in ["job-list", "status", "unpair", "certificate-read x", "certificate-read; id", "powershell", ""] {
+            assert_eq!(serve_pairing(request), None, "{request:?}");
         }
     }
 
