@@ -3464,7 +3464,8 @@ class DreamferenceCLIController:
         remote_setup_parser.add_argument(
             "--narrow-ca",
             action="store_true",
-            help="Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names "
+            help="Remake a wide (pre-0.9.11) CA, or one that does not name its curve, "
+            "constrained to the box's and the relay's names "
             "and reissue the certificates; every enrolled client must join again",
         )
         remote_setup_parser.add_argument(

@@ -19256,7 +19256,7 @@
     {
      "name": "--narrow-ca",
      "dest": "narrow_ca",
-     "help": "Remake a wide (pre-0.9.11) CA constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
+     "help": "Remake a wide (pre-0.9.11) CA, or one that does not name its curve, constrained to the box's and the relay's names and reissue the certificates; every enrolled client must join again"
     },
     {
      "name": "--box-only",
@@ -19562,6 +19562,63 @@
      "name": "user",
      "dest": "user",
      "help": "The account name"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name",
+   "help": "A name under the project's domain (off by default: `[features] public_names`)",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "web public name claim",
+   "help": "Claim a name for the relay box; names are public",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "3 to 32 letters, digits and hyphens"
+    },
+    {
+     "name": "--address",
+     "dest": "address",
+     "help": "The relay box's public IP address"
+    },
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name update",
+   "help": "Tell the name service the relay box's new address",
+   "options": [
+    {
+     "name": "--address",
+     "dest": "address",
+     "help": "The relay box's public IP address"
+    },
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public name release",
+   "help": "Give the name back, or give up a claim that was never answered",
+   "options": [
+    {
+     "name": "--service",
+     "dest": "service",
+     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
     }
    ],
    "action": null

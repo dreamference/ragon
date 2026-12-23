@@ -240,10 +240,13 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
     println!("🔐 Certificates…");
     let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
     let hosts = [run.dns_name.as_str(), relay_name.as_str()];
-    if ca::is_wide(&dirs, &hosts) {
+    let unnamed = ca::spells_out_its_curve(&dirs);
+    if unnamed || ca::is_wide(&dirs, &hosts) {
         if args.narrow_ca {
             println!("🔐 Remaking the CA for {}; every enrolled client must join again.", ca::permitted_for(&hosts).join(", "));
             ca::rotate(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
+        } else if unnamed {
+            println!("⚠️  {}", ca::curve_notice(&run.dns_name));
         } else {
             println!("⚠️  {}", ca::wide_notice(&run.dns_name));
         }
