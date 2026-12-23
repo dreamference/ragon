@@ -380,6 +380,7 @@ class ModelGateControl:
                         "name": host.name,
                         "linked": host.connected,
                         "paired": bool(self.hosts.clients.get(host.environment_id)),
+                        "device_only": host.paired_only,
                     }
                     for host in self.hosts.hosts.values()
                     if host.owner == account.sub
@@ -406,7 +407,7 @@ class ModelGateControl:
                 raise relay.RelayError(400, "Invalid pairing code")
             # Full codes are 32 characters. The host can also show a short XXXX-XXXX code.
             field = "manual_pairing_code" if len(code) == 9 and code[4] == "-" else "pairing_code"
-            claimed = self.hosts.claim(account, {field: code})
+            claimed = self.hosts.claim(account, {field: code}, for_account=True)
             return {**claimed, "name": self.hosts.hosts[claimed["server_id"]].name}
         server_id = data.get("server_id")
         if not isinstance(server_id, str) or self.hosts.owner_of(server_id) != account.sub:
