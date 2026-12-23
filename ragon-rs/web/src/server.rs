@@ -2771,7 +2771,7 @@ mod tests {
         // What Admin's setup writes (tests/test_admin_x14_2.py holds it to this file), and the token in
         // the user's own secret store, where an earlier setup may have left it.
         let mut cases: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/telegram_setup_files.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/telegram_setup_files.json")).unwrap();
         cases["home store"] = json!({
             "home/.ragon/chat/telegram.json": r#"{"consented":1,"users":[]}"#,
             "home/.config/dreamference/secrets/telegram-bot-token": "9:fixture",
