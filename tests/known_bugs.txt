@@ -15,4 +15,3 @@
 1416 desktop/ui/src/settingscards.test.tsx::Devices says that a phone signs in with a Ragon username and password
 1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
 1353 desktop/ui/src/admin/refreshJobs.test.ts::stays cancelled when the older list arrives with it still running
-1399 tests/test_model_gate_placement.py::test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer
