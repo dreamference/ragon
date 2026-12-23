@@ -5,7 +5,7 @@ use ragon_node_monitor::{
     health::{Reporter, enabled_on},
     health_pull,
     host::RealHost,
-    metrics,
+    instruments, metrics,
     repair::{Ledger, ServiceKey},
     repair_run,
     sampler::Sampler,
@@ -23,6 +23,7 @@ const USAGE: &str =
        ragon-node-monitor history [--db FILE] [--hours N]
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
        ragon-node-monitor metrics [--days N] [--db FILE]
+       ragon-node-monitor instruments [--days N] [--db FILE]
        ragon-node-monitor notices [--after ID] [--db FILE]
        ragon-node-monitor notice-add --text TEXT [--component NAME] [--db FILE]
        ragon-node-monitor repair-reset
@@ -46,6 +47,7 @@ fn run(args: Vec<String>) -> i32 {
         }
         Some("history") => return history(args),
         Some("metrics") => return metrics_history(args),
+        Some("instruments") => return instrument_charts(args),
         Some("notices") => return notices(args),
         Some("notice-add") => return notice_add(args),
         Some("repair-reset") if args.len() == 1 => return repair_reset(),
@@ -160,6 +162,38 @@ fn metrics_history(args: Vec<String>) -> i32 {
         }
         Err(e) => {
             eprintln!("cannot read metrics: {e}");
+            1
+        }
+    }
+}
+
+/// `instruments`: the charts of `ragon_node_monitor::instruments` for the last days as JSON.
+/// No store yet is an empty document, not an error.
+fn instrument_charts(args: Vec<String>) -> i32 {
+    let mut db: Option<PathBuf> = None;
+    let mut days: i64 = 1;
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match (arg.as_str(), rest.next()) {
+            ("--db", Some(v)) => db = Some(PathBuf::from(v)),
+            ("--days", Some(v)) => match v.parse::<i64>() {
+                Ok(n) if (1..=instruments::MAX_DAYS).contains(&n) => days = n,
+                _ => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    let Some(db) = db.or_else(default_db).filter(|p| p.exists()) else {
+        println!("{{}}");
+        return 0;
+    };
+    match Store::open(&db).and_then(|store| instruments::document(store.conn(), now(), days)) {
+        Ok(doc) => {
+            println!("{doc}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cannot read instruments: {e}");
             1
         }
     }
