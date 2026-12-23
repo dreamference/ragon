@@ -19090,6 +19090,55 @@
    "action": null
   },
   {
+   "path": "web public setup",
+   "help": "Set up the relay box's half of the page over your own SSH",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The page's public name"
+    },
+    {
+     "name": "--box",
+     "dest": "box",
+     "help": "The box's DNS name (the one of `remote setup` by default)"
+    },
+    {
+     "name": "--ssh",
+     "dest": "ssh",
+     "help": "The SSH destination that logs in on the box"
+    },
+    {
+     "name": "--no-box-log",
+     "dest": "no_box_log",
+     "help": "Keep no connection log on the box"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask before starting"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public remove",
+   "help": "Take the page's route off the relay box",
+   "options": [
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask before starting"
+    },
+    {
+     "name": "--box-gone",
+     "dest": "box_gone",
+     "help": "The box no longer exists: forget its route here"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "web public schedule-renewal",
    "help": "Arm the renewal timer for the running public page",
    "options": [],

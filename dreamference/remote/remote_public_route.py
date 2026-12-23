@@ -43,6 +43,7 @@ from dreamference.remote.remote_proxy_header import ProxyHeader
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
+    BOX_PUBLIC_KEYS,
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
@@ -195,6 +196,18 @@ class RemotePublicRoute:
             LOG.error(f"❌ Could not write the route secret: {error}")
             return False
         return True
+
+    @classmethod
+    def read_route_secret(cls) -> str | None:
+        """The node's route secret; None when it is absent, a link, too long or malformed."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            with os.fdopen(os.open(cls.route_secret_path(), flags), "rb") as handle:
+                data = handle.read(ROUTE_SECRET_HEX + 3)
+        except OSError:
+            return None
+        text = data.decode("ascii", errors="replace").strip()
+        return text if ROUTE_SECRET_RE.fullmatch(text) else None
 
     @staticmethod
     def _publish_secret(path: Path, secret: str) -> None:
@@ -466,7 +479,7 @@ state=/opt/ragon-public-route
 manifest={BOX_RELAY_DIR}/MANIFEST
 cfg={HAPROXY_CONFIG}
 drop={SSHD_DROP_IN}
-keys=/etc/ssh/ragon-public-authorized_keys
+keys={BOX_PUBLIC_KEYS}
 user={BOX_TUNNEL_USER}
 exec 9</opt
 flock -x 9
@@ -494,7 +507,20 @@ restore() {{
             cls._box_preamble()
             + f"""
 if [ ! -d "$state/original" ] && grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
-if [ -d "$state/original" ]; then
+if [ -f "$state/original/fresh" ] && [ -f "$manifest" ]; then
+    # Remote access was set up on this box after the public route: haproxy, the tunnel account and
+    # port {BOX_PUBLIC_PORT} are its own now. The node sends its configuration right after this.
+    if [ -f "$state/package" ]; then
+        sed -i 's/^haproxy=present$/haproxy=installed/' "$manifest"
+        rm "$state/package"
+    fi
+    sed -i "\\|AuthorizedKeysFile $keys|d" "$drop"
+    sshd -t
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    rm -f "$keys" "$state/ufw-{BOX_PUBLIC_PORT}" "$state/firewalld-{BOX_PUBLIC_PORT}"
+    rm -f "$state/original/new_user"
+    if grep -Fq "{ROUTE_MARK}" "$cfg.ragon-orig" 2>/dev/null; then rm "$cfg.ragon-orig"; fi
+elif [ -d "$state/original" ]; then
     restore cfg "$cfg"
     if [ -f "$state/original/active" ]; then
         haproxy -c -q -f "$cfg"
@@ -507,6 +533,8 @@ if [ -d "$state/original" ]; then
     sshd -t
     systemctl reload ssh 2>/dev/null || systemctl reload sshd
     restore keys "$keys"
+fi
+if [ -d "$state/original" ]; then
     for port in {BOX_HTTP_PORT} {BOX_PUBLIC_PORT}; do
         if [ -f "$state/ufw-$port" ]; then
             rules=$(LC_ALL=C ufw show added)

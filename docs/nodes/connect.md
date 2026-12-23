@@ -54,6 +54,7 @@ you are sitting at manages the others, with `ragon-admin`:
 | `ragon-admin node run <node> -- <command>` | Run a command there, in the current repository at its last commit. Its changes come back as a branch, `job/<id>` |
 | `ragon-admin node jobs`, `logs <job>`, `cancel <job>`, `fetch <job>` | Follow, stop and collect jobs |
 | `ragon-admin node remove <node>` | Undo the pairing |
+| `ragon-admin node remove <node> --local-only` | Undo the pairing with a node that is gone or was reinstalled, on this primary only |
 
 Using a node (asking its model, searching) needs no pairing. Changing one, or running something
 on it, always does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
