@@ -16,17 +16,14 @@
 //!      and seccomp denies IP socket creation (`EPERM`), so the listener outside the sandbox
 //!      receives zero connections (`hits == 0`).
 //!
-//! 2. **Net-unsharing layer (`ProxyRouted` seccomp mode, `features.network_proxy = true`):**
-//!    - In standard `Restricted` seccomp mode, `socket(AF_INET, ...)` fails with `EPERM` before a
-//!      `connect()` packet reaches the kernel's network namespace routing table, so dropping
-//!      `--unshare-net` alone would still hit `EPERM` unless `AF_INET` `connect()` is permitted.
-//!    - When `features.network_proxy = true` with a managed-network profile (`allow_local_binding =
-//!      false`, no allowlisted external domains), seccomp runs in `ProxyRouted` mode, which permits
-//!      `AF_INET` `socket()` and `connect()` inside the sandbox and relies *exclusively* on
-//!      bubblewrap's `--unshare-net` namespace isolation to keep arbitrary host loopback listeners
-//!      unreachable (`connect()` returns `ECONNREFUSED`, `hits == 0`, distinct `net:[...]` inode).
-//!      If net unsharing (`--unshare-net`) is dropped from bubblewrap, `connect()` reaches the host
-//!      loopback listener (`hits == 1`) and this test fails immediately.
+//! 2. **Managed proxy route (`features.network_proxy = true`, patch `0058`):**
+//!    - At `off`, a managed-network profile (`allow_local_binding = false`, no allowlisted domains)
+//!      runs in `ProxyRouted` seccomp mode, which permits `AF_INET` `connect()` and relies on
+//!      `--unshare-net` alone: `connect()` returns `ECONNREFUSED`, `hits == 0`, distinct `net:[...]`
+//!      inode. Dropping `--unshare-net` lets it reach the host loopback listener (`hits == 1`).
+//!    - At `on` there is no managed route: the command runs in `Restricted` mode like any other, so
+//!      IP sockets fail with `EPERM`. That errno alone would hide a dropped `--unshare-net`, so the
+//!      isolation check also compares the network namespace inode with the host's.
 //!
 //! Standard library only: `cargo test --release -p ragon-launcher --test airgapped_sandbox_network`
 //! compiles it inside the exported workspace, and `scripts/qa/post_build_airgapped_sandbox_network.sh`
@@ -550,11 +547,11 @@ fn assert_isolated_from_outside_listener(
 ) {
     assert!(
         !report.connected,
-        "[{label}] sandboxed command connected to outside loopback listener at ragon_airgapped=on: {report:?}"
+        "[{label}] sandboxed command connected to outside loopback listener: {report:?}"
     );
     assert_eq!(
         hits, 0,
-        "[{label}] outside loopback listener accepted {hits} connection(s) at ragon_airgapped=on"
+        "[{label}] outside loopback listener accepted {hits} connection(s)"
     );
     assert!(
         report.netns.starts_with("net:["),
@@ -563,7 +560,7 @@ fn assert_isolated_from_outside_listener(
     );
     assert_ne!(
         report.netns, host_netns,
-        "[{label}] sandboxed command stayed in the host network namespace ({host_netns}) at ragon_airgapped=on"
+        "[{label}] sandboxed command stayed in the host network namespace ({host_netns})"
     );
     // Standard Restricted seccomp denies socket(AF_INET) with EPERM (1); ProxyRouted seccomp
     // allows socket(AF_INET) inside the isolated netns and connect() fails with ECONNREFUSED (111)
@@ -697,73 +694,74 @@ mode = \"limited\"
 allow_local_binding = false
 ";
 
-    // Real bwrap (`--unshare-net` intact) at `ragon_airgapped = "on"`: `socket(AF_INET)` succeeds
-    // and `connect(127.0.0.1:<outside_port>)` is refused with `ECONNREFUSED` (111) inside the
-    // unshared network namespace, with zero hits on the outside listener.
-    let (isolated, isolated_hits) = run_exec_trial(
-        &ragon,
-        &probe_bin,
-        &root,
-        outside_port,
-        &outside_hits,
-        TrialSpec {
-            label: "proxy-routed-on",
-            airgapped: "on",
-            sandbox_mode: Some("workspace-write"),
-            config_toml: proxy_routed_cfg,
-            prepend_path: None,
-            write_probe_file: true,
-        },
-    );
-    assert_isolated_from_outside_listener("proxy-routed-on", &host_netns, &isolated, isolated_hits);
-    assert_eq!(
-        isolated.os_errno, 111,
-        "[proxy-routed-on] expected real TCP ECONNREFUSED (111) from isolated loopback netns, got: {isolated:?}"
-    );
-
-    // Negative control: when `--unshare-net` is dropped from bubblewrap, the exact same `ragon exec`
-    // invocation at `ragon_airgapped = "on"` stays in the host network namespace and connects to the
-    // outside loopback listener (`connected == true`, `hits == 1`), proving the assertion above fails
-    // whenever net unsharing is dropped.
     let shim_bin_dir = write_unshare_net_dropping_bwrap(&root, &real_bwrap);
-    let (unshared_dropped, dropped_hits) = run_exec_trial(
-        &ragon,
-        &probe_bin,
-        &root,
-        outside_port,
-        &outside_hits,
-        TrialSpec {
-            label: "proxy-routed-dropped-unshare-net",
-            airgapped: "on",
-            sandbox_mode: Some("workspace-write"),
-            config_toml: proxy_routed_cfg,
-            prepend_path: Some(&shim_bin_dir),
-            write_probe_file: true,
-        },
-    );
-    assert!(
-        unshared_dropped.connected
-            && unshared_dropped.reply == OUTSIDE_BANNER
-            && dropped_hits == 1
-            && unshared_dropped.netns == host_netns,
-        "negative control failed: dropping --unshare-net should expose the outside loopback listener \
-         and share host netns ({host_netns}), got hits={dropped_hits}, report={unshared_dropped:?}"
+    let proxy_trial = |label: &'static str, airgapped: &'static str, prepend_path: Option<&Path>| {
+        run_exec_trial(
+            &ragon,
+            &probe_bin,
+            &root,
+            outside_port,
+            &outside_hits,
+            TrialSpec {
+                label,
+                airgapped,
+                sandbox_mode: Some("workspace-write"),
+                config_toml: proxy_routed_cfg,
+                prepend_path,
+                write_probe_file: true,
+            },
+        )
+    };
+    let not_isolated = |label: &str, report: &ProbeReport, hits: usize| {
+        std::panic::catch_unwind(|| {
+            assert_isolated_from_outside_listener(label, &host_netns, report, hits)
+        })
+        .is_err()
+    };
+
+    // `off`: seccomp allows the connect, so only the unshared namespace refuses it.
+    let (off, off_hits) = proxy_trial("proxy-routed-off", "off", None);
+    assert_isolated_from_outside_listener("proxy-routed-off", &host_netns, &off, off_hits);
+    assert_eq!(
+        off.os_errno, 111,
+        "[proxy-routed-off] expected ECONNREFUSED (111) from the isolated loopback: {off:?}"
     );
 
-    // Verify via the same assertion helper (`assert_isolated_from_outside_listener`) that both
-    // the proxy-routed case (TCP connected + hits == 1 + shared host netns) and standard
-    // workspace-write case (shared host netns) panic when `--unshare-net` is dropped.
-    let caught_proxy = std::panic::catch_unwind(|| {
-        assert_isolated_from_outside_listener(
-            "proxy-routed-dropped-unshare-net",
-            &host_netns,
-            &unshared_dropped,
-            dropped_hits,
-        );
-    });
+    // Negative control: without `--unshare-net` the same command reaches the outside listener.
+    let (off_dropped, off_dropped_hits) =
+        proxy_trial("proxy-routed-off-dropped-unshare-net", "off", Some(&shim_bin_dir));
     assert!(
-        caught_proxy.is_err(),
-        "assert_isolated_from_outside_listener failed to catch dropped --unshare-net in proxy-routed mode"
+        off_dropped.connected
+            && off_dropped.reply == OUTSIDE_BANNER
+            && off_dropped_hits == 1
+            && off_dropped.netns == host_netns,
+        "negative control failed: dropping --unshare-net should expose the outside loopback listener \
+         and share host netns ({host_netns}), got hits={off_dropped_hits}, report={off_dropped:?}"
+    );
+    assert!(
+        not_isolated("proxy-routed-off-dropped-unshare-net", &off_dropped, off_dropped_hits),
+        "the isolation check missed a dropped --unshare-net at off"
+    );
+
+    // `on`: the managed route is gone, so the socket itself is refused as in a standard session.
+    let (on, on_hits) = proxy_trial("proxy-routed-on", "on", None);
+    assert_isolated_from_outside_listener("proxy-routed-on", &host_netns, &on, on_hits);
+    assert_eq!(
+        on.os_errno, 1,
+        "[proxy-routed-on] expected EPERM (1): the managed proxy route must be closed: {on:?}"
+    );
+
+    // Without `--unshare-net` seccomp still refuses the socket, but the shared namespace is caught.
+    let (on_dropped, on_dropped_hits) =
+        proxy_trial("proxy-routed-on-dropped-unshare-net", "on", Some(&shim_bin_dir));
+    assert_eq!(
+        (on_dropped.os_errno, on_dropped_hits, on_dropped.netns.as_str()),
+        (1, 0, host_netns.as_str()),
+        "[proxy-routed-on-dropped-unshare-net] expected EPERM in the host namespace: {on_dropped:?}"
+    );
+    assert!(
+        not_isolated("proxy-routed-on-dropped-unshare-net", &on_dropped, on_dropped_hits),
+        "the isolation check missed a dropped --unshare-net at on"
     );
 
     let (std_dropped, std_dropped_hits) = run_exec_trial(
