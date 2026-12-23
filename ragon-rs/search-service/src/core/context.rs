@@ -494,10 +494,11 @@ mod transport_tests {
 
     #[tokio::test]
     async fn an_unreachable_provider_is_a_bad_gateway_without_its_address() {
-        // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = socket.local_addr().unwrap();
+        // This end of an open connection has the port: nobody listens there, so it refuses, and no test that runs
+        // beside this one can get it. (A port that is only bound leaves the caller waiting on a Mac.)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let held = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let addr = held.local_addr().unwrap();
         let err = fetch(&format!("http://{addr}"), "/").await.unwrap_err();
         assert!(matches!(err, EngineError::Http(502)), "{err:?}");
     }
