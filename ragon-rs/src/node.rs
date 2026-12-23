@@ -2918,7 +2918,7 @@ mod tests {
 
     /// The real browse, against a node advertised on this network. Not run by default: it needs
     /// an advert (`avahi-publish -s <name> _ragon-node._tcp 8000 proto=1 node=<id> …`, or a real
-    /// node) and multicast. `RAGON_TEST_NODE_ID=<id> cargo test … live_browse -- --ignored --nocapture`.
+    /// node) and multicast. `scripts/qa/box_proofs.py lan` advertises one and runs it by name.
     #[test]
     #[ignore]
     fn live_browse_finds_an_advertised_node() {
