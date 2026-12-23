@@ -36,6 +36,7 @@ from dreamference.vllm_server.model_gate_service import (
     STATE_CLOSED,
     ModelGateService,
 )
+from dreamference.vllm_server.model_gate_settings import GateSettings
 from dreamference.vllm_server.model_gate_tls import STAGED_DIR as TLS_STAGED_DIR
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -321,6 +322,7 @@ class ModelGate:
             bool: Whether the container started.
         """
         GATE_DIR.mkdir(parents=True, exist_ok=True)
+        GateSettings(GATE_DIR).set_aside_legacy()
         shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
         for source in (
             ADAPTERS_SOURCE,

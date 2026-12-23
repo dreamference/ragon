@@ -141,7 +141,7 @@ def test_alerts_set_and_placement_maintenance_live_gate_enforcement(
         )["ok"]
         is True
     )
-    state_dir = str(cluster_home / ".local" / "state" / "dreamference")
+    state_dir = str(cluster_home / ".local" / "state" / "dreamference" / "model-gate")
     gate = GatePlacement(state_dir)
     cfg = gate.config()
     assert cfg is not None
@@ -188,7 +188,7 @@ def test_fleet_run_export_and_import_round_trip(
     assert exp["ok"] is True
     upload = exp["fields"]["file"]
 
-    (cluster_home / ".local/state/dreamference/placement.json").unlink()
+    (cluster_home / ".local/state/dreamference/model-gate/node-settings.json").unlink()
     (nodes_dir / f"{MEMBER_NODE}.json").unlink()
 
     wrong = _run("fleet.import", {"file": upload, "passphrase": "wrong-passphrase-123"})

@@ -94,6 +94,7 @@
 /tests/desk/                                    @dreamference/quality
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes
+/tests/test_gate_settings.py                     @dreamference/nodes
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release

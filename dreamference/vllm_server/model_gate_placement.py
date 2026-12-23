@@ -52,6 +52,13 @@ from typing import Any, ClassVar, Final
 PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
 MODELS_FILE: Final[str] = "account-models.json"
+# What Admin saves about nodes and users (FrontDoor, spec §2.6 and R55), written by
+# `dreamference.vllm_server.model_gate_settings`:
+# {"version": 1, "user_cap": 4, "nodes": {"<id>": {"drain": true, "cap": 8, "accepts": false,
+#  "reservedUser": null, "reservedGroup": null}}}
+SETTINGS_FILE: Final[str] = "node-settings.json"
+SETTINGS_VERSION: Final[int] = 1
+RULE_KEYS: Final[tuple[str, ...]] = ("accepts", "reservedUser", "reservedGroup")
 LAST_FILE: Final[str] = "placement-last.json"
 RUNTIME_DIR: Final[str] = "runtime"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
@@ -422,6 +429,8 @@ class GatePlacement:
         self.pending: dict[str, tuple[float, str, str]] = {}
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
+        # Account -> placement group, from the credential check of its last request.
+        self.groups: dict[str, str] = {}
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
         # One-shot choices: account -> (expiry, node id or AUTO). Used by the account's next place.
         self.choices: dict[str, tuple[float, str]] = {}
@@ -482,19 +491,66 @@ class GatePlacement:
             self.unusable = True
             return None
         config = self.parse(data) if isinstance(data, dict) else None
-        self.unusable = config is None
+        settings = self.node_settings()
+        if config is None or settings is None:
+            self.unusable = True
+            return None
+        # Admin's rule for a node replaces the one in `placement.json`.
+        ruled = {
+            nid: entry
+            for nid, entry in settings["nodes"].items()
+            if any(key in entry for key in RULE_KEYS)
+        }
+        config.rules.update(self.rules_of(ruled))
         return config
+
+    def node_settings(self) -> dict[str, Any] | None:
+        """Admin's node and user settings, read on every call so a change needs no restart.
+
+        Returns:
+            `{"version", "user_cap", "nodes"}`; empty values when there is no file; None when
+            the file is there but cannot be used (the caller then refuses, as for maintenance).
+        """
+        try:
+            data = self.read_state(self.state_dir / SETTINGS_FILE)
+        except FileNotFoundError:
+            return {"version": SETTINGS_VERSION, "user_cap": None, "nodes": {}}
+        except (OSError, ValueError, RecursionError):
+            return None
+        return self.settings_of(data)
+
+    @staticmethod
+    def settings_of(data: object) -> dict[str, Any] | None:
+        """The settings file's object, checked; None when any part of it is not what it says."""
+
+        def whole(value: object) -> bool:
+            return value is None or (
+                isinstance(value, int) and not isinstance(value, bool) and value >= 1
+            )
+
+        if not isinstance(data, dict) or data.get("version") != SETTINGS_VERSION:
+            return None
+        user_cap, nodes = data.get("user_cap"), data.get("nodes", {})
+        if not whole(user_cap) or not isinstance(nodes, dict):
+            return None
+        for entry in nodes.values():
+            if not isinstance(entry, dict) or not whole(entry.get("cap")):
+                return None
+            if not isinstance(entry.get("drain", False), bool):
+                return None
+        return {"version": SETTINGS_VERSION, "user_cap": user_cap, "nodes": nodes}
 
     @classmethod
     def read_state(cls, path: Path) -> object:
-        """Reads one bounded regular state file through the descriptor opened without following links."""
-        expected = path.lstat()
-        if not stat.S_ISREG(expected.st_mode) or expected.st_size > STATE_LIMIT:
-            raise ValueError("invalid placement file")
+        """Reads one bounded regular state file through the descriptor opened without following links.
+
+        Only the opened file is checked: a save that replaces it meanwhile is not a fault.
+        """
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
-            if not os.path.samestat(expected, os.fstat(stream.fileno())):
-                raise ValueError("placement file changed")
+            found = os.fstat(stream.fileno())
+            if not stat.S_ISREG(found.st_mode) or found.st_size > STATE_LIMIT:
+                raise ValueError("invalid placement file")
             raw = stream.read(STATE_LIMIT + 1)
         if len(raw) > STATE_LIMIT:
             raise ValueError("placement file too large")
@@ -518,6 +574,19 @@ class GatePlacement:
                 "reservedGroup": res_group if isinstance(res_group, str) and res_group else None,
             }
         return parsed
+
+    def note_group(self, user: str, group: object) -> None:
+        """Records the group the accounts service named for an account (None: in no group)."""
+        self.groups.pop(user, None)
+        if isinstance(group, str) and group:
+            while len(self.groups) >= TABLE_LIMIT:
+                self.groups.pop(next(iter(self.groups)))
+            self.groups[user] = group
+
+    def groups_of(self, user: str) -> list[str]:
+        """The account's noted placement group, as `node_allows_user` takes it."""
+        group = self.groups.get(user)
+        return [group] if group else []
 
     def check_maintenance(self) -> Decision | None:
         """Returns a 503 `maintenance` refusal when an unexpired `maintenance.json` is active."""
@@ -889,7 +958,7 @@ class GatePlacement:
         raw_groups = hint.get("groups")
         groups = (
             [g for g in raw_groups if isinstance(g, str)] if isinstance(raw_groups, list) else []
-        )
+        ) + self.groups_of(user)
         eligible = [
             v
             for v in await self.views(config)
@@ -929,7 +998,7 @@ class GatePlacement:
         known = node == AUTO or (
             isinstance(node, str)
             and node in {config.node_id, *config.peers}
-            and self.node_allows_user(config, node, user, [])
+            and self.node_allows_user(config, node, user, self.groups_of(user))
         )
         if not known:
             return HTTP_NOT_FOUND, {"error": {"message": "No such node.", "code": "unknown_node"}}
