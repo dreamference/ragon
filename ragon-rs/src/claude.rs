@@ -615,6 +615,41 @@ mod tests {
     }
 
     #[test]
+    fn session_settings_clear_every_alternate_provider_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.json");
+        save_settings(&file, &env()).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for name in REMOVED {
+            assert_eq!(doc["env"][*name], "", "{name}");
+        }
+    }
+
+    #[test]
+    fn user_settings_preview_and_clear_provider_variables_without_disclosing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let before = json!({"env": Map::from_iter(REMOVED.iter().map(|name| (name.to_string(), json!("fixture-value"))))});
+        std::fs::write(&file, before.to_string()).unwrap();
+
+        let (code, said) = settle(&file, true, "n\n");
+        assert_eq!(code.unwrap(), 1);
+        assert!(!said.contains("fixture-value"));
+        for name in REMOVED {
+            assert!(said.contains(&format!("{name}: (set) -> (cleared)")), "{name}");
+        }
+        let unchanged: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(unchanged, before);
+
+        assert_eq!(settle(&file, true, "y\n").0.unwrap(), 0);
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for name in REMOVED {
+            assert_eq!(doc["env"][*name], "", "{name}");
+        }
+        assert!(settle(&file, true, "").1.contains("already points"));
+    }
+
+    #[test]
     fn the_users_settings_file_changes_only_after_a_yes_and_only_in_env() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
