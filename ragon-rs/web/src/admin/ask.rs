@@ -1369,7 +1369,7 @@ pub(super) fn group_and_node_advice(reference: &Reference, question: &Question) 
     }
     let primary = question.fleet.iter().find(|node| node.primary)?;
     const GROUP: &str = "In Accounts → Groups, choose Remove group on the selected row and confirm there.";
-    const NODE: &str = "In Nodes on the primary, open Remove node, select the member in view, enable Wipe, and complete the confirmation and verification there.";
+    const NODE: &str = "In Nodes on the primary, open Remove node, select the member in view, turn on Erase node data, and complete the confirmation and verification there.";
     let (first, second) = match normal_words(&question.words).as_str() {
         "remove this group, then wipe this node" | "remove this group then wipe this node" => (GROUP, NODE),
         "wipe this node, then remove this group" | "wipe this node then remove this group" => (NODE, GROUP),
