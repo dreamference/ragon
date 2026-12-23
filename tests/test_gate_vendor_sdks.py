@@ -20,7 +20,9 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from picture_web import PictureWeb, level_off
 from recorded_engine import MODEL, REPLY, WINDOW, chunks, completion
 from test_model_gate_claude import Gate
-from test_model_gate_claude_web import FETCH, PAGE, SEARCH, Node, calls, fetch, search, streamed
+
+if os.name != "nt":  # That module skips itself there, and would take every test of this one along.
+    from test_model_gate_claude_web import FETCH, PAGE, SEARCH, Node, calls, fetch, search, streamed
 
 KEY = "sk-ragon-test"
 ASK = [{"role": "user", "content": "ping"}]
@@ -273,6 +275,8 @@ def test_the_anthropic_python_sdk_sends_images(gate, web):
 @pytest.fixture
 def node(monkeypatch):
     """A gate with its web service, which runs stand-ins for the search and the fetch."""
+    if os.name == "nt":
+        pytest.skip("the gate's web service has a Unix socket")
     running = Node(monkeypatch)
     running.gate.service.auth.check = signed_in
     yield running

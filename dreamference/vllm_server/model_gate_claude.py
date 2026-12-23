@@ -804,6 +804,8 @@ class ModelGateClaude:
         results: list[dict[str, Any]] = []
         for block in blocks:
             if block["type"] in server_tools.RESULT_TYPES:
+                if block.get(CACHE_CONTROL):
+                    notes.ignore(CACHE_CONTROL)
                 text = ClaudeWeb.text(block)
                 results.append(
                     {"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": text}
