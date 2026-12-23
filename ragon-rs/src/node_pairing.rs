@@ -73,7 +73,12 @@ pub fn key_tag(public_key: &str) -> Result<String, String> {
     Ok(digest.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
+/// Marks the forced command of a primary's key until that primary has confirmed the membership: the
+/// key then answers for the node's id and nothing else (`PAIRING_PROBE_PREFIX` on Linux).
+pub const PROBE_PREFIX: &str = "probe-";
+
 fn is_tag(tag: &str) -> bool {
+    let tag = tag.strip_prefix(PROBE_PREFIX).unwrap_or(tag);
     tag.len() == 16 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -82,9 +87,44 @@ fn is_tag(tag: &str) -> bool {
 pub fn with_authorised(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<String, String> {
     let tag = key_tag(public_key)?;
     let line = authorized_line(public_key, &serve_command_for(&tag))?;
-    let mut kept: Vec<&str> = existing.lines().filter(|l| !l.contains(&format!("--key {tag}"))).collect();
+    let mut kept: Vec<&str> = existing.lines().filter(|l| !l.contains(&format!("--key {tag}")) && !is_line_of(l, &format!("{PROBE_PREFIX}{tag}"), public_key)).collect();
     kept.push(&line);
     Ok(kept.join("\n") + "\n")
+}
+
+/// Whether `line` is Ragon's own one for this key, under `tag`.
+fn is_line_of(line: &str, tag: &str, public_key: &str) -> bool {
+    let key: Vec<&str> = public_key.split_whitespace().take(2).collect();
+    line.starts_with("command=\"")
+        && line.contains(&format!("--key {tag}\","))
+        && line.trim_end().ends_with(&format!(" {} {KEY_COMMENT}", key.join(" ")))
+}
+
+/// The file text with a primary's key that may only prove which node answers; None when the key is
+/// authorised in full already, which stays.
+pub fn with_probe(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
+    let tag = key_tag(public_key)?;
+    if existing.lines().any(|line| is_line_of(line, &tag, public_key)) {
+        return Ok(None);
+    }
+    let probe = format!("{PROBE_PREFIX}{tag}");
+    let line = authorized_line(public_key, &serve_command_for(&probe))?;
+    let mut kept: Vec<&str> = existing.lines().filter(|l| !is_line_of(l, &probe, public_key)).collect();
+    kept.push(&line);
+    Ok(Some(kept.join("\n") + "\n"))
+}
+
+/// The file text after the primary confirmed the membership: the probe line gives way to the full
+/// one. None when it holds neither line, so that nothing is authorised which this node did not stage.
+pub fn with_probe_promoted(existing: &str, public_key: &str, serve_command_for: &dyn Fn(&str) -> String) -> Result<Option<String>, String> {
+    let tag = key_tag(public_key)?;
+    if existing.lines().any(|line| is_line_of(line, &tag, public_key)) {
+        return Ok(Some(existing.to_string()));
+    }
+    if !existing.lines().any(|line| is_line_of(line, &format!("{PROBE_PREFIX}{tag}"), public_key)) {
+        return Ok(None);
+    }
+    with_authorised(existing, public_key, serve_command_for).map(Some)
 }
 
 /// The file text after removing the line `tag` wrote, or None when no Ragon line carries it. A
@@ -150,6 +190,26 @@ pub fn authorize(path: &Path, public_key: &str, serve_command_for: &dyn Fn(&str)
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let text = with_authorised(&existing, public_key, serve_command_for)?;
     write_private(path, &text).map_err(|e| e.to_string())
+}
+
+/// Authorises a primary's key for its first proof only: which node this is ([`with_probe`]).
+pub fn stage(path: &Path, public_key: &str) -> Result<(), String> {
+    // A file that is there but cannot be read holds somebody's keys: it is not written over.
+    let existing = match std::fs::read_to_string(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
+        read => read.unwrap_or_default(),
+    };
+    match with_probe(&existing, public_key, &serve_command)? {
+        Some(text) => write_private(path, &text).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Authorises a staged key in full, once its primary confirmed the membership.
+pub fn promote(path: &Path, public_key: &str) -> Result<(), String> {
+    let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = with_probe_promoted(&existing, public_key, &serve_command)?.ok_or("the primary's key is no longer staged here")?;
+    if text == existing { Ok(()) } else { write_private(path, &text).map_err(|e| e.to_string()) }
 }
 
 /// The node half of `unpair`: true when a line was removed.
@@ -490,6 +550,37 @@ pub fn serve_key(args: &[String]) -> Option<&str> {
     }
 }
 
+/// What a primary's key gets before its membership is confirmed (node_serve.py does the same): the
+/// node's id, its own removal, and a refusal of everything else. None for a key authorised in full,
+/// whose request the caller then serves.
+pub fn answer_probe(
+    args: &[String],
+    request: &str,
+    node: Option<&str>,
+    keys: Option<&Path>,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> Option<i32> {
+    let tag = serve_key(args).filter(|tag| tag.starts_with(PROBE_PREFIX))?;
+    Some(match (split_request(request).and_then(|words| route(&words)), node, keys) {
+        (Some(Served::Info), Some(node), _) => {
+            let _ = writeln!(out, "{}", serde_json::json!({ "node": node }));
+            0
+        }
+        (Some(Served::Unpair), _, Some(keys)) => answer_unpair(keys, tag, out, err),
+        _ => {
+            let _ = writeln!(err, "{REFUSAL}");
+            2
+        }
+    })
+}
+
+/// [`answer_probe`] for this machine; every forced command asks it before anything else.
+pub fn serve_probe(args: &[String], request: &str) -> Option<i32> {
+    let keys = home().map(|home| authorized_keys_path(&home));
+    answer_probe(args, request, own_node_id().as_deref(), keys.as_deref(), &mut std::io::stdout(), &mut std::io::stderr())
+}
+
 /// The `info` answer: the keys the sender reads (`node`, `name`), the rest as the Linux node's,
 /// unknown ones null (a Windows node has no lingering: its jobs run under the service).
 pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: u16) -> serde_json::Value {
@@ -500,7 +591,7 @@ pub fn info_json(node: &str, name: &str, user: &str, version: &str, model_port: 
 }
 
 /// This node's id, or None when it is not a node (no id file, or an empty one).
-fn own_node_id() -> Option<String> {
+pub(crate) fn own_node_id() -> Option<String> {
     let read = |path: PathBuf| {
         let id = std::fs::read_to_string(path).ok()?.trim().to_string();
         is_node_id(&id).then_some(id)
@@ -545,6 +636,9 @@ pub fn run_serve_job(args: &[String]) -> i32 {
         return 2;
     };
     let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+    if let Some(code) = serve_probe(args, &request) {
+        return code;
+    }
     let Some(served) = split_request(&request).and_then(|words| route(&words)) else {
         eprintln!("{REFUSAL}");
         return 2;
@@ -1165,5 +1259,62 @@ mod tests {
         assert_eq!(reported_node(&info.to_string()).as_deref(), Some("11111111-1111-4111-8111-111111111111"));
         assert_eq!(info["model_port"], 8000);
         assert!(info["linger"].is_null());
+    }
+
+    /// Runs the forced command a line carries, as sshd would, against a node called `node-b`.
+    fn asked(text: &str, request: &str, keys: &Path) -> (Option<i32>, String) {
+        let forced = text.lines().last().unwrap().split('"').nth(1).unwrap();
+        let args: Vec<String> = forced.split(' ').skip(2).map(str::to_string).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = answer_probe(&args, request, Some("node-b"), Some(keys), &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_primary_that_is_not_confirmed_may_only_ask_which_node_this_is() {
+        let d = dir("probe");
+        let keys = authorized_keys_path(&d);
+        let own = "ssh-ed25519 AAAAown my laptop\n";
+        let staged = with_probe(own, KEY, &command).unwrap().unwrap();
+        assert!(staged.starts_with(own) && staged.contains("--key probe-"), "{staged}");
+        assert_eq!(asked(&staged, "info", &keys), (Some(0), "{\"node\":\"node-b\"}\n".into()));
+        for request in ["", "status", "stop", "job-list", "job-submit e30=", "certificate-read", "certificate-install", "model-have k",
+            "night-submit e30=", "git-upload-pack '/jobs/a.git'", "info x", "bash -c id"] {
+            assert_eq!(asked(&staged, request, &keys), (Some(2), String::new()), "{request}");
+        }
+        // It may take itself back, and nothing else goes with it.
+        write_private(&keys, &staged).unwrap();
+        assert_eq!(asked(&staged, "unpair", &keys), (Some(0), "unpaired\n".into()));
+        assert_eq!(std::fs::read_to_string(&keys).unwrap(), own);
+        // A key authorised in full is not the probe's to answer.
+        assert_eq!(asked(&with_authorised("", KEY, &command).unwrap(), "info", &keys).0, None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn keys_that_cannot_be_read_are_not_written_over() {
+        let d = dir("stage");
+        let keys = authorized_keys_path(&d);
+        stage(&keys, KEY).unwrap();
+        assert!(std::fs::read_to_string(&keys).unwrap().contains("--key probe-"), "a new file");
+        let unreadable = [&b"ssh-ed25519 AAAAown "[..], &[0xff, 0xfe]].concat();
+        std::fs::write(&keys, &unreadable).unwrap();
+        assert!(stage(&keys, KEY).is_err() && promote(&keys, KEY).is_err());
+        assert_eq!(std::fs::read(&keys).unwrap(), unreadable);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_confirmed_primary_gets_the_full_line_in_place_of_the_probe() {
+        let own = "ssh-ed25519 AAAAown my laptop\n";
+        let full = with_authorised(own, KEY, &command).unwrap();
+        let staged = with_probe(own, KEY, &command).unwrap().unwrap();
+        assert_eq!(with_probe(&staged, KEY, &command).unwrap(), Some(staged.clone()), "staged once");
+        assert_eq!(with_probe_promoted(&staged, KEY, &command).unwrap(), Some(full.clone()));
+        assert_eq!(with_authorised(&staged, KEY, &command).unwrap(), full, "sshd reads the first line of a key: no probe may stay");
+        assert_eq!(with_probe(&full, KEY, &command).unwrap(), None, "a full key is never cut down");
+        assert_eq!(with_probe_promoted(&full, KEY, &command).unwrap(), Some(full));
+        assert_eq!(with_probe_promoted(own, KEY, &command).unwrap(), None, "nothing was staged");
+        assert_eq!(with_probe_promoted(&staged, "ssh-ed25519 AAAAother b", &command).unwrap(), None);
     }
 }
