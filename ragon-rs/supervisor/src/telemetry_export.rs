@@ -37,6 +37,16 @@ pub fn collector_is_set(dir: &Path) -> bool {
     dir.parent().is_some_and(|logs| logs.join(SETTINGS).is_file())
 }
 
+/// Whether an exporter has nothing to do because the air gap was not confirmed: the program leaves the
+/// first file then, and the second while it wants an answer from the next exporter, which sends nothing
+/// as long as the first is there.
+pub fn waits_for_the_admin(dir: &Path) -> bool {
+    let there = |name: &str| dir.parent().map(|logs| logs.join("telemetry-export").join(name).try_exists());
+    // One that cannot be looked at counts as there.
+    let held = there("air-gap-not-confirmed").is_some_and(|found| found.unwrap_or(true));
+    held && !there("air-gap-asked").is_some_and(|found| found.unwrap_or(false))
+}
+
 /// A running exporter; dropping it ends it, and with it its connection and its queue.
 pub struct Exporter {
     child: Child,
