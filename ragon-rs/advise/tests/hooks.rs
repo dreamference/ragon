@@ -596,6 +596,40 @@ fn the_node_is_looked_for_only_when_a_consult_is_due_and_then_asked() {
     assert_eq!(searches.load(Ordering::SeqCst), 1);
 }
 
+/// ADV-N2 for the entry point the launcher uses: a search that finds no node leaves nothing behind,
+/// and the same failure is taken up once the node is there.
+#[test]
+fn a_search_that_finds_no_node_records_nothing_and_the_next_failure_asks() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let none = |_: &mut Env| {};
+    assert_eq!(run_hook_finding(Event::PostToolUse, &input, &unknown, &none, &|_, _| String::new()), None);
+    assert!(!b.dir.join("advisor").exists());
+    let find = |env: &mut Env| env.url = Some(stub.url());
+    assert!(run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new()).is_some());
+    assert_eq!(stub.completions(), 1);
+}
+
+/// With the time limit on, the user is told that the advisor did not answer, node or no node.
+#[test]
+fn a_search_that_finds_no_node_is_still_reported_with_the_time_limit_on() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    unknown.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), Instant::now());
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let told = run_hook_finding(Event::PostToolUse, &input, &unknown, &|_| {}, &|_, _| String::new()).unwrap();
+    assert!(told.contains("The advisor did not answer"), "{told}");
+}
+
 #[test]
 fn nothing_goes_wrong_when_the_advisor_is_absent_off_or_the_input_is_bad() {
     let stub = Stub::start(Mode::Normal, vec![]);

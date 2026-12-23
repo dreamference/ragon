@@ -56,7 +56,7 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     assert_eq!((env.url.as_deref(), env.token.as_deref()), (Some("http://127.0.0.1:1"), Some("tok")));
     assert_eq!(env.ca_file, None);
     assert!(!env.paired);
-    for (word, level) in [("off", Level::Off), ("verdict", Level::Verdict), ("auto", Level::Auto), ("OFF", Level::Auto), ("", Level::Auto)] {
+    for (word, level) in [("off", Level::Off), ("verdict", Level::Verdict), ("auto", Level::Auto), ("OFF", Level::Off), (" ", Level::Auto), ("", Level::Auto)] {
         set("RAGON_ADVISOR_LEVEL", word);
         assert_eq!(Env::from_process().level, level, "level word {word:?}");
     }

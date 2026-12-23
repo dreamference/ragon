@@ -367,6 +367,7 @@ pub fn run_hook() -> i32 {
 /// within the budget already.
 pub const MEMORY_HOOK: SessionHook = SessionHook {
     subcommand: "memory",
+    takes_argument: false,
     matcher: "startup|clear|compact",
     timeout: 10,
     event: "SessionStart",

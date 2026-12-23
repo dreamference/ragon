@@ -116,11 +116,7 @@ impl Env {
         env.token = var("RAGON_ADVISOR_TOKEN");
         // `paired` and `ca_file` are never read from the environment: the launcher derives them,
         // with the address, from one trusted record of a paired node (src/advise.rs; AD1 F3).
-        env.level = match var("RAGON_ADVISOR_LEVEL").as_deref() {
-            Some("off") => Level::Off,
-            Some("verdict") => Level::Verdict,
-            _ => Level::Auto,
-        };
+        env.level = crate::resolve::parse_level(var("RAGON_ADVISOR_LEVEL").as_deref());
         if var("RAGON_ADVISOR_BACKGROUND").as_deref() == Some("1") {
             env.wait = Duration::from_secs(20 * 60);
         }
@@ -501,6 +497,14 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let mut found = env.clone();
     if let Some(find) = find {
         find(&mut found);
+        // As in `run_hook`: with no switch and no node nothing was asked, so nothing is recorded and
+        // the next failure asks again (ADV-N2). A retry seen above is kept, or it would count twice.
+        if found.deadline.is_none() && found.url.is_none() {
+            if state != initial {
+                store.save(&session, &state);
+            }
+            return None;
+        }
     }
     let env = &found;
     let current_diff = diff();
