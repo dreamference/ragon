@@ -67,6 +67,9 @@ impl Credential {
 
 type Tls = (Arc<rustls::ClientConfig>, ServerName<'static>);
 
+/// Primaries configured with plain HTTP that were reached over HTTPS, one per line.
+const HTTPS_RECORD: &str = "web/primary-https";
+
 pub struct ApiClient {
     tls: Option<Tls>,
     authority: String,
@@ -74,6 +77,8 @@ pub struct ApiClient {
     credential: Option<Credential>,
     codex_home: std::path::PathBuf,
     is_loopback_target: bool,
+    /// Configured with plain HTTP: the first verified HTTPS connection is written down.
+    remembers_https: bool,
 }
 
 impl ApiClient {
@@ -95,6 +100,7 @@ impl ApiClient {
             credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target,
+            remembers_https: !endpoint.https,
         }))
     }
 
@@ -111,6 +117,7 @@ impl ApiClient {
             credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
+            remembers_https: false,
         })
     }
 
@@ -217,6 +224,9 @@ impl ApiClient {
             while connection.is_handshaking() {
                 connection.complete_io(&mut stream)
                     .map_err(|err| format!("primary TLS handshake failed: {err}"))?;
+            }
+            if self.remembers_https {
+                remember_https(&self.codex_home, &self.authority)?;
             }
             exchange(&mut rustls::StreamOwned::new(connection, stream), &wire)
         } else {
@@ -359,18 +369,11 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
         }
         return Ok(Some((tls_config(&joined)?, name)));
     }
-    let record = codex_home.join("web/primary-https");
-    let remembered = std::fs::read_to_string(&record).unwrap_or_default();
-    let upgraded = remembered.lines().any(|line| line == endpoint.authority);
+    let upgraded = https_record(codex_home)?.lines().any(|line| line == endpoint.authority);
     if !joined.is_empty() {
         let config = tls_config(&joined)?;
         if answers_tls(&config, &name, addr) {
-            if !upgraded {
-                let lines = format!("{remembered}{}\n", endpoint.authority);
-                create_private_dir(&codex_home.join("web"))
-                    .and_then(|()| write_private_file(&record, lines.as_bytes()))
-                    .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))?;
-            }
+            remember_https(codex_home, &endpoint.authority)?;
             return Ok(Some((config, name)));
         }
     }
@@ -381,6 +384,27 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
         "warning: the connection to the primary is not encrypted; put its CA in web/primary-ca.pem to use HTTPS"
     );
     Ok(None)
+}
+
+/// The remembered primaries. A record that cannot be read is an error, never an empty one.
+fn https_record(codex_home: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(codex_home.join(HTTPS_RECORD)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("could not read whether the primary uses HTTPS: {err}"))
+        }
+        record => Ok(record.unwrap_or_default()),
+    }
+}
+
+/// Write down that `authority` was reached over verified HTTPS, so that it is never sent plain HTTP again.
+fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
+    let remembered = https_record(codex_home)?;
+    if remembered.lines().any(|line| line == authority) {
+        return Ok(());
+    }
+    create_private_dir(&codex_home.join("web"))
+        .and_then(|()| write_private_file(&codex_home.join(HTTPS_RECORD), format!("{remembered}{authority}\n").as_bytes()))
+        .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))
 }
 
 /// Whether `addr` completes a TLS handshake that verifies; nothing but the handshake is sent.
@@ -833,6 +857,7 @@ mod tests {
                 credential: Some(Credential::Session("ragon_session=fixture".into())),
                 codex_home: state.path().into(),
                 is_loopback_target,
+                remembers_https: false,
             };
             assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
             assert!(
