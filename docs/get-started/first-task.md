@@ -40,6 +40,12 @@ To undo the edit, restore the file with `git restore README.md`.
 
 In the [desktop app](../apps/desktop/use.md) or in the [web interface](../apps/web.md), choose **Work**, open the project folder and send the same request. **Ask** is for questions that belong to no project.
 
+![The message box in Work: the project notes-app is chosen above it, and the request from this page is typed in](../assets/first-task-request.png)
+
+When Ragon has finished, choose **Review** at the top right. It shows what the last turn changed, line by line, beside Ragon's summary. In this example, Ragon ran the tests of a small project first and then added the command to its README.
+
+![Work after the task: Ragon's summary in the middle, and the Review panel on the right with the six lines added to README.md](../assets/first-task-review.png)
+
 ![The desktop app after the task: the request and the answer in a Work chat, and beside them the Review pane with the lines added to the README.](../assets/desktop/first-task.png){ width="1280" height="800" loading="lazy" }
 
 In the desktop app, open **Review** in the chat toolbar to read the difference without leaving the window. See [Review code changes](../apps/desktop/review.md).
