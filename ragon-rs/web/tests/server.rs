@@ -2749,7 +2749,7 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
     // Another signed-in page has traces of its own, and a wait nobody can have had is not believed.
     let mut other = traced_tab(&server).await;
     other.call(json!({ "type": "work/start" })).await;
-    other.call(json!({ "type": "work/send", "waited_ms": 1e300, "message": turn_request(5, json!({ "traceparent": parents[0].header() })) })).await;
+    other.call(json!({ "type": "work/send", "waited_ms": 1e300, "traceparent": parents[0].header(), "message": turn_request(5, json!({ "traceparent": parents[0].header() })) })).await;
     let (frame, reply) = next_frame(&mut app_server).await;
     assert!(!frame["trace"]["traceparent"].as_str().unwrap().contains(&parents[0].trace_id()));
     reply.send(json!({ "id": 5, "error": { "code": 1, "message": "no" } })).unwrap();

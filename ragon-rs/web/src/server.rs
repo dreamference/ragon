@@ -244,7 +244,7 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
-            telemetry: ragon_log::telemetry::Channel::new("web"),
+            telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),

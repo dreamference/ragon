@@ -28,6 +28,7 @@ use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_log::telemetry::TraceContext;
 use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
@@ -382,7 +383,13 @@ impl Tab {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
         match kind.as_str() {
             "work/start" => self.start().await,
-            "work/send" => self.send(message.get("message").cloned().unwrap_or(Value::Null), message.get("waited_ms").and_then(Value::as_f64)).await.map(|()| Value::Null),
+            "work/send" => {
+                // A trace beside the message counts only from a phone bridge: a program that signed in
+                // for this account. A page's is not read, whoever it names.
+                let parent = message.get("traceparent").filter(|_| self.bridge).and_then(Value::as_str).and_then(TraceContext::parse);
+                let waited_ms = message.get("waited_ms").and_then(Value::as_f64);
+                self.send(message.get("message").cloned().unwrap_or(Value::Null), waited_ms, parent).await.map(|()| Value::Null)
+            }
             "work/stop" => {
                 self.close(true).await;
                 Ok(Value::Null)
@@ -421,7 +428,7 @@ impl Tab {
         }
         let (upstream, started) = self.server.app_server.connect().await?;
         *self.shared.traces.lock().unwrap_or_else(|p| p.into_inner()) =
-            self.server.telemetry.turns(&self.server.config.codex_home.join("config.toml"), "web.submit", "web.turn");
+            self.server.telemetry.turns("web.submit", "web.turn");
         let (mut sink, mut stream) = upstream.split();
         let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
         let upstream_writer = tokio::spawn(async move {
@@ -504,7 +511,7 @@ impl Tab {
         plain_path(root.canonicalize().unwrap_or(root).to_string_lossy().into_owned())
     }
 
-    async fn send(&mut self, message: Value, waited_ms: Option<f64>) -> Result<(), String> {
+    async fn send(&mut self, message: Value, waited_ms: Option<f64>, parent: Option<TraceContext>) -> Result<(), String> {
         self.drop_finished();
         let Some(upstream_tx) = self.upstream_tx.as_ref() else {
             return Err("the agent's server is not running".to_string());
@@ -612,7 +619,7 @@ impl Tab {
         // A duration, because a phone's clock is not this machine's.
         let waited = waited_ms.filter(|ms| (0.0..=WAITED_MAX_MS).contains(ms)).unwrap_or_default();
         self.shared.trace(|traces| {
-            if let Some(turn) = traces.begin(&vetted, Duration::from_secs_f64(waited / 1000.0)) {
+            if let Some(turn) = traces.begin(&vetted, Duration::from_secs_f64(waited / 1000.0), parent) {
                 vetted["trace"] = json!({ "traceparent": turn.header() });
             }
         });

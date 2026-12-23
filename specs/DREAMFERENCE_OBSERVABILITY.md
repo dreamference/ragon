@@ -99,6 +99,14 @@ In the web service, `web.submit` lasts from a browser's or phone's send to the e
 own records, made after sign-in and the message policy, and `trace` names `web.turn`. A trace in a
 message from the page is removed, with telemetry on or off.
 
+A messenger bridge records `messenger.accept`, from its acceptance of a paired message to the end of
+the turn, and its child `messenger.forward`, from the send to the web service to the app-server's
+answer, with outcome and duration only. It names `messenger.forward` in `traceparent` beside the
+message it sends, not in the message. The web service reads that field only from a signed-in bridge
+of the same account and then records `web.turn` as its child, without a `web.submit`. A message that
+steers a running turn starts no trace; one that waited for another answer is timed from the start of
+its own turn. Matrix turns use the component `matrix`; the other messengers of `ragon chat` use `chat`.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 
