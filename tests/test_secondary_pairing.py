@@ -89,6 +89,7 @@ def secondary(monkeypatch):
     monkeypatch.setattr(NodePairing, "ensure_key", lambda: key)
     monkeypatch.setattr(flow.time, "sleep", lambda _: None)
     monkeypatch.setattr(SecondaryPairing, "_host_key", lambda: HOST_KEY)
+    monkeypatch.setattr(SecondaryPairing, "_account", lambda: "tester")
     return node_id, key
 
 
