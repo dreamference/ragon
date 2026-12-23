@@ -358,12 +358,15 @@ class NodeCertificate:
             a node could not be reached and its certificate ends within `ALERT_DAYS` or it is
             not known to have the latest revocations.
         """
+        from dreamference.node.old_way_nodes import OldWayNodes
+
         try:
+            # Again here: an upgrade that was cut off may have marked none of them.
+            OldWayNodes.mark()
             latest = NodeCertificateReceiver.parse_trust(cls.ensure_primary())[1]
             current = NodeCertificateReceiver.list_number(latest)
         except FAILURES as error:
             return [f"primary: {error}"]
-        from dreamference.node.old_way_nodes import OldWayNodes
 
         alerts = []
         for record in NodePairing.paired():

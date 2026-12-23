@@ -170,6 +170,19 @@ def test_a_box_that_waits_for_its_primary_goes_on_waiting(door, network, capsys)
     assert NodeSettings.path().read_text() == before and capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("content", [b'{"advertise": true, "primary": "0f0e', b"\xff\xfe", b"[]"])
+def test_settings_that_cannot_be_read_are_left_alone(door, network, capsys, content):
+    """They may say that this machine follows a primary; a write would replace all of them."""
+    NodeIdentity.ensure()
+    AccountsStore().create_user("ada", "correct horse battery")
+    NodeSettings.path().write_bytes(content)
+    assert ClusterUpgrade.run() == NO_DOOR
+    said = capsys.readouterr().err
+    assert str(NodeSettings.path()) in said and "Repair the file" in said
+    assert ClusterUpgrade.run(notice=True) == 0 and "primary now" not in capsys.readouterr().out
+    assert NodeSettings.path().read_bytes() == content
+
+
 # -- two boxes ---------------------------------------------------------------------------------
 
 
@@ -280,6 +293,15 @@ def test_the_command_gives_the_installer_its_answer(tmp_path, arguments, code, s
             ["--config", str(tmp_path / "d.toml"), "node", "upgrade", *arguments]
         )
     assert ended.value.code == code and said in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_renewal_after_an_upgrade_that_was_cut_off_locks_no_old_node(cluster, replace):
+    """The upgrade stopped before it marked them; the daily timer runs all the same."""
+    assert NodeCertificate.run(renew=not replace, replace_primary=replace) == 0
+    assert not certified(cluster[NODE]) and not certified(cluster[OTHER])
+    assert in_node(cluster[NODE], PRIMARY_ONLY) == "False\n"
+    assert json.loads(NodePairing.record_path(NODE).read_text())[OLD_WAY] is True
 
 
 def test_a_pairing_that_was_cut_off_is_still_finished_by_the_renewal(cluster):

@@ -1319,7 +1319,7 @@ def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_pa
     # A machine that is no primary keeps working and opens no door.
     said, asked = update(FAKE_UPGRADE="4")
     assert asked == ["node upgrade", "node upgrade --notice"]
-    assert "⚪ the cluster's door: the primary has it, not this machine" in said
+    assert "⚪ the cluster's door: not opened on this machine" in said
     # `node push` adds the machine to a cluster and settles its role itself.
     said, asked = update(RAGON_JOINS_CLUSTER="1")
     assert asked == ["node door --install --yes"] and "what the update changed" not in said

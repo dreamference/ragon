@@ -1615,7 +1615,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # The door: the web page, sign-in and the models at https://ragon.local (port 443, which only
     # root can open: a system socket, handed to a service of this user).
     if [ "$role" = 4 ]; then
-        step off "the cluster's door: the primary has it, not this machine"
+        step off "the cluster's door: not opened on this machine"
     elif [ "$NODE_ROOT" = 1 ]; then
         say ""
         door=0 joins="${RAGON_JOINS_CLUSTER:-0}"

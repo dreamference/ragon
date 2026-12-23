@@ -165,6 +165,11 @@ class NodeSettings:
         return data is not None and data.get("auth") is None and data.get("primary") is None
 
     @classmethod
+    def readable(cls) -> bool:
+        """Whether the settings are absent or can be read; else a write would lose what they hold."""
+        return cls._read_role_object(warn=False) is not None
+
+    @classmethod
     def _read_role_object(cls, *, warn: bool = True) -> dict[str, object] | None:
         """Reads `node-advertise.json` strictly, warning on stderr when unreadable or malformed."""
         path = cls.path()

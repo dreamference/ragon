@@ -50,6 +50,11 @@ NOT_ALONE: Final[str] = (
     "`ragon-admin node add {name}` on that machine.\n"
     "   To make it a primary of its own: `ragon-admin node door --install --name <name>`.\n"
 )
+UNREADABLE: Final[str] = (
+    "⚠️  The settings of this node cannot be read: {path}. They stay as they are and no new address "
+    "was opened, because they say whether this machine follows a primary. "
+    "Repair the file, then run the installer again.\n"
+)
 
 
 class ClusterUpgrade:
@@ -75,6 +80,9 @@ class ClusterUpgrade:
     @classmethod
     def decide(cls) -> int:
         """Settles this machine's role; returns 0, or `NO_DOOR` when it is to open none."""
+        if not NodeSettings.readable():
+            sys.stderr.write(UNREADABLE.format(path=NodeSettings.path()))
+            return NO_DOOR
         if cls._waits() or NodeSettings.pinned_primary():
             return NO_DOOR
         if NodeSettings.primary_unchosen():
