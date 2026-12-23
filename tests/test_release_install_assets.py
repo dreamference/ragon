@@ -1,9 +1,8 @@
 """Every asset an installer fetches is built by a workflow the release runs and required by release.yml.
 
-The installers' own tests (test_install_wsl_ps1.py, test_release_install.py) fake the release's asset
+The installers' own tests (test_install_node_ps1.py, test_release_install.py) fake the release's asset
 list, so a release could ship without the file an installer demands and every one stayed green
-(fake-tests audit rows 2 and 4: ragon-wsl-<arch>.tar.gz, ragon_<version>_amd64.deb). These tests read
-the real workflows. The WSL distribution is shelved, so the release neither builds nor requires it.
+(fake-tests audit row 4: ragon_<version>_amd64.deb). These tests read the real workflows.
 """
 
 import os
@@ -62,28 +61,14 @@ def _asset_check_flags() -> str:
     return text[start : text.index("- name: Attest build provenance", start)]
 
 
-def test_the_release_does_not_build_the_shelved_wsl_distribution():
-    # Owner ruling of 2026-12-15: Windows node sidecars are native only, no WSL; the WSL rows are
-    # shelved. wsl-distribution.yml stays, but its lock file is not pinned, so a release that
-    # calls it can never pass.
-    jobs = _release_build_jobs()
-    assert not [
-        name for name, j in jobs.items() if "wsl-distribution.yml" in str(j.get("uses", ""))
-    ]
-    for job in jobs.values():
-        needs = job.get("needs", [])
-        assert "wsl-distribution" not in ([needs] if isinstance(needs, str) else needs)
-
-
-def test_the_release_check_requires_the_native_windows_engine_without_wsl():
+def test_the_release_check_requires_the_native_windows_engine():
     flags = _asset_check_flags()
     branch = flags[flags.index('"$PRERELEASE" == "true" && "$BUILD_WINDOWS" != "true"') :]
     without, _, with_windows = branch.partition("else")
-    assert "--without-windows" in without and "ragon-wsl" not in without
+    assert "--without-windows" in without
     assert (
         '--require "ragon-engine-${VERSION}-windows-gfx1151.zip"' in with_windows.split("fi", 1)[0]
     )
-    assert "ragon-wsl-" not in flags
 
 
 def test_the_desktop_job_builds_a_deb_for_each_architecture_install_sh_looks_for():
