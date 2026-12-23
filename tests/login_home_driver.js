@@ -27,7 +27,7 @@ const storage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v
 const sandbox = {
   document: { getElementById: (id) => el(id), documentElement: { dataset: {}, lang: "en" }, querySelector: () => null, title: "" },
   location: { pathname: "/signin", search: "", href: "", replace() {} }, history: { replaceState() {} },
-  navigator: { languages: ["en"], language: "en" }, localStorage: storage, sessionStorage: storage, fetch, URLSearchParams, console,
+  navigator: { languages: ["en"], language: "en", locks: { request: async (name, turn) => turn() } }, localStorage: storage, sessionStorage: storage, fetch, URLSearchParams, console,
   setTimeout: (f, ms) => { timers.push(f); return timers.length; }, clearTimeout: () => {}, Date, JSON, Promise, encodeURIComponent,
 };
 sandbox.window = sandbox;
