@@ -371,6 +371,19 @@ def test_a_system_message_for_one_turn_is_gone_once_the_user_speaks_again(gate):
     assert [message["role"] for message in asked["messages"]] == ["user", "assistant", "tool"]
 
 
+def test_a_tool_change_in_a_system_message_is_left_out_and_named(gate):
+    tool = {"type": "tool_reference", "name": "get_weather"}
+    change = [{"type": "tool_addition", "tool": tool}, {"type": "tool_removal", "tool": tool}]
+    text = [{"type": "text", "text": "Be brief."}]
+    for blocks, left in (
+        (change, []),
+        (change + text, [{"role": "system", "content": "Be brief."}]),
+    ):
+        asked, compat = gate.sent(messages=[USER, {"role": "system", "content": blocks}])
+        assert asked["messages"][1:] == left
+        assert compat == "ignored=tool_addition,tool_removal"
+
+
 def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
     gate.engine.server.owner = "sglang"
     turns = [*ASK["messages"], {"role": "assistant", "content": "The answer is"}]
@@ -529,6 +542,8 @@ BAD = [
     ({"messages": [{"role": "user", "content": [{"type": "document"}]}]}, "document.source"),
     ({"system": 4}, "system"),
     ({"system": [{"type": "image"}]}, "system"),
+    ({"system": [{"type": "tool_addition"}]}, "system"),
+    ({"messages": [USER, {"role": "system", "content": [{"type": "image"}]}]}, "system"),
     ({"messages": [USER, {"role": "system", "content": "a", "clear_at": "now"}]}, "1.clear_at"),
     ({"messages": [USER | {"clear_at": "never"}]}, "messages.0.clear_at"),
     ({"stop_sequences": "x"}, "stop_sequences"),

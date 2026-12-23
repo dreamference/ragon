@@ -129,6 +129,8 @@ IDLE_SYSTEM_FIELDS: Final[tuple[str, ...]] = ("output_config",)
 # How long a system message in the conversation counts: always, or until the user speaks again.
 CLEAR_AT: Final[str] = "clear_at"
 NEXT_USER_MESSAGE: Final[str] = "next_user_message"
+# Blocks of such a message that change the tools; the node offers the request's own throughout.
+TOOL_CHANGES: Final[tuple[str, ...]] = ("tool_addition", "tool_removal")
 CLEAR_TIMES: Final[tuple[str, ...]] = ("never", NEXT_USER_MESSAGE)
 INPUT_EXAMPLES: Final[str] = "input_examples"
 CUSTOM_TOOL: Final[str] = "custom"
@@ -618,7 +620,11 @@ class ModelGateClaude:
                 calls = []
                 continue
             if role == ROLE_SYSTEM:
-                out += cls.system(blocks, notes)
+                for block in blocks:
+                    if block["type"] in TOOL_CHANGES:
+                        notes.ignore(block["type"])
+                texts = [block for block in blocks if block["type"] not in TOOL_CHANGES]
+                out += cls.system(texts, notes)
                 continue
             cls.check_answered(calls, [], where)
             turn = cls.assistant_turn(blocks, where, version, notes)

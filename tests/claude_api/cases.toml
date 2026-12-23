@@ -128,9 +128,6 @@ target = "partly|not supported"
 expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": [{"type": "$type"}]}]}'
 name = "$type"
-says = "expected a string or text blocks"
-today = "refused"
-why = "no issue"
 
 [[rule]]
 scope = "(messages|count_tokens)"
