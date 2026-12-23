@@ -394,7 +394,7 @@ def test_labels_of_a_test_are_no_fault(recorded: HandRun) -> None:
 
 
 def test_the_rows_are_compared_before_the_cases(recorded: HandRun) -> None:
-    recorded.write(report({name: "4 passed in 0.01s" for name in CONTRACTS[1:]}))
+    recorded.write(report(dict.fromkeys(CONTRACTS[1:], "4 passed in 0.01s")))
     output = recorded.gate()
     assert output and output.splitlines() == ["::error::missing in the results: tiny_chat"]
 
