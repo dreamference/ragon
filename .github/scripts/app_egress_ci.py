@@ -59,14 +59,25 @@ CONTROL_DESTINATION: Final[str] = f"{CONTROL_HOST}:{CONTROL_PORT}"
 EXTERNAL_URL: Final[str] = f"http://{CONTROL_HOST}/audit"
 SEEN_CALL: Final[str] = 'fetch("/seen");'
 # The control runs at `/airgapped off`, where the app's own `ragon advise --status` may look for a
-# paired node on the local network. Only these packets of that process are set aside: the
-# multicast question for `_ragon-node._tcp.local`, and the browse library waking its own thread.
+# paired node on the local network. Only these packets of that process are set aside: the multicast
+# question for `_ragon-node._tcp.local`, and the browse library waking its own thread, which is
+# proven by the process's own `getsockname` of the socket it sends to.
 NODE_STATUS_ARGS: Final[list[str]] = ["advise", "--status"]
-NODE_SEARCH: Final[re.Pattern[str]] = re.compile(
-    r'sendto\(\d+<UDP(?:v6)?:\[[^>]*:5353\]>, "[\\0-9]*\\v_ragon-node\\4_tcp\\5local\\0\\0\\f\\0\\1", '
-    r'.*(?:inet_addr\("224\.0\.0\.251"\)|"ff02::fb")'
-    r'|sendto\(\d+<UDP:\[127\.0\.0\.1:\d+\]>, "Command (?:Browse|StopBrowse|Exit)", '
-    r'.*inet_addr\("127\.0\.0\.1"\)'
+NODE_QUESTION: Final[re.Pattern[str]] = re.compile(
+    r'sendto\(\d+<UDP(?:v6)?:\[[^>]*\]>, "[\\0-9]*\\v_ragon-node\\4_tcp\\5local\\0\\0\\f\\0\\1", '
+    r"\d+, [\w|]+, \{(?:"
+    r'sa_family=AF_INET, sin_port=htons\(5353\), sin_addr=inet_addr\("224\.0\.0\.251"\)'
+    r"|sa_family=AF_INET6, sin6_port=htons\(5353\), sin6_flowinfo=[^,]*, "
+    r'inet_pton\(AF_INET6, "ff02::fb", &sin6_addr\), [^}]*)\}'
+)
+NODE_WAKE: Final[re.Pattern[str]] = re.compile(
+    r'sendto\(\d+<UDP:\[127\.0\.0\.1:\d+\]>, "Command (?:Browse|StopBrowse|Exit)", \d+, [\w|]+, '
+    r'\{sa_family=AF_INET, sin_port=htons\((\d+)\), sin_addr=inet_addr\("127\.0\.0\.1"\)\}'
+)
+OWN_SOCKET: Final[str] = "getsockname"
+OWN_LOOPBACK_UDP: Final[re.Pattern[str]] = re.compile(
+    r"getsockname\(\d+<UDP:\[[^>]*\]>, "
+    r'\{sa_family=AF_INET, sin_port=htons\((\d+)\), sin_addr=inet_addr\("127\.0\.0\.1"\)\}'
 )
 FORBIDDEN_FETCHERS: Final[frozenset[str]] = frozenset({"curl", "wget", "nc", "ncat"})
 
@@ -152,8 +163,8 @@ def _preview_page_for_mode(mode: str) -> Iterator[None]:
     if mode != FETCH_MODE:
         yield
         return
-    # Process creations too: they tell which process sent a packet (`_without_node_search`).
-    syscalls = f"{egress_audit_mod.TRACED_SYSCALLS},{CREATION_SYSCALLS}"
+    # Process creations and socket names too: they tell whose a packet is (`_without_node_search`).
+    syscalls = f"{egress_audit_mod.TRACED_SYSCALLS},{CREATION_SYSCALLS},{OWN_SOCKET}"
     with (
         mock.patch.multiple(preview_page_mod, PAGE=control_preview_html(), FRAMES=()),
         mock.patch.object(egress_audit_mod, "TRACED_SYSCALLS", syscalls),
@@ -265,6 +276,33 @@ def _unexpected_destinations(
     return unexpected
 
 
+def _node_search_threads(raw_trace: str, ragon_bin: str) -> dict[str, tuple[str, int]]:
+    """Find the threads of each `ragon advise --status` process, without its child processes.
+
+    Args:
+        raw_trace: The strace output of the whole session, process creations included.
+        ragon_bin: Path to the bundled `ragon`.
+
+    Returns:
+        Thread id to its process id and the trace line that started the command. An id the system
+        used twice, or a process that ran another program later, cannot be placed and is left out.
+    """
+    created, reused = IdeEditorSession.creations(raw_trace)
+    runs: dict[str, list[tuple[int, bool]]] = {}
+    for _, end, tid, path, argv, _ in IdeEditorSession.exec_records(raw_trace):
+        status = path == ragon_bin and argv[1:] == NODE_STATUS_ARGS
+        runs.setdefault(tid, []).append((end, status))
+    threads: dict[str, tuple[str, int]] = {}
+    for root, started in runs.items():
+        end, status = started[-1]
+        if not status or root in reused:
+            continue
+        for tid in IdeEditorSession.scope(root, created) - reused:
+            if IdeEditorSession.process_of(tid, created) == root:
+                threads[tid] = (root, end)
+    return threads
+
+
 def _without_node_search(raw_trace: str, ragon_bin: str) -> str:
     """Drop the node search of the bundled `ragon advise --status` from a trace, and nothing else.
 
@@ -273,18 +311,22 @@ def _without_node_search(raw_trace: str, ragon_bin: str) -> str:
         ragon_bin: Path to the bundled `ragon`.
 
     Returns:
-        The trace without the search packets that command's own processes and threads sent.
+        The trace without the search packets that command's own threads sent.
     """
-    created, _ = IdeEditorSession.creations(raw_trace)
-    searching: dict[str, int] = {}
-    for _, end, tid, path, argv, _ in IdeEditorSession.exec_records(raw_trace):
-        if path == ragon_bin and argv[1:] == NODE_STATUS_ARGS:
-            for thread in IdeEditorSession.scope(tid, created):
-                searching.setdefault(thread, end)
+    threads = _node_search_threads(raw_trace, ragon_bin)
+    lines = raw_trace.splitlines(keepends=True)
+    owners: dict[str, set[str | None]] = {}
+    for line in lines:
+        own = OWN_LOOPBACK_UDP.search(line)
+        if own:
+            root, _ = threads.get(IdeEditorSession.thread_of(line) or "", (None, 0))
+            owners.setdefault(own.group(1), set()).add(root)
     kept: list[str] = []
-    for index, line in enumerate(raw_trace.splitlines(keepends=True)):
-        started = searching.get(IdeEditorSession.thread_of(line) or "")
-        if started is None or index <= started or not NODE_SEARCH.search(line):
+    for index, line in enumerate(lines):
+        root, started = threads.get(IdeEditorSession.thread_of(line) or "", (None, 0))
+        wake = NODE_WAKE.search(line)
+        search = NODE_QUESTION.search(line) or (wake and owners.get(wake.group(1)) == {root})
+        if root is None or index <= started or not search:
             kept.append(line)
     return "".join(kept)
 
