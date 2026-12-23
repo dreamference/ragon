@@ -569,7 +569,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` and its set-up answer from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
         && let Some(code) = update_rollback::run(&user_args[index + 1..])

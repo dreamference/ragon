@@ -1,37 +1,82 @@
 //! `ragon update --rollback` (specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md, trackers #216 and #217), and
 //! what `ragon update` asks before it changes a file.
 //!
-//! On a Mac and on Windows both read the record of `ragon-rs/update-rollback`. This version creates no
-//! record, so a rollback is refused with one line and an update works as before. If a record is there, an
+//! On a Mac and on Windows both read the record of `ragon-rs/update-rollback`. Only
+//! `ragon update --set-up-rollback` creates one, when the switch is on and a person at a terminal agrees.
+//! This version still refuses it before that question, because it lacks [`MISSING`]. Without a record a
+//! rollback is refused with one line and an update works as before. If a record is there, an
 //! update stops, and `--rollback` says why the record allows none. Where the record allows one, this
 //! version still refuses, before the first service is held: it cannot read the live stores or tell
 //! whether every service starts through its guarded entry (§6 and §7 of the spec). On Linux nothing reads
 //! a record yet (#216).
 
 use anyhow::Context;
-use ragon_update_rollback::{Engine, Folders, Host, Installed, Launch, Layout, NOT_SET_UP, OFF, cli};
+use ragon_update_rollback::{Adopt, Engine, Folders, Host, Installed, Launch, Layout, NOT_SET_UP, OFF, cli};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: ragon update --rollback [--yes | --check [--json]]";
+const SET_UP: &str = "--set-up-rollback";
+const SET_UP_USAGE: &str = "usage: ragon update --set-up-rollback";
+/// What the set-up needs on a real machine and this version does not have (§7 of the spec).
+const MISSING: &str = "guarded service entries, the fence for the old programs and the boot job";
 const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
 
-/// Runs `ragon update <args>` and returns its exit code, or `None` when it is not a rollback.
+/// Runs `ragon update <args>` and returns its exit code, or `None` when it is neither a rollback nor its
+/// set-up.
 pub fn run(args: &[String]) -> Option<i32> {
-    if !args.iter().any(|arg| arg == "--rollback") {
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    if !has("--rollback") && !has(SET_UP) {
         return None;
     }
     let (mut stdout, mut stderr) = (io::stdout(), io::stderr());
     // An answer to `--check` is what was asked for; everything else talks to a person.
-    let out: &mut dyn io::Write = if args.iter().any(|arg| arg == "--check") { &mut stdout } else { &mut stderr };
+    let out: &mut dyn io::Write = if has("--check") { &mut stdout } else { &mut stderr };
     let mut io = cli::Io {
         input: &mut io::stdin().lock(),
         out,
         terminal: io::IsTerminal::is_terminal(&io::stdin()),
     };
     let on = switched_on(|| std::fs::read_to_string(ragon_airgapped::user_config_file()?).ok());
-    Some(rollback(args, on, layout(), &mut io))
+    Some(if has(SET_UP) {
+        set_up(args, on, layout(), crate::update::RAGON_VERSION, &mut ThisMachine, &mut io)
+    } else {
+        rollback(args, on, layout(), &mut io)
+    })
+}
+
+/// `ragon update --set-up-rollback`: the one command that creates a record.
+fn set_up<H: Host>(
+    args: &[String],
+    enabled: bool,
+    layout: anyhow::Result<Option<Layout>>,
+    version: Option<&str>,
+    host: &mut H,
+    io: &mut cli::Io,
+) -> i32 {
+    if args != [SET_UP] {
+        let _ = writeln!(io.out, "{SET_UP_USAGE}");
+        return 2;
+    }
+    let refused = match (layout, version) {
+        _ if !enabled => OFF.to_string(),
+        (Err(why), _) => format!("{why:#}. Nothing was changed."),
+        (Ok(None), _) => "Update rollback can be set up only on a Mac and on Windows. Nothing was changed.".into(),
+        (_, None) => "This ragon was built from source, and only a release can be kept. Nothing was changed.".into(),
+        (Ok(Some(layout)), Some(version)) => {
+            let adopt = Adopt {
+                id: version,
+                version,
+                launch: Launch::default(),
+                stores: BTreeMap::new(),
+                asked_by: "ragon update --set-up-rollback",
+            };
+            return ragon_update_rollback::set_up(&mut Engine { layout: &layout, host, enabled }, &adopt, io);
+        }
+    };
+    let _ = writeln!(io.out, "{refused}");
+    1
 }
 
 /// Only the user's own configuration counts; missing, malformed or not `true` is off.
@@ -134,6 +179,10 @@ impl Host for ThisMachine {
     }
     fn guards(&self) -> Result<(), String> {
         unknown()
+    }
+    /// Refuses as long as one part is missing, so no record is written that could not be undone.
+    fn can_set_up(&self) -> Result<(), String> {
+        Err(format!("This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."))
     }
     fn guard_starts(&mut self, _on: bool) -> Result<(), String> {
         unknown()
@@ -283,6 +332,40 @@ mod tests {
             }
         }
         assert_eq!(files(root.path()), before);
+    }
+
+    fn asked_to_set_up(args: &[&str], enabled: bool, layout: Option<Layout>, version: Option<&str>) -> (i32, String) {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        let mut out = Vec::new();
+        let mut io = cli::Io { input: &mut io::Cursor::new("yes\n"), out: &mut out, terminal: true };
+        let code = set_up(&args, enabled, Ok(layout), version, &mut ThisMachine, &mut io);
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn the_set_up_is_refused_before_its_question_and_leaves_no_record() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = test_layout(root.path());
+        let before = files(root.path());
+        for (enabled, layout, version, words) in [
+            (false, Some(layout.clone()), Some(N), OFF),
+            (true, None, Some(N), "only on a Mac and on Windows"),
+            (true, Some(layout.clone()), None, "built from source"),
+            (true, Some(layout.clone()), Some(N), MISSING),
+        ] {
+            let (code, out) = asked_to_set_up(&[SET_UP], enabled, layout, version);
+            assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+            assert!(out.contains(words), "{out}");
+        }
+        assert_eq!(files(root.path()), before);
+        assert!(!layout.state.exists() && !layout.generations.exists());
+    }
+
+    #[test]
+    fn the_set_up_takes_no_answer_beforehand() {
+        for args in [vec![SET_UP, "--yes"], vec![SET_UP, "--rollback"], vec![SET_UP, SET_UP]] {
+            assert_eq!(asked_to_set_up(&args, true, None, Some(N)), (2, format!("{SET_UP_USAGE}\n")), "{args:?}");
+        }
     }
 
     #[test]
