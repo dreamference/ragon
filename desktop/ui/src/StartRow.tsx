@@ -4,6 +4,8 @@
 
 import { useState } from "react";
 
+import type { CloudTaskRow } from "./bridge";
+import { cloudStatusLabel } from "./CloudTaskView";
 import { PickerCheck } from "./ComposerView";
 import { Icon } from "./icons";
 
@@ -73,7 +75,10 @@ export function StartRow(props: {
   cloudEnvironments?: StartCloudEnvironment[];
   cloudEnvironment?: StartCloudEnvironment | null;
   onCloudEnvironment?: (environment: StartCloudEnvironment) => void;
-  /** Why the primary offers no cloud environment, in its own words; null when it answered. */
+  /** The user's earlier cloud tasks, newest first; picking one opens it again. */
+  cloudTasks?: CloudTaskRow[];
+  onCloudTask?: (task: CloudTaskRow) => void;
+  /** Why the cloud environments or tasks are missing; null when the primary answered. */
   cloudError?: string | null;
   /** The other nodes this client could use; picking one switches the app to it. */
   nodes: StartNode[];
@@ -143,7 +148,18 @@ export function StartRow(props: {
                 }}>
                 <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.label}<PickerCheck on={row.id === activeRowId} /></button>
             ))}
-            {props.cloudError ? <p className="empty none-found cloud-error" role="status">Cloud is not available: {props.cloudError}</p> : null}
+            {props.cloudTasks?.length ? (
+              <>
+                <h3>Cloud tasks</h3>
+                {props.cloudTasks.map((task) => (
+                  <button key={task.id} role="menuitem" title={task.title} onClick={() => { close(); props.onCloudTask?.(task); }}>
+                    <Icon name="globe" />
+                    <span className="picker-text"><span className="picker-name">{task.title}</span><span className="picker-detail">{[task.environmentLabel, cloudStatusLabel(task.status)].filter(Boolean).join(" · ")}</span></span>
+                  </button>
+                ))}
+              </>
+            ) : null}
+            {props.cloudError ? <p className="empty none-found cloud-error" role="status">{props.cloudError}</p> : null}
           </div>
         ) : null}
       </span>

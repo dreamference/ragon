@@ -1056,6 +1056,12 @@ const cases = {
       expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer fixture", body: null }]);
     })];
   },
+  "cloud/tasks": async ({ agent }) => {
+    const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: null });
+    return [{}, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], error: null }, () => {
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20", key: "Bearer fixture", body: null }]);
+    })];
+  },
   "cloud/create": async ({ agent }) => {
     const asked = await stubCloud(agent, { id: "task-fixture" });
     return [cloudTask, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "pending" }), () => {

@@ -72,7 +72,7 @@ describe("StartRow", () => {
     expect(host.querySelector("[role=status]")).toBeNull();
   });
   it("says in the location menu why there is no cloud environment", () => {
-    render(props({ cloudError: "Not signed in. Sign in to your Ragon node first." }));
+    render(props({ cloudError: "Cloud is not available: Not signed in. Sign in to your Ragon node first." }));
     expect(host.textContent).not.toContain("Cloud is not available");
     click(host.querySelector(".location-chip"));
     const menu = host.querySelector(".location-menu");
@@ -80,6 +80,19 @@ describe("StartRow", () => {
     expect(menu?.querySelectorAll("[role=menuitemradio]").length).toBe(2);
     render(props({ cloudError: null }));
     expect(host.querySelector(".location-menu [role=status]")).toBeNull();
+  });
+  it("lists earlier cloud tasks and opens the chosen one", () => {
+    const onCloudTask = vi.fn();
+    const task = { id: "task_1", title: "Fix the retry", environmentLabel: "Spark Cloud", status: "completed" as const };
+    render(props({ cloudTasks: [task], onCloudTask }));
+    click(host.querySelector(".location-chip"));
+    expect(item("Fix the retry").textContent).toContain("Spark Cloud · Completed");
+    click(item("Fix the retry"));
+    expect(onCloudTask).toHaveBeenCalledWith(task);
+    expect(host.querySelector(".location-menu")).toBeNull();
+    render(props({ cloudTasks: [] }));
+    click(host.querySelector(".location-chip"));
+    expect(host.querySelector(".location-menu")?.textContent).not.toContain("Cloud tasks");
   });
   it("shows chip names and the menus are closed at first", () => {
     render(props());

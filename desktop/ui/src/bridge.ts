@@ -11,6 +11,8 @@ import type {
   CloudEnvironment,
   CloudEnvironmentsAnswer,
   CloudTaskRef,
+  CloudTaskRow,
+  CloudTasksAnswer,
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
@@ -28,6 +30,8 @@ export type {
   CloudEnvironment,
   CloudEnvironmentsAnswer,
   CloudTaskRef,
+  CloudTaskRow,
+  CloudTasksAnswer,
   CloudTaskSnapshot,
   CloudTaskStatus,
 };
@@ -670,6 +674,7 @@ export const sshConnections = {
 /** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
 export const cloud = {
   environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
+  tasks: () => send<CloudTasksAnswer>({ type: "cloud/tasks" }),
   create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
   task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
 };
