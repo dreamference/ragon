@@ -16,3 +16,4 @@
 1336 tests/test_night_shift_node_wait.py::test_a_task_turn_waits_for_an_absent_node_without_a_limit
 1347 tests/test_engine_chat_workflow.py::test_listing_the_engines_cases_stops_at_the_checkout
 487 ragon-rs/src/remote_join.rs::the_enrolment_request_keeps_the_pairing_code_private
+1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
