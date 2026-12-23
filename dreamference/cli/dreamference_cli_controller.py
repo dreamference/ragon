@@ -4851,6 +4851,7 @@ class DreamferenceCLIController:
             config: Active DreamferenceConfig.
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
+        VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         cls._refuse_during_night_run("server start")
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
@@ -5068,6 +5069,9 @@ class DreamferenceCLIController:
         if args is None:
             args = parser.parse_args(cls.night_every_shorthand(raw_argv))
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
+        if args.command == _ARG_SERVER and args.server_command == _ARG_START:
+            # As early as the parser refuses 0: the sandbox check below may ask for sudo.
+            VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         if log_startup:
             setup_logging("admin")
         if args.command == _ARG_ADMIN_EXEC:

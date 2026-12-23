@@ -1896,6 +1896,8 @@ class AdminRunner:
             else None
         )
 
+        facts: dict[str, Any] = {}
+
         def work(
             inputs: Mapping[str, Any],
             *,
@@ -1917,7 +1919,7 @@ class AdminRunner:
             )
             job_token = cls._job_id.set(job_id)
             try:
-                with cls._context_kept(job_id, action):
+                with cls._context_told(action, facts):
                     return cls._run_queued_action(action, inputs)
             finally:
                 cls._job_id.reset(job_token)
@@ -1929,15 +1931,21 @@ class AdminRunner:
             or action in cls.HANDLERS
             or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
         )
-        status = cls.run_job(job_id, work, private_output=private_output)
+        status = cls.run_job(
+            job_id,
+            work,
+            private_output=private_output,
+            facts=facts,
+        )
         return cls._finish_executed_job(job_id, status)
 
     @staticmethod
     @contextlib.contextmanager
-    def _context_kept(job_id: str, action: str) -> Iterator[None]:
-        """While a `server.start` runs, writes the context it settles on into its job record.
+    def _context_told(action: str, facts: dict[str, Any]) -> Iterator[None]:
+        """While a `server.start` runs, keeps the context it was last told in `facts`, or none.
 
-        Written at once, not at the end: a start short of memory may be killed before its end.
+        The record gets it in the one write that ends the job. Written while the start ran, a later
+        write that failed left the recipe's 196,608 in place of the 65,536 the engine had planned.
         """
         if action != SERVER_START_ACTION:
             yield
@@ -1945,14 +1953,11 @@ class AdminRunner:
         from dreamference.admin.jobs import CONTEXT_FIELD
         from dreamference.vllm_server.vllm_server_manager import CONTEXT_SINK
 
-        def keep(tokens: int) -> None:
-            def change(record: dict[str, Any]) -> bool:
-                record[CONTEXT_FIELD] = tokens
-                return True
-
-            # Without it the page offers no smaller context; that is no reason to stop the start.
-            with contextlib.suppress(OSError):
-                AdminJobs.update(job_id, change)
+        def keep(tokens: int | None) -> None:
+            if tokens is None:
+                facts.pop(CONTEXT_FIELD, None)
+            else:
+                facts[CONTEXT_FIELD] = tokens
 
         token = CONTEXT_SINK.set(keep)
         try:
@@ -2015,6 +2020,7 @@ class AdminRunner:
         function: Callable[..., Mapping[str, Any]],
         *,
         private_output: bool = False,
+        facts: Mapping[str, Any] | None = None,
     ) -> int:
         """Runs a queued action inside the job store's streaming stdout and stderr capture.
 
@@ -2022,6 +2028,7 @@ class AdminRunner:
             job_id: The queued job's id.
             private_output: Keep raw output and exception details out of the job history.
             function: The selected action, called with restored inputs and the progress and log hooks.
+            facts: Record fields the action fills in, written together with the job's end.
 
         Returns:
             The job's exit status.
@@ -2042,7 +2049,7 @@ class AdminRunner:
                     return {"ok": False, "summary": cls._text("exited", code=str(stop.code))}
                 raise RuntimeError(str(stop.code)) from None
 
-        return AdminJobs.execute(job_id, invoke, private_output=private_output)
+        return AdminJobs.execute(job_id, invoke, private_output=private_output, facts=facts)
 
     @classmethod
     def _unsafe_inputs(

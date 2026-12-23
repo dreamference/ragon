@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -511,18 +512,88 @@ def test_the_job_record_keeps_the_engines_own_smaller_plan(failed_start, monkeyp
     assert _logs()["failed_context"] == 65_536
 
 
-def test_a_context_that_cannot_be_recorded_does_not_stop_the_start(failed_start, monkeypatch):
+def _writes(monkeypatch, fails):
+    """Lists the record of every write a job makes from its claim on; `fails` picks those lost."""
     real = AdminJobs.write.__func__
+    written: list[dict] = []
 
     def write(cls, record):
-        if "context" in record:
-            raise OSError("disk full")
+        if record["state"] != "queued":
+            written.append(dict(record))
+            if fails(len(written), record):
+                raise OSError("disk full")
         return real(cls, record)
 
     monkeypatch.setattr(AdminJobs, "write", classmethod(write))
-    assert len(_failed_job(monkeypatch, {"engine": "ragon"})) == 1
-    fields = _logs()
-    assert fields["failure"] == "memory" and "failed_context" not in fields
+    return written
+
+
+@pytest.mark.parametrize("lost", [None, 2, 3, 4])
+def test_a_lost_record_write_leaves_no_context_above_the_plan(failed_start, monkeypatch, lost):
+    # The recipe asks for 196,608 and the engine plans 65,536: half of the first is no smaller retry.
+    _writes(monkeypatch, lambda count, record: count == lost)
+    with contextlib.suppress(OSError):  # a job whose last write is lost never ends as failed
+        _failed_job(monkeypatch, {"engine": "ragon"}, plan_context=65_536)
+    (record,) = AdminJobs.records()
+    assert record.get("context") in (None, 65_536)
+    assert (record["state"] == "failed") == ("context" in record)
+
+
+def test_the_context_and_the_failure_share_one_write(failed_start, monkeypatch):
+    written = _writes(monkeypatch, lambda count, record: False)
+    _failed_job(monkeypatch, {"engine": "ragon"}, plan_context=65_536)
+    assert [(r["state"], r.get("context")) for r in written if "context" in r] == [
+        ("failed", 65_536)
+    ]
+
+
+def _told(monkeypatch, plans, free_gb=110.0):
+    """Everything a ragon start tells about its context, when the engine answers `plans` in turn."""
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server import vllm_server_manager as module
+    from tests.test_ragon_serve_engine import _stub_start
+
+    monkeypatch.setattr("dreamference.hardware.download_recipe_companions", lambda *a, **k: True)
+    mgr = module.VLLMServerManager()
+    _stub_start(monkeypatch, mgr, {})
+    answers = iter(plans)
+    monkeypatch.setattr(mgr, "ragon_serve_plan", lambda *a: next(answers))
+    told: list[int | None] = []
+    token = module.CONTEXT_SINK.set(told.append)
+    try:
+        with pytest.raises((TypeError, SystemExit)):  # the stubbed launch gives no command
+            mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine="ragon")
+    finally:
+        module.CONTEXT_SINK.reset(token)
+    return told
+
+
+def _plan(context, gigabytes):
+    return {
+        "sessions": 3,
+        "batch": 3,
+        "max_context": context,
+        "planned_bytes": gigabytes * 10**9,
+    }
+
+
+def test_a_start_whose_engine_gave_no_plan_has_no_known_context(monkeypatch):
+    # The engine sizes itself then, maybe far below the recipe.
+    assert _told(monkeypatch, [None])[-1] is None
+
+
+@pytest.mark.parametrize(
+    ("cut_plans", "context"),
+    [
+        ([(32_768, 40)], 32_768),  # fewer sessions fit: the context they start with
+        ([(131_072, 500)] * 9, 65_536),  # none fits: no more than the smallest that failed
+        ([(49_152, 500)] * 9, 49_152),
+        ([None], None),
+    ],
+)
+def test_fewer_sessions_tell_their_own_context(monkeypatch, cut_plans, context):
+    plans = [_plan(65_536, 500), *(_plan(*p) if p else None for p in cut_plans)]
+    assert _told(monkeypatch, plans)[-1] == context
 
 
 @pytest.mark.parametrize("engine", ["ragon", "sglang"])
@@ -575,6 +646,86 @@ def test_a_start_below_the_machines_smallest_context_starts_nothing(monkeypatch,
         mgr.start_server(max_context=asked)
     assert "Nothing was started" in str(stop.value)
     assert start_failure.classify(str(stop.value)) is None
+
+
+@pytest.fixture
+def start_effects(monkeypatch):
+    """What a typed `server start` does to the machine before the model server's own checks."""
+    from dreamference.cli import dreamference_cli_controller as controller
+    from dreamference.hardware import gpu_platform
+    from dreamference.node import NodeAdvertiser
+    from dreamference.vllm_server import SandboxPrerequisite
+
+    done: list[str] = []
+
+    def record(owner, name, answer=None):
+        def effect(*args, **kwargs):
+            done.append(name)
+            return answer
+
+        monkeypatch.setattr(owner, name, effect)
+
+    def reached_docker(self):
+        done.append("docker")
+        raise SystemExit("the test ends here")
+
+    monkeypatch.setenv(gpu_platform.PLATFORM_ENV, gpu_platform.PLATFORM_STRIX_HALO_LINUX)
+    cli = controller.DreamferenceCLIController
+    monitor = mock.Mock(server_ready=False)
+    monitor.start.side_effect = lambda: done.append("monitor.start")
+    record(controller, "setup_logging")
+    record(SandboxPrerequisite, "gate", True)
+    record(NodeAdvertiser, "on_server_starting")
+    record(NodeAdvertiser, "on_server_stopped")
+    record(cli, "_ensure_node_sidecars")
+    record(cli, "_start_diffusion_sidecar")
+    record(controller, "create_model_loading_monitor", monitor)
+    monkeypatch.setattr(cli, "_refuse_during_night_run", lambda *a: None)
+    monkeypatch.setattr(controller.VLLMServerManager, "is_docker_available", reached_docker)
+    return done
+
+
+EFFECTS = [
+    "setup_logging",
+    "gate",
+    "on_server_starting",
+    "_ensure_node_sidecars",
+    "_start_diffusion_sidecar",
+    "create_model_loading_monitor",
+    "monitor.start",
+    "docker",
+    "on_server_stopped",
+]
+
+
+@pytest.mark.parametrize(
+    ("asked", "effects"), [(0, []), (-1, []), (256, []), (32_767, []), (32_768, EFFECTS)]
+)
+@pytest.mark.parametrize("typed", [True, False])
+def test_a_refused_context_has_no_side_effect(start_effects, asked, effects, typed):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
+
+    argv = ["server", "start", "--engine", "ragon", "--max-context"]
+    with pytest.raises(SystemExit) as stop:
+        if typed:
+            Cli.run_cli([*argv, str(asked)], log_startup=True)
+        else:  # as an Admin job calls it
+            args = Cli.build_parser().parse_args([*argv, "32768"])
+            args.max_context = asked
+            Cli.run_cli(args=args, log_startup=True)
+    assert stop.value.code not in (0, None)
+    assert start_effects == effects
+
+
+def test_the_start_handler_refuses_by_itself(start_effects):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
+    from dreamference.config.dreamference_config import DreamferenceConfig
+
+    argv = ["server", "start", "--engine", "ragon", "--max-context", "32767"]
+    args = Cli.build_parser().parse_args(argv)
+    with pytest.raises(SystemExit, match="below the 32,768"):
+        Cli._handle_server_start(args, DreamferenceConfig(), argv)
+    assert start_effects == []
 
 
 def test_long_process_lines_do_not_push_a_refusal_out_of_the_tail(monkeypatch, capsys):

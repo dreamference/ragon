@@ -111,7 +111,7 @@ RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
 # When the record was made, in nanoseconds: two jobs of one second share the same `started`.
 CREATED_FIELD: Final[str] = "created_ns"
-# The context (tokens) a `server.start` settled on, written while it runs.
+# The context (tokens) a `server.start` was given, written with its end and never before.
 CONTEXT_FIELD: Final[str] = "context"
 BUNDLE_FILE: Final[str] = "bundle.tar.gz"
 BUNDLE_CAP_BYTES: Final[int] = 16 * 1024 * 1024
@@ -1251,7 +1251,12 @@ class AdminJobs:
 
     @classmethod
     def finish(
-        cls, job_id: str, state: str, result: Mapping[str, Any] | None = None, note: str = ""
+        cls,
+        job_id: str,
+        state: str,
+        result: Mapping[str, Any] | None = None,
+        note: str = "",
+        facts: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Ends an open job; an ended one keeps its state (a cancel is not overwritten).
 
@@ -1260,6 +1265,7 @@ class AdminJobs:
             state: One of the final states.
             result: The result envelope; its `once` field is dropped.
             note: A one-line reason.
+            facts: Record fields that hold only for the ended job, so they share its one write.
 
         Returns:
             Optional[Dict[str, Any]]: The record as it now stands.
@@ -1268,6 +1274,7 @@ class AdminJobs:
         def change(record: dict[str, Any]) -> bool:
             if record.get("state") not in OPEN_STATES:
                 return False
+            record.update(facts or {})
             record.update(state=state, ended=cls.stamp())
             if result is not None:
                 record["result"] = {
@@ -1780,6 +1787,7 @@ class AdminJobs:
         function: Callable[..., Mapping[str, Any]],
         *,
         private_output: bool = False,
+        facts: Mapping[str, Any] | None = None,
     ) -> int:
         """Runs a queued job's function in the unit and records how it ended.
 
@@ -1793,6 +1801,7 @@ class AdminJobs:
             job_id: The job's id.
             private_output: Discard raw output and exception details from result handlers.
             function: `function(inputs, progress=..., log=...)`.
+            facts: Record fields the function fills in while it runs; they join the record with its end.
 
         Returns:
             int: 0 when the job is done, 1 otherwise.
@@ -1822,17 +1831,18 @@ class AdminJobs:
                     result = dict(function(inputs, progress=progress, log=log))
             except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
                 if private_output:
-                    cls.finish(job_id, STATE_FAILED, {"ok": False})
+                    cls.finish(job_id, STATE_FAILED, {"ok": False}, facts=facts)
                     return 1
                 message = cls.scrub(str(error), hidden)
                 log(f"error: {type(error).__name__}: {message}")
-                cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
+                failure = {"ok": False, "error": message[:ERROR_MAX]}
+                cls.finish(job_id, STATE_FAILED, failure, facts=facts)
                 return 1
             # `ok` decides the state and is no secret: a hidden input never rewrites it.
             ok = result.pop("ok", True)
             result = {"ok": ok, **cls.scrub(result, hidden)}
             state = STATE_DONE if ok else STATE_FAILED
-            ended = cls.finish(job_id, state, result)
+            ended = cls.finish(job_id, state, result, facts=facts)
             cls.cap_log(job_id)
             return 0 if ended and ended.get("state") == STATE_DONE else 1
 
