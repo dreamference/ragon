@@ -739,7 +739,7 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
 ):
     pair = completion_pair
     _approve(pair)
-    reachable, signed, installed = [False, True], [], []
+    reachable, signed, installed, renewals = [False, True], [], [], []
 
     def sign(node_id, request):
         signed.append((node_id, request, NodePairing.record_path(node_id).is_file()))
@@ -751,12 +751,18 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
 
     monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: reachable.pop(0))
     monkeypatch.setattr(NodeCertificate, "answer_request", sign)
+    # The daily renewal is there before the membership is, so a cut-off pairing is finished.
+    monkeypatch.setattr(
+        NodeCertificate,
+        "prepare",
+        lambda: renewals.append(NodePairing.record_path(pair.secondary_id).exists()),
+    )
     monkeypatch.setattr(NodeCertificateReceiver, "install", lambda *sent: installed.append(sent))
     monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
     with _node_home(monkeypatch, pair.secondary_home):
         adapter = PairingCompletion(pair.primary_id, post)
         assert not _complete_fixture_pair(pair, adapter)
-        assert signed == [] and installed == []
+        assert signed == [] and installed == [] and renewals == []
         assert adapter.resume()
         [(node_id, request, was_a_member)] = signed
         assert node_id == pair.secondary_id and was_a_member
@@ -767,6 +773,7 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
         )
         assert sent == pending
     assert installed == [("a certificate", "a trust")]
+    assert renewals == [False]
 
 
 @pytest.mark.parametrize("refusal", ["bad-request", "expired-during-probe", "expired-on-resume"])
