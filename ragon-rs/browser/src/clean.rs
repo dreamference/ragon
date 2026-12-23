@@ -47,6 +47,24 @@ const BACKGROUND_OFF_SWITCHES: &[&str] = &[
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 ];
 
+/// Added at `/airgapped on` (§9.2, layers 2 and 3). No name but `localhost` is looked up, and
+/// every request that is not for this computer goes to a proxy that refuses. The loopback names
+/// are listed one by one: a pattern such as `127.*` also matches `127.example.com`.
+///
+/// Chromium never sends link-local addresses (`169.254.0.0/16`, `fe80::/10`) to a proxy, so for
+/// those the resolver rule is the only layer. It covers address literals too.
+const CONTAINMENT_SWITCHES: &[&str] = &[
+    "--host-resolver-rules=MAP * ^NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1",
+    "--proxy-server=127.0.0.1:1",
+    "--proxy-bypass-list=localhost;*.localhost;127.0.0.1;[::1]",
+];
+
+/// Whether this computer can run the browser without a network under `/airgapped on`: the
+/// switch `features.browser_airgap_layers`, on Linux. A setting that cannot be read is a no.
+pub(crate) fn can_contain(codex_home: &Path) -> bool {
+    cfg!(target_os = "linux") && crate::config::browser_airgap_layers(codex_home).unwrap_or(false)
+}
+
 /// A client with a display uses a visible window. Nodes use headless Chromium.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -62,11 +80,24 @@ pub struct CleanBrowser {
     profile: Profile,
     mode: Mode,
     cap: CapStatus,
+    contained: bool,
     kill: KillSwitch,
 }
 
+/// Which clean browser may run now (§9.2). A browser is contained or not from its launch to its
+/// end: the switches that keep it off the network are read by Chromium only at its start.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Allowed {
+    /// The normal browser.
+    #[default]
+    Any,
+    /// Only one started with [`CONTAINMENT_SWITCHES`].
+    Contained,
+    None,
+}
+
 /// Ends a clean browser from another thread, without waiting for the call that holds it, and
-/// keeps a new one from starting while it is engaged.
+/// keeps one that is not [`Allowed`] from starting.
 #[derive(Clone, Default)]
 pub struct KillSwitch(Arc<Mutex<KillState>>);
 
@@ -74,20 +105,47 @@ pub struct KillSwitch(Arc<Mutex<KillState>>);
 struct KillState {
     /// The browser's process group, until its leader is reaped.
     group: Option<libc::pid_t>,
-    engaged: bool,
+    /// Whether the browser in `group` was started contained.
+    contained: bool,
+    allowed: Allowed,
+    /// Counts the changes into and out of [`Allowed::Contained`].
+    switches: u64,
 }
 
 impl KillSwitch {
     /// Kills the whole browser process group, and any that starts before [`Self::release`].
     pub fn engage(&self) {
-        let mut state = self.lock();
-        state.engaged = true;
-        state.kill();
+        self.allow(Allowed::None);
     }
 
     /// Lets the next browser start.
     pub fn release(&self) {
-        self.lock().engaged = false;
+        self.allow(Allowed::Any);
+    }
+
+    /// Sets what may run, and kills a browser that may not. Repeating it kills again.
+    pub(crate) fn allow(&self, allowed: Allowed) {
+        let mut state = self.lock();
+        if state.allowed != allowed && [state.allowed, allowed].contains(&Allowed::Contained) {
+            state.switches += 1;
+        }
+        state.allowed = allowed;
+        state.kill_unless_allowed();
+    }
+
+    pub(crate) fn allowed(&self) -> Allowed {
+        self.lock().allowed
+    }
+
+    /// Changes whenever the browser is moved into or out of containment.
+    pub(crate) fn switches(&self) -> u64 {
+        self.lock().switches
+    }
+
+    /// Whether the browser started with this switch is a contained one, not yet known to be gone.
+    pub(crate) fn holds_contained(&self) -> bool {
+        let state = self.lock();
+        state.group.is_some() && state.contained
     }
 
     /// Whether a browser started with this switch is not yet known to be gone.
@@ -95,16 +153,11 @@ impl KillSwitch {
         self.lock().group.is_some()
     }
 
-    fn engaged(&self) -> bool {
-        self.lock().engaged
-    }
-
-    fn started(&self, group: libc::pid_t) {
+    fn started(&self, group: libc::pid_t, contained: bool) {
         let mut state = self.lock();
         state.group = Some(group);
-        if state.engaged {
-            state.kill();
-        }
+        state.contained = contained;
+        state.kill_unless_allowed();
     }
 
     fn ended(&self) {
@@ -116,14 +169,33 @@ impl KillSwitch {
     }
 }
 
+impl Allowed {
+    const fn permits(self, contained: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Contained => contained,
+            Self::None => false,
+        }
+    }
+}
+
 impl KillState {
-    fn kill(&self) {
-        if let Some(group) = self.group {
+    fn kill_unless_allowed(&self) {
+        if let Some(group) = self.group
+            && !self.allowed.permits(self.contained)
+        {
             // SAFETY: the group is cleared, under this lock, before its leader is reaped, so
             // the ID still names this browser's private process group.
             unsafe { libc::killpg(group, libc::SIGKILL) };
         }
     }
+}
+
+/// What a launch adds to the switches every clean browser gets.
+#[derive(Clone, Copy)]
+struct Switches {
+    suppress_background: bool,
+    contained: bool,
 }
 
 impl CleanBrowser {
@@ -165,9 +237,18 @@ impl CleanBrowser {
                 "Clean Chromium background suppression cannot guarantee the locked profile on macOS",
             ));
         }
+        // Read once: if it changes before the browser runs, the kill switch ends that browser.
+        let contained = kill.allowed() == Allowed::Contained;
+        if contained && !suppress_background {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the browser cannot run without a network: features.browser_airgap_layers is off",
+            ));
+        }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
         let directory = profile.prepare(suppress_background)?;
-        Self::launch_prepared(executable, profile, &directory, mode, cap, kill, suppress_background)
+        let switches = Switches { suppress_background, contained };
+        Self::launch_prepared(executable, profile, &directory, mode, cap, kill, switches)
     }
 
     fn launch_prepared(
@@ -177,7 +258,7 @@ impl CleanBrowser {
         mode: Mode,
         cap: Option<&MemoryCap>,
         kill: &KillSwitch,
-        suppress_background: bool,
+        Switches { suppress_background, contained }: Switches,
     ) -> io::Result<Self> {
         // Chromium resolves "." to an absolute path for subsequent profile access.
         require_trusted_ancestry(directory)?;
@@ -207,6 +288,9 @@ impl CleanBrowser {
             // start ("FD ownership violation") and no page loads. Chromium's crash helper is given
             // no upload address; Google Chrome's asks for consent, which `Profile::prepare` removes.
             command.args(BACKGROUND_OFF_SWITCHES);
+        }
+        if contained {
+            command.args(CONTAINMENT_SWITCHES);
         }
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
@@ -239,17 +323,18 @@ impl CleanBrowser {
                 Ok(())
             });
         }
-        if kill.engaged() {
+        if !kill.allowed().permits(contained) {
             return Err(io::Error::other("the browser is switched off"));
         }
         let (child, pipe) = DevToolsPipe::spawn(command)?;
-        kill.started(child.id() as libc::pid_t);
+        kill.started(child.id() as libc::pid_t, contained);
         let mut browser = Self {
             child: Some(child),
             pipe: Some(pipe),
             profile,
             mode,
             cap: cap_status,
+            contained,
             kill: kill.clone(),
         };
         let deadline = Instant::now() + STARTUP_TIMEOUT;
@@ -267,6 +352,11 @@ impl CleanBrowser {
     /// Whether the browser runs inside a memory scope, and if not, why (`BU29`).
     pub const fn cap_status(&self) -> &CapStatus {
         &self.cap
+    }
+
+    /// Whether the browser was started without a network, for `/airgapped on`.
+    pub(crate) const fn contained(&self) -> bool {
+        self.contained
     }
 
     /// Returns whether this clean browser was started headed or headless.
@@ -920,6 +1010,26 @@ fn remove_entry(parent: &File, name: &CStr) -> io::Result<()> {
     Ok(())
 }
 
+/// A stand-in browser that writes its arguments as one line of `$0-launches`, answers every
+/// command a launch sends and ends on `Browser.close`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) const ANSWERING_BROWSER: &str = r#"#!/bin/bash
+printf '%s\t' "$@" >> "$0-launches"; echo >> "$0-launches"
+while IFS= read -r -d '' request <&3; do
+    id=${request#*\"id\":}; id=${id%%,*}; session=
+    case "$request" in
+        *'"Browser.close"'*) exit 0 ;;
+        *'"Target.createTarget"'*) result='{"targetId":"target"}' ;;
+        *'"Target.attachToTarget"'*) result='{"sessionId":"session"}' ;;
+        *'"Page.navigate"'*) result='{"frameId":"frame"}' ;;
+        *'"Page.getResourceContent"'*) result='{"content":"false","base64Encoded":false}' ;;
+        *) result='{"protocolVersion":"1.3","success":true}' ;;
+    esac
+    if [[ "$request" = *'"sessionId":"session"'* ]]; then session='"sessionId":"session",'; fi
+    printf '{"id":%s,%s"result":%s}\0' "$id" "$session" "$result" >&4
+done
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1331,6 +1441,118 @@ IFS= read -r -d '' request <&3
         assert!(!launched.exists());
     }
 
+    #[cfg(target_os = "linux")]
+    fn answering_browser(scratch: &Scratch, layers: bool) -> PathBuf {
+        fs::write(
+            scratch.0.join("config.toml"),
+            format!("[features]\nbrowser_airgap_layers = {layers}\n"),
+        )
+        .unwrap();
+        let path = scratch.executable("");
+        fs::write(&path, ANSWERING_BROWSER).unwrap();
+        path
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until_ended(browser: &CleanBrowser) {
+        let started = Instant::now();
+        while browser.is_running().unwrap() {
+            assert!(started.elapsed() < CLOSE_TIMEOUT, "still running");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_contained_launch_adds_the_network_off_switches_and_nothing_else() {
+        let scratch = Scratch::new();
+        let executable = answering_browser(&scratch, true);
+        let kill = KillSwitch::default();
+        let launch = || CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill);
+        let normal = launch().unwrap();
+        assert!(!normal.contained() && !kill.holds_contained());
+        normal.close().unwrap();
+        kill.allow(Allowed::Contained);
+        let contained = launch().unwrap();
+        assert!(contained.contained() && kill.holds_contained());
+        contained.close().unwrap();
+        assert!(!kill.holds_contained());
+
+        let launches = scratch.0.join("chromium-launches");
+        let recorded = fs::read_to_string(&launches).unwrap();
+        let lines: Vec<Vec<&str>> =
+            recorded.lines().map(|line| line.trim_end().split('\t').collect()).collect();
+        assert_eq!(lines.len(), 2);
+        let added: Vec<_> = lines[1].iter().filter(|arg| !lines[0].contains(arg)).collect();
+        // Spelled out here, so that a dropped or loosened rule fails.
+        assert_eq!(
+            added,
+            [
+                &"--host-resolver-rules=MAP * ^NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1",
+                &"--proxy-server=127.0.0.1:1",
+                &"--proxy-bypass-list=localhost;*.localhost;127.0.0.1;[::1]",
+            ]
+        );
+        assert!(lines[0].iter().all(|arg| lines[1].contains(arg)));
+
+        // Without the switch there is no contained browser, and never a normal one instead.
+        answering_browser(&scratch, false);
+        assert_eq!(launch().err().unwrap().kind(), io::ErrorKind::PermissionDenied);
+        fs::write(scratch.0.join("config.toml"), "[features\n").unwrap();
+        assert!(launch().is_err());
+        assert_eq!(fs::read_to_string(&launches).unwrap(), recorded);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn containment_ends_a_normal_browser_and_leaves_a_contained_one_running() {
+        let scratch = Scratch::new();
+        let executable = answering_browser(&scratch, true);
+        let kill = KillSwitch::default();
+        let launch = || CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill);
+        let normal = launch().unwrap();
+        kill.allow(Allowed::Contained);
+        assert_eq!(kill.switches(), 1);
+        wait_until_ended(&normal);
+        drop(normal);
+
+        let contained = launch().unwrap();
+        kill.allow(Allowed::Contained);
+        kill.release();
+        kill.allow(Allowed::Contained);
+        assert_eq!(kill.switches(), 3);
+        thread::sleep(Duration::from_millis(100));
+        assert!(contained.is_running().unwrap());
+        kill.engage();
+        wait_until_ended(&contained);
+        drop(contained);
+        assert!(launch().is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn containment_ends_a_normal_browser_that_is_still_starting() {
+        let scratch = Scratch::new();
+        // Never answers the startup command.
+        let executable = scratch.executable(r#"touch "$0-launched"; exec sleep 60"#);
+        let launched = scratch.0.join("chromium-launched");
+        let kill = KillSwitch::default();
+        let started = Instant::now();
+        thread::scope(|scope| {
+            let launch = scope.spawn(|| {
+                CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err()
+            });
+            while !launched.exists() {
+                assert!(started.elapsed() < STARTUP_TIMEOUT / 2, "no launch");
+                thread::sleep(Duration::from_millis(10));
+            }
+            kill.allow(Allowed::Contained);
+            assert!(launch.join().unwrap());
+        });
+        assert!(started.elapsed() < STARTUP_TIMEOUT, "{:?}", started.elapsed());
+        assert!(!kill.holds_browser());
+    }
+
     fn launch_preferences(profile: &Path) -> Value {
         serde_json::from_slice(&fs::read(profile.join("launch-preferences")).unwrap()).unwrap()
     }
@@ -1492,7 +1714,7 @@ IFS= read -r -d '' request <&3
             Mode::Headless,
             None,
             &KillSwitch::default(),
-            false,
+            Switches { suppress_background: false, contained: false },
         )
         .unwrap();
         assert!(moved.join("home/browser/profile/launch-marker").is_file());

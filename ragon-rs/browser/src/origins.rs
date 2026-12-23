@@ -72,6 +72,14 @@ impl ValidatedUrl {
         }
     }
 
+    /// Why a target that is not [`Self::allowed_when_airgapped`] is refused.
+    pub(crate) fn airgapped_message(&self) -> String {
+        format!(
+            "airgapped mode is on: only loopback, file:, and about:blank are allowed (refused {})",
+            self.frame_origin()
+        )
+    }
+
     pub fn allowed_when_airgapped(&self) -> bool {
         matches!(
             self,
@@ -1190,10 +1198,7 @@ impl OriginGate {
         {
             return OriginVerdict::Deny {
                 reason: OriginDenyReason::Airgapped,
-                message: format!(
-                    "airgapped mode is on: only loopback, file:, and about:blank are allowed (refused {})",
-                    target.frame_origin()
-                ),
+                message: target.airgapped_message(),
             };
         }
 
