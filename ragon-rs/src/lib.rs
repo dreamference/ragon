@@ -1396,7 +1396,12 @@ async fn with_browser_server(
     let Some(binary) = binary else { return args };
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
-            compat_tui::with_settings(args, &browser_declaration(binary, false))
+            // The chat that `@Browser` switches on has the browser's tools from its first message.
+            let mut settings = browser_declaration(binary, false);
+            if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+                settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+            }
+            compat_tui::with_settings(args, &settings)
         } else {
             args
         };
@@ -2800,6 +2805,7 @@ mod tests {
         let switchable = declare(&app, false, true).await;
         assert_eq!(switchable[2], command.as_str());
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
         assert!(marker.exists(), "a terminal leaves the desktop state alone");
