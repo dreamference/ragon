@@ -4,7 +4,8 @@
 
 `GET /repos/<repo>/releases/latest` and `/releases/tags/<tag>` answer with a release whose assets
 are every file in <assets-dir>; each asset's `url` serves the file itself, as GitHub's API does
-for `Accept: application/octet-stream`. Used by .github/workflows/windows.yml only.
+for `Accept: application/octet-stream`. Used by .github/workflows/windows.yml and
+tests/windows/install-setup-checksum.tests.ps1.
 """
 
 import http.server
