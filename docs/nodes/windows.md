@@ -44,7 +44,7 @@ To undo it, open an elevated PowerShell at the PC itself, not over SSH, and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -UndoSsh
 ```
 
-A Windows node cannot use [the two new ways to pair a node](connect.md#pairing-by-request) yet.
+If you allowed SSH, the installer then offers to ask an existing primary to pair with this PC. Type `yes` to ask; a new window shows the comparison code for the admin. You can also ask later: see [A Mac or Windows node](connect.md#pairing-request-mac-windows).
 
 ## What works
 

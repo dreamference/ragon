@@ -414,3 +414,14 @@ def test_windows_node_install_keeps_legacy_ssh_and_consent_paths_exclusive() -> 
     assert "if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock" in install
     assert "if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior))" in install
     assert "if ($SshPrior) {\n            Invoke-NodeSshConsent" in install
+
+
+def test_windows_node_install_offers_the_pairing_request_and_then_forgets_the_password() -> None:
+    call = "Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword"
+    assert INSTALL.count(call) == 1
+    after = INSTALL[INSTALL.index(call) :]
+    assert after.splitlines()[1].strip() == '$script:NodeJobPassword = ""'
+    # The words are the launcher's own.
+    request = (ROOT / "ragon-rs" / "src" / "node_request.rs").read_text(encoding="utf-8")
+    assert '"--switched-on" =>' in request
+    assert "node request --switched-on" in INSTALL and "node request --switched-on" in request
