@@ -35,11 +35,13 @@ ragon node remote place --clear    # drop a pending choice
 
 A choice lasts two minutes; the node you then get stays your last node, so later sessions stay there. `ragon --remote --node <node>` names a node for one session directly (`--node auto` takes the least loaded). You see only the primary's certificate whichever node runs the session.
 
+`ragon --remote` trusts the certificate your computer pinned for the primary when you signed in. If `ragon` uses the model of another node and that node's certificate is configured and readable, the connection trusts that certificate too. It uses your signed-in account, so there is nothing to paste. An address you type after `--remote` goes to Codex unchanged, without your account's token.
+
 If the primary does not answer within 20 seconds, a bare `ragon --remote` stops with a message that names the node and suggests checking that the primary is up, or naming another with `--node <node>`; it does not wait for it. While the node answers but its model server is still loading, it waits and shows the progress. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable".
 
 ## One list for all nodes
 
-The primary shows your sessions from every node in one list, so `ragon agents` (and any app that lists sessions) is complete wherever each session runs. Opening a session sends you to the node that holds it; new sessions are placed as above. Approval prompts from several clients keep the usual rule: the first answer wins.
+The primary shows your sessions from every node in one list, so `ragon agents --remote` (and any app that lists sessions) is complete wherever each session runs. Without `--remote`, `ragon agents` lists the sessions of the computer you are on. Opening a session sends you to the node that holds it; new sessions are placed as above. Approval prompts from several clients keep the usual rule: the first answer wins.
 
 ## Driving a session from another machine
 
