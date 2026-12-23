@@ -44,7 +44,7 @@ def _write_status(home: Path | None = None, payload: dict | str = SAMPLE_STATUS)
 def _write_config(text: str) -> None:
     path = Path.home() / ".config" / "dreamference" / "config.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode())
 
 
 def _write_node_id(home: Path, text: str) -> Path:
@@ -238,6 +238,7 @@ def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(ident
         "node_health = true\n",
         "features = true\n",
         "[features]\nnode_health = true\n[broken",
+        "[features]\rnode_health = true\r",
     ],
 )
 def test_a_health_snapshot_left_behind_is_not_served_once_reporting_is_off(config, capsys):
@@ -256,6 +257,40 @@ def test_a_health_snapshot_left_behind_is_not_served_once_reporting_is_off(confi
     _write_status()
     assert NodeServe.serve("monitor-status") == 0
     assert json.loads(capsys.readouterr().out) == SAMPLE_STATUS
+
+
+@REQUIRES_POSIX
+def test_the_switch_is_read_through_a_link_and_never_waited_for(tmp_path):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    _write_status(tmp_path, fixture.read_text(encoding="utf-8"))
+    config = tmp_path / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True)
+    program = (
+        "import sys; from pathlib import Path;"
+        "from dreamference.node.node_monitor_status import NodeMonitorStatus as status;"
+        "sys.exit(status.serve([], home=Path(sys.argv[1])))"
+    )
+
+    def serve() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", program, str(tmp_path)],
+            env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+
+    os.mkfifo(config)  # nobody writes to it: a plain open would not return
+    done = serve()
+    assert (done.returncode, done.stdout) == (1, ""), done.stderr
+    assert "health reporting is switched off" in done.stderr
+    config.unlink()
+    (tmp_path / "kept.toml").write_text("[features]\r\nnode_health = true\r\n", newline="")
+    config.symlink_to(tmp_path / "kept.toml")
+    done = serve()
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["health"]["version"] == 1
 
 
 @REQUIRES_POSIX
