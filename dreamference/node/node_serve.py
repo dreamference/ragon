@@ -312,6 +312,7 @@ class NodeServe:
         Returns:
             int: 0 once wiped, else 1.
         """
+        from dreamference.advisor.stage_stop_error import StageStopError
         from dreamference.node.node_remove import NodeRemove
 
         if not cls.consume_wipe_token(key_tag, token, spend=False):
@@ -319,6 +320,9 @@ class NodeServe:
             return 1
         try:
             cls.unauthorize(key_tag)
+        except StageStopError as error:
+            _say(f"not wiped: {str(error).rstrip('.')}; retry wipe")
+            return 1
         except OSError:
             _say("not wiped: could not update authorized_keys; retry wipe")
             return 1
@@ -382,13 +386,17 @@ class NodeServe:
 
     @classmethod
     def unauthorize(cls, tag: str) -> bool:
-        """Removes one paired key's line.
+        """Removes one paired key's line, once the advisor stage set up with that key has stopped.
 
         Args:
             tag: The key's tag, as `authorize` wrote it.
 
         Returns:
             bool: True if a line was removed.
+
+        Raises:
+            OSError: The stage does not stop, or the file cannot be written. The key stays, so that
+                the same request can be sent again.
         """
         if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
@@ -401,10 +409,9 @@ class NodeServe:
                 fields = (root / PEERS_NAME).read_text(encoding="utf-8").split()
             except FileNotFoundError:
                 fields = []
-            dropped = cls._drop_authorized_key(tag)
             if len(fields) >= MIN_KEY_FIELDS and cls.key_tag(" ".join(fields[:2])) == tag:
                 LinkAuthorization.revoke(root)
-            return dropped
+            return cls._drop_authorized_key(tag)
 
     @classmethod
     def _drop_authorized_key(cls, tag: str) -> bool:
@@ -503,8 +510,15 @@ class NodeServe:
             # The token comes on standard input, never in the argument list (spec §10.5).
             return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
+            from dreamference.advisor.stage_stop_error import StageStopError
+
             try:
                 removed = cls.unauthorize(key_tag or "")
+            except StageStopError as error:
+                _say(
+                    f"{str(error).rstrip('.')}. The key was kept; retry unpair.", stream=sys.stderr
+                )
+                removed = False
             except (OSError, UnicodeError):
                 _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
                 removed = False

@@ -140,6 +140,64 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     return root
 
 
+NATIVE_SSH = """#!{python}
+import sys
+sys.stderr.write("ragon node serve-job: this key may only ask for Ragon node operations\\n")
+sys.exit(2)
+"""
+PEER_KEY = "ssh-ed25519 AAAApeer"
+ASKED = f"node serve-job --key {'0' * 16}"
+NATIVE_LINE = rf'command="C:\Ragon\bin\ragon.exe {ASKED}",restrict {PEER_KEY} ragon-node'
+
+
+@pytest.mark.parametrize("native", ["peer", "This box"])
+def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anything(
+    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, native: str
+) -> None:
+    """Either box may be the native node, whose program does not answer the Advisor's requests."""
+    from dreamference.advisor import ssh_link_probe
+    from dreamference.node.node_serve import NodeServe
+
+    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    if native == "peer":
+        _program(tmp_path / "bin", "far-end", NATIVE_SSH)
+    else:
+        (tmp_path / "bin" / "far-end").unlink()  # the other box is not even asked
+        NodeServe.authorized_keys().write_text(NATIVE_LINE + "\n")
+    before = sorted(tmp_path.rglob("*"))
+    with socket.create_server(("localhost", 0)) as ssh:
+        monkeypatch.setattr(ssh_link_probe, "SSH_PORT", ssh.getsockname()[1])
+        for half in ("0", "1"):
+            assert shipped("setup", "--half", half, "--peer", "peer") == 1
+            out = capsys.readouterr().out
+            assert out.startswith(f"❌ {native} cannot be half of an Advisor pair"), out
+            assert "native Windows node" in out and out.count("\n") == 1, out
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program() -> None:
+    from dreamference.advisor.native_node import NativeNode
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_serve import NodeServe
+
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    windows = NodePairing.authorized_line(
+        PEER_KEY, ASKED, windows_executable=r"C:\Program Files\Ragon\ragon-admin.exe"
+    )
+    linux = NodePairing.authorized_line(PEER_KEY, f"/home/u/.local/bin/ragon-admin {ASKED}")
+    assert (NativeNode.here("linux"), NativeNode.here("win32")) == (False, True)  # no key let in
+    for lines, native in (
+        (windows, False),
+        (linux, False),
+        (NATIVE_LINE, True),
+        (f"{linux}\n{NATIVE_LINE}", True),
+        (f"{linux}\n{NATIVE_LINE} # the user's own line", False),
+    ):
+        auth.write_text(lines + "\n")
+        assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, native), lines
+
+
 def _stopped(shipped, root: Path) -> None:
     assert shipped("status") == 3
     assert not list(root.glob("link.k*")) and not (root / "engine.pid").exists()

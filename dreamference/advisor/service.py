@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.env import AdvisorEnv
+from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LinkAuthorization
 from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
@@ -221,24 +222,30 @@ class AdvisorService:
             return self._windows_status(state)
         if not state.installed:
             return self._not_set_up(self.env.engine.unavailable())
-        healthy, whole = self.env.engine.healthy(), self.store.holds(state.files)
+        healthy = self.env.engine.healthy()
         lost = "" if healthy else self.env.engine.unavailable()
-        model = "present" if whole else "incomplete" if self.store.present() else "missing"
         try:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
         except (OSError, subprocess.SubprocessError):
             text_only = None  # status must not need systemctl
         self.say(f"Advisor (Preview): half {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}{lost and f': {lost}'}")
+        whole = self._say_files(state)
+        self.say(
+            f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
+        )
+        return 0 if healthy and whole else 1
+
+    def _say_files(self, state: AdvisorState) -> bool:
+        """Says whether the model files that setup recorded are here, whole, and what to do if not."""
+        whole = self.store.holds(state.files)
+        model = "present" if whole else "incomplete" if self.store.present() else "missing"
         self.say(f"model: {model} ({self.store.size_bytes()} bytes)")
         if foreign := self.store.foreign(state.files):
             self.say(f"Move what is not the model's out of {self.store.dir}: {', '.join(foreign)}")
         elif not whole:
             self.say("Run the setup again: it downloads only what is missing.")
-        self.say(
-            f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
-        )
-        return 0 if healthy and whole else 1
+        return whole
 
     def _not_set_up(self, missing: str = "") -> int:
         self.say(
@@ -260,14 +267,14 @@ class AdvisorService:
         if self.env.windows:
             return self._windows_remove(state, purge)
         self.env.engine.unload()
-        for name in LINK_FILES:
-            (self.env.root / name).unlink(missing_ok=True)
         if state.previous_target:
             self._text_only(state, on=False)
         return self._forget(state, purge)
 
     def _forget(self, state: AdvisorState, purge: bool) -> int:
         """Records that nothing is set up here; deletes the model with `purge`."""
+        for name in LINK_FILES:
+            (self.env.root / name).unlink(missing_ok=True)
         state.forget_setup()
         state.write(self.env.root)
         if purge:
@@ -294,6 +301,7 @@ class AdvisorService:
             self._say_model(half, fetched)
             state = AdvisorState.read(self.env.root)
             state.half, state.peer, state.link = half, peer, link
+            state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
             if self._start_windows_setup(state, executable, half, peer):
                 return 1
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
@@ -326,15 +334,29 @@ class AdvisorService:
         try:
             # Fetching can take a while. Check the registration again before changing it.
             install = self._windows_setup_executable(half, peer, executable)
+            self._record_windows_peer(state, peer)
             if install is not None:
                 manager.install(install, self.store.dir, half, peer)
             manager.grant_model_access(self.store.dir.resolve())
+            program = manager.program()
+            state.build = InstalledStage(self.env.root, str(program)).build()
+            if not state.build:
+                raise OSError(f"The Advisor stage program {program} is missing.")
             state.installed = True
             state.write(self.env.root)
-        except (OSError, ValueError) as error:
+        except (RuntimeError, OSError, ValueError) as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
         return self.windows_control("start")
+
+    def _record_windows_peer(self, state: AdvisorState, peer: str) -> None:
+        """Records, before the service exists, how an unpairing finds it: the peer's id and its key."""
+        state.peer_node = self.env.peer_id(peer) if self.env.peer_id else ""
+        peer_key = self.env.keys.peer_public(state.peer_node or peer)
+        self.env.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        SetupSnapshot.write_private(self.env.root / PEERS_NAME, f"{peer_key}\n".encode())
+        state.service = True
+        state.write(self.env.root)
 
     def windows_control(self, operation: str) -> int:
         """Run a local Windows service action, allowing stop with the preview disabled."""
@@ -361,16 +383,22 @@ class AdvisorService:
         try:
             if not manager.exists():
                 return self._not_set_up()
-            healthy = manager.healthy()
+            running = manager.healthy()
+            whole = InstalledStage(self.env.root, str(manager.program())).record() is not None
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
         if state.installed:
             self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
-        self.say(f"Windows service: {'running' if healthy else 'unavailable'}.")
-        if not healthy:
-            self.say(WITHOUT_ADVICE)
-        return 0 if healthy else 1
+        self.say(f"Windows service: {'running' if running else 'unavailable'}.")
+        if self._say_files(state) and not whole:
+            self.say(
+                "The stage program is missing or is not the one that setup recorded. Run the setup again."
+            )
+        if running and whole:
+            return 0
+        self.say(WITHOUT_ADVICE)
+        return 1
 
     def _windows_remove(self, state: AdvisorState, purge: bool) -> int:
         manager = self.env.windows_service

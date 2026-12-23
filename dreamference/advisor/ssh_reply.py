@@ -6,6 +6,8 @@ import time
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import IO, Final
 
+from dreamference.advisor.ssh_exit_error import SshExitError
+
 CHUNK_BYTES: Final[int] = 64 * 1024
 STDERR_LIMIT: Final[int] = 16 * 1024
 
@@ -50,7 +52,7 @@ class SshReply:
                     raise subprocess.TimeoutExpired(argv[:1], timeout)
                 code = child.wait(timeout=max(0, deadline - time.monotonic()))
                 if code:
-                    raise RuntimeError(f"SSH exited with status {code}")
+                    raise SshExitError(code)
                 return output.result()
             finally:
                 if child.poll() is None:

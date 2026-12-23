@@ -18,7 +18,7 @@ _MISSING: Final = 1060
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
 _IMAGE_PATH: Final = r"HKLM:\SYSTEM\CurrentControlSet\Services" + "\\" + SERVICE_NAME
 _STAGE_IMAGE: Final = re.compile(
-    r'(?:"[^"]+"|[^" ]+) --stage (?P<half>[01]) '
+    r'(?:"(?P<program>[^"]+)"|(?P<bare>[^" ]+)) --stage (?P<half>[01]) '
     r'--model-dir (?:"(?P<quoted>[^"]+)"|(?P<plain>[^" ]+)) --peer (?P<peer>.*)'
 )
 
@@ -33,6 +33,18 @@ class WindowsServiceManager:
 
     def configuration(self) -> tuple[int, str, Path]:
         """Read the registered half, peer, and model path from the service image."""
+        match = self._image()
+        model = Path(match["quoted"] or match["plain"])
+        if not model.is_absolute():
+            raise OSError("The Windows Advisor service has a relative model path.")
+        return int(match["half"]), match["peer"], model
+
+    def program(self) -> Path:
+        """Read the registered stage executable from the service image."""
+        match = self._image()
+        return Path(match["program"] or match["bare"])
+
+    def _image(self) -> re.Match[str]:
         result = self._powershell(
             "read configuration of",
             "$ErrorActionPreference = 'Stop'; "
@@ -43,10 +55,7 @@ class WindowsServiceManager:
         match = _STAGE_IMAGE.fullmatch(result.stdout.strip())
         if match is None:
             raise OSError("The Windows Advisor service has an unrecognized command line.")
-        model = Path(match["quoted"] or match["plain"])
-        if not model.is_absolute():
-            raise OSError("The Windows Advisor service has a relative model path.")
-        return int(match["half"]), match["peer"], model
+        return match
 
     def install(self, executable: Path, model_dir: Path, half: int, peer: str) -> None:
         """Register the stage for manual startup under its dedicated virtual service account."""

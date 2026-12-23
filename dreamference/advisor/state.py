@@ -26,6 +26,9 @@ class AdvisorState:
 
     `files` (name to bytes), `build`, `manifest` and `split` are what setup verified: the model files,
     the engine program's SHA-256, the pinned manifest's digest and the layers of each half.
+
+    `service` is true when the Windows service manager runs the stage, not this program's engine: an
+    unpairing stops it there.
     """
 
     installed: bool = False
@@ -40,10 +43,11 @@ class AdvisorState:
     build: str = ""
     manifest: str = ""
     split: str = ""
+    service: bool = False
 
     def forget_setup(self) -> None:
         """Clears what a setup recorded about the half that ran here."""
-        self.installed, self.half = False, None
+        self.installed, self.half, self.service = False, None, False
         self.url = self.ca_file = ""
         self.files, self.build, self.manifest, self.split = {}, "", "", ""
 
@@ -81,7 +85,7 @@ class AdvisorState:
         files = known.get("files", {})
         target = known.get("previous_target")
         return (
-            isinstance(known.get("installed", False), bool)
+            all(isinstance(known.get(name, False), bool) for name in ("installed", "service"))
             and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)

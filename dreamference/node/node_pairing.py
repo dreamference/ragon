@@ -1549,10 +1549,7 @@ class NodePairing:
             state = AdvisorState.read(root)
             aliases = (node_id,) if state.peer_node else (record["name"], node_id)
             if (state.peer_node or state.peer) in aliases:
-                try:
-                    LinkAuthorization.revoke(root)
-                except RuntimeError as error:  # the callers offer a retry for an OSError
-                    raise OSError(f"Could not stop the advisor stage: {error}") from error
+                LinkAuthorization.revoke(root)
             (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             known_hosts = cls.known_hosts()
             if known_hosts.exists():

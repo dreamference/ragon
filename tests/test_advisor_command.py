@@ -16,11 +16,15 @@ from dreamference.advisor import (
     ManifestEntry,
     StubAdvisorEngine,
 )
+from dreamference.advisor.link_authorization import STATE_REL
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
+from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_serve import NodeServe
 
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
@@ -684,6 +688,11 @@ def test_setup_records_the_endpoint_binding_and_remove_deletes_it(tmp_path: Path
     assert not (env.root / BIND_NAME).exists()
 
 
+def _stage_program(path: Path) -> None:
+    path.write_bytes(b"stage program")
+    path.chmod(0o755)
+
+
 class FakeWindowsSCM:
     """Track registration, running state and model ACLs without spawning processes."""
 
@@ -802,7 +811,7 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
     env.windows_service = default.windows_service
     env.windows_pair_enabled = default.windows_pair_enabled
     executable = tmp_path / "Synthetic Advisor.exe"
-    executable.touch()
+    _stage_program(executable)
     assert (
         run(
             env,
@@ -849,7 +858,7 @@ def test_windows_start_failure_preserves_registration_and_recovers(
     env, windows_scm, tmp_path, capsys
 ):
     executable = tmp_path / "stage.exe"
-    executable.touch()
+    _stage_program(executable)
     windows_scm.fail = "Start-Service"
     setup = ("setup", "--half", "0", "--peer", "stage-peer")
     assert run(env, *setup, "--service-executable", str(executable)) == 1
@@ -869,7 +878,7 @@ def test_windows_start_failure_preserves_registration_and_recovers(
 @pytest.fixture
 def windows_setup(tmp_path):
     executable = tmp_path / "Synthetic Advisor.exe"
-    executable.touch()
+    _stage_program(executable)
     return ("setup", "--half", "0", "--peer", "stage-peer", "--service-executable", str(executable))
 
 
@@ -902,8 +911,9 @@ def test_windows_setup_recovers_existing_registration_without_state(
         state_path.unlink()
     else:
         state_path.write_text(state_contents, encoding="utf-8")
-    assert run(env, "status") == 0
+    assert run(env, "status") == 1  # no record of what setup verified; the setup again writes one
     assert run(env, *windows_setup[:-2]) == 0
+    assert run(env, "status") == 0
     assert AdvisorState.read(env.root).installed
     assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
 
@@ -915,7 +925,7 @@ def test_windows_remove_finds_registration_and_model_from_another_home(
     assert run(env, *windows_setup) == 0
     assert windows_scm.grants == {str((env.root / "model").resolve())}
     env.root = tmp_path / "Other Profile"
-    assert run(env, "status") == 0
+    assert run(env, "status") == 1  # this profile has no record of the files setup verified
     assert run(env, "remove") == 0
     assert not windows_scm.running
     assert windows_scm.image is None
@@ -1060,10 +1070,10 @@ class NoKeys:
         pytest.fail("Windows read the link key")
 
     def peer_public(self, peer):
-        pytest.fail("Windows read the peer's link key")
+        return "ssh-ed25519 AAAApeer"
 
 
-def test_windows_needs_no_engine_program_or_link_key_and_remove_forgets_the_setup(
+def test_windows_needs_no_engine_program_or_private_key_and_remove_forgets_the_setup(
     env, windows_scm, windows_setup, capsys
 ):
     env.engine, env.keys = NoEngineProgram(), NoKeys()
@@ -1072,9 +1082,12 @@ def test_windows_needs_no_engine_program_or_link_key_and_remove_forgets_the_setu
     assert run(env, "status") == 0
     assert "not available" not in capsys.readouterr().out
     state = AdvisorState.read(env.root)
-    state.url, state.files, state.build = "http://127.0.0.1:8730", {"w.bin": 1}, "b"
+    assert state.files and state.build and state.manifest == env.manifest_sha256
+    state.url = "http://127.0.0.1:8730"
     state.write(env.root)
+    assert (env.root / "link.peers").read_text() == "ssh-ed25519 AAAApeer\n"
     assert run(env, "remove") == 0
+    assert not (env.root / "link.peers").exists()
     assert windows_scm.image is None and not windows_scm.running
     assert AdvisorState.read(env.root) == AdvisorState(peer="stage-peer", link=state.link)
 
@@ -1093,3 +1106,114 @@ def test_windows_setup_fails_when_the_model_goes_away_before_the_start(
     assert run(env, *windows_setup) == 1
     assert "deleted or changed" in capsys.readouterr().out
     assert windows_scm.image is None and not AdvisorState.read(env.root).installed
+
+
+@pytest.mark.parametrize("loss", ["none", "weight", "program", "another program", "record"])
+def test_windows_status_requires_what_setup_recorded(env, windows_scm, windows_setup, loss, capsys):
+    assert run(env, *windows_setup) == 0
+    assert run(env, "status") == 0
+    program = Path(windows_setup[-1])
+    if loss == "weight":
+        (env.root / "model" / "half0" / "w.bin").unlink()
+    if loss == "program":
+        program.unlink()
+    if loss == "another program":
+        program.write_bytes(b"another stage program")
+    if loss == "record":
+        (env.root / "state.json").unlink()
+    capsys.readouterr()
+    assert run(env, "status") == (0 if loss == "none" else 1)
+    out = capsys.readouterr().out
+    assert "Windows service: running" in out
+    assert ("Run the setup again" in out) == (loss != "none")
+    assert ("model: incomplete" in out) == (loss in ("weight", "record"))
+    assert ("The stage program is missing" in out) == ("program" in loss)
+    if (
+        "program" in loss
+    ):  # the setup again records the program that is there, or says there is none
+        assert run(env, *windows_setup[:-2]) == (1 if loss == "program" else 0)
+        assert run(env, "status") == (1 if loss == "program" else 0)
+
+
+@pytest.fixture
+def windows_pair(env, windows_scm, windows_setup, monkeypatch):
+    """A Windows stage set up with the paired node `stage-peer`, in the box's own advisor folder."""
+    env.root = Path.home() / STATE_REL
+    record = {"name": "stage-peer", "node": "a" * 32}
+    env.peer_id = lambda peer: record["node"]
+    assert run(env, *windows_setup) == 0
+    NodePairing._save(record)
+    monkeypatch.setattr(NodeCertificate, "withdraw", lambda *_: True)
+    return record
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_windows_stage_lives_until_the_unpairing_is_confirmed(
+    env, windows_scm, windows_pair, monkeypatch, confirm
+):
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess([], 0 if confirm else 255),
+    )
+    message = NodePairing.forget(windows_pair)
+    assert bool(message) == (not confirm)
+    assert NodePairing.record_path(windows_pair["node"]).exists() == (not confirm)
+    assert AdvisorState.read(env.root).installed == (not confirm)
+    assert windows_scm.running == (not confirm)
+    assert (windows_scm.image is None) == confirm and bool(windows_scm.grants) == (not confirm)
+
+
+@pytest.mark.parametrize("incoming", [False, True])
+def test_windows_unpair_keeps_its_records_until_the_service_has_stopped(
+    env, windows_scm, windows_pair, monkeypatch, incoming, capsys
+):
+    asked = []
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        lambda *a, **k: asked.append(a) or subprocess.CompletedProcess([], 0),
+    )
+    key = "ssh-ed25519 AAAApeer"
+    tag = NodeServe.key_tag(key)
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    auth.write_text(NodePairing.authorized_line(key, f"node serve-job --key {tag}") + "\n")
+
+    def unpair() -> bool:
+        if incoming:
+            return NodeServe.serve("unpair", tag) == 0
+        return NodePairing.remove("stage-peer")
+
+    def kept() -> bool:
+        return tag in auth.read_text() if incoming else NodePairing.record_path("a" * 32).exists()
+
+    before = AdvisorState.read(env.root)
+    windows_scm.fail = "Stop-Service"
+    assert not unpair()
+    assert windows_scm.running and kept()
+    assert AdvisorState.read(env.root) == before and (env.root / "link.peers").is_file()
+    if incoming:
+        assert "Could not stop the advisor stage" in capsys.readouterr().err
+
+    windows_scm.fail = None
+    assert unpair()
+    assert not windows_scm.running and windows_scm.image is None and not kept()
+    assert AdvisorState.read(env.root) == AdvisorState()
+    assert not (env.root / "link.peers").exists()
+    assert len(asked) == (0 if incoming else 1)
+
+
+def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
+    env, windows_scm, windows_setup, monkeypatch
+):
+    env.root = Path.home() / STATE_REL
+    env.peer_id = lambda peer: "a" * 32
+    windows_scm.fail = "/grant:r"
+    assert run(env, *windows_setup) == 1
+    assert windows_scm.image is not None and not AdvisorState.read(env.root).installed
+    windows_scm.fail = None
+    record = {"name": "renamed since", "node": "a" * 32}
+    NodePairing._save(record)
+    assert NodePairing.forget(record, ask_node=False) == ""
+    assert windows_scm.image is None

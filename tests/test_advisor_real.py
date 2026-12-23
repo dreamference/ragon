@@ -647,7 +647,8 @@ def _unpair_with_retries(monkeypatch, root: Path, spawn: Spawner, record: Path, 
     unload = ProcessAdvisorEngine.unload
     monkeypatch.setattr(ProcessAdvisorEngine, "unload", _does_not_stop)
     assert not NodePairing.remove("peer")
-    assert record.exists() and not (root / "link.key").exists()
+    assert record.exists() and (root / "link.key").is_file() and (root / "link.peers").is_file()
+    assert AdvisorState.read(root).installed
     assert spawn.procs[0].poll() is None
     monkeypatch.setattr(ProcessAdvisorEngine, "unload", unload)
     answer[0] = 255  # it confirmed before; the retry does not ask again
@@ -744,6 +745,74 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     finally:
         engine.unload()
         spawn.reap()
+
+
+@pytest.mark.parametrize("request_line", ["unpair", "wipe"])
+@pytest.mark.parametrize("failure", [None, OSError, RuntimeError])
+def test_an_incoming_removal_whose_stage_does_not_stop_can_be_repeated(
+    monkeypatch, failure, request_line
+) -> None:
+    from dreamference.advisor.link_authorization import STATE_REL
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_remove import NodeRemove
+    from dreamference.node.node_serve import NodeServe
+
+    root = Path.home() / STATE_REL
+    root.mkdir(exist_ok=True, parents=True)
+    paired_key = "ssh-ed25519 AAAAfixture"
+    tag = NodeServe.key_tag(paired_key)
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(exist_ok=True, parents=True)
+    auth.write_text(NodePairing.authorized_line(paired_key, f"node serve-job --key {tag}") + "\n")
+    (root / "link.peers").write_text(paired_key + "\n")
+    AdvisorState(installed=True, half=1, peer="stage-peer").write(root)
+    token = NodeServe.issue_wipe_token(tag)
+    wiped, observations = [], []
+    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: wiped.append(1) or True)
+
+    def stop(engine) -> None:
+        observations.append("stop")
+        if failure and len(observations) == 1:
+            raise failure("fixture: temporary stop failure")
+
+    def ask() -> int:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(token + "\n"))
+        return NodeServe.serve(request_line, tag)
+
+    monkeypatch.setattr(ProcessAdvisorEngine, "unload", stop)
+    if failure:
+        assert ask() == 1
+        assert tag in auth.read_text() and (root / "link.peers").is_file() and not wiped
+        assert AdvisorState.read(root).installed
+    assert ask() == 0
+    assert observations == ["stop"] * (2 if failure else 1)
+    assert tag not in auth.read_text() and not AdvisorState.read(root).installed
+
+
+@pytest.mark.parametrize("target_matches", [False, True])
+def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
+    monkeypatch, target_matches
+) -> None:
+    """Two paired nodes share a display name; the recorded node id tells whose stage runs here."""
+    from dreamference.advisor.link_authorization import STATE_REL
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_remove import NodeRemove
+
+    root = Path.home() / STATE_REL
+    record = {"name": "same-display", "node": "a" * 32}
+    other = {"name": "same-display", "node": "b" * 32}
+    NodePairing._save(record)
+    NodePairing._save(other)
+    owner = record if target_matches else other
+    AdvisorState(installed=True, half=1, peer=owner["name"], peer_node=owner["node"]).write(root)
+    calls = []
+    monkeypatch.setattr(ProcessAdvisorEngine, "unload", lambda self: calls.append(self.root))
+    monkeypatch.setattr(NodePairing, "run", lambda *a, **k: pytest.fail("a remote operation"))
+    NodeRemove.finish(record, record["name"], False, [], local_only=True)
+    assert not NodePairing.record_path(record["node"]).exists()
+    assert NodePairing.record_path(other["node"]).is_file()
+    assert AdvisorState.read(root).installed == (not target_matches)
+    assert calls == ([root] if target_matches else [])
 
 
 def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:

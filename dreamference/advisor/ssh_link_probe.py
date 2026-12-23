@@ -7,8 +7,12 @@ from collections.abc import Callable
 from typing import Final
 
 from dreamference.advisor.link_reading import LinkReading
+from dreamference.advisor.native_node import NativeNode
 from dreamference.advisor.pair import REQUEST, AdvisorPair
+from dreamference.advisor.pair_refused_error import PairRefusedError
+from dreamference.advisor.ssh_exit_error import SshExitError
 from dreamference.advisor.ssh_reply import SshReply
+from dreamference.node.node_pairing import FORCED_COMMAND_REFUSAL_EXIT
 
 PROBE_BYTES: Final[int] = 64 * 1024 * 1024
 ROUNDS: Final[int] = 3
@@ -48,17 +52,23 @@ class SshLinkProbe:
         return self._clock() - started, size
 
     def measure(self, peer: str) -> LinkReading:
-        """Measures the link to `peer`.
+        """Measures the link to `peer`. Setup asks this first, before it writes anything.
 
         Raises:
-            RuntimeError: The peer is refused or the measurement failed.
+            PairRefusedError: The peer is not trusted, or a box of the pair runs a node program that
+                does not answer the Advisor's requests.
+            RuntimeError: The measurement failed.
         """
         argv = self._argv(peer)
+        if NativeNode.here():
+            raise PairRefusedError(NativeNode.refusal("This box"))
         address = argv[-2].rsplit("@", 1)[-1]
         try:
             rtt = min(self._connect_s(address) for _ in range(ROUNDS))
             elapsed, size = self._stream(argv, f"{PROBE_REQUEST} {PROBE_BYTES}")
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            if isinstance(error, SshExitError) and error.code == FORCED_COMMAND_REFUSAL_EXIT:
+                raise PairRefusedError(NativeNode.refusal(peer)) from error
             raise RuntimeError(f"the link to {peer} could not be measured: {error}") from error
         mbit_s = size * 8 / 1e6 / max(elapsed, 1e-6)
         return LinkReading(rtt_ms=rtt * 1000, mbit_s=mbit_s)
