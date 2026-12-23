@@ -163,6 +163,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         "modules": modules,
         "codes": codes,
         "ann": users["ann"],
+        "dan": users["dan"],
         "cat": cat,
         "dee": dee,
     });
@@ -260,7 +261,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
     assert!(finished, "the driver did not reach its end");
     let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
     assert!(failed.is_empty(), "failed: {failed:#?}");
-    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 ", "60 ", "61 "] {
+    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 ", "60 ", "61 ", "67 "] {
         assert!(checks.iter().any(|(name, ok, _)| *ok && name.starts_with(row)), "no passing check for audit row {row}");
     }
 }
@@ -359,5 +360,605 @@ async fn company_signin_started_at_the_device_page_returns_to_the_device_form() 
     assert!(failed.is_empty(), "failed: {failed:#?}");
     for name in ["71 a new company identity", "71 choosing the name returns", "71 a returning company identity", "71 first sign-in", "71 returning sign-in"] {
         assert!(checks.iter().any(|(n, ok, _)| *ok && n.starts_with(name)), "no passing check {name}");
+    }
+}
+
+fn built_ragon() -> PathBuf {
+    if let Some(explicit) = env("RAGON_BROWSER_E2E_RAGON") {
+        let path = PathBuf::from(&explicit);
+        assert!(path.is_file(), "RAGON_BROWSER_E2E_RAGON={explicit} is not a file");
+        return path;
+    }
+    let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(sibling) = exe.parent().and_then(Path::parent).map(|dir| dir.join(bin_name))
+        && sibling.is_file()
+    {
+        return sibling;
+    }
+    let out = Command::new(python())
+        .args([
+            "-c",
+            "from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())",
+        ])
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .output()
+        .expect("python3 resolves CodexBrandedBuilder.executable_path()");
+    if out.status.success() {
+        let candidate = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("could not find a built ragon binary (set RAGON_BROWSER_E2E_RAGON or build ragon first)");
+}
+
+struct MockAskModel {
+    port: u16,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockAskModel {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.task.abort();
+    }
+}
+
+fn sse_frame(event: &Value) -> String {
+    let kind = event["type"].as_str().expect("SSE event carries type");
+    format!("event: {kind}\ndata: {event}\n\n")
+}
+
+fn http_chunk(payload: &str) -> Vec<u8> {
+    format!("{:x}\r\n{payload}\r\n", payload.len()).into_bytes()
+}
+
+async fn handle_mock_model_conn(
+    mut stream: tokio::net::TcpStream,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let mut buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        let Ok(n) = stream.read(&mut tmp).await else { return };
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > 256 * 1024 {
+            return;
+        }
+    };
+    let head_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = head_text.lines();
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_path = parts.next().unwrap_or("");
+    let path = raw_path.split('?').next().unwrap_or("").trim_end_matches('/');
+
+    let mut content_length: usize = 0;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = val.trim().parse::<usize>().unwrap_or(0);
+        }
+    }
+    while buf.len() < header_end + content_length {
+        let Ok(n) = stream.read(&mut tmp).await else { break };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body_bytes = &buf[header_end..buf.len().min(header_end + content_length)];
+
+    if method == "GET" && path == "/v1/models" {
+        let body = json!({
+            "object": "list",
+            "data": [{
+                "id": "stub-ask-model",
+                "object": "model",
+                "owned_by": "ci",
+                "max_model_len": 32768
+            }]
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.flush().await;
+        return;
+    }
+
+    if method == "POST" && path == "/v1/responses" {
+        let parsed: Value = serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}));
+        let serialized = parsed.to_string();
+        requests.lock().unwrap().push(parsed);
+
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        if stream.write_all(head.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+            return;
+        }
+
+        if serialized.contains("HOLD_STREAM_FOR_STOP") {
+            let first = format!(
+                "{}{}{}",
+                sse_frame(&json!({ "type": "response.created", "response": { "id": "resp-hold" } })),
+                sse_frame(&json!({
+                    "type": "response.output_item.added",
+                    "item": {
+                        "type": "message",
+                        "role": "assistant",
+                        "id": "msg-hold",
+                        "content": [{ "type": "output_text", "text": "" }]
+                    }
+                })),
+                sse_frame(&json!({ "type": "response.output_text.delta", "delta": "STREAMING-BEFORE-STOP" })),
+            );
+            if stream.write_all(&http_chunk(&first)).await.is_err() || stream.flush().await.is_err() {
+                return;
+            }
+            // Hold the stream open while the browser verifies live partial text and clicks Stop.
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+            let _ = stream.flush().await;
+            return;
+        }
+
+        let start_events = format!(
+            "{}{}",
+            sse_frame(&json!({ "type": "response.created", "response": { "id": "resp-ask-63" } })),
+            sse_frame(&json!({
+                "type": "response.output_item.added",
+                "item": {
+                    "type": "message",
+                    "role": "assistant",
+                    "id": "msg-ask-63",
+                    "content": [{ "type": "output_text", "text": "" }]
+                }
+            })),
+        );
+        if stream.write_all(&http_chunk(&start_events)).await.is_err() || stream.flush().await.is_err() {
+            return;
+        }
+
+        let deltas = ["ASK-STREAM-ALPHA-", "BRAVO-", "SURVIVES-REOPEN-63"];
+        for delta in deltas {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            let frame = sse_frame(&json!({ "type": "response.output_text.delta", "delta": delta }));
+            if stream.write_all(&http_chunk(&frame)).await.is_err() || stream.flush().await.is_err() {
+                return;
+            }
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let full_text = deltas.concat();
+        let finish_events = format!(
+            "{}{}",
+            sse_frame(&json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "message",
+                    "role": "assistant",
+                    "id": "msg-ask-63",
+                    "content": [{ "type": "output_text", "text": full_text }]
+                }
+            })),
+            sse_frame(&json!({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp-ask-63",
+                    "usage": {
+                        "input_tokens": 12,
+                        "input_tokens_details": null,
+                        "output_tokens": 6,
+                        "output_tokens_details": null,
+                        "total_tokens": 18
+                    }
+                }
+            })),
+        );
+        let _ = stream.write_all(&http_chunk(&finish_events)).await;
+        let _ = stream.write_all(b"0\r\n\r\n").await;
+        let _ = stream.flush().await;
+        return;
+    }
+
+    let resp = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+async fn start_mock_ask_model() -> MockAskModel {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let req_clone = requests.clone();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break };
+                    let reqs = req_clone.clone();
+                    tokio::spawn(handle_mock_model_conn(stream, reqs));
+                }
+            }
+        }
+    });
+    MockAskModel {
+        port,
+        requests,
+        stop: Some(stop_tx),
+        task,
+    }
+}
+
+enum RunningWeb {
+    InstalledSubprocess(Child),
+    InProcess {
+        served: std::sync::Arc<Server>,
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        task: tokio::task::JoinHandle<std::io::Result<()>>,
+    },
+}
+
+struct WebHarness {
+    ragon_bin: PathBuf,
+    dir: PathBuf,
+    home: PathBuf,
+    codex_home: PathBuf,
+    runtime_dir: PathBuf,
+    web_port: u16,
+    accounts_port: u16,
+    model_port: u16,
+    prefer_installed: bool,
+    running: Option<RunningWeb>,
+}
+
+impl WebHarness {
+    fn child_env(&self) -> Vec<(String, String)> {
+        vec![
+            ("HOME".to_string(), self.home.display().to_string()),
+            ("CODEX_HOME".to_string(), self.codex_home.display().to_string()),
+            ("XDG_RUNTIME_DIR".to_string(), self.runtime_dir.display().to_string()),
+            ("XDG_CONFIG_HOME".to_string(), self.home.join(".config").display().to_string()),
+            ("DREAMFERENCE_VLLM_HOST".to_string(), format!("http://127.0.0.1:{}", self.model_port)),
+            ("RAGON_ACCOUNTS_URL".to_string(), format!("http://127.0.0.1:{}", self.accounts_port)),
+        ]
+    }
+
+    fn start(&mut self, handle: &tokio::runtime::Handle) {
+        self.stop(handle);
+        if self.prefer_installed || ragon_web_server::assets::ui_asset("index.html").is_none() {
+            let mut cmd = Command::new(&self.ragon_bin);
+            cmd.args([
+                "web",
+                "serve",
+                "--port",
+                &self.web_port.to_string(),
+                "--accounts-port",
+                &self.accounts_port.to_string(),
+            ])
+            .current_dir(&self.home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            for (k, v) in self.child_env() {
+                cmd.env(k, v);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+            let child = cmd.spawn().expect("installed ragon web serve starts");
+            self.running = Some(RunningWeb::InstalledSubprocess(child));
+        } else {
+            let base_cfg = Config::for_test(&self.dir, self.codex_home.clone(), self.web_port);
+            let app_log = base_cfg.state_dir.join("app-server.log");
+            let config = Config {
+                accounts_addr: format!("127.0.0.1:{}", self.accounts_port),
+                accounts_url: Some(format!("http://127.0.0.1:{}", self.accounts_port)),
+                user_config: Some(self.home.join(".config").join("dreamference").join("config.toml")),
+                launch: ragon_web_server::app_server::Launch {
+                    ragon: self.ragon_bin.clone(),
+                    env: self.child_env(),
+                    log: app_log,
+                },
+                ..base_cfg
+            };
+            let served = handle.block_on(async {
+                let served = Server::new(config).unwrap();
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", self.web_port)).await.unwrap();
+                let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+                let s = served.clone();
+                let task = tokio::spawn(server::serve(s, vec![listener], async move {
+                    let _ = stopped.await;
+                }));
+                (served, stop, task)
+            });
+            self.running = Some(RunningWeb::InProcess {
+                served: served.0,
+                stop: Some(served.1),
+                task: served.2,
+            });
+        }
+
+        for _ in 0..150 {
+            if std::net::TcpStream::connect(("127.0.0.1", self.web_port)).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("ragon web never listened on {}", self.web_port);
+    }
+
+    fn stop(&mut self, handle: &tokio::runtime::Handle) {
+        let Some(running) = self.running.take() else { return };
+        match running {
+            RunningWeb::InstalledSubprocess(mut child) => {
+                #[cfg(unix)]
+                {
+                    let pid = child.id() as i32;
+                    unsafe {
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                    for _ in 0..50 {
+                        if child.try_wait().ok().flatten().is_some() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            }
+            RunningWeb::InProcess { served, mut stop, task } => {
+                handle.block_on(async {
+                    served.app_server.stop_child().await;
+                    if let Some(tx) = stop.take() {
+                        let _ = tx.send(());
+                    }
+                    let _ = task.await;
+                });
+            }
+        }
+        for _ in 0..30 {
+            if std::net::TcpStream::connect(("127.0.0.1", self.web_port)).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for WebHarness {
+    fn drop(&mut self) {
+        if let Some(RunningWeb::InstalledSubprocess(mut child)) = self.running.take() {
+            #[cfg(unix)]
+            {
+                let pid = child.id() as i32;
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM);
+                }
+                for _ in 0..20 {
+                    if child.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Tracker #13 (fake-tests audit row 63 / a-web-03 / a-ask-13): Browser Ask chat on an installed
+/// build. Headless Chromium signs into a real `ragon web` server (running the installed `ragon web
+/// serve` binary when built without `RAGON_WEB_UI_DIST` in `release-build.yml`, or when
+/// `RAGON_BROWSER_E2E_INSTALLED=1`, and in-process `Server` when `RAGON_WEB_UI_DIST` is passed to
+/// `cargo test`), sends Ask turns via the real composer to a real `ragon app-server` backed by a
+/// scripted `/v1/responses` SSE model server, asserts live partial streaming + the Stop button
+/// (`turn/interrupt`), asserts the full multi-chunk streamed answer and `$CODEX_HOME/ask/<thread>`
+/// scratch folder, and asserts the streamed answer survives both in-session reopen and a full
+/// server restart + browser reload reopen. Removing `dispatch(data.event)` at
+/// `ragon-rs/web/static/bridge.js:36` breaks event delivery and fails this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium, playwright and a built ragon: run by the release check with --ignored"]
+async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_build() {
+    let modules = env("RAGON_BROWSER_E2E_MODULES").expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let ragon_bin = built_ragon();
+
+    let dir = PathBuf::from("/tmp").join(format!("browser-ask-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    let codex_home = home.join(".ragon");
+    let runtime_dir = dir.join("runtime");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&runtime_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _scratch = Scratch(dir.clone());
+
+    let store = dir.join("accounts").join("accounts.db");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let users = seed(&dir, &store);
+    let accounts_port = free_port();
+    let _accounts = start_accounts(&dir, &store, accounts_port);
+
+    let model = start_mock_ask_model().await;
+    let model_requests = model.requests.clone();
+
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(
+        state_dir.join(server::SERVED_ACCOUNT),
+        json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
+    )
+    .unwrap();
+
+    let web_port = free_port();
+    let prefer_installed = env("RAGON_BROWSER_E2E_INSTALLED").as_deref() == Some("1");
+    let harness = std::sync::Arc::new(std::sync::Mutex::new(WebHarness {
+        ragon_bin,
+        dir: dir.clone(),
+        home: home.clone(),
+        codex_home: codex_home.clone(),
+        runtime_dir,
+        web_port,
+        accounts_port,
+        model_port: model.port,
+        prefer_installed,
+        running: None,
+    }));
+
+    let handle = tokio::runtime::Handle::current();
+    let h_start = harness.clone();
+    let handle_start = handle.clone();
+    tokio::task::spawn_blocking(move || {
+        h_start.lock().unwrap().start(&handle_start);
+    })
+    .await
+    .unwrap();
+
+    let driver_cfg = json!({
+        "url": format!("http://127.0.0.1:{web_port}"),
+        "modules": modules,
+        "user": {
+            "name": users["ann"]["name"],
+            "password": users["ann"]["password"],
+        },
+    });
+    let h_driver = harness.clone();
+    let handle_driver = handle.clone();
+    let ask_root = ragon_web_server::ask::root(&codex_home);
+    let verdict = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+            .arg(repo_root().join("scripts/qa/web_browser_ask_drive.mjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node runs the Browser Ask driver");
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{driver_cfg}").unwrap();
+        let mut checks: Vec<(String, bool, String)> = Vec::new();
+        let mut finished = false;
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            let Ok(seen) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(name) = seen.get("probe").and_then(Value::as_str) {
+                let value = if let Some(thread_id) = name.strip_prefix("verify_thread:") {
+                    let folder = ragon_web_server::ask::folder_of(&ask_root, thread_id);
+                    let q_prefix = folder
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .is_some_and(|f| f.to_string_lossy().starts_with("q-"));
+                    let reqs = model_requests.lock().unwrap();
+                    let matching = reqs
+                        .iter()
+                        .find(|body| body.to_string().contains("SYNTHETIC_ASK_CHECK_63"));
+                    let saw_composed = matching.is_some_and(|body| {
+                        let text = body.to_string();
+                        text.contains("instructions") && text.len() > 200
+                    });
+                    json!({
+                        "saw_ask_prompt": matching.is_some(),
+                        "saw_composed_instructions": saw_composed,
+                        "ask_folder_exists": folder.is_some(),
+                        "ask_folder_prefix_q": q_prefix,
+                    })
+                } else if name == "restart_web" {
+                    h_driver.lock().unwrap().start(&handle_driver);
+                    json!(true)
+                } else {
+                    panic!("the Browser Ask driver asked for an unknown probe {name}");
+                };
+                writeln!(stdin, "{}", json!({ "value": value })).unwrap();
+            } else if let Some(name) = seen.get("check").and_then(Value::as_str) {
+                let ok = seen["ok"].as_bool().unwrap_or(false);
+                let detail = seen["detail"].as_str().unwrap_or("").to_string();
+                println!("{} {name} {detail}", if ok { "ok  " } else { "FAIL" });
+                checks.push((name.to_string(), ok, detail));
+            } else if seen.get("done").is_some() {
+                finished = true;
+            }
+        }
+        let status = child.wait().expect("wait on Browser Ask driver");
+        (checks, finished, status.success())
+    })
+    .await
+    .unwrap();
+
+    let h_stop = harness.clone();
+    let handle_stop = handle.clone();
+    tokio::task::spawn_blocking(move || {
+        h_stop.lock().unwrap().stop(&handle_stop);
+    })
+    .await
+    .unwrap();
+
+    let (checks, finished, exited_ok) = verdict;
+    assert!(finished, "the Browser Ask driver did not reach its end");
+    let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+    assert!(exited_ok, "the Browser Ask driver exited non-zero");
+    for prefix in [
+        "63 signed into installed ragon web",
+        "63 live streamed partial chunk renders and Stop button interrupts active Ask turn",
+        "63 real composer sends Ask turn and renders multi-chunk streamed answer",
+        "63 real app-server asked mock model with Ask prompt and created per-question ask folder",
+        "63 streamed answer survives switching to a new question and reopening the thread",
+        "63 streamed answer survives browser reload and server restart reopen",
+    ] {
+        assert!(
+            checks.iter().any(|(name, ok, _)| *ok && name.starts_with(prefix)),
+            "missing passing check for {prefix:?}"
+        );
     }
 }

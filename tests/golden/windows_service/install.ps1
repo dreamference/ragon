@@ -5,21 +5,84 @@ $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run as an administrator' }
 $name = 'ragon-public-web'
 $account = 'NT SERVICE\ragon-public-web'
+$admins = 'S-1-5-32-544'
+$system = 'S-1-5-18'
+$installer = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$serviceSid = 'S-1-5-80-2574363615-3595169240-614419140-3471976237-1919250439'
 $dir = 'C:\ProgramData\Ragon\public-web'
 $ssh = 'C:\Windows\System32\OpenSSH\ssh.exe'
+function Get-Problems([string]$path) {
+  $sid = [Security.Principal.SecurityIdentifier]
+  $item = Get-Item -Force -LiteralPath $path
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return "$path is a link" }
+  $acl = Get-Acl -LiteralPath $path
+  $owner = $acl.GetOwner($sid).Value
+  if (@($admins, $system) -notcontains $owner) { "$path is owned by $owner" }
+  foreach ($ace in $acl.GetAccessRules($true, $true, $sid)) {
+    $who = $ace.IdentityReference.Value
+    if (@($admins, $serviceSid) -notcontains $who) { "$who has access to $path" }
+  }
+}
+function Assert-Closed {
+  $found = @(Get-Problems $dir)
+  if ($found.Count -eq 0) {
+    if (-not (Get-Acl -LiteralPath $dir).AreAccessRulesProtected) {
+      $found += "$dir takes access from the folder above it"
+    }
+    foreach ($child in @(Get-ChildItem -Force -LiteralPath $dir)) {
+      if ($child.PSIsContainer) { $found += "$($child.FullName) is a folder" }
+      else { $found += @(Get-Problems $child.FullName) }
+    }
+  }
+  if ($found.Count -gt 0) {
+    throw ('others could reach the state directory: ' + ($found -join '; ') +
+      '. Remove or move it away (do not take it over), then run this again')
+  }
+}
+function Assert-Parents {
+  for ($up = Split-Path -Parent $dir; $up; $up = Split-Path -Parent $up) {
+    if (-not (Test-Path -LiteralPath $up)) { throw "$up does not exist" }
+    $item = Get-Item -Force -LiteralPath $up
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$up is a link" }
+    $owner = (Get-Acl -LiteralPath $up).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (@($admins, $system, $installer) -notcontains $owner) {
+      throw "$up is owned by $owner, who could swap the state directory"
+    }
+  }
+}
+function New-ClosedDirectory {
+  $security = New-Object Security.AccessControl.DirectorySecurity
+  $security.SetAccessRuleProtection($true, $false)
+  $who = New-Object Security.Principal.SecurityIdentifier $admins
+  $security.SetOwner($who)
+  $full = @($who, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+  $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $full))
+  # The first is Windows PowerShell 5.1, the second PowerShell 7; both create it with these rights.
+  $takes = [type[]]@([string], [Security.AccessControl.DirectorySecurity])
+  if ([IO.Directory].GetMethod('CreateDirectory', $takes)) {
+    [IO.Directory]::CreateDirectory($dir, $security) | Out-Null
+  } else {
+    [IO.FileSystemAclExtensions]::CreateDirectory($security, $dir) | Out-Null
+  }
+}
+function Invoke-Icacls {
+  & icacls.exe @args | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls failed: $args" }
+}
 if (-not (Test-Path -LiteralPath $ssh)) { throw 'the OpenSSH client is not installed' }
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'the service exists; uninstall it first' }
-# The directory is locked before anything secret is put in it.
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)'
-if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the state directory' }
+# Nothing secret is written before the directory is known to be closed.
+Assert-Parents
+if (-not (Test-Path -LiteralPath $dir)) { New-ClosedDirectory }
+Assert-Closed
 $key = Join-Path $dir 'tunnel_ed25519'
 if (-not (Test-Path -LiteralPath $key)) {
-  & (Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe') -q -t ed25519 -N '' -C ragon-public-web -f $key
-  if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }
+  # One string: Windows PowerShell drops an empty argument, and the passphrase is empty.
+  $words = '-q -t ed25519 -N "" -C ragon-public-web -f "' + $key + '"'
+  $keygen = Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe'
+  $made = Start-Process -FilePath $keygen -ArgumentList $words -NoNewWindow -Wait -PassThru
+  if ($made.ExitCode -ne 0) { throw 'ssh-keygen failed' }
 }
-& icacls.exe $key /inheritance:r /grant:r '*S-1-5-32-544:(F)'
-if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the key' }
 $config = @'
 {
   "service": "ragon-public-web",
@@ -59,35 +122,27 @@ $config = @'
 }
 '@
 Set-Content -LiteralPath (Join-Path $dir 'service.json') -Value $config -Encoding ascii
-# The service: automatic start (boot), the virtual account, no extra privileges.
-$bin = '"C:\Program Files\Ragon\ragon.exe" web public-service --config "C:\ProgramData\Ragon\public-web\service.json"'
+# ssh-keygen gives its files entries of their own, for the person running this too: drop them.
+Invoke-Icacls (Join-Path $dir '*') /setowner ('*' + $admins) /Q
+Invoke-Icacls (Join-Path $dir '*') /reset /Q
+Invoke-Icacls $key /inheritance:r /grant:r ('*' + $admins + ':(F)') /Q
+Assert-Closed
+# The service: automatic start (boot), the virtual account.
+$bin = '"C:\Program Files\Ragon\ragon.exe" server public-service --config "C:\ProgramData\Ragon\public-web\service.json"'
 $empty = New-Object System.Security.SecureString
 $credential = New-Object System.Management.Automation.PSCredential($account, $empty)
 New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' -StartupType Automatic -Credential $credential | Out-Null
-& sc.exe sidtype $name unrestricted | Out-Null
-& sc.exe privs $name SeChangeNotifyPrivilege | Out-Null
-& sc.exe failure $name reset= 86400 actions= restart/10000/restart/10000/restart/60000 | Out-Null
-# The virtual account exists once the service does: only then is it granted its rights.
-& icacls.exe $dir /grant:r 'NT SERVICE\ragon-public-web:(OI)(CI)(RX)'
-if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the directory' }
-& icacls.exe $key /grant:r 'NT SERVICE\ragon-public-web:(R)'
-if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the key' }
-# Fail closed: read the rights back; anyone but the service account and the administrators
-# on the key or the directory removes the service again.
-$allowed = @($account, 'BUILTIN\Administrators')
-foreach ($item in @($dir, $key)) {
-  foreach ($ace in (Get-Acl -LiteralPath $item).Access) {
-    if ($ace.IsInherited -or ($allowed -notcontains $ace.IdentityReference.Value)) {
-      & sc.exe delete $name | Out-Null
-      throw ('unexpected access on ' + $item + ': ' + $ace.IdentityReference.Value)
-    }
-  }
-}
-foreach ($item in @($dir, $key)) {
-  if ((Get-Acl -LiteralPath $item).Owner -ne 'BUILTIN\Administrators') {
-    & sc.exe delete $name | Out-Null
-    throw ('unexpected owner on ' + $item)
-  }
+try {
+  & sc.exe sidtype $name unrestricted | Out-Null
+  & sc.exe privs $name SeChangeNotifyPrivilege | Out-Null
+  & sc.exe failure $name reset= 86400 actions= restart/10000/restart/10000/restart/60000 | Out-Null
+  Invoke-Icacls $dir /grant:r ('*' + $serviceSid + ':(OI)(CI)(RX)') /Q
+  Invoke-Icacls $key /grant:r ('*' + $serviceSid + ':(R)') /Q
+  # Fail closed: read every right back before the service may start.
+  Assert-Closed
+} catch {
+  & sc.exe delete $name | Out-Null
+  throw
 }
 Start-Service -Name $name
 Write-Output 'ragon-public-web-ready'

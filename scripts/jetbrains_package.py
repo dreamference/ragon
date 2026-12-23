@@ -38,7 +38,8 @@ UPLOAD_URL = "https://plugins.jetbrains.com/plugin/uploadPlugin"
 TOKEN_ENV = "JETBRAINS_MARKETPLACE_TOKEN"
 ROOT = Path(__file__).resolve().parent.parent
 PROPERTIES = ROOT / "ide/jetbrains/gradle.properties"
-SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+# A release version as release.yml accepts it: three numbers or four (0.9.12.1), then a prerelease tail.
+RELEASE_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\.\d+)?(?:-([0-9A-Za-z.-]+))?$")
 # A file with one of these names in the zip is a leaked secret or build debris.
 FORBIDDEN = re.compile(r"(^|/)(\.env|id_rsa|id_ed25519|private[-_]?key[^/]*|[^/]*\.(pem|key|p12|jks))$", re.I)
 # The IDE brings its own Kotlin standard library; the plugin must not ship a second one.
@@ -53,7 +54,7 @@ class PackagingError(Exception):
 def parse_version(text: str) -> tuple[str, str]:
     """Return (version, channel). `v` is stripped; a prerelease tail names the channel."""
     text = text.strip().removeprefix("v")
-    m = SEMVER.match(text)
+    m = RELEASE_VERSION.match(text)
     if not m:
         raise PackagingError(f"not a release version: {text!r}")
     pre = m.group(4)

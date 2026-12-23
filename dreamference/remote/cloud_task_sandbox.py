@@ -56,6 +56,7 @@ class Sandbox:
             return all(self.which(tool) for tool in LINUX_TOOLS)
         try:
             if self.mac:
+                plat.check_mac_sandbox()
                 plat.check_host_tool(plat.DARWIN, self.ragon)
                 return bool(self.exists(plat.SANDBOX_EXEC))
             if self.windows:
@@ -80,6 +81,8 @@ class Sandbox:
 
     def wrap(self, space: Space, command: list[str]) -> list[str]:
         """The command inside the platform's sandbox; SandboxUnavailableError where there is none."""
+        if self.mac:
+            plat.check_mac_sandbox()
         if self.mac or self.windows:
             command = plat.task_tool(self.platform, command, self.ragon)
         if self.mac:

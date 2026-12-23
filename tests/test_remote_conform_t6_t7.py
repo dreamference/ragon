@@ -10,7 +10,7 @@ import asyncio
 import json
 
 import pytest
-from remote_conform import binary
+from remote_conform import server_binary
 from test_model_gate_session_ws import quiet, signed_in  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.installed_binary
@@ -74,7 +74,7 @@ async def three_clients(attach, home, model):
 
 
 def test_t6_three_clients_fan_out_and_the_first_approval_wins(tmp_path, quiet, signed_in):  # noqa: F811
-    codex = binary("codex")
+    codex = server_binary()
     direct, gated = _both_with_folder(codex, tmp_path, three_clients)
     assert direct == gated, (direct, gated)
     assert direct["resolved_to_all"] == {"first": True, "second": True, "third": True}
@@ -122,7 +122,7 @@ async def reconnect(attach, home, model):
 
 
 def test_t7_a_new_client_resumes_and_gets_the_pending_approval(tmp_path, quiet, signed_in):  # noqa: F811
-    codex = binary("codex")
+    codex = server_binary()
     direct, gated = _both_with_folder(codex, tmp_path, reconnect)
     assert direct == gated, (direct, gated)
     assert direct == {

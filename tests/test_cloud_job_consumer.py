@@ -156,6 +156,157 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     assert list((tmp_path / "spaces").iterdir()) == []
 
 
+@pytest.fixture
+def starting_checkout(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+
+    def git(*args, stdin=None):
+        return subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=source,
+            input=stdin,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    git("init", "--initial-branch=main")
+    file = source / "fixture.txt"
+    file.write_text("committed\n")
+    git("add", "fixture.txt")
+    git(
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    file.write_text("local change\n")
+    return source, git, git("diff", "--binary")
+
+
+def starting_diff_node(source):
+    seen = []
+
+    def step(argv, *, cwd, env, stdin, timeout):
+        if argv[0] == "podman":
+            argv = argv[argv.index("ragon-task-base") + 1 :]
+        if argv[0] == "ragon":
+            file = Path(cwd) / "fixture.txt"
+            seen.append((Path(cwd), file.read_text(), stdin))
+            with file.open("a") as out:
+                out.write("task change\n")
+            return Result(0, "done")
+        if "clone" in argv:
+            # Only the disposable committed repository is visible to the node fixture.
+            argv = ["git", "clone", "--no-local", "--branch", "main", str(source), "."]
+        child = subprocess.run(
+            argv, cwd=cwd, env=env, input=stdin, text=True, capture_output=True, timeout=timeout
+        )
+        return Result(child.returncode, child.stdout, child.stderr)
+
+    def factory(_state, jobs_root):
+        sandbox = Sandbox(platform="linux", which=lambda tool: f"/bin/{tool}")
+        isolation = Isolation(str(jobs_root), lambda _ns: True, lambda _ns: None)
+        return NodeJob(isolation, sandbox, step)
+
+    return factory, seen
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("mode", ["on", "off", "default", "unapplicable"])
+def test_cloud_task_starting_diff(tmp_path, monkeypatch, starting_checkout, mode):
+    source, git, starting_patch = starting_checkout
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    (primary / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+    if mode != "default":
+        flag = "false" if mode == "off" else "true"
+        (primary / "config.toml").write_text(f"[features]\nremote_sessions = {flag}\n")
+    tasks = CloudTasks(str(primary))
+    env = tasks.add_environment("fixture", REPO)
+    patch = (
+        starting_patch if mode != "unapplicable" else starting_patch.replace("-committed", "-wrong")
+    )
+    prompt = "Append to the fixture."
+    request = {
+        "new_task": {"environment_id": env, "branch": "main"},
+        "input_items": [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"content_type": "text", "text": prompt}],
+            },
+            {"type": "pre_apply_patch", "output_diff": {"diff": patch}},
+        ],
+    }
+    code, created = tasks.answer("fixture", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    assert code == 200
+    task_id = created["id"]
+
+    started_units = install_fake_units(monkeypatch, tmp_path)
+    secondary = tmp_path / "secondary"
+    write_secondary_state(secondary)
+
+    async def place(_user):
+        return "sec-1"
+
+    async def launch(_node, job):
+        return CloudTasks(str(secondary)).spool(job)
+
+    assert run(tasks.dispatch("fixture", task_id, place, launch))
+    assert "starting_diff" not in tasks.load()["tasks"][task_id]
+
+    def send(_state, envelope):
+        return tasks.report("sec-1", task_id, envelope["secret"], envelope["report"])[0]
+
+    factory, seen = starting_diff_node(source)
+    set_unit_seams(factory, send)
+    spaces = tmp_path / "spaces"
+    consumer = CloudJobConsumer(secondary, jobs_root=spaces, admin_bin="/bin/true")
+    assert consumer.tick()["started"] == 1
+    (admin_id,) = started_units
+    queued = AdminJobs.read(admin_id)
+    enabled = mode in {"on", "unapplicable"}
+    assert queued["inputs"].get("starting_diff") == (SECRET_PLACEHOLDER if enabled else None)
+    AdminRunner.execute_job(admin_id)
+    code, details = tasks.answer("fixture", "GET", f"wham/tasks/{task_id}", {}, b"")
+    assert code == 200
+    assert list(spaces.iterdir()) == []
+
+    check_starting_diff_result(source, git, seen, details, mode)
+
+
+def check_starting_diff_result(source, git, seen, details, mode):
+    if mode == "unapplicable":
+        assert seen == []
+        assert details["current_diff_task_turn"] is None
+        assert details["current_assistant_turn"]["error"]["message"] == (
+            "The starting patch could not be applied."
+        )
+        return
+
+    ((cwd, initial, seen_prompt),) = seen
+    assert cwd.is_relative_to(source.parent / "spaces")
+    assert seen_prompt == "Append to the fixture."
+    assert initial == ("local change\n" if mode == "on" else "committed\n")
+    turn = details["current_diff_task_turn"]
+    assert turn["turn_status"] == "completed"
+    diff_item = turn["output_items"][-1]
+    assert diff_item["type"] == "pr"
+    result = diff_item["output_diff"]["diff"]
+    file = source / "fixture.txt"
+    if mode != "on":
+        file.write_text("committed\n")
+    git("apply", "--check", "-", stdin=result)
+    git("add", "fixture.txt")  # --3way expects the index and worktree to agree.
+    git("apply", "--3way", "-", stdin=result)
+    assert file.read_text() == initial + "task change\n"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_path, monkeypatch):
     started_units = install_fake_units(monkeypatch, tmp_path)
@@ -214,6 +365,25 @@ def test_terminal_rejection_and_expiry_clean_up_held_reports(tmp_path):
         clock=lambda: now[0],
     )
     assert consumer.tick() == {"started": 0, "delivered": 0}
+    assert list((state_dir / REPORTS_DIR).glob("*.json")) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_a_report_the_primary_answers_401_is_kept_for_the_next_round(tmp_path):
+    """A newer primary refuses a node without the signed digest; the report waits for the update."""
+    state_dir = tmp_path / "gate"
+    write_secondary_state(state_dir)
+    assert persist_report(state_dir, "task_wait", "s" * 32, {"status": "completed"}, now=1000.0)
+    answers = [401, 200]
+    consumer = CloudJobConsumer(
+        state_dir,
+        admin_bin="/bin/true",
+        sender=lambda _sd, _env: answers.pop(0),
+        clock=lambda: 1001.0,
+    )
+    assert consumer.tick() == {"started": 0, "delivered": 0}
+    assert [f.name for f in (state_dir / REPORTS_DIR).glob("*.json")] == ["task_wait.json"]
+    assert consumer.tick() == {"started": 0, "delivered": 1}
     assert list((state_dir / REPORTS_DIR).glob("*.json")) == []
 
 

@@ -256,6 +256,12 @@ teams = ["release"]
 package = "ragon-node-package"
 paths = ["ragon-rs/node-package/src/"]
 
+[rust."rust:ragon-primary-watchdog"]
+class = "P"
+teams = ["nodes"]
+package = "ragon-primary-watchdog"
+paths = ["ragon-rs/watchdog/src/"]
+
 [rust."rust:ragon-profile"]
 class = "P"
 teams = ["agent"]

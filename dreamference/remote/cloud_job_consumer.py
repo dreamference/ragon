@@ -40,6 +40,7 @@ from dreamference.vllm_server.model_gate_cloud import (
     REPORT_BODY_LIMIT,
     REPORT_PATH,
     SPOOL_DIR,
+    STARTING_DIFF,
     CloudTasks,
 )
 from dreamference.vllm_server.model_gate_placement import SECONDARY, GatePlacement
@@ -385,6 +386,8 @@ def run_unit_job(
     """
     del progress, log
     job = {key: inputs.get(key) for key in JOB_KEYS}
+    if STARTING_DIFF in inputs:
+        job[STARTING_DIFF] = inputs[STARTING_DIFF]
     raw_state = inputs.get("state_dir")
     raw_root = inputs.get("jobs_root")
     if (
@@ -510,7 +513,7 @@ class CloudJobConsumer:
                 "jobs_root": str(self.jobs_root),
             },
             "admin": SYSTEM_ADMIN,
-            "secret_fields": ("report_secret",),
+            "secret_fields": ("report_secret", STARTING_DIFF),
             "cancellable": False,
         }
         try:

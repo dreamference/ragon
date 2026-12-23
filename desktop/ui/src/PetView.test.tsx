@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { PetView, mood, moodText } from "./PetView";
+import { PetPreview, PetView, mood, moodText } from "./PetView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -98,5 +98,21 @@ describe("PetView", () => {
     expect(sent).toContainEqual({ type: "pet/hide" });
     await act(async () => { labels[0].click(); });
     expect(sent).toContainEqual({ type: "pet/open" });
+  });
+});
+
+describe("PetPreview", () => {
+  it("draws the companion at rest in a card, or the picture the app has of the user's own (tracker #977)", async () => {
+    const box = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(box);
+    window.electronBridge = { sendMessageFromView: async () => ({ ...base, image: "data:image/png;base64,AA==" }) } as unknown as typeof window.electronBridge;
+    await act(async () => root.render(<PetPreview size="large" image={null} />));
+    expect(box.querySelector(".pet-preview.size-large .mood-resting svg.pet-mark")).not.toBeNull();
+    expect(box.querySelector("img")).toBeNull();
+    await act(async () => root.render(<PetPreview size="large" image="/pictures/cat.png" />));
+    expect(box.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AA==");
+    await act(async () => root.unmount());
+    box.remove();
+    delete window.electronBridge;
   });
 });

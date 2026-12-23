@@ -88,8 +88,20 @@ def test_workflow_conditions_use_the_caller_event() -> None:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    expected = {"validate", "mac-clients", "build", "suites", "release", "open-vsx", "winget"}
-    assert set(jobs) == expected
+    assert set(jobs) == {
+        "validate",
+        "mac-clients",
+        "build",
+        "suites",
+        "release",
+        "open-vsx",
+        "winget",
+        "jetbrains-marketplace",
+    }
+    # Marketplace versions are permanent: the upload follows the published release.
+    assert jobs["jetbrains-marketplace"]["needs"] == ["release"]
+    assert jobs["jetbrains-marketplace"]["uses"] == "./.github/workflows/jetbrains-plugin.yml"
+    assert jobs["jetbrains-marketplace"]["with"]["upload"] is True
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
     assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
@@ -410,7 +422,7 @@ def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
     report = workflow("release-dry-run.yml")["jobs"]["report"]
-    assert report["needs"] == ["gate", "build", "suites", "e2e-remote"]
+    assert report["needs"] == ["gate", "build", "suites", "e2e-remote", "codex-tests"]
     assert report["if"].startswith("${{ !cancelled()")
     assert report["env"]["TITLE"] == "Release dry run failing"
     run = str(report["steps"][0]["run"])
@@ -420,6 +432,20 @@ def test_the_report_opens_updates_and_closes_one_issue() -> None:
     assert 'gh issue edit "$number"' in run
     assert 'gh issue close "$number"' in run
     assert '"$GITHUB_REF" == "refs/heads/main"' in run
+
+
+def test_a_failing_codex_test_fails_the_dry_run() -> None:
+    dry = workflow("release-dry-run.yml")
+    job = dry["jobs"]["codex-tests"]
+    assert job["needs"] == "gate" and job["runs-on"] == "ubuntu-24.04-arm"
+    test = job["steps"][-1]
+    # The whole suite: no filter narrows it, and nothing swallows its exit code.
+    assert re.fullmatch(
+        r"ragon-admin codex test --jobs 4 --test-threads 4 --memory-max \d+G", test["run"]
+    )
+    for part in (job, *job["steps"]):
+        assert "continue-on-error" not in part
+    assert "needs.codex-tests.result == 'success'" in dry["jobs"]["report"]["env"]["PASSED"]
 
 
 def test_electron_is_fetched_once_before_any_desktop_test() -> None:

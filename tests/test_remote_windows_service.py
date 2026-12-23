@@ -1,12 +1,17 @@
 """The public page's Windows serving path (PUBLIC_WEB row PW15), against stand-ins only.
 
-Nothing runs PowerShell, icacls or netstat: the generated scripts and configuration are pinned by golden
-files under `tests/golden/windows_service/` (regenerate with `RAGON_UPDATE_GOLDEN=1`, read the diff), and
-the checkers read fake tool output laid out as Windows prints it.
+The generated scripts and configuration are pinned by golden files under `tests/golden/windows_service/`
+(regenerate with `RAGON_UPDATE_GOLDEN=1`, read the diff), and the checkers read fake tool output laid out as
+Windows prints it. Where PowerShell is installed, the install script's own checks run on real folders with
+stand-in rights; on Windows, run by an administrator, the script runs up to the service with real ones.
 """
 
 import json
 import os
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,7 +41,6 @@ def _golden(name: str, text: str) -> None:
 def test_goldens() -> None:
     _golden("install.ps1", Service.install_script(BOX, "tunnel"))
     _golden("uninstall.ps1", Service.uninstall_script())
-    _golden("uninstall-purge.ps1", Service.uninstall_script(purge_key=True))
     _golden(
         "service.json",
         Service.service_config(BOX, "tunnel", DIR, "C:\\Windows\\System32\\OpenSSH\\ssh.exe"),
@@ -56,22 +60,6 @@ def test_the_configuration_binds_loopback_and_forwards_only_the_public_ports() -
     assert argv[-1] == f"tunnel@{BOX}"
 
 
-def test_the_install_script_orders_lock_before_key_and_fails_closed() -> None:
-    script = Service.install_script(BOX, "tunnel")
-    assert "$ErrorActionPreference = 'Stop'" in script
-    assert script.index("icacls.exe $dir /inheritance:r") < script.index("ssh-keygen.exe")
-    assert script.index("ssh-keygen.exe") < script.index("icacls.exe $key")
-    assert (
-        script.index("icacls.exe $key")
-        < script.index("New-Service")
-        < script.index("/grant:r 'NT SERVICE")
-    )
-    assert script.index("Get-Acl") < script.index("Start-Service")
-    assert "-StartupType Automatic" in script and "NT SERVICE\\ragon-public-web" in script
-    assert "sc.exe delete $name" in script  # a bad ACL read-back removes the service
-    assert "Everyone" not in script and "Users" not in script
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -86,15 +74,17 @@ def test_the_install_script_orders_lock_before_key_and_fails_closed() -> None:
         {"dns_name": BOX, "ragon": "C:\\a$(x)\\ragon.exe"},
     ],
 )
-def test_bad_inputs_generate_nothing(kwargs) -> None:
-    kwargs = {"tunnel_user": "tunnel", **kwargs}
+def test_bad_inputs_are_refused(kwargs) -> None:
+    defaults = {"tunnel_user": "tunnel", "state_dir": DIR, "ssh": "C:\\ssh.exe"}
+    kwargs = {**defaults, "ragon": "C:\\ragon.exe", **kwargs}
+    with pytest.raises(WindowsServiceError):
+        Service.validate(**kwargs)
     with pytest.raises(WindowsServiceError):
         Service.install_script(**kwargs)
 
 
-def test_uninstall_keeps_the_key_unless_purged() -> None:
+def test_uninstall_keeps_the_key() -> None:
     assert "Remove-Item" not in Service.uninstall_script()
-    assert "Remove-Item" in Service.uninstall_script(purge_key=True)
     with pytest.raises(WindowsServiceError):
         Service.uninstall_script("C:\\a'b")
 
@@ -154,14 +144,8 @@ def test_key_acl_accepts_read_forms(rights: str) -> None:
     )
 
 
-def test_script_line_endings_are_all_crlf_and_owner_is_checked() -> None:
-    for text in (
-        Service.install_script(BOX, "tunnel"),
-        Service.uninstall_script(),
-        Service.uninstall_script(purge_key=True),
-    ):
-        assert "\n" not in text.replace("\r\n", "")
-    assert ").Owner -ne 'BUILTIN" in Service.install_script(BOX, "tunnel")
+def test_script_line_endings_are_all_crlf() -> None:
+    assert "\n" not in Service.uninstall_script().replace("\r\n", "")
 
 
 def test_key_acl_refuses_write_for_the_service_and_unreadable_output() -> None:
@@ -248,3 +232,170 @@ def test_a_port_or_pid_of_thousands_of_ascii_digits_is_unreadable_not_a_crash() 
     ):
         with pytest.raises(WindowsServiceError, match="unreadable netstat line"):
             Service.listening_sockets(line)
+
+
+def test_the_service_sid_is_the_one_windows_derives() -> None:
+    # The SID Windows documents for its own TrustedInstaller service.
+    documented = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+    assert Service.service_sid("TrustedInstaller") == documented
+
+
+def test_the_service_runs_the_operation_the_supervisor_has() -> None:
+    source = (
+        Path(__file__).parents[1] / "ragon-rs" / "supervisor" / "src" / "public_service.rs"
+    ).read_text(encoding="utf-8")
+    [operation] = re.findall(r'pub const COMMAND: &str = "([a-z-]+)";', source)
+    [name] = re.findall(r'pub const SERVICE_NAME: &str = "([a-z-]+)";', source)
+    line = Service.command_line("C:\\ragon.exe", DIR)
+    assert line == f'"C:\\ragon.exe" server {operation} --config "{DIR}\\service.json"'
+    assert f"NT SERVICE\\{name}" == SERVICE_ACCOUNT
+    assert line in Service.install_script(BOX, "tunnel", ragon="C:\\ragon.exe")
+
+
+def test_the_install_script_checks_the_directory_before_the_key_and_again_before_the_start() -> (
+    None
+):
+    lines = Service.install_script(BOX, "tunnel").split("\r\n")
+    steps = [
+        "Assert-Parents",
+        "if (-not (Test-Path -LiteralPath $dir)) { New-ClosedDirectory }",
+        "Assert-Closed",
+        "  $made = Start-Process",
+        "Invoke-Icacls (Join-Path $dir '*') /reset /Q",
+        "Invoke-Icacls $key /inheritance:r",
+        "Assert-Closed",
+        "New-Service ",
+        "  Invoke-Icacls $key /grant:r",
+        "  Assert-Closed",
+        "  & sc.exe delete $name",
+        "Start-Service ",
+    ]
+    at = -1
+    for step in steps:
+        at = next(i for i in range(at + 1, len(lines)) if lines[i].startswith(step))
+
+
+POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
+ADMINS, SYSTEM, USERS = "S-1-5-32-544", "S-1-5-18", "S-1-5-32-545"
+# Rights of the stand-in: who owns an item and who has an entry on it, by the item's name.
+STANDIN_ACL = r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+$admins = 'S-1-5-32-544'; $system = 'S-1-5-18'; $serviceSid = $env:T_SERVICE; $installer = 'S-1-5-80-1'
+$dir = $env:T_DIR
+$rights = $env:T_RIGHTS | ConvertFrom-Json
+function Get-Acl([string]$LiteralPath) {
+  $one = $rights.PSObject.Properties[(Split-Path -Leaf $LiteralPath)]
+  $one = if ($one) { $one.Value } else { [pscustomobject]@{ owner = $admins; who = @($admins); protected = $true } }
+  $acl = [pscustomobject]@{ AreAccessRulesProtected = $one.protected; One = $one }
+  $acl | Add-Member ScriptMethod GetOwner { [pscustomobject]@{ Value = $this.One.owner } }
+  $acl | Add-Member ScriptMethod GetAccessRules {
+    foreach ($sid in $this.One.who) { [pscustomobject]@{ IdentityReference = [pscustomobject]@{ Value = $sid } } }
+  }
+  return $acl
+}
+"""
+
+
+def _entry(owner: str = ADMINS, who: tuple[str, ...] = (ADMINS,), protected: bool = True) -> dict:
+    return {"owner": owner, "who": list(who), "protected": protected}
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="PowerShell is not installed")
+@pytest.mark.parametrize(
+    ("rights", "extra", "refusal"),
+    [
+        ({}, "", None),
+        ({"state": _entry(SYSTEM), "service.json": _entry(protected=False)}, "", None),
+        ({"state": _entry(who=(ADMINS, "service"))}, "", None),
+        ({"state": _entry(who=(ADMINS, USERS))}, "", f"{USERS} has access to"),
+        ({"tunnel_ed25519": _entry(who=(ADMINS, USERS))}, "", f"{USERS} has access to"),
+        ({"state": _entry("S-1-5-21-1")}, "", "is owned by S-1-5-21-1"),
+        ({"service.json": _entry("S-1-5-21-1")}, "", "is owned by S-1-5-21-1"),
+        ({"state": _entry(protected=False)}, "", "takes access from the folder above it"),
+        ({"above": _entry("S-1-5-21-1")}, "", "could swap the state directory"),
+        ({}, "folder", "is a folder"),
+        ({}, "link", "is a link"),
+    ],
+)
+def test_the_install_script_refuses_a_directory_others_could_reach(
+    tmp_path: Path, rights: dict, extra: str, refusal: str | None
+) -> None:
+    script = Service.install_script(BOX, "tunnel")
+    end = script.index("if (-not (Test-Path -LiteralPath $ssh))")
+    checks = script[script.index("function Get-Problems") : end]
+    state = tmp_path / "above" / "state"
+    state.mkdir(parents=True)
+    for name in ("tunnel_ed25519", "service.json"):
+        (state / name).write_text("x")
+    if extra == "folder":
+        (state / "more").mkdir()
+    elif extra == "link":
+        try:
+            (state / "more").symlink_to(tmp_path / "elsewhere")
+        except OSError:
+            pytest.skip("this account may not make links")
+    sid = Service.service_sid("ragon-public-web")
+    program = tmp_path / "checks.ps1"
+    program.write_text(
+        STANDIN_ACL + checks + "\r\nAssert-Parents\r\nAssert-Closed\r\nWrite-Output 'closed'\r\n"
+    )
+    done = subprocess.run(
+        [str(POWERSHELL), "-NoProfile", "-NonInteractive", "-File", str(program)],
+        env={
+            **os.environ,
+            "NO_COLOR": "1",
+            "T_DIR": str(state),
+            "T_SERVICE": sid,
+            "T_RIGHTS": json.dumps(rights).replace('"service"', f'"{sid}"'),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    said = " ".join(re.sub(r"\x1b\[[0-9;]*m|\n\s*\|", " ", done.stdout + done.stderr).split())
+    if refusal is None:
+        assert (done.returncode, done.stdout.strip()) == (0, "closed"), said
+    else:
+        assert done.returncode != 0 and "closed" not in done.stdout.split(), said
+        assert refusal in said
+
+
+def _is_windows_admin() -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+@pytest.mark.skipif(not _is_windows_admin(), reason="needs Windows and an administrator")
+@pytest.mark.parametrize("found", ["nothing", "closed", "open"])
+def test_the_install_script_makes_a_key_only_in_a_closed_directory(
+    tmp_path: Path, found: str
+) -> None:
+    """The real script up to the service, with the rights Windows keeps."""
+    state = Path(os.path.realpath(tmp_path)) / "state"
+    script = Service.install_script(BOX, "tunnel", state_dir=str(state))
+    program = tmp_path / "install.ps1"
+    program.write_bytes(script[: script.index("# The service: automatic start")].encode())
+    run = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(program)]
+    if found != "nothing":
+        first = subprocess.run(run, capture_output=True, text=True, check=False, timeout=120)
+        assert first.returncode == 0, first.stdout + first.stderr
+    if found == "open":
+        (state / "tunnel_ed25519").unlink()
+        subprocess.run(["icacls", str(state), "/grant", f"*{USERS}:(OI)(CI)(RX)"], check=True)
+    done = subprocess.run(run, capture_output=True, text=True, check=False, timeout=120)
+    key = state / "tunnel_ed25519"
+    if found == "open":
+        assert done.returncode != 0 and not key.exists(), done.stdout + done.stderr
+        return
+    assert done.returncode == 0, done.stdout + done.stderr
+    for path in (state, key):
+        shown = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=True)
+        assert Service.key_acl_violations(shown.stdout, str(path)) == []
+    opened = ["ssh-keygen", "-y", "-P", "", "-f", str(key)]
+    public = subprocess.run(opened, capture_output=True, text=True, check=True).stdout
+    assert public.startswith("ssh-ed25519 ")

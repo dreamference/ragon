@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.remote import RemotePublicRoute
+from dreamference.remote import RemoteBox, RemotePublicRoute
 
 HAPROXY = shutil.which("haproxy")
 SECRET = "0123456789abcdef" * 4
@@ -99,6 +99,39 @@ def _assert_shared_cap(
                 assert client.recv(1) == b"", f"connection {number} was not closed"
 
 
+@pytest.mark.parametrize("over_tls", [True, False], ids=["tls", "http"])
+def test_the_header_the_real_haproxy_sends_carries_the_route_secret(tmp_path, over_tls: bool):
+    """The bytes on the tunnel, read by the reference of the node's listener."""
+    assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
+    hello = _client_hello("home.example.net")
+    request = hello if over_tls else b"GET / HTTP/1.0\r\n\r\n"
+    with ExitStack() as stack:
+        tunnel, tls, http = (
+            stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)
+        )
+        tunnel.settimeout(10)
+        path = tmp_path / "haproxy.cfg"
+        path.write_text(_loopback_config(tls, http, tunnel))
+        fds = (tls.fileno(), http.fileno())
+        relay = stack.enter_context(
+            subprocess.Popen([HAPROXY, "-db", "-f", str(path)], pass_fds=fds)
+        )
+        stack.callback(relay.terminate)
+        address = (tls if over_tls else http).getsockname()
+        client = stack.enter_context(socket.create_connection(address, timeout=10))
+        client.sendall(request)
+        upstream = stack.enter_context(tunnel.accept()[0])
+        upstream.settimeout(10)
+        received = b""
+        while not received.endswith(request):
+            part = upstream.recv(4096)
+            assert part, f"the relay closed after {received!r}"
+            received += part
+        header, rest = RemotePublicRoute.read_proxy_v2(received, "127.0.0.1", SECRET)
+        assert (header.source, header.source_port) == client.getsockname()
+        assert rest == request
+
+
 @pytest.mark.parametrize("http_first", [False, True], ids=["tls-overflow", "http-overflow"])
 def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: bool) -> None:
     assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
@@ -120,3 +153,9 @@ def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: b
         tls.close()
         http.close()
         _assert_shared_cap(stack, tunnel, routes)
+
+
+@pytest.mark.parametrize("hooks_name", [None, "hooks.example.net"])
+def test_the_relay_box_configuration_is_accepted_by_the_real_haproxy(tmp_path, hooks_name):
+    result = _check(tmp_path, RemoteBox.haproxy_config("relay.example.org", hooks_name))
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,7 @@ pub struct Env {
     /// The launcher creates this file when the user presses the skip key.
     pub skip_file: PathBuf,
     pub cap_chars: usize,
+    pub short_context: bool,
 }
 
 impl Env {
@@ -84,7 +85,15 @@ impl Env {
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
             cap_chars: packet::DEFAULT_CAP_CHARS,
+            short_context: false,
         }
+    }
+
+    pub fn set_short_context(&mut self, settings: &toml::Table) {
+        self.short_context = settings.get("features")
+            .and_then(|features| features.get("advisor_short_context"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
     }
 
     pub fn from_process() -> Env {
@@ -155,13 +164,16 @@ fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
+fn consult(env: &Env, system: &'static str, user: Option<String>) -> Result<Answer, Ended> {
     let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
     }
     let mut endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http(s) node address"))?;
+    if env.airgap && !crate::lan::is_local(&endpoint.host) {
+        return Err(ended("skipped", "air-gap is on: the paired advisor address is outside the local network"));
+    }
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
@@ -184,6 +196,7 @@ fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
     let _ = std::fs::remove_file(&env.skip_file);
     let (tx, rx) = mpsc::channel();
     let queue_wait = env.queue_wait;
+    let short_context = env.short_context;
     let work = move || {
         let model = match model {
             Some(model) => model,
@@ -193,7 +206,7 @@ fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
         loop {
-            let content = match client::complete_with_timeout(&endpoint, &model, packet::SYSTEM_PROMPT, &user_text, 700, remaining()?) {
+            let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, remaining()?) {
                 Ok(content) => content,
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
@@ -207,7 +220,11 @@ fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
                 Ok(answer) => return Ok(answer),
                 Err(_) if retry => return Err(ended("invalid", format!("invalid answer after one retry: {content}"))),
                 Err(why) => {
-                    user_text.push_str(&format!("\n\nYour last answer was invalid ({why}). Reply with the JSON object only."));
+                    if short_context {
+                        user_text.push_str(packet::SHORT_RETRY);
+                    } else {
+                        user_text.push_str(&format!("\n\nYour last answer was invalid ({why}). Reply with the JSON object only."));
+                    }
                     retry = true;
                 }
             }
@@ -252,7 +269,21 @@ fn wait_for_answer(
 }
 
 fn git_head(cwd: &Path) -> String {
-    Command::new("git").args(["rev-parse", "HEAD"]).current_dir(cwd).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    ragon_safegit::output(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce() -> Option<String>) -> (Result<Answer, Ended>, u128) {
+    let (system, user) = if env.short_context {
+        match packet::short(items, question) {
+            Ok(user) => (packet::SHORT_SYSTEM_PROMPT, Some(user)),
+            Err(why) => return (Err(ended("skipped", why)), 0),
+        }
+    } else {
+        (packet::SYSTEM_PROMPT, full())
+    };
+    let started = Instant::now();
+    let result = consult(env, system, user);
+    (result, started.elapsed().as_millis())
 }
 
 #[derive(Default)]
@@ -320,13 +351,14 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
     Ok(Diff { text: head, hash: format!("{hash:016x}") })
 }
 
+/// The hooks run outside the sandbox in a checkout whose config the agent can write, so git goes
+/// through `ragon_safegit`, which starts none of the programs that config names.
 fn git_diff(cwd: &Path, head: &str) -> Diff {
-    let mut command = Command::new("git");
-    command.arg("diff");
+    let mut args = vec!["diff"];
     if !head.is_empty() {
-        command.arg(head);
+        args.push(head);
     }
-    let Ok(mut child) = command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = ragon_safegit::command(cwd, &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return Diff::default();
     };
     let captured = capture_diff(child.stdout.take().expect("piped git stdout"));
@@ -410,10 +442,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     let (kind, consult_kind, round, question, event_name) = match event {
         Event::PostToolUse => match gate::stuck(&items, &state) {
             Some(Consult::Stuck { key, round, prior }) => {
-                let question = match &prior {
-                    Some(advice) => format!("{} Your earlier advice was followed and the command `{key}` still fails. Your earlier advice was:\n{advice}\nWhat did it miss?", packet::QUESTION_STUCK),
-                    None => format!("{} The command `{key}` has failed three times.", packet::QUESTION_STUCK),
-                };
+                let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
             }
             Some(Consult::Exhausted { key }) => {
@@ -451,11 +480,9 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     };
 
     let current_diff = diff();
-    let ledger_text = ledger(&rollout_text, &cwd);
-    let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars });
-    let started = Instant::now();
-    let result = consult(env, user);
-    let millis = started.elapsed().as_millis();
+    let (result, millis) = consult_packet(env, &items, &question, || packet::build(&Inputs {
+        items: &items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
+    }));
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
     state.consult_at = items.len();
@@ -509,11 +536,9 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
     let store = Store::new(&env.home);
-    let diff = git_diff(cwd, "HEAD");
-    let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff.text, question, cap_chars: env.cap_chars });
-    let started = Instant::now();
-    let result = consult(env, user);
-    let millis = started.elapsed().as_millis();
+    let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD").text, question, cap_chars: env.cap_chars,
+    }));
     match result {
         Ok(answer) => {
             store.record_call("manual", "manual", 1, "answered", millis);

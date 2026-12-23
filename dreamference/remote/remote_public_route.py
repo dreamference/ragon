@@ -61,12 +61,15 @@ PUBLIC_HTTP_TUNNEL_PORT: Final[int] = 8480
 BOX_HTTP_PORT: Final[int] = 80
 NODE_PUBLIC_PORT: Final[int] = 3443
 NODE_HTTP_PORT: Final[int] = 3480
-# The route secret (PW-10): the PROXY v2 TLV type haproxy adds on the public route (the custom range
-# 0xE0 to 0xEF) and the node's listener checks (`ROUTE_TLV` in ragon-rs/web/src/public.rs), its
-# length in hex characters (32 random bytes) and the file on the node that holds it (the name
-# `SECRET_FILE` of the listener's loader).
-ROUTE_TLV_TYPE: Final[str] = "0xE0"
-_ROUTE_TLV_KIND: Final[int] = 0xE0
+# The route secret (PW-10): the PROXY v2 TLV type haproxy adds on the public route and the node's
+# listener checks (`ROUTE_TLV` in ragon-rs/web/src/public.rs), its length in hex characters (32
+# random bytes) and the file on the node that holds it (the name `SECRET_FILE` of the listener's
+# loader). The type is the unique id's, which haproxy sends since 2.2. A box set up before that
+# sends the secret as the custom type 0xE0, which only haproxy 2.9 and newer can.
+_ROUTE_TLV_KIND: Final[int] = 0x05
+_ROUTE_TLV_KIND_BEFORE: Final[int] = 0xE0
+# The oldest haproxy that can send the secret.
+HAPROXY_MINIMUM: Final[str] = "2.2"
 ROUTE_SECRET_HEX: Final[int] = 64
 ROUTE_SECRET_FILE: Final[str] = "route-secret"
 ROUTE_SECRET_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
@@ -246,7 +249,8 @@ class RemotePublicRoute:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
             refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
-            add the credential with the server option `set-proxy-v2-tlv-fmt` (PW-10).
+            add the credential as the header's unique id (PW-10): the frontend's
+            `unique-id-format` is the secret and the server sends it.
 
         Raises:
             PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
@@ -259,6 +263,7 @@ class RemotePublicRoute:
         # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
         # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
         # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
+        tunnel_options = "send-proxy-v2 proxy-v2-options unique-id"
         logging_lines = ["    log global", "    option tcplog"] if box_log else ["    no log"]
         return "\n".join(
             [
@@ -278,6 +283,7 @@ class RemotePublicRoute:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
@@ -287,6 +293,7 @@ class RemotePublicRoute:
                 "    default_backend refuse",
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
+                f"    unique-id-format {secret}",
                 *_SOURCE_LIMITS,
                 "    timeout client 30s",
                 "    default_backend public_http",
@@ -300,12 +307,10 @@ class RemotePublicRoute:
                     else []
                 ),
                 "backend public",
-                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2 "
-                f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
+                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} {tunnel_options}",
                 "backend public_http",
                 "    timeout server 30s",
-                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2 "
-                f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
+                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} {tunnel_options}",
                 "backend refuse",
                 "    tcp-request content reject",
                 "",
@@ -389,7 +394,11 @@ if ! command -v haproxy >/dev/null; then
         dnf install -y -q haproxy
     fi
 fi
-haproxy -c -q -f "$stage"/haproxy.cfg
+if ! haproxy -c -q -f "$stage"/haproxy.cfg; then
+    echo "The box's haproxy refuses the public route's configuration; the old one stays." >&2
+    echo "The route needs HAProxy {HAPROXY_MINIMUM} or newer; the box has: $(haproxy -v 2>&1 | head -n 1)" >&2
+    exit 1
+fi
 if [ ! -d "$state/original" ]; then
     if grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
     saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
@@ -720,7 +729,7 @@ echo {PUBLIC_REMOVED_MARK}
         Args:
             source: The client's address and port.
             destination: The address and port the client connected to.
-            route_secret: When given, added as the route TLV 0xE0 (what `set-proxy-v2-tlv-fmt` does).
+            route_secret: When given, added as the unique id's TLV (what `proxy-v2-options unique-id` does).
 
         Returns:
             bytes: The header; no extension without `route_secret`.
@@ -741,13 +750,13 @@ echo {PUBLIC_REMOVED_MARK}
         return PROXY_V2_SIGNATURE + struct.pack("!BBH", _PROXY_V2_PROXY, family, len(body)) + body
 
     @staticmethod
-    def _route_tag(secret: str | None) -> bytes:
+    def _route_tag(secret: str | None, kind: int = _ROUTE_TLV_KIND) -> bytes:
         """Serialize the optional private route TLV."""
         if secret is None:
             return b""
         if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
             raise PublicRouteError("no usable route credential")
-        return struct.pack("!BH", _ROUTE_TLV_KIND, len(secret)) + secret.encode("ascii")
+        return struct.pack("!BH", kind, len(secret)) + secret.encode("ascii")
 
     @classmethod
     def read_proxy_v2(
@@ -758,8 +767,8 @@ echo {PUBLIC_REMOVED_MARK}
         Args:
             data: The first bytes the listener received.
             peer_host: The address of the TCP peer that sent them (the tunnel's end).
-            route_secret: When given, the header must carry exactly one TLV, 0xE0, equal to it (the
-                node's listener); when None no extension is accepted.
+            route_secret: When given, the header must carry exactly one TLV, the unique id or the older
+                0xE0, equal to it (the node's listener); when None no extension is accepted.
 
         Returns:
             tuple[ProxyHeader, bytes]: The real client and the bytes after the header.
@@ -789,7 +798,9 @@ echo {PUBLIC_REMOVED_MARK}
         if length != address_length + len(tag) or len(data) < _PROXY_V2_FIXED + length:
             raise PublicRouteError("the PROXY header has an unexpected length")
         end = _PROXY_V2_FIXED + address_length
-        if not hmac.compare_digest(data[end : _PROXY_V2_FIXED + length], tag):
+        sent = data[end : _PROXY_V2_FIXED + length]
+        before = cls._route_tag(route_secret, _ROUTE_TLV_KIND_BEFORE)
+        if not (hmac.compare_digest(sent, tag) or hmac.compare_digest(sent, before)):
             raise PublicRouteError("the route credential is missing or wrong")
         body = data[_PROXY_V2_FIXED:end]
         size = 4 if family == _PROXY_V2_TCP4 else 16

@@ -44,6 +44,7 @@ async def direct(codex, tmp_path, scenario, items=None, approval="never"):
         with app_server(
             codex, home, "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token",
             "--ws-token-file", str(token_file), wait_for=lambda: listens(port),
+            model_port=model.port,
         ):  # fmt: skip
             return await scenario(attach, home, model)
     finally:
