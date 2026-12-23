@@ -430,7 +430,18 @@ def test_the_policy_decides_like_the_pseudocode() -> None:
             assert list(step.expired) == expired, where
             assert places == reference.positions(), where
         rules += reference.rules
-    every = {"1", "2a", "2a on the primary", "2b", "2c", "3", "3 with a waiting load", "4", "5"}
+    every = {
+        "1",
+        "2a",
+        "2a on the primary",
+        "2a by the start",
+        "2b",
+        "2c",
+        "3",
+        "3 with a waiting load",
+        "4",
+        "5",
+    }
     assert {rule for rule, count in rules.items() if count >= 20} >= every | {
         "expired",
         "cap below running",

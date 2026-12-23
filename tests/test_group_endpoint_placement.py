@@ -506,13 +506,23 @@ def test_a_node_without_histories_is_no_home_for_a_start(how: str) -> None:
 
 def test_starts_that_never_come_back_push_no_session_out() -> None:
     door = Door(a=9)
-    door.policy._table, door.policy._starts = StickyTable(max_entries=3), StickyTable(max_entries=3)
+    door.policy._table._max_entries = door.policy._starts._max_entries = 3
     door.policy.end(door.send(session="s")[0])
     door.send(session=ConversationStart("long", later=False))
     for number in range(50):
         door.policy.end(door.send(session=ConversationStart(f"once-{number}", later=False))[0])
-    assert len(door.policy._starts) == 3
+    assert (len(door.policy._table), len(door.policy._starts)) == (1, 3)
     door.ready("b", 9)
     assert door.send(session="s")[1:] == ("a", HOME)
     assert door.send(session=ConversationStart("long", later=True))[1:] == ("a", HOME)
     assert door.send(session=ConversationStart("once-0", later=True))[1:] == ("b", LEAST_LOADED)
+
+
+def test_the_starts_go_back_to_their_size_after_a_burst() -> None:
+    door = Door(a=9)
+    door.policy._starts._max_entries = 2
+    burst = [door.send(session=ConversationStart(f"{n}", later=False))[0] for n in range(5)]
+    assert len(door.policy._starts) == 5
+    for request_id in burst:
+        door.policy.end(request_id)
+    assert len(door.policy._starts) == 2
