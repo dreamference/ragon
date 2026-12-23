@@ -519,10 +519,6 @@ def test_a_hand_run_needs_the_build_of_a_clean_commit(tmp_path: Path, fault: str
     assert not built.records.exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #1347: listing the engine's cases walks every folder above the checkout",
-)
 def test_listing_the_engines_cases_stops_at_the_checkout(tmp_path: Path) -> None:
     engine = tmp_path / "engine"
     commit = engine_with(engine, FOUR_CASES)
