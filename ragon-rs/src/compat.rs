@@ -404,8 +404,16 @@ fn doctor_lines(resolved: &Resolved) -> Vec<String> {
 /// The one start-up line of a TUI session in the mode: what it read from Claude Code's files.
 pub fn read_summary(dir: &Path, codex_home: &Path, hooks: &crate::compat_hooks::Plan, agents: usize, agent_notes: usize, mcp: usize) -> String {
     let memory = crate::compat_memory::read(&crate::compat_memory::Places::for_dir(dir, Some(codex_home)));
-    let hook_count: usize =
-        hooks.groups.iter().flat_map(|group| &group.handlers).filter(|handler| handler.command.contains(" compat hook-shim ")).count();
+    let hook_count = hooks
+        .groups
+        .iter()
+        .flat_map(|group| &group.handlers)
+        .filter(|handler| {
+            let shim = " compat hook-shim ";
+            handler.command.contains(shim)
+                || crate::compaction::decode_windows_hook_script(&handler.command).is_some_and(|script| script.contains(shim))
+        })
+        .count();
     let notes = memory.notes.len() + hooks.notes.len() + agent_notes;
     let mut line = format!(
         "Claude Code files: CLAUDE.md {}, hooks {hook_count}, agents {agents}, MCP servers {mcp}",
