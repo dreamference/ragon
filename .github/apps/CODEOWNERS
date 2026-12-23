@@ -142,6 +142,7 @@
 /tests/test_browser_eval.py                     @dreamference/quality
 /tests/test_desk_pins.py                        @dreamference/quality
 /tests/test_desktop_real_launcher_gate.py       @dreamference/quality
+/tests/test_claude_takeover_binary.py          @dreamference/quality
 /tests/test_desk_bundle_build.py                @dreamference/quality
 /tests/test_night_cli_real.py                   @dreamference/quality
 /conftest.py                                    @dreamference/quality
@@ -187,11 +188,13 @@
 /ragon-rs/desk/src/undo/workspace.rs              @dreamference/agent
 /contracts/ragon-rs-automations/                 @dreamference/agent
 /contracts/admin-api/                            @dreamference/quality
+/contracts/install-question.json                 @dreamference/release
 /ragon-rs/desk-env/bin/                           @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check.py              @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check_formats.py      @dreamference/agent
 /ragon-rs/desk-env/README.md                      @dreamference/agent
 /tests/test_desk_env.py                          @dreamference/quality
+/tests/test_desk_check_built_bundle.py            @dreamference/quality
 /tests/test_desk_check_real_tools.py              @dreamference/quality
 /tests/test_automation_run_one_real_app_server.py   @dreamference/quality
 /tests/test_heartbeat_real_app_server.py         @dreamference/quality
@@ -200,6 +203,7 @@
 /tests/test_ragon_old_outputs_built.py   @dreamference/quality
 /tests/test_ragon_cloud_attempts.py      @dreamference/quality
 /tests/test_fork_in_thread_list_built.py @dreamference/quality
+/tests/test_ragon_queue_place_built.py   @dreamference/quality
 /tests/test_desk_limits_0911.py                       @dreamference/quality
 /tests/test_safegit_workspace_root.py                    @dreamference/quality
 /ragon-rs/desk-env/pins/                         @dreamference/agent
@@ -237,6 +241,7 @@
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
 /tests/windows/install-setup-checksum.tests.ps1  @dreamference/release
 /tests/windows/signed-release.ps1  @dreamference/release
+/tests/windows/public-tunnel-proof.py            @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
 /.github/workflows/windows-node-proof.yml       @dreamference/quality
 /tests/test_windows_node_proof_workflow.py      @dreamference/quality
@@ -298,7 +303,6 @@
 /tests/test_plugin_mirror_proof.py             @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/mac_clients_stage.py                   @dreamference/release
-/scripts/build_wsl_distribution.py            @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
@@ -970,6 +974,7 @@
 /ragon-rs/web/static/ragon-app-icon.png           @dreamference/web @dreamference/desktop
 /desktop/ui/src/fonts.css                        @dreamference/desktop
 /desktop/ui/src/pause.test.ts                    @dreamference/desktop
+/desktop/ui/src/queueplace.test.tsx              @dreamference/desktop
 /desktop/ui/src/browserCardReads.test.tsx            @dreamference/desktop
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/access-token.json          @dreamference/web @dreamference/security
@@ -1229,7 +1234,6 @@
 /tests/test_audit_runner_gaps_0911_b.py       @dreamference/quality
 /tests/test_clean_browser_installer_gaps_0911_f.py   @dreamference/quality
 /tests/test_context_budget_replay_helpers.py  @dreamference/quality
-/tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
 /tests/test_box_proofs.py                     @dreamference/quality
@@ -1301,6 +1305,7 @@
 /tests/admin_bundle_driver.js  @dreamference/quality
 /tests/test_admin_member_job_browser.py  @dreamference/quality
 /tests/admin_member_job_driver.js  @dreamference/quality
+/tests/admin_member_pages_driver.js  @dreamference/quality
 /tests/test_admin_developer_browser.py  @dreamference/quality
 /tests/admin_developer_driver.js  @dreamference/quality
 /tests/test_forge_signin_browser.py  @dreamference/quality
@@ -1394,6 +1399,7 @@
 /.github/workflows/release-queue.yml             @dreamference/release
 /scripts/release_queue.py                       @dreamference/release
 /tests/test_release_queue.py                    @dreamference/release
+/tests/test_night_shift_node_wait.py              @dreamference/night-shift
 /tests/test_night_shift_admin_exec_0911.py       @dreamference/quality
 /desktop/electron/src/remote-awake.ts @dreamference/desktop
 /desktop/electron/src/remote-switch.ts @dreamference/desktop
@@ -1426,6 +1432,7 @@
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
 /tests/vendor_sdks/                              @dreamference/nodes @dreamference/models
 /tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models
+/tests/fixtures/claude_ides.py                   @dreamference/nodes @dreamference/models
 /tests/fixtures/smoke_node.py                    @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_stream.py          @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_tools.py           @dreamference/nodes @dreamference/models

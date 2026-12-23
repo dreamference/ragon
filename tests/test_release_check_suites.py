@@ -135,6 +135,38 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
     assert "RAGON_SIDECAR_LIVE_SEARCH_OK" in sidecars.needs
 
 
+@pytest.mark.parametrize(
+    ("version", "switch", "skip", "failures", "passes"),
+    [
+        ("0.9.11", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, True),
+        ("0.9.11", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 1, False),
+        ("0.9.11", "0", "no such node", 0, False),
+        ("0.9.11", "", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
+        ("0.9.11", "1", "stopped after a refusal: gmx", 0, False),
+        ("0.9.12", "0", "live searches need RAGON_SIDECAR_LIVE_SEARCH_OK=1 on this box", 0, False),
+    ],
+)
+def test_only_0_9_11_may_leave_its_live_searches_off_and_names_them(  # noqa: PLR0913
+    monkeypatch, capsys, version: str, switch: str, skip: str, failures: int, passes: bool
+) -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    environ = {**dict.fromkeys(sidecars.needs, "1"), "RAGON_CANDIDATE_VERSION": version}
+    environ["RAGON_SIDECAR_LIVE_SEARCH_OK"] = switch
+
+    def pytest_run(cmd, **_):
+        report = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
+        Path(report).write_text(
+            f'<testsuite tests="2" skipped="1" failures="{failures}" errors="0"><testcase name="a"/>'
+            f'<testcase name="live_general"><skipped message="{skip}"/></testcase></testsuite>'
+        )
+        return subprocess.CompletedProcess(cmd, 1 if failures else 0)
+
+    monkeypatch.setattr(rcs.subprocess, "run", pytest_run)
+    assert (rcs.run(sidecars, environ) is None) is passes
+    if passes:
+        assert "NOT RUN, 1 live searches: live_general" in capsys.readouterr().out
+
+
 def test_the_sidecars_suite_is_not_armed_until_the_run_says_it_is_on_the_node() -> None:
     sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
     environ = dict.fromkeys(sidecars.needs, "1")
@@ -1011,7 +1043,7 @@ def test_the_set_up_script_pins_its_downloads_and_leaves_live_searches_off() -> 
     assert "live=0" in text
     # packages of the npm registry come by the lockfile's checksums, without their scripts
     assert "npm ci --ignore-scripts" in text and "npx --yes" not in text
-    assert '((live)) && echo "RAGON_SIDECAR_LIVE_SEARCH_OK=1"' in text
+    assert 'echo "RAGON_SIDECAR_LIVE_SEARCH_OK=$live"' in text and "live=1" in text
     # it registers no runner
     assert "config.sh" not in text and "registration" not in text
 

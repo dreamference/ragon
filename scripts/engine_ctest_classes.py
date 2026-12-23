@@ -14,6 +14,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HOST = "host"
+KINDS = {HOST, "gpu", "model"}
+# What a line may end with: nothing, or the one backend whose build has the test.
+BACKENDS = {"", "hip", "metal"}
 # CTest's JUnit word for a test that passed.
 PASSED = "run"
 OLDER = Path(__file__).with_name("engine_ctest_classes")
@@ -29,8 +32,20 @@ def read_classes(engine: Path) -> dict[str, str]:
         source = OLDER / f"{commit}.txt"
         if not source.exists():
             sys.exit(f"Engine {commit} has no list of its CTest classes")
-    lines = [line.split(" ") for line in source.read_text(encoding="utf-8").splitlines()]
-    return {line[1]: line[0] for line in lines if line[0] in {HOST, "gpu", "model"}}
+    classes: dict[str, str] = {}
+    names: set[str] = set()
+    for line in source.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        kind, _, rest = line.partition(" ")
+        name, _, backend = rest.partition(" ")
+        if kind not in KINDS or name in {"", *names} or backend not in BACKENDS:
+            sys.exit(f"{source.name}: malformed line, or a second class for its test: {line!r}")
+        names.add(name)
+        # This gate makes the CUDA build, which does not have the tests of another backend.
+        if not backend:
+            classes[name] = kind
+    return classes
 
 
 def host_tests(engine: Path, registered: Path) -> list[str]:

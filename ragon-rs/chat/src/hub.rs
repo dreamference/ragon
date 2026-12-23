@@ -1189,6 +1189,7 @@ impl Hub {
     }
 
     pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
+        self.remove_old_marks();
         let mut legacy_open = true;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2157,6 +2158,14 @@ impl Hub {
         if let Some(home) = self.config.browser_home.as_deref() {
             let marks = self.config.browser_marks.clone().unwrap_or_else(|| ragon_airgapped::bridge_marks_dir(home));
             ragon_airgapped::unmark_bridge_thread(&marks, thread);
+        }
+    }
+
+    /// A bridge that was killed during an answer left its mark, and a page's turn in that thread would
+    /// be taken for a phone's. Only this bridge's own threads: another one may be answering now.
+    fn remove_old_marks(&self) {
+        for thread in self.threads.chats.values().flat_map(|chat| &chat.recent) {
+            self.unmark_browser(&thread.id);
         }
     }
 
@@ -3376,6 +3385,12 @@ impl Hub {
         };
         let mut deadline = Instant::now() + self.config.approval_timeout;
         let (mut text, options, replies, free_text) = match method {
+            // This chat's own policy is `never`, where a host that is not on the managed list is refused
+            // unasked. The policy that lets the browser ask makes the app-server ask about the host too.
+            "item/commandExecution/requestApproval" if self.asks_only_mcp.contains(&thread) => {
+                agent.respond(id, json!({ "decision": "decline" }));
+                return;
+            }
             "item/commandExecution/requestApproval" => {
                 let mut text = "Ragon wants to run a command".to_string();
                 if let Some(command) = params.get("command").and_then(Value::as_str) {

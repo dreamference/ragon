@@ -328,10 +328,7 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").write_bytes(b"win")
     (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").write_bytes(b"mac")
     (artifacts / "ragon-rescue-x86_64-pc-windows-msvc.gz").write_bytes(b"rescue")
-    # The WSL distribution tarballs are required too.
     (artifacts / "ragon-sidecars-9.9.9-windows-x86_64.zip").write_bytes(b"side")
-    (artifacts / "ragon-wsl-amd64.tar.gz").write_bytes(b"wsl")
-    (artifacts / "ragon-wsl-arm64.tar.gz").write_bytes(b"wsl")
     # The asset check also wants a non-empty SHA256SUMS listing every file, and its signature.
     sums = "".join(
         f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"

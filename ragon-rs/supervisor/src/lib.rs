@@ -10,7 +10,6 @@ pub mod cli;
 pub mod confine;
 pub mod core;
 pub mod counters;
-pub mod distribution;
 pub mod firewall;
 pub mod fleet;
 pub mod host;

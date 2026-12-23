@@ -103,6 +103,9 @@ pub struct Options {
     pub task_memory: u64,
     /// The judge; None when no model server answers, and the tie-break decides.
     pub judge: Option<Box<Judge>>,
+    /// The model server of the user's own tasks: the primary's address, so that no attempt browses
+    /// for it. None leaves it to each `ragon exec`.
+    pub host: Option<String>,
     /// Set for a run of the tasks other machines handed over (`ragon night node`); None works this
     /// user's own tasks.
     pub remote: Option<Remote>,
@@ -129,6 +132,7 @@ impl Options {
             test_timeout: DEFAULT_TEST_TIMEOUT,
             task_memory: DEFAULT_TASK_MEMORY,
             judge: None,
+            host: None,
             remote: None,
         }
     }
@@ -177,7 +181,15 @@ pub fn run_cli(dir: &Path, args: &[String]) -> i32 {
             }
         }
     }
-    options.judge = server_judge(&crate::vllm_host(), &dir.join("logs"));
+    let host = match primary_host() {
+        Ok(host) => host,
+        Err(why) => {
+            println!("Night Shift: {why}. The tasks stay queued.");
+            return 1;
+        }
+    };
+    options.judge = server_judge(&host, &dir.join("logs"));
+    options.host = Some(host);
     let outcome = run(dir, &options);
     for line in &outcome.lines {
         println!("{line}");
@@ -533,7 +545,7 @@ fn run_attempt(dir: &Path, task: &Value, k: u32, options: &Options) -> Attempt {
         .replace("{test_line}", &test_line)
         .replace("{task}", &night::text(task, "task"));
     let deadline = started + options.task_timeout;
-    let env = remote_env(dir, &id, options);
+    let env = task_env(dir, &id, options);
     let mut end = exec(options, &env, &worktree, &last, &attempt.log, &prompt, None, deadline);
     let mut session = thread_id(&attempt.log);
     while end == End::Exited(0)
@@ -594,13 +606,25 @@ enum End {
     Spawn(String),
 }
 
-/// The environment of a remote task's `ragon exec` and tests: its own `CODEX_HOME` and the node's
-/// model server. Empty for the user's own tasks.
-fn remote_env(dir: &Path, id: &str, options: &Options) -> Vec<(&'static str, String)> {
-    let Some(remote) = &options.remote else { return Vec::new() };
-    let home = task_home(dir, id);
-    let _ = std::fs::create_dir_all(&home);
-    vec![("CODEX_HOME", home.to_string_lossy().into_owned()), ("DREAMFERENCE_VLLM_HOST", remote.host.clone())]
+/// The environment of a task's `ragon exec` and tests: the background class, since nobody waits for
+/// its answers, and the model server. A remote task also has a `CODEX_HOME` of its own.
+fn task_env(dir: &Path, id: &str, options: &Options) -> Vec<(&'static str, String)> {
+    let mut env = vec![(crate::request_class::CLASS_ENV, crate::request_class::BACKGROUND.to_string())];
+    if let Some(remote) = &options.remote {
+        let home = task_home(dir, id);
+        let _ = std::fs::create_dir_all(&home);
+        env.push(("CODEX_HOME", home.to_string_lossy().into_owned()));
+        env.push(("DREAMFERENCE_VLLM_HOST", remote.host.clone()));
+    } else if let Some(host) = &options.host {
+        env.push(("DREAMFERENCE_VLLM_HOST", host.clone()));
+    }
+    env
+}
+
+/// The primary's address, proved and secured as a session's is ([`crate::node::known_host`]).
+fn primary_host() -> Result<String, String> {
+    on_runtime(async { Some(crate::node::known_host().await.map_err(|error| format!("{error:#}"))) })
+        .unwrap_or_else(|| Err("could not look for the primary".to_string()))
 }
 
 /// The sandbox a remote task's commands get: the unelevated one, which a service account can set
@@ -1021,7 +1045,9 @@ fn judge_request(
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     let client = builder.build()?;
-    let mut request = client.post(url).json(body);
+    // Part of the night: after the requests of people, as the attempts' are.
+    let mut request =
+        client.post(url).header(crate::request_class::HEADER, crate::request_class::BACKGROUND).json(body);
     if let Some(bearer) = bearer {
         request = request.bearer_auth(bearer);
     }

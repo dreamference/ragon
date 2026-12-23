@@ -44,6 +44,8 @@ export interface TurnView {
   /** The advisor's hook runs that ended and did not start again: a preview that arrives late is not shown. */
   advisorEnded?: string[];
   approvalReviews?: Record<string, Pick<ItemGuardianApprovalReviewCompletedNotification, "action" | "review">>;
+  /** The turn's place in the primary's queue while all seats are taken (`queueLine`); any other news of the turn ends it. */
+  waiting?: string | null;
 }
 
 /** One consult's answer, or its preview. Every Stop consult of a turn has the same hook run id. */
@@ -225,7 +227,7 @@ function withTurn(view: ThreadView, turnId: string, change: (turn: TurnView) => 
   if (index < 0) {
     turns.push(change({ id: turnId, status: "inProgress", items: [], error: null, diff: null }));
   } else {
-    turns[index] = change(turns[index]);
+    turns[index] = change(turns[index].waiting ? { ...turns[index], waiting: null } : turns[index]);
   }
   return { ...view, turns };
 }
@@ -475,6 +477,15 @@ export function withLastActivity(resumed: Thread, known: Thread | null): Thread 
 }
 
 /**
+ * The place in the queue that an `error` with `willRetry` tells, or null when it tells something
+ * else. Ragon marks it "serverOverloaded", which Codex's own retries never are
+ * (ragon-rs/tools/src/queue.rs), so it is known without reading the text.
+ */
+function queueLine({ error, willRetry, turnId }: ErrorNotification): string | null {
+  return willRetry && turnId !== "" && error.codexErrorInfo === "serverOverloaded" ? error.message : null;
+}
+
+/**
  * An `error` notification. A retry is a status, not a failure: no turn keeps it, and a thread that
  * stands on systemError keeps it as its line (Codex's own stream retries on a running thread show
  * nothing). A failure goes to its turn; one that names no turn (turnId "")
@@ -488,7 +499,12 @@ function onError(state: WorkState, params: ErrorNotification): WorkState {
   // A 404 for a model the server does not serve is one plain sentence here too (composer.ts).
   const said = turnErrorText(error.message);
   const line = { message: said, retrying: willRetry };
-  if (willRetry) return view.thread.status.type === "systemError" ? withThread(state, threadId, (known) => ({ ...known, pause: line })) : state;
+  if (willRetry && view.thread.status.type === "systemError") return withThread(state, threadId, (known) => ({ ...known, pause: line }));
+  if (willRetry) {
+    const waiting = queueLine(params);
+    const shown = view.turns.find((turn) => turn.id === turnId)?.waiting ?? null;
+    return waiting === shown ? state : withThread(state, threadId, (known) => withTurn(known, turnId, (turn) => ({ ...turn, waiting })));
+  }
   if (turnId !== "") {
     // On a thread that stands on systemError nothing more will come for the turn (no turn/completed
     // follows a failed reopen): it is settled as failed and the thread no longer runs it.
