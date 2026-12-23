@@ -807,6 +807,70 @@ async fn after_a_reconnection_a_turn_that_ended_meanwhile_is_still_delivered() {
     assert_eq!(rig.log.params("thread/turns/list")[0], json!({ "threadId": "th1", "limit": 1, "sortDirection": "desc" }));
 }
 
+/// `thread/turns/list` as the app-server answers it one look after another; the last one stays.
+fn looks(answers: Vec<Value>) -> Script {
+    let base = default_script();
+    let left = Mutex::new(std::collections::VecDeque::from(answers));
+    Arc::new(move |method, params| {
+        if method != "thread/turns/list" {
+            return base(method, params);
+        }
+        let mut left = left.lock().unwrap();
+        let answer = if left.len() > 1 { left.pop_front() } else { left.front().cloned() };
+        Ok(json!({ "data": [answer] }))
+    })
+}
+
+/// A turn about to end when the link comes up reads as interrupted until its end is written.
+#[tokio::test]
+async fn an_answer_that_ends_as_the_bridge_reconnects_is_not_shown_as_stopped() {
+    let done = json!({ "id": "tu1", "status": "completed", "items": [{ "type": "agentMessage", "id": "m", "text": "The answer.", "phase": "final_answer" }] });
+    let mut rig = rig("late-end", looks(vec![json!({ "id": "tu1", "status": "interrupted", "items": [] }), done]), false, |config| config.recheck_interval = Duration::from_millis(50));
+    rig.inbound.send(text(CHAT, "long task")).unwrap();
+    given(&mut rig.telegram).await;
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let outs = given(&mut rig.telegram).await;
+    assert_eq!(outs[..2], [Outbound::TurnEnded { chat: CHAT.into() }, Outbound::Message { chat: CHAT.into(), markdown: "The answer.".into() }], "{outs:?}");
+    assert!(!outs.iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("topped"))), "{outs:?}");
+}
+
+/// Its end may come by itself between two looks; it is then shown once.
+#[tokio::test]
+async fn an_end_that_arrives_before_the_next_look_is_the_end() {
+    let interrupted = json!({ "id": "tu1", "status": "interrupted", "items": [] });
+    let mut rig = rig("late-event", looks(vec![interrupted]), false, |config| config.recheck_interval = Duration::from_millis(600));
+    rig.inbound.send(text(CHAT, "long task")).unwrap();
+    given(&mut rig.telegram).await;
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    settle().await;
+    rig.events.send(ended("completed", "The answer.")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    let outs = given(&mut rig.telegram).await;
+    assert_eq!(outs, vec![Outbound::TurnEnded { chat: CHAT.into() }, Outbound::Message { chat: CHAT.into(), markdown: "The answer.".into() }]);
+    assert_eq!(rig.log.params("thread/turns/list").len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_was_interrupted_while_the_bridge_was_away_still_says_stopped() {
+    let interrupted = json!({ "id": "tu1", "status": "interrupted", "items": [] });
+    // Interrupted elsewhere: said after a few looks. Stopped from the chat: said at the first.
+    for (stop, looked) in [(false, 4), (true, 1)] {
+        let mut rig = rig(&format!("really-stopped-{stop}"), looks(vec![interrupted.clone()]), false, |config| config.recheck_interval = Duration::from_millis(50));
+        rig.inbound.send(text(CHAT, "long task")).unwrap();
+        settle().await;
+        if stop {
+            rig.inbound.send(Inbound::Stop { chat: CHAT.into() }).unwrap();
+        }
+        given(&mut rig.telegram).await;
+        rig.events.send(json!({ "method": CONNECTED })).unwrap();
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        let outs = given(&mut rig.telegram).await;
+        assert_eq!(outs, vec![Outbound::TurnEnded { chat: CHAT.into() }, Outbound::Notice { chat: CHAT.into(), text: "Stopped.".into() }]);
+        assert_eq!(rig.log.params("thread/turns/list").len(), looked);
+    }
+}
+
 #[tokio::test]
 async fn stop_interrupts_the_running_turn_and_a_failure_is_reported() {
     let mut rig = rig("stop", default_script(), false, |_| {});
