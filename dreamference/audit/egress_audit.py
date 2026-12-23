@@ -33,6 +33,7 @@ from typing import Any, Final
 from urllib.parse import urlparse
 
 from dreamference import toml_reader
+from dreamference.audit.cluster_connections import ClusterConnections
 from dreamference.audit.compat_print_session import CompatPrintSession
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED, EgressVerdict
@@ -1223,6 +1224,14 @@ class EgressAudit:
         return lines
 
     @classmethod
+    def _say_declared(cls, cluster: ClusterConnections) -> None:
+        """Prints the cluster's own connections and what the user turned on."""
+        for line in cluster.lines():
+            _say(f"{INFO}  {line}")
+        for exception in cls.declared_exceptions():
+            _say(f"{INFO}  Declared exception: {exception}")
+
+    @classmethod
     def forge_lines(cls) -> list[str]:
         """Name the node's forge (FORGEJO §5.4) and every destination its outbound mirror sends to.
 
@@ -1458,10 +1467,11 @@ class EgressAudit:
                 page.start()
                 cls.preview_url = page.url
                 allowed = {**allowed, page.port: "the audit's preview page"}
-            trace, replied, _ = cls.trace_session(
-                ragon_bin, vllm_host, prompt or DEFAULT_PROMPT, work_dir, session, app_bin
-            )
-            verdict = cls.judge(trace, allowed, replied, cls.discord_hosts())
+            with ClusterConnections() as cluster:
+                trace, replied, _ = cls.trace_session(
+                    ragon_bin, vllm_host, prompt or DEFAULT_PROMPT, work_dir, session, app_bin
+                )
+            verdict = cluster.apply(cls.judge(trace, allowed, replied, cls.discord_hosts()))
             if page and verdict.status == PASS and not page.loaded():
                 verdict = EgressVerdict(
                     TRACE_FAILED,
@@ -1477,8 +1487,7 @@ class EgressAudit:
                 )
             for line in cls.render(trace, verdict, allowed):
                 _say(line)
-            for exception in cls.declared_exceptions():
-                _say(f"{INFO}  Declared exception: {exception}")
+            cls._say_declared(cluster)
             if web:
                 _say(f"{INFO}  Image search turn: {cls.image_turn}")
             if verdict.status == TRACE_FAILED:
@@ -1493,9 +1502,9 @@ class EgressAudit:
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )
             if write_json:
+                identity = cls.build_identity(ragon_bin) | cluster.record()
                 _say(
-                    f"💡 Full result: "
-                    f"{cls.write_result(trace, verdict, allowed, cls.build_identity(ragon_bin), session)}"
+                    f"💡 Full result: {cls.write_result(trace, verdict, allowed, identity, session)}"
                 )
         finally:
             if page:
@@ -1559,14 +1568,15 @@ class EgressAudit:
             # `--pidns-translation` gives strace's own id for sandboxed helpers; `abbrev=!execve`
             # keeps the editor utility's environment so the extension host's role is in the trace.
             strace[1:1] = ["--pidns-translation", "-e", "abbrev=!execve"]
-            replied, reported = IdeEditorSession.run(
-                strace,
-                env,
-                work_dir,
-                repo,
-                str(ragon_bin),
-                prompt or DEFAULT_PROMPT,
-            )
+            with ClusterConnections() as cluster:
+                replied, reported = IdeEditorSession.run(
+                    strace,
+                    env,
+                    work_dir,
+                    repo,
+                    str(ragon_bin),
+                    prompt or DEFAULT_PROMPT,
+                )
             raw = trace_path.read_text(errors="replace") if trace_path.is_file() else ""
             kept, rest, ragon_part, unscoped = IdeEditorSession.scoped(
                 raw, str(ragon_bin), reported, IdeEditorSession.editor_of(work_dir)
@@ -1589,18 +1599,22 @@ class EgressAudit:
                 verdict = EgressVerdict(
                     TRACE_FAILED, ["the extension's `ragon` never reached the model server"]
                 )
+            verdict = cluster.apply(verdict)
             for line in cls.render(trace, verdict, allowed, node):
                 _say(line)
             _say(f"{INFO}  {IdeEditorSession.outside_line(outside)}")
-            for exception in cls.declared_exceptions():
-                _say(f"{INFO}  Declared exception: {exception}")
+            cls._say_declared(cluster)
             if verdict.status == TRACE_FAILED:
                 _say(
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )
             if write_json:
                 path = cls.write_result(
-                    trace, verdict, allowed, cls.build_identity(str(ragon_bin)), IDE
+                    trace,
+                    verdict,
+                    allowed,
+                    cls.build_identity(str(ragon_bin)) | cluster.record(),
+                    IDE,
                 )
                 IdeEditorSession.annotate(path, node, outside)
                 _say(f"💡 Full result: {path}")
