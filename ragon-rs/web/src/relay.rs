@@ -1371,18 +1371,20 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
-    #[tokio::test]
-    async fn an_automation_update_is_answered_by_the_heartbeats_runner_or_by_a_tab_never_by_both_or_none() {
-        use ragon_automations_sched::ragon_automations::{
-            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord, RunState,
-        };
-        let server = phone_test_server("hb-auto");
+    use ragon_automations_sched::ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord, RunState,
+    };
+
+    const HEARTBEAT_THREAD: &str = "33333333-3333-4333-8333-333333333333";
+
+    /// A server whose store has the heartbeat `hb` in [`HEARTBEAT_THREAD`].
+    fn heartbeat_server(tag: &str) -> (Arc<Server>, AutomationStore) {
+        let server = phone_test_server(tag);
         std::fs::create_dir_all(&server.config.codex_home).unwrap();
         std::fs::write(
             server.config.codex_home.join("config.toml"),
             "[features]\nchat_heartbeats = true\n",
         ).unwrap();
-        let thread = "33333333-3333-4333-8333-333333333333";
         let file = AutomationFile::new(
             AutomationCreate {
                 id: Some("hb".to_string()),
@@ -1394,7 +1396,7 @@ mod tests {
                 cwds: Vec::new(),
                 model: None,
                 reasoning_effort: None,
-                target_thread_id: Some(thread.to_string()),
+                target_thread_id: Some(HEARTBEAT_THREAD.to_string()),
                 destination: Some("thread".to_string()),
                 extra: Default::default(),
             },
@@ -1403,6 +1405,13 @@ mod tests {
         .unwrap();
         let store = AutomationStore::new(&server.config.codex_home);
         store.create(&file, None).unwrap();
+        (server, store)
+    }
+
+    #[tokio::test]
+    async fn an_automation_update_is_answered_by_the_heartbeats_runner_or_by_a_tab_never_by_both_or_none() {
+        let (server, store) = heartbeat_server("hb-auto");
+        let thread = HEARTBEAT_THREAD;
         let call = |id: u64, turn: &str, args: Value| {
             json!({"id": id, "method": "item/tool/call", "params": {
                 "threadId": thread, "turnId": turn, "callId": "c", "namespace": "codex_app",
@@ -1562,6 +1571,148 @@ mod tests {
         std::fs::rename(&aside, &lock).unwrap();
         assert_eq!(handled("u4", vec![], 8_000, nothing).await, 1);
         assert!(!runner_gets(9, "u4"));
+    }
+
+    /// A run of `hb` that has not said yet which turn is its own.
+    fn undecided_run(store: &AutomationStore) {
+        let mut rec = RunRecord::starting("run-1", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+        (rec.state, rec.thread_id) = (RunState::Running, Some(HEARTBEAT_THREAD.to_owned()));
+        store.save_run(&rec).unwrap();
+    }
+
+    /// Whether the runner may answer in the turn, asked as the runner asks.
+    fn runner_gets(store: &AutomationStore, turn: &str) -> bool {
+        store.claim_turn(&mut store.load_run("hb", "run-1").unwrap(), turn).unwrap()
+    }
+
+    fn schedule_request(turn: &str) -> String {
+        json!({"id": 40, "method": "item/tool/call", "params": {
+            "threadId": HEARTBEAT_THREAD, "turnId": turn, "callId": "c", "namespace": "codex_app",
+            "tool": "automation_update", "arguments": {"mode": "delete", "id": "other"}}})
+        .to_string()
+    }
+
+    /// Connects the tab to an app-server that says nothing: its reader never reaches its own end.
+    fn connect(tab: &mut Tab) -> mpsc::UnboundedReceiver<UpstreamMessage> {
+        let (upstream_tx, upstream_rx) = mpsc::unbounded_channel();
+        tab.upstream_tx = Some(upstream_tx);
+        tab.reader = Some(tokio::spawn(std::future::pending()));
+        upstream_rx
+    }
+
+    fn open_tab(server: &Arc<Server>) -> (Tab, mpsc::UnboundedReceiver<Value>) {
+        let (out, rx) = mpsc::unbounded_channel();
+        let tab = Tab {
+            id: 9,
+            server: server.clone(),
+            out,
+            upstream_tx: None,
+            upstream_writer: None,
+            timer_task: None,
+            reader: None,
+            shared: Arc::new(Shared::for_tab(9)),
+            bridge: false,
+            answers: false,
+            watch: false,
+        };
+        (tab, rx)
+    }
+
+    fn ask(tab: &Tab, turn: &str) {
+        receive(&tab.server, &tab.shared, &tab.out, tab.id, &schedule_request(turn), tab.upstream_tx.as_ref().unwrap());
+    }
+
+    fn requests(rx: &mut mpsc::UnboundedReceiver<Value>) -> usize {
+        std::iter::from_fn(|| rx.try_recv().ok()).filter(|m| m.to_string().contains("item/tool/call")).count()
+    }
+
+    #[tokio::test]
+    async fn a_tab_closed_before_the_limit_leaves_the_request_to_the_heartbeat() {
+        let (server, store) = heartbeat_server("hb-closed");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        ask(&tab, "u1");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tab.close(false).await;
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut rx), 0);
+        assert!(runner_gets(&store, "u1"), "nobody else is left to answer");
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_page_is_gone_is_not_claimed_for_the_person() {
+        // The page's side ends first, or the app-server's: the tab has not been closed yet.
+        for page_gone in [true, false] {
+            let (server, store) = heartbeat_server(if page_gone { "hb-page-gone" } else { "hb-server-gone" });
+            undecided_run(&store);
+            let (mut tab, rx) = open_tab(&server);
+            let _upstream = connect(&mut tab);
+            ask(&tab, "u1");
+            if page_gone { drop(rx) } else { tab.upstream_tx = None }
+            tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+            assert!(runner_gets(&store, "u1"), "page_gone={page_gone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tab_closed_while_its_claim_cannot_be_written_claims_nothing_later() {
+        let (server, store) = heartbeat_server("hb-unwritable");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        let (lock, aside) = (store.lock_path(), store.lock_path().with_extension("aside"));
+        std::fs::rename(&lock, &aside).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        ask(&tab, "u1");
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        tab.close(false).await;
+        std::fs::remove_dir(&lock).unwrap();
+        std::fs::rename(&aside, &lock).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut rx), 0);
+        assert!(runner_gets(&store, "u1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_tab_that_closes_during_its_claim_has_been_given_the_request() {
+        let (server, store) = heartbeat_server("hb-midclaim");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _upstream = connect(&mut tab);
+        // Another process has the store: the claim starts at the limit and waits.
+        let store_lock = std::fs::File::open(store.lock_path()).unwrap();
+        store_lock.lock().unwrap();
+        ask(&tab, "u1");
+        // Timed by threads: the waiting claim blocks a worker of the runtime, and its timers may stop.
+        let runtime = tokio::runtime::Handle::current();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(OWNER_WAIT + Duration::from_millis(500));
+            runtime.block_on(tab.close(false));
+        });
+        std::thread::sleep(OWNER_WAIT + Duration::from_millis(1_000));
+        store_lock.unlock().unwrap();
+        closing.join().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let given = requests(&mut rx) == 1;
+        assert_ne!(given, runner_gets(&store, "u1"), "given to the tab: {given}; one of the two has the request");
+    }
+
+    #[tokio::test]
+    async fn a_request_asked_again_on_a_new_connection_is_not_lost_to_the_old_one() {
+        let (server, store) = heartbeat_server("hb-reconnect");
+        undecided_run(&store);
+        let (mut tab, mut rx) = open_tab(&server);
+        let _first = connect(&mut tab);
+        ask(&tab, "u1");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tab.close(true).await;
+        let _second = connect(&mut tab);
+        ask(&tab, "u1");
+        tokio::time::sleep(OWNER_WAIT + Duration::from_millis(500)).await;
+        assert_eq!(requests(&mut rx), 1);
+        assert!(!runner_gets(&store, "u1"));
     }
 
     #[test]
