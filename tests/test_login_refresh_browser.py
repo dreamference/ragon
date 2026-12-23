@@ -17,6 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGIN = ROOT / "ragon-rs" / "web" / "static" / "login.js"
+DEVICE = LOGIN.with_name("device-session.js")
 HARNESS = Path(__file__).resolve().parent / "login_refresh_harness.js"
 NODE = shutil.which("node")
 
@@ -114,6 +115,27 @@ def test_a_hand_over_answered_after_a_sign_out_or_a_new_sign_in_changes_nothing(
 def test_only_a_refused_hand_over_drops_the_browsers_own_session(status, kept):
     out = run_page(reloads=1, advanced=0, session_status=status)
     assert (out["stored"] is not None) == kept
+
+
+def test_a_sign_in_on_a_browser_with_an_account_is_stored_once_the_node_takes_it():
+    out = run_page(reloads=1, advanced=0, deviceJs=DEVICE.read_text())
+    assert [c["bearer"] for c in out["sent"] if c["path"].endswith("/session")] == ["Bearer at9"]
+    assert out["stored"]["refresh_token"] == "rt9" and out["stored"]["device"] is True
+    assert out["account"] == "at9"
+
+
+@pytest.mark.parametrize("newer", NEWER)
+def test_a_sign_in_overtaken_by_a_sign_out_or_a_newer_one_is_not_stored(newer):
+    out = run_page(
+        reloads=1, advanced=0, during="/session", meanwhile=newer, deviceJs=DEVICE.read_text()
+    )
+    assert out["stored"] == newer and out["account"] == (newer and "at1")
+
+
+@pytest.mark.parametrize("status", [401, 403, 409])
+def test_a_refused_sign_in_leaves_the_browsers_account_alone(status):
+    out = run_page(reloads=1, advanced=0, session_status=status, deviceJs=DEVICE.read_text())
+    assert out["stored"]["refresh_token"] == "rt1" and out["account"] == "at1"
 
 
 def test_storing_the_old_session_instead_of_the_returned_one_is_caught():
