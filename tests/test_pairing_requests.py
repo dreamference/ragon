@@ -524,21 +524,7 @@ def test_a_stop_after_the_journal_took_a_line_repeats_that_line_alone_and_marks_
 ) -> None:
     _switch(True)
     admin = _signin(service, "fixture-admin")
-    first, second = (
-        _request(service, PAIRING_REQUESTS_PATH, _fields(index, _key()))[1]["id"]
-        for index in (1, 2)
-    )
-    with monkeypatch.context() as broken:
-        broken.setattr(service.store, "audit_sink", lambda _line: False)
-        for request_id in (first, second):
-            assert _request(service, PAIRING_APPROVE_PATH, {"id": request_id}, admin)[0] == 200
-
-    def approvals() -> list[tuple[str, bool]]:
-        lines = [line for line in audit if "event=node_pairing_approved " in line]
-        return [
-            (line.partition("request:")[2][:32], line.endswith(",repeat:possible"))
-            for line in lines
-        ]
+    first, second = _approve_unrecorded(service, admin, (1, 2), monkeypatch)
 
     def drain(stop_after: str) -> None:
         def take_then_stop(line: str) -> None:
@@ -552,11 +538,11 @@ def test_a_stop_after_the_journal_took_a_line_repeats_that_line_alone_and_marks_
 
     with pytest.raises(KeyboardInterrupt):
         drain(second)
-    assert approvals() == [(first, True), (second, False)]
+    assert _approval_lines(audit) == [(first, False), (second, False)]
     drain("none")
     drain("none")
     # The first line was confirmed on its own, so only the uncertain one goes out again.
-    assert approvals() == [(first, True), (second, False), (second, True)]
+    assert _approval_lines(audit) == [(first, False), (second, False), (second, True)]
 
 
 def test_an_older_audit_queue_drains_on_startup_and_new_events_are_unmarked(
