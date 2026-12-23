@@ -50,6 +50,8 @@ impl Host for FakeHost {
 #[derive(Clone)]
 enum Turn {
     BrowserEvents(Vec<Value>),
+    /// Only these events, and no end: the heartbeat's message joined a turn that was already running.
+    Joined(Vec<Value>),
     /// Completes with this final message; `touch` writes a file into the thread's folder first.
     Complete { text: &'static str, touch: bool },
     /// A failed turn.
@@ -85,6 +87,8 @@ struct Stub {
     resume_cwd: Option<PathBuf>,
     /// Approval policy reported on `thread/resume`.
     resume_approval: Value,
+    /// Somebody starts a turn in the chat right after `thread/resume`.
+    busy_after_resume: bool,
     turn: Turn,
     warning_record: Option<PathBuf>,
 }
@@ -100,6 +104,7 @@ impl Stub {
             thread_read: Ok(json!({"id": "thr-x", "status": {"type": "idle"}})),
             resume_cwd: None,
             resume_approval: json!("never"),
+            busy_after_resume: false,
             turn,
             warning_record: None,
         }
@@ -107,6 +112,28 @@ impl Stub {
 }
 
 type Log = Arc<Mutex<Vec<Value>>>;
+
+/// What the app-server tells of a message that entered a turn; `client_id` is its sender's own.
+fn user_message(thread: &str, turn: &str, client_id: &str) -> Value {
+    json!({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "item": {
+        "type": "userMessage", "id": "m", "clientId": client_id, "content": []}}})
+}
+
+fn asks(id: u64, thread: &str) -> Value {
+    json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread, "turnId": "turn1"}})
+}
+
+fn finished_item(thread: &str, turn: &str, item: Value) -> Value {
+    json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": item}})
+}
+
+/// The requests the runner answered, all of them with "no one is available to answer".
+fn declined(log: &Log) -> Vec<u64> {
+    everything_sent(log).iter().filter(|m| m.get("method").is_none()).map(|m| {
+        assert_eq!(m["error"]["message"], "no one is available to answer", "{m}");
+        m["id"].as_u64().unwrap()
+    }).collect()
+}
 
 fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
     let (to_server, from_client) = mpsc::channel::<Value>();
@@ -116,6 +143,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
     thread::spawn(move || {
         let mut cwd = PathBuf::new();
         let mut active_thread_id = "thr1".to_owned();
+        let mut resumed = false;
         while let Ok(msg) = from_client.recv() {
             seen.lock().unwrap().push(msg.clone());
             let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
@@ -137,6 +165,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     }
                     reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}}));
                 }
+                "thread/read" if resumed && stub.busy_after_resume => {
+                    reply(json!({"thread": {"id": active_thread_id, "status": {"type": "active", "activeFlags": []}}}));
+                }
                 "thread/read" => match &stub.thread_read {
                     Ok(thread_val) => reply(json!({"thread": thread_val})),
                     Err(err_msg) => {
@@ -145,6 +176,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                 },
                 "thread/resume" => {
                     active_thread_id = params["threadId"].as_str().unwrap_or("thr-x").to_owned();
+                    resumed = true;
                     let thread_obj = match &stub.thread_read {
                         Ok(v) if v.is_object() => v.clone(),
                         _ => json!({"id": active_thread_id, "status": {"type": "idle"}}),
@@ -182,6 +214,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         active_thread_id = tid.to_owned();
                     }
                     reply(json!({"turn": {"id": "turn1", "status": "inProgress"}}));
+                    if let (Some(client_id), false) = (params["clientUserMessageId"].as_str(), matches!(stub.turn, Turn::Joined(_))) {
+                        let _ = to_client.send(user_message(&active_thread_id, "turn1", client_id));
+                    }
                     let tid = active_thread_id.clone();
                     let done = |status: &str, error: Option<&str>| {
                         let mut turn = json!({"id": "turn1", "status": status});
@@ -196,10 +231,15 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     match &stub.turn {
                         Turn::BrowserEvents(events) => {
                             for event in events {
-                                to_client.send(event.clone()).unwrap();
+                                let _ = to_client.send(event.clone());
                             }
                             said("Status page is up");
                             done("completed", None);
+                        }
+                        Turn::Joined(events) => {
+                            for event in events {
+                                let _ = to_client.send(event.clone());
+                            }
                         }
                         Turn::Complete { text, touch } => {
                             if *touch {
@@ -1287,34 +1327,116 @@ fn an_approval_asked_in_a_heartbeat_is_declined_at_once() {
 
 #[test]
 fn what_a_heartbeats_helper_chats_ask_is_declined_too() {
-    let ask = |id: u64, thread: &str| {
-        json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread}})
-    };
-    let item = |thread: &str, item: Value| json!({"method": "item/completed", "params": {"threadId": thread, "item": item}});
     let activity = |kind: &str, helper: &str| json!({"type": "subAgentActivity", "kind": kind, "agentThreadId": helper});
+    let tool = |tool: &str, helper: &str| json!({"type": "collabAgentToolCall", "tool": tool, "receiverThreadIds": [helper]});
+    let (rec, log) = beat_with(Turn::BrowserEvents(vec![
+        asks(931, "thr-helper"), // before the runner knows whose it is
+        finished_item("thr-x", "turn1", activity("started", "thr-helper")),
+        asks(932, "thr-helper"),
+        finished_item("thr-helper", "turn7", tool("spawnAgent", "thr-second")),
+        asks(933, "thr-second"),
+        // Another chat, its helper, and helpers an earlier turn of this chat started: a person answers
+        // those, also when the heartbeat writes to them or waits for them.
+        asks(941, "thr-other"),
+        finished_item("thr-other", "turn8", activity("started", "thr-theirs")),
+        asks(942, "thr-theirs"),
+        finished_item("thr-x", "turn1", activity("completed", "thr-earlier")),
+        finished_item("thr-x", "turn1", activity("interacted", "thr-earlier")),
+        finished_item("thr-x", "turn1", tool("sendInput", "thr-earlier")),
+        finished_item("thr-x", "turn1", tool("resumeAgent", "thr-earlier")),
+        finished_item("thr-x", "turn1", tool("wait", "thr-earlier")),
+        asks(943, "thr-earlier"),
+        finished_item("thr-x", "turn0", tool("spawnAgent", "thr-before")),
+        asks(944, "thr-before"),
+    ]), None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    assert_eq!(declined(&log), [931, 932, 933]);
+}
+
+/// One heartbeat in a chat that asks for approval.
+fn beat_with(turn: Turn, limit: Option<Duration>) -> (ragon_automations::RunRecord, Log) {
     let fx = fixture();
     let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
-    let mut stub = Stub::new(Turn::BrowserEvents(vec![
-        ask(931, "thr-helper"), // before the runner knows whose it is
-        item("thr-x", activity("started", "thr-helper")),
-        ask(932, "thr-helper"),
-        item("thr-helper", json!({"type": "collabAgentToolCall", "receiverThreadIds": ["thr-second"]})),
-        ask(933, "thr-second"),
-        // Another chat, its helper, and one of an earlier turn that only ends now: a person answers those.
-        ask(941, "thr-other"),
-        item("thr-other", activity("started", "thr-theirs")),
-        ask(942, "thr-theirs"),
-        item("thr-x", activity("completed", "thr-earlier")),
-        ask(943, "thr-earlier"),
-    ]));
+    let mut stub = Stub::new(turn);
     stub.resume_approval = json!("on-request");
+    let (rec, log, _) = go(&fx, &beat, stub, false, limit);
+    (rec, log)
+}
+
+#[test]
+fn a_heartbeat_leaves_a_turn_alone_that_was_running_when_its_message_arrived() {
+    let own = || user_message("thr-x", "turn1", "ragon-heartbeat:run-1");
+    let work = finished_item("thr-x", "turn1", json!({"type": "agentMessage", "text": "Working on it."}));
+    for already_there in [user_message("thr-x", "turn1", "composer-1"), work] {
+        // What it asks and what its helper asks stay open, also when that came first.
+        let (rec, log) = beat_with(Turn::Joined(vec![
+            asks(951, "thr-x"),
+            asks(952, "thr-helper"),
+            already_there,
+            finished_item("thr-x", "turn1", json!({"type": "subAgentActivity", "kind": "started", "agentThreadId": "thr-helper"})),
+            own(),
+            asks(953, "thr-x"),
+        ]), Some(Duration::from_millis(600)));
+        assert_eq!(rec.state, RunState::Skipped, "{rec:?}");
+        assert!(rec.skip_reason.as_deref().unwrap().contains("joined the turn that was running"), "{rec:?}");
+        assert_eq!((rec.turn_id, rec.error), (None, None), "the turn is not the heartbeat's");
+        assert_eq!(declined(&log), [0; 0]);
+        assert!(everything_sent(&log).iter().all(|m| m["method"] != "turn/interrupt"));
+    }
+}
+
+#[test]
+fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
+    let (rec, log) = beat_with(Turn::Joined(vec![
+        json!({"method": "item/started", "params": {"threadId": "thr-x", "turnId": "turn1", "item": {"type": "contextCompaction"}}}),
+        asks(954, "thr-x"),
+        user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
+        user_message("thr-x", "turn1", "composer-2"), // somebody adds to the heartbeat's turn
+        asks(955, "thr-x"),
+    ]), Some(Duration::from_millis(600)));
+    assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
+    assert_eq!(rec.turn_id.as_deref(), Some("turn1"));
+    assert_eq!(declined(&log), [954, 955]);
+}
+
+#[test]
+fn a_heartbeat_looks_at_the_chat_again_right_before_it_sends() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+    stub.busy_after_resume = true;
     let (rec, log, _) = go(&fx, &beat, stub, false, None);
+    assert_eq!(rec.skip_reason.as_deref(), Some("the target thread is mid-turn"), "{rec:?}");
+    assert!(everything_sent(&log).iter().all(|m| m["method"] != "turn/start"));
+}
+
+#[test]
+fn what_other_chats_ask_never_crowds_out_a_heartbeats_helper() {
+    let started = finished_item("thr-x", "turn1", json!({"type": "subAgentActivity", "kind": "started", "agentThreadId": "thr-helper"}));
+    // Answered by the people they were for, or gone with their turn.
+    let mut events = Vec::new();
+    for id in 1000..1070 {
+        events.push(asks(id, "thr-other"));
+        events.push(if id % 2 == 0 {
+            json!({"method": "serverRequest/resolved", "params": {"threadId": "thr-other", "requestId": id}})
+        } else {
+            json!({"method": "turn/completed", "params": {"threadId": "thr-other", "turn": {"id": "turn1", "status": "completed"}}})
+        });
+    }
+    events.extend([asks(961, "thr-helper"), started.clone()]);
+    let (rec, log) = beat_with(Turn::BrowserEvents(events), None);
     assert_eq!(rec.state, RunState::Done, "{rec:?}");
-    let answered: Vec<u64> = everything_sent(&log).iter()
-        .filter(|m| m["error"]["message"] == "no one is available to answer")
-        .map(|m| m["id"].as_u64().unwrap())
-        .collect();
-    assert_eq!(answered, [931, 932, 933]);
+    assert_eq!(declined(&log), [961]);
+
+    // All still open: the heartbeat ends as failed, and none of them is answered or forgotten silently.
+    let mut events: Vec<Value> = (1000..1064).map(|id| asks(id, "thr-other")).collect();
+    events.extend([asks(961, "thr-helper"), started]);
+    let (rec, log) = beat_with(Turn::BrowserEvents(events), None);
+    assert_eq!(rec.state, RunState::Failed, "{rec:?}");
+    assert!(rec.error.as_deref().unwrap().contains("more than 64 requests"), "{rec:?}");
+    assert_eq!(declined(&log), [0; 0]);
+    let stop = everything_sent(&log).into_iter().find(|m| m["method"] == "turn/interrupt").expect("its own turn is stopped");
+    assert_eq!(stop["params"], json!({"threadId": "thr-x", "turnId": "turn1"}));
 }
 
 #[test]
@@ -1523,6 +1645,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    let _ = to_client.send(user_message("thr-x", "t1", msg["params"]["clientUserMessageId"].as_str().unwrap()));
                     // 910: try updating another automation -> refused
                     let _ = to_client.send(json!({
                         "id": 910,
@@ -1866,6 +1989,11 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
                     send_ws(
                         &mut writer,
                         0x1,
+                        user_message("thr-live-1", "t-ws-1", msg["params"]["clientUserMessageId"].as_str().unwrap()).to_string().as_bytes(),
+                    );
+                    send_ws(
+                        &mut writer,
+                        0x1,
                         json!({"method": "item/completed", "params": {"threadId": "thr-live-1", "item": {"type": "agentMessage", "text": "Build broke in auth.rs."}}})
                             .to_string()
                             .as_bytes(),
@@ -1955,6 +2083,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    let _ = to_client.send(user_message("thr-x", "t1", msg["params"]["clientUserMessageId"].as_str().unwrap()));
                     // 920: another thread's dynamic tool call on the shared server -> never answered
                     let _ = to_client.send(json!({
                         "id": 920,
