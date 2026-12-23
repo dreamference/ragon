@@ -1,5 +1,7 @@
 """Keep the trusted runner building the pinned server and executing its CTest contracts."""
 
+import shlex
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -58,7 +60,8 @@ def test_pinned_server_build_and_ctest_are_required() -> None:
     assert suite["working-directory"] == results["working-directory"] == BUILD
     assert suite["run"].splitlines() == [
         "test -x ./ragon-serve",
-        "ctest --no-tests=error --output-on-failure -R '^tiny_' --output-junit tiny-results.xml",
+        "ctest --no-tests=error --output-on-failure --test-output-size-passed 10000000 "
+        "-R '^tiny_' --output-junit tiny-results.xml",
     ]
     assert results["shell"] == "python3 {0}"
 
@@ -83,8 +86,10 @@ def test_real_server_results_require_all_contracts(
     suite = ET.Element("testsuite")
     for name in CONTRACTS:
         if name != missing:
-            ET.SubElement(suite, "testcase", name=name, status="run")
+            case = ET.SubElement(suite, "testcase", name=name, status="run")
+            ET.SubElement(case, "system-out").text = "1 passed in 0.01s"
     case = ET.SubElement(suite, "testcase", name="tiny_future", status=future_status)
+    ET.SubElement(case, "system-out").text = "1 passed in 0.01s"
     if future_status == "notrun":
         ET.SubElement(case, "skipped")
     ET.ElementTree(suite).write(tmp_path / "tiny-results.xml")
@@ -130,20 +135,61 @@ def test_pytest_skips_in_passing_ctest_report(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("summary", "skipped"),
-    [("2 passed in 0.01s", False), ("1 passed, 1 skipped, 2 warnings in 0.01s", True)],
+    ("output", "error"),
+    [
+        ("2 passed in 0.01s", None),
+        ("=== 2 passed, 1 warning in 61.00s (0:01:01) ===", None),
+        ("1 passed, 1 skipped, 2 warnings in 0.01s", "pytest skipped cases"),
+        (None, "missing pytest summary"),
+        ("starting pytest\n2 requests in 0.01s", "missing pytest summary"),
+        (
+            "1 passed in 0.01s\n"
+            "[This part of the test output was removed since it exceeds the threshold of 10000000 bytes.]",
+            "truncated CTest output",
+        ),
+    ],
 )
-def test_pytest_summary_in_future_contract(tmp_path: Path, summary: str, skipped: bool) -> None:
+def test_pytest_summary_in_future_contract(
+    tmp_path: Path, output: str | None, error: str | None
+) -> None:
     suite = ET.Element("testsuite")
     for name in (*CONTRACTS, "tiny_future"):
         case = ET.SubElement(suite, "testcase", name=name, status="run")
         ET.SubElement(case, "system-out").text = (
-            summary if name == "tiny_future" else "1 passed in 0.01s"
+            output if name == "tiny_future" else "1 passed in 0.01s"
         )
     ET.ElementTree(suite).write(tmp_path / "tiny-results.xml")
     result = run_results_step(tmp_path)
-    if skipped:
+    if error:
         assert result.returncode != 0
-        assert "tiny_future" in result.stderr
+        assert f"tiny_future: {error}" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
+def test_ctest_preserves_pytest_skip_after_long_output(tmp_path: Path) -> None:
+    (tmp_path / "test_contract.py").write_text(
+        "import pytest\n\n"
+        "def test_reply():\n"
+        "    print('x' * 2048)\n\n"
+        "def test_skipped_case():\n"
+        "    pytest.skip('skipped contract case')\n",
+        encoding="utf-8",
+    )
+    python = Path(sys.executable).as_posix()
+    registrations = [
+        f'add_test({name} "{python}" -m pytest -q test_contract.py::test_reply)'
+        for name in CONTRACTS
+    ]
+    registrations.append(f'add_test(tiny_future "{python}" -m pytest -q -s test_contract.py)')
+    (tmp_path / "CTestTestfile.cmake").write_text("\n".join(registrations), encoding="utf-8")
+
+    command = shlex.split(chat_job()["steps"][-2]["run"].splitlines()[-1])
+    subprocess.run(command, cwd=tmp_path, check=True, capture_output=True, text=True)
+    result = run_results_step(tmp_path)
+    assert result.returncode != 0, "CTest passed even though pytest skipped a case"
+    assert "tiny_future: pytest skipped cases" in result.stderr
+    report = ET.parse(tmp_path / "tiny-results.xml")
+    output = report.findtext(".//testcase[@name='tiny_future']/system-out", "")
+    assert output.index("1 passed, 1 skipped") > 1024

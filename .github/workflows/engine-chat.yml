@@ -35,7 +35,7 @@ jobs:
         working-directory: ${{ runner.temp }}/tiny-build
         run: |
           test -x ./ragon-serve
-          ctest --no-tests=error --output-on-failure -R '^tiny_' --output-junit tiny-results.xml
+          ctest --no-tests=error --output-on-failure --test-output-size-passed 10000000 -R '^tiny_' --output-junit tiny-results.xml
       - name: Require each server contract to run
         working-directory: ${{ runner.temp }}/tiny-build
         shell: python3 {0}
@@ -46,13 +46,25 @@ jobs:
           cases = ET.parse("tiny-results.xml").findall("testcase")
           required = {"tiny_chat", "tiny_structured", "tiny_context_limit", "tiny_sessions", "tiny_memory_gate"}
           missing = required.difference(case.attrib["name"] for case in cases)
-          # A passing CTest can still contain skipped pytest cases in its summary.
-          pytest_skip = re.compile(r"^(?:=+ )?(?:\d+ [\w -]+, )*[1-9]\d* skipped(?:, | in )", re.MULTILINE)
-          skipped = [
-              case.attrib["name"] for case in cases
-              if case.get("status") != "run"
-              or case.find("skipped") is not None
-              or pytest_skip.search(case.findtext("system-out", ""))
-          ]
-          if missing or skipped:
-              raise SystemExit(f"Missing real-server tests: {sorted(missing)}; skipped: {skipped}")
+          outcome = r"\d+ (?:passed|failed|skipped|errors?|xfailed|xpassed|deselected|warnings?|reruns?|subtests? passed)"
+          summary = re.compile(
+              rf"^(?:=+ )?({outcome}(?:, {outcome})*) in \d+(?:\.\d+)?s(?: \([\d:]+\))?(?: =+)?$",
+              re.MULTILINE,
+          )
+          cut = re.compile(r"\[This part of the test output was removed since it exceeds the threshold of \d+ bytes\.\]")
+          problems = []
+          for case in cases:
+              name = case.attrib["name"]
+              output = case.findtext("system-out", "")
+              if case.get("status") != "run" or case.find("skipped") is not None:
+                  problems.append(f"{name}: CTest did not run")
+              elif cut.search(output):
+                  problems.append(f"{name}: truncated CTest output")
+              else:
+                  summaries = summary.findall(output)
+                  if not summaries:
+                      problems.append(f"{name}: missing pytest summary")
+                  elif any(re.search(r"\b[1-9]\d* skipped\b", counts) for counts in summaries):
+                      problems.append(f"{name}: pytest skipped cases")
+          if missing or problems:
+              raise SystemExit(f"Missing real-server tests: {sorted(missing)}; contract errors: {problems}")
