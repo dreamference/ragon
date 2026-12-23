@@ -14,6 +14,8 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export interface PrefSpec {
   default: Json;
+  /** The value when the stored one is not valid or the file cannot be read, where that is not the default. */
+  unreadable?: Json;
   enum?: string[];
   type?: "string" | "number" | "boolean" | "strings" | "object" | "list";
   nullable?: boolean;
@@ -53,13 +55,20 @@ export function invalid(key: string, value: unknown, schema: Record<string, Pref
   }
 }
 
-/** The defaults, overlaid with whatever valid values `stored` holds; anything else in it is ignored. */
+const unreadable = (spec: PrefSpec): Json => (spec.unreadable === undefined ? spec.default : spec.unreadable);
+
+/**
+ * The defaults, overlaid with whatever valid values `stored` holds. A key with a wrong value, and every
+ * key when `stored` is no object, takes its `unreadable` value; a key the schema lacks is ignored.
+ */
 export function withDefaults(stored: unknown, schema: Record<string, PrefSpec> = SCHEMA): Record<string, Json> {
   const result: Record<string, Json> = {};
-  for (const [key, spec] of Object.entries(schema)) result[key] = spec.default;
-  if (isPlainObject(stored)) {
+  const readable = isPlainObject(stored);
+  for (const [key, spec] of Object.entries(schema)) result[key] = readable ? spec.default : unreadable(spec);
+  if (readable) {
     for (const [key, value] of Object.entries(stored)) {
       if (invalid(key, value, schema) === null) result[key] = value as Json;
+      else if (Object.prototype.hasOwnProperty.call(schema, key)) result[key] = unreadable(schema[key]);
     }
   }
   return result;
@@ -77,10 +86,11 @@ export class Prefs {
 
   read(): Record<string, Json> {
     try {
-      const text = fs.readFileSync(this.file, "utf-8");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(this.file));
       return withDefaults(text.length <= MAX_BYTES ? JSON.parse(text) : null, this.schema);
-    } catch {
-      return withDefaults(null, this.schema);
+    } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+      return withDefaults(missing ? {} : null, this.schema);
     }
   }
 
