@@ -116,6 +116,25 @@ async fn node(ca: &Ca, names: &[&str], id: &str, info: Info) -> (SocketAddr, Req
     (addr, seen)
 }
 
+/// One address for two nodes, as two machines with the same model port have: a connection goes to
+/// `named` when its TLS greeting, which is plain text, asks for `name`, else to `other`.
+async fn by_name(name: &'static str, named: SocketAddr, other: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut greeting = vec![0u8; 16384];
+                let Ok(size) = stream.peek(&mut greeting).await else { return };
+                let meant = greeting[..size].windows(name.len()).any(|part| part == name.as_bytes());
+                let Ok(mut to) = TcpStream::connect(if meant { named } else { other }).await else { return };
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut to).await;
+            });
+        }
+    });
+    addr
+}
+
 fn json(body: &str) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
@@ -489,10 +508,12 @@ async fn a_remembered_overlay_machine_that_joined_a_cluster_leads_to_its_primary
     let (gate, primary_gate) = (ca("gate"), ca("primary"));
     let (member, sent) = node(&gate, &[OVERLAY], NODE, Info::Follows(PRIMARY)).await;
     let (primary, _) = node(&primary_gate, &[PRIMARY_NAME], PRIMARY, Info::Answer).await;
-    let resolver = move |name: &str, _: u16| vec![if name == PRIMARY_NAME { primary } else { member }];
+    // The primary is asked at the model port of the remembered machine.
+    let both = by_name(PRIMARY_NAME, primary, member).await;
+    let resolver = resolves_to(both);
     let peer = || ragon_node_locator::node_peer(PRIMARY_NAME).unwrap();
     let start = async |home: &std::path::Path, peers: Vec<ragon_node_locator::Node>| {
-        ragon_launcher::node::overlay_primary_session(&resolver, Some(home), &remembered(member), || peers).await
+        ragon_launcher::node::overlay_primary_session(&resolver, Some(home), &remembered(both), || peers).await
     };
     let home = home("joined", Some((NODE, &gate)));
 
@@ -510,7 +531,7 @@ async fn a_remembered_overlay_machine_that_joined_a_cluster_leads_to_its_primary
     std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
     std::fs::write(pin, primary_gate.cert.pem()).unwrap();
     let (url, used) = start(&home, vec![peer()]).await.expect("the primary");
-    assert_eq!((url, used.unwrap().node), (format!("https://{PRIMARY_NAME}:{}", member.port()), PRIMARY.to_string()));
+    assert_eq!((url, used.unwrap().node), (format!("https://{PRIMARY_NAME}:{}", both.port()), PRIMARY.to_string()));
     assert!(proxy::overlay_binding().is_some_and(|bound| bound.node_id == PRIMARY));
     assert!(sent.lock().unwrap().iter().all(|request| request.starts_with("GET /ragon/v1/info ")), "the node was only asked who it is");
     proxy::bind_overlay(None);
