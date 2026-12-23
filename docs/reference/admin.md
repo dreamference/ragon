@@ -1280,6 +1280,15 @@ Show the cluster's door: its name, port 443 and the old model port.
 
 Make this machine a node that waits for a primary: it serves nothing until paired.
 
+#### `ragon-admin node upgrade`
+
+Settle what this machine is after an update, or take a node into the cluster.
+
+| Option | Description |
+|---|---|
+| `name` | (On the primary) a node paired before 0.9.12: from now on it accepts only this one. |
+| `--notice` | Only say what the update changed and what is left. |
+
 #### `ragon-admin node check`
 
 (On the primary) find the paired nodes, test those that are due, and show their state.
