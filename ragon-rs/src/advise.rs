@@ -21,19 +21,11 @@ pub fn run_cli(args: &[String]) -> i32 {
     // for a command the agent runs, so a child without a policy of its own inherits its parent's
     // restriction. Both entry points, the hook and `ragon advise "<q>"`, take it here (AD1 F3).
     env.airgap = air_gap_on();
-    let consults = match args.first().map(String::as_str) {
-        Some("--hook") => true,
-        Some(question) => !question.starts_with("--"),
-        None => false,
-    };
-    let config = std::env::var("RAGON_ADVISOR_NODE").ok();
-    if consults {
-        let settings = crate::compaction::dreamference_settings();
-        env.set_time_limit(&settings, started);
-        env.set_short_context(&settings);
-        env.set_effort_rule(&settings);
-        bind_trusted_record(&mut env, &discover(), config.as_deref());
-    }
+    let settings = crate::compaction::dreamference_settings();
+    let config = apply_config(&mut env, &settings, |name| std::env::var(name).ok());
+    env.set_time_limit(&settings, started);
+    env.set_short_context(&settings);
+    env.set_effort_rule(&settings);
     match args.first().map(String::as_str) {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
@@ -44,11 +36,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             if std::io::stdin().read_to_string(&mut input).is_err() {
                 return 0;
             }
-            let ledger = |rollout: &str, cwd: &Path| {
-                let status = crate::ledger::git_status(cwd);
-                crate::ledger::Ledger::from_rollout(rollout, cwd, status.as_deref()).render()
-            };
-            if let Some(answer) = ragon_advise::run_hook(event, &input, &env, &ledger) {
+            if let Some(answer) = answer_hook(event, &input, &env, config.as_deref(), &discover) {
                 println!("{answer}");
             }
             0
@@ -58,6 +46,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             0
         }
         Some(question) if !question.starts_with("--") => {
+            bind_trusted_record(&mut env, &discover(), config.as_deref());
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
             match ragon_advise::ask(&env, &args.join(" "), &cwd) {
                 Ok(advice) => {
@@ -75,6 +64,28 @@ pub fn run_cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// Takes `[advisor] level` and `node` from the user's Dreamference config and returns the node's name.
+/// `RAGON_ADVISOR_LEVEL` and `RAGON_ADVISOR_NODE` win over them, for one session.
+fn apply_config(env: &mut ragon_advise::Env, settings: &toml::Table, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let value = |name: &str, key: &str| {
+        let set = settings.get("advisor").and_then(|advisor| advisor.get(key)).and_then(toml::Value::as_str);
+        var(name).or_else(|| set.map(str::to_string)).filter(|text| !text.trim().is_empty())
+    };
+    env.level = resolve::parse_level(value("RAGON_ADVISOR_LEVEL", "level").as_deref());
+    value("RAGON_ADVISOR_NODE", "node")
+}
+
+/// Answers a hook. Codex runs it after every tool call, so the network is searched only when the
+/// event asks for a consult.
+fn answer_hook(event: ragon_advise::Event, input: &str, env: &ragon_advise::Env, config: Option<&str>, discover: &dyn Fn() -> Discovery) -> Option<String> {
+    let ledger = |rollout: &str, cwd: &Path| {
+        let status = crate::ledger::git_status(cwd);
+        crate::ledger::Ledger::from_rollout(rollout, cwd, status.as_deref()).render()
+    };
+    let find = |env: &mut ragon_advise::Env| bind_trusted_record(env, &discover(), config);
+    ragon_advise::run_hook_finding(event, input, env, &find, &ledger)
 }
 
 /// Whether air-gap is on for this process, from the canonical reader of a command's level.
@@ -136,8 +147,8 @@ fn bind_trusted_record(env: &mut ragon_advise::Env, found: &Discovery, config: O
     env.paired = true;
 }
 
-/// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
-/// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
+/// `ragon advise --status`: the resolved advisor node and the level. `config` is the
+/// user's `advisor.node`; the level is the one `Env` carries.
 ///
 /// At air-gap `on` it never browses: a browse is multicast DNS, and the desktop app runs this
 /// command by itself for its "Advisor" line, so nobody asked for those packets (#864). It then says
@@ -147,7 +158,7 @@ fn status(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn Fn() -> 
         return resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level);
     }
     let found = discover();
-    let resolved = resolve_and_remember(&found, env, config).map(|(resolved, _)| resolved);
+    let resolved = resolve_and_remember(&found, env, config);
     let suggestion = if resolved.is_none() {
         found.unpaired.iter().find(|advert| advert.advisor).map(peer)
     } else {
@@ -156,45 +167,63 @@ fn status(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn Fn() -> 
     resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
 }
 
-/// The advisor among the paired nodes, remembered for the next session, and whether its name alone
-/// leads back to it. Two paired devices can share a name and a name selects the first of them: such
-/// a name is neither remembered nor exported, so a consult selects by the advertisement again.
-fn resolve_and_remember(found: &Discovery, env: &ragon_advise::Env, config: Option<&str>) -> Option<(resolve::Resolved, bool)> {
+/// The advisor among the paired nodes, remembered for the next session. Two paired devices can share
+/// a name, and such a name leads to neither: it is not remembered, so a consult selects by the
+/// advertisement again.
+fn resolve_and_remember(found: &Discovery, env: &ragon_advise::Env, config: Option<&str>) -> Option<resolve::Resolved> {
     let (selected, source) = resolve_among(found, &env.home, config)?;
+    let peers: Vec<Peer> = found.paired.iter().map(|record| peer(&record.advert)).collect();
     let peer = peer(&selected.advert);
-    let named = resolve_among(found, &env.home, Some(&peer.name)).is_some_and(|(first, _)| std::ptr::eq(first, selected));
-    if named {
+    if resolve::named(&peers, &peer.name).is_some() {
         resolve::remember(&env.home, &peer.name);
     }
-    Some((resolve::Resolved { peer, source }, named))
+    Some(resolve::Resolved { peer, source })
 }
 
-/// The advisor of the session about to start, and whether to export its name. Nobody asked for a
-/// browse here, so at air-gap `on` none is sent, as for [`status`]: the remembered node counts, and
-/// the consult itself looks for it among the paired nodes. At `advisor.level` off nothing is looked for.
-fn session_advisor(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn Fn() -> Discovery) -> Option<(resolve::Resolved, bool)> {
-    if env.level == ragon_advise::Level::Off {
+/// The advisor of the session about to start, from what this machine already knows: the user's
+/// `advisor.node`, else the node remembered from an earlier search. A start never searches the
+/// network and never waits for it; the consult itself finds the node's address. None at
+/// `advisor.level` off, and none when no node is paired.
+fn session_advisor(env: &ragon_advise::Env, config: Option<&str>, paired: bool) -> Option<resolve::Resolved> {
+    if env.level == ragon_advise::Level::Off || !paired {
         return None;
     }
-    if env.airgap {
-        let peer = Peer { name: resolve::recall(&env.home)?, url: String::new(), advisor: true };
-        return Some((resolve::Resolved { peer, source: Source::Remembered }, false));
+    let known = |name: String, source| resolve::Resolved { peer: Peer { name, url: String::new(), advisor: true }, source };
+    match config {
+        Some(name) => Some(known(name.trim().to_string(), Source::Config)),
+        None => resolve::recall(&env.home).map(|name| known(name, Source::Remembered)),
     }
-    resolve_and_remember(&discover(), env, config)
 }
 
 /// Registers the advisor hooks for the session about to start (spec section 2: "the main session's
-/// launcher registers the hooks") and exports the resolved node's name as `RAGON_ADVISOR_NODE` to
-/// Codex and so to the hooks. Its address is not exported: a consult takes the address, the pin and
-/// the paired flag from one record ([`bind_trusted_record`]). With no advisor resolved, or
-/// `advisor.level` off, nothing is registered and the entries of an earlier session are removed (ADV-N2).
+/// launcher registers the hooks") and exports the node's name as `RAGON_ADVISOR_NODE` to Codex and so
+/// to the hooks. Its address is not exported: a consult takes the address, the pin and the paired
+/// flag from one record ([`bind_trusted_record`]). With no advisor known, or `advisor.level` off,
+/// nothing is registered and the entries of an earlier session are removed (ADV-N2).
 pub fn register(codex_home: &Path, interactive: bool, airgap: bool) {
     let mut env = ragon_advise::Env::from_process();
     env.airgap = airgap;
-    env.set_time_limit(&crate::compaction::dreamference_settings(), std::time::Instant::now());
-    let config_node = std::env::var("RAGON_ADVISOR_NODE").ok();
-    let found = session_advisor(&env, config_node.as_deref(), &discover);
-    let hooks = resolve::hook_registration(found.as_ref().map(|(resolved, _)| resolved), env.level, "ragon", env.hook_timeout_secs());
+    let settings = crate::compaction::dreamference_settings();
+    let node = apply_config(&mut env, &settings, |name| std::env::var(name).ok());
+    env.set_time_limit(&settings, std::time::Instant::now());
+    let paired = crate::auth::pin::any(codex_home);
+    let Some(resolved) = register_known(codex_home, &env, node.as_deref(), paired, &search_for_the_next_session) else { return };
+    // SAFETY: the launcher starts no thread of its own that reads the environment at this point;
+    // `ragon delegate` and the remote default make the same kind of export.
+    unsafe { std::env::set_var("RAGON_ADVISOR_NODE", &resolved.peer.name) };
+    if interactive {
+        crate::notice::say(&format!("advisor: {} ({} consults)", resolved.peer.name, resolve::level_name(env.level)));
+    }
+}
+
+/// [`register`] without the environment: writes the hooks and returns the advisor they consult. When
+/// nodes are paired and none is known to be the advisor, `search` looks for one, for the next session.
+fn register_known(codex_home: &Path, env: &ragon_advise::Env, node: Option<&str>, paired: bool, search: &dyn Fn()) -> Option<resolve::Resolved> {
+    let resolved = session_advisor(env, node, paired);
+    if resolved.is_none() && paired && !env.airgap && env.level != ragon_advise::Level::Off {
+        search();
+    }
+    let hooks = resolve::hook_registration(resolved.as_ref(), env.level, "ragon", env.hook_timeout_secs());
     let config = codex_home.join("config.toml");
     let has_hooks_json = codex_home.join("hooks.json").is_file();
     if let Ok(exe) = std::env::current_exe() {
@@ -206,15 +235,27 @@ pub fn register(codex_home: &Path, interactive: bool, airgap: bool) {
             let _ = crate::write_atomically(&config, updated.as_bytes());
         }
     }
-    let Some((resolved, export)) = found.filter(|_| !hooks.is_empty()) else { return };
-    if export {
-        // SAFETY: the launcher starts no thread of its own that reads the environment at this point;
-        // `ragon delegate` and the remote default make the same kind of export.
-        unsafe { std::env::set_var("RAGON_ADVISOR_NODE", &resolved.peer.name) };
+    resolved
+}
+
+/// Looks for the advisor beside the session: `ragon advise --status` searches the network once and
+/// remembers what it finds. Nobody waits for it, and it ends by itself.
+fn search_for_the_next_session() {
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut command = Command::new(exe);
+    command.args(["advise", "--status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
-    if interactive {
-        crate::notice::say(&format!("advisor: {} ({} consults)", resolved.peer.name, resolve::level_name(env.level)));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::DETACHED_PROCESS_FLAGS);
     }
+    let _ = command.spawn();
 }
 
 /// `config.toml` text with the advisor's `PostToolUse` and `Stop` groups present as `hooks` says
@@ -230,9 +271,9 @@ pub fn with_advisor_hooks(
     for event in ["PostToolUse", "Stop"] {
         let entry = hooks.iter().find(|h| h["event"] == event).filter(|_| enabled);
         let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
-        // The group is recognised by its command ending `--hook <event>`; the matcher is empty.
+        // The group is recognised by its command ending `advise --hook <event>`; the matcher is empty.
         let hook = crate::compaction::SessionHook {
-            subcommand: "--hook",
+            subcommand: leak(&format!("advise --hook {event}")),
             matcher: "",
             timeout: entry.and_then(|h| h["timeout_sec"].as_i64()).unwrap_or(30),
             event: leak(event),
@@ -312,50 +353,120 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_name_is_neither_remembered_nor_exported_so_the_consult_finds_the_same_advisor() {
+    fn a_shared_name_never_leads_to_the_other_node_whichever_is_listed_first() {
         let home = tempfile::tempdir().unwrap();
         let mut env = ragon_advise::Env::new(home.path());
-        let discover = || Discovery {
-            paired: vec![
-                record(home.path(), "device-a", "shared", "one.invalid", false),
-                record(home.path(), "device-b", "shared", "two.invalid", true),
-            ],
-            unpaired: Vec::new(),
-        };
+        let advisor = || record(home.path(), "device-b", "shared", "two.invalid", true);
+        let other = || record(home.path(), "device-a", "shared", "one.invalid", false);
 
-        let (resolved, export) = session_advisor(&env, None, &discover).unwrap();
-        assert_eq!((resolved.peer.name.as_str(), export), ("shared", false));
+        let first = Discovery { paired: vec![advisor(), other()], unpaired: Vec::new() };
+        assert_eq!(resolve_and_remember(&first, &env, None).unwrap().peer.name, "shared");
         assert_eq!(resolve::recall(home.path()), None);
-        bind_trusted_record(&mut env, &discover(), None);
-        assert_eq!(env.url.as_deref(), Some("https://two.invalid:9443"));
+
+        let next = Discovery { paired: vec![other(), advisor()], unpaired: Vec::new() };
+        for name in [None, Some("shared")] {
+            bind_trusted_record(&mut env, &next, name);
+            assert_eq!(env.url.as_deref(), Some("https://two.invalid:9443"), "{name:?}");
+        }
     }
 
     #[test]
-    fn a_session_start_browses_at_off_and_uses_the_remembered_advisor_at_on() {
+    fn a_start_searches_only_beside_the_session_and_only_when_a_node_is_paired() {
         let home = tempfile::tempdir().unwrap();
-        let mut env = ragon_advise::Env::new(home.path());
+        let mut env = ragon_advise::Env::new(&home.path().join("advisor"));
+        let searches = std::cell::Cell::new(0);
+        let search = || searches.set(searches.get() + 1);
+        let config = || std::fs::read_to_string(home.path().join("config.toml")).unwrap_or_default();
+
+        // No paired node: no search and no hook, whatever is named or remembered.
+        assert_eq!(register_known(home.path(), &env, Some("advisor-box"), false, &search), None);
+        assert_eq!((searches.get(), config()), (0, String::new()));
+
+        // Paired, but no advisor known: this session has none, the next one may.
+        assert_eq!(register_known(home.path(), &env, None, true, &search), None);
+        assert_eq!((searches.get(), config()), (1, String::new()));
+        env.airgap = true;
+        assert_eq!(register_known(home.path(), &env, None, true, &search), None);
+        env.airgap = false;
+        assert_eq!(searches.get(), 1);
+
+        // Known from the last search, or named by the user: hooks, and no search.
+        resolve::remember(&env.home, "advisor-box");
+        let known = register_known(home.path(), &env, None, true, &search).unwrap();
+        assert_eq!((known.peer.name.as_str(), known.source), ("advisor-box", Source::Remembered));
+        assert!(config().contains("advise --hook Stop") && config().contains("Advisor on advisor-box"), "{}", config());
+        let named = register_known(home.path(), &env, Some("spark-2"), true, &search).unwrap();
+        assert_eq!((named.peer.name.as_str(), named.source), ("spark-2", Source::Config));
+
+        // Off: no search, and the hooks go.
+        env.level = ragon_advise::Level::Off;
+        assert_eq!(register_known(home.path(), &env, None, true, &search), None);
+        assert_eq!(searches.get(), 1);
+        assert!(!config().contains("advise --hook"), "{}", config());
+    }
+
+    #[test]
+    fn a_pinned_node_counts_as_paired_and_an_empty_folder_does_not() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!crate::auth::pin::any(home.path()));
+        let pin = crate::auth::pin::path(home.path(), "device-a");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        assert!(!crate::auth::pin::any(home.path()));
+        std::fs::write(pin, "pem").unwrap();
+        assert!(crate::auth::pin::any(home.path()));
+    }
+
+    #[test]
+    fn the_config_sets_level_and_node_and_the_environment_wins() {
+        let settings: toml::Table = "advisor.level = \"off\"\nadvisor.node = \"spark-2\"\n".parse().unwrap();
+        let mut env = ragon_advise::Env::new(Path::new("/nonexistent"));
+
+        assert_eq!(apply_config(&mut env, &settings, |_| None).as_deref(), Some("spark-2"));
+        assert_eq!(env.level, ragon_advise::Level::Off);
+
+        let var = |name: &str| Some(if name == "RAGON_ADVISOR_LEVEL" { "verdict" } else { "spark-3" }.to_string());
+        assert_eq!(apply_config(&mut env, &settings, var).as_deref(), Some("spark-3"));
+        assert_eq!(env.level, ragon_advise::Level::Verdict);
+
+        assert_eq!(apply_config(&mut env, &toml::Table::new(), |_| None), None);
+        assert_eq!(env.level, ragon_advise::Level::Auto);
+    }
+
+    #[test]
+    fn a_tool_call_searches_the_network_only_when_it_asks_for_a_consult() {
+        let home = tempfile::tempdir().unwrap();
+        let env = ragon_advise::Env::new(&home.path().join("advisor"));
         let browses = std::cell::Cell::new(0);
         let discover = || {
             browses.set(browses.get() + 1);
-            Discovery { paired: vec![record(home.path(), "device-a", "advisor-box", "one.invalid", true)], unpaired: Vec::new() }
+            Discovery { paired: Vec::new(), unpaired: Vec::new() }
         };
+        let line = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload}).to_string();
+        let rollout = home.path().join("rollout.jsonl");
+        let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": home.path()}).to_string();
+        let mut lines = Vec::new();
+        for (run, expected) in [(1, 0), (2, 0), (3, 1)] {
+            let id = format!("c{run}");
+            lines.push(line(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"})));
+            lines.push(line(serde_json::json!({"type": "function_call_output", "call_id": id, "output": "Process exited with code 1\nOutput:\nFAILED"})));
+            std::fs::write(&rollout, lines.join("\n")).unwrap();
+            assert_eq!(answer_hook(ragon_advise::Event::PostToolUse, &input, &env, None, &discover), None);
+            assert_eq!(browses.get(), expected, "after failure {run}");
+        }
+    }
 
-        env.airgap = true;
-        assert_eq!(session_advisor(&env, None, &discover), None);
-        assert_eq!(browses.get(), 0);
-
-        env.airgap = false;
-        let (resolved, export) = session_advisor(&env, None, &discover).unwrap();
-        assert_eq!((resolved.peer.name.as_str(), resolved.source, export), ("advisor-box", Source::Paired, true));
-        assert_eq!(browses.get(), 1);
-
-        env.airgap = true;
-        let (resolved, export) = session_advisor(&env, None, &discover).unwrap();
-        assert_eq!((resolved.peer.name.as_str(), resolved.source, export), ("advisor-box", Source::Remembered, false));
-        env.airgap = false;
-        env.level = ragon_advise::Level::Off;
-        assert_eq!(session_advisor(&env, None, &discover), None);
-        assert_eq!(browses.get(), 1);
+    #[test]
+    fn a_hook_of_the_user_that_also_ends_in_hook_stop_stays_as_it_is() {
+        let config = Path::new("/tmp/codex/config.toml");
+        let users = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"formatter --hook Stop\"\ntimeout = 5\n";
+        assert_eq!(with_advisor_hooks(users, config, "/bin/ragon", &[], true).unwrap(), users);
+        let on = with_advisor_hooks(users, config, "/bin/ragon", &entries(), true).unwrap();
+        assert!(on.starts_with(users.trim_end()) && on.contains("/bin/ragon advise --hook Stop"), "{on}");
+        // An entry of an earlier install is still ours: replaced, then removed.
+        let moved = with_advisor_hooks(&on, config, "/opt/ragon", &entries(), true).unwrap();
+        assert!(!moved.contains("/bin/ragon") && moved.matches("[[hooks.Stop]]").count() == 2, "{moved}");
+        let off = with_advisor_hooks(&moved, config, "/opt/ragon", &[], true).unwrap();
+        assert!(off.contains("formatter --hook Stop") && !off.contains("advise --hook"), "{off}");
     }
 
     fn entries() -> Vec<serde_json::Value> {
