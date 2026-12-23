@@ -4,10 +4,13 @@
 //!   the engine dies with it;
 //! - the supervisor sent SIGTERM (Unix, how launchd stops the daemon): it stops the engine and exits 0;
 //! - `server start|status|stop` without a service: a detached supervisor, stable status output;
+//! - `server start`, the engine killed twice: back each time, `server status` 0, then 3, then 0; on
+//!   Windows also as the installed service and as a scheduled task (ignored: an administrator's);
 //! - an engine that refuses (exit 3) is not restarted;
 //! - the node's hooks (Unix, in process): each state reported once, a killed sidecar restarted
 //!   without touching the engine, both stopped with the supervisor;
 //! - the tool-call canary passes against the stand-in's streamed call.
+//! - what the engine prints is in no file while telemetry is on, and in engine.log while it is off;
 //! - a panic in the loop of a node that runs jobs ends it (the job runner told to stop), the engine
 //!   stopped and the panic's place written to supervisor.log.
 //!
@@ -167,6 +170,184 @@ fn start_status_stop_without_a_service() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Kills the engine twice and waits for the supervisor to bring it back each time. `server status`
+/// must answer 0 while it runs and 3 while it is gone, and 0 again for the new process.
+/// The second kill is the one checked for 3: its restart waits 2 s, and on Windows a connection to a
+/// closed port is tried again for that long, so the first gap (1 s) can be over before it is seen.
+fn killed_engine_comes_back(dir: &Path, status: impl Fn() -> Output) {
+    let code = || status().status.code();
+    wait_until(30, "server status exit 0", || code() == Some(0));
+    for round in 1..=2 {
+        let pid = healthy_pid(dir).expect("a healthy engine's pid");
+        kill_pid(pid);
+        if round == 2 {
+            wait_until(5, "server status exit 3 after the kill", || code() == Some(3));
+        }
+        wait_until(30, "the engine back after the kill", || healthy_pid(dir).is_some_and(|p| p != pid));
+        let out = status();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains(&format!("\nprobe: ok\nrestarts: {round}\n")), "{text}");
+    }
+}
+
+/// Tracker #285: `server start`, not a supervisor the test spawned itself.
+#[test]
+fn a_started_server_comes_back_after_a_kill_and_answers() {
+    let dir = state_dir("startkill");
+    let port = free_port();
+    // Dropped on a failure too: the detached supervisor and its engine must not outlive the test.
+    struct Stop<'a>(&'a Path, u16);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = server(self.0, self.1, &["stop"], false);
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _stop = Stop(&dir, port);
+    let out = server(&dir, port, &["start", "--wait", "20"], true);
+    assert!(out.status.success(), "start: {}", String::from_utf8_lossy(&out.stderr));
+    killed_engine_comes_back(&dir, || server(&dir, port, &["status"], false));
+    assert!(server(&dir, port, &["stop"], false).status.success());
+    assert_eq!(server(&dir, port, &["status"], false).status.code(), Some(3));
+}
+
+/// The two ways Windows keeps the supervisor running, with the real binaries. They need an
+/// administrator, so they are ignored here and run by job `supervisor-drills` of windows.yml.
+#[cfg(windows)]
+mod registered {
+    use super::*;
+
+    /// The binaries and the state in a folder of their own under ProgramData, which the service's
+    /// account can read (a build folder in a user's profile it cannot), removed with what `undo` undoes.
+    struct Setup {
+        root: PathBuf,
+        name: String,
+        port: u16,
+        undo: fn(&Setup),
+    }
+
+    impl Setup {
+        fn new(kind: &str, undo: fn(&Setup)) -> Self {
+            let base = PathBuf::from(std::env::var_os("ProgramData").expect("ProgramData"));
+            let root = base.join(format!("ragon-drill-{kind}-{}", std::process::id()));
+            let setup = Self { name: drill_service_name(&root), root, port: free_port(), undo };
+            std::fs::create_dir_all(setup.state()).unwrap();
+            for (from, to) in [(SUPERVISOR, setup.supervisor()), (STANDIN, setup.engine())] {
+                std::fs::copy(from, to).unwrap();
+            }
+            setup
+        }
+        fn state(&self) -> PathBuf {
+            self.root.join("state")
+        }
+        fn supervisor(&self) -> PathBuf {
+            self.root.join("ragon-supervisor.exe")
+        }
+        fn engine(&self) -> PathBuf {
+            self.root.join("ragon-standin-engine.exe")
+        }
+        fn words(&self, command: &str, engine: bool) -> Vec<String> {
+            let state = self.state().display().to_string();
+            let port = self.port.to_string();
+            let mut words: Vec<String> =
+                ["server", command, "--name", &self.name, "--state-dir", &state, "--port", &port].map(String::from).to_vec();
+            if command == "start" {
+                words.extend(["--wait".into(), "30".into()]);
+            }
+            if engine {
+                words.extend(["--".into(), self.engine().display().to_string(), "--port".into(), port]);
+            }
+            words
+        }
+        fn run(&self, command: &str, engine: bool) -> Output {
+            Command::new(self.supervisor()).args(self.words(command, engine)).output().unwrap()
+        }
+        fn ok(&self, command: &str, engine: bool) -> String {
+            let out = self.run(command, engine);
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "server {command}: {text}");
+            text
+        }
+        fn gone(&self) {
+            wait_until(30, "nothing answering on the port", || {
+                ragon_supervisor::probe::HttpProbe::models("127.0.0.1", self.port).status_code().is_none()
+            });
+            assert_eq!(self.run("status", false).status.code(), Some(3));
+        }
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                for log in ["supervisor.log", "engine.log", "status.txt"] {
+                    eprintln!("--- {log}\n{}", std::fs::read_to_string(self.state().join(log)).unwrap_or_default());
+                }
+            }
+            (self.undo)(self);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// PowerShell with the drill's names in the environment, so nothing is quoted twice.
+    fn powershell(setup: &Setup, script: &str) -> Output {
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference = 'Stop'; {script}")])
+            .env("DRILL_NAME", &setup.name)
+            .env("DRILL_EXE", setup.supervisor())
+            .env("DRILL_ARGS", setup.words("run", true).iter().map(|w| ragon_supervisor::cli::quote_windows_arg(w)).collect::<Vec<_>>().join(" "))
+            .output()
+            .unwrap()
+    }
+
+    fn powershell_ok(setup: &Setup, script: &str) -> String {
+        let out = powershell(setup, script);
+        assert!(out.status.success(), "{script}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// What `ragon server install` makes, and so what a Windows node runs as.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn a_service_brings_a_killed_engine_back_and_status_says_so() {
+        let setup = Setup::new("service", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        setup.ok("install", true);
+        let text = setup.ok("start", false);
+        assert!(text.contains("\nservice_state: running\n"), "{text}");
+        killed_engine_comes_back(&setup.state(), || setup.run("status", false));
+        setup.ok("stop", false);
+        setup.gone();
+        setup.ok("uninstall", false);
+        let query = Command::new("sc.exe").args(["query", &setup.name]).output().unwrap();
+        assert_eq!(query.status.code(), Some(1060), "the service is still registered");
+    }
+
+    /// Tracker #287: the supervisor started by the Task Scheduler.
+    #[test]
+    #[ignore = "makes and removes a scheduled task: needs an administrator"]
+    fn a_scheduled_task_brings_a_killed_engine_back_and_status_says_so() {
+        let setup = Setup::new("task", |s| {
+            let _ = powershell(s, "Stop-ScheduledTask -TaskName $env:DRILL_NAME; Unregister-ScheduledTask -TaskName $env:DRILL_NAME -Confirm:$false");
+        });
+        powershell_ok(
+            &setup,
+            "$action = New-ScheduledTaskAction -Execute $env:DRILL_EXE -Argument $env:DRILL_ARGS; \
+             Register-ScheduledTask -TaskName $env:DRILL_NAME -Action $action -User 'SYSTEM' | Out-Null; \
+             Start-ScheduledTask -TaskName $env:DRILL_NAME",
+        );
+        killed_engine_comes_back(&setup.state(), || setup.run("status", false));
+        let state = powershell_ok(&setup, "(Get-ScheduledTask -TaskName $env:DRILL_NAME).State");
+        assert_eq!(state, "Running", "the supervisor did not run as the task");
+        // Ending the task ends the supervisor, and the engine with it (its Job Object).
+        powershell_ok(&setup, "Stop-ScheduledTask -TaskName $env:DRILL_NAME");
+        setup.gone();
+        powershell_ok(&setup, "Unregister-ScheduledTask -TaskName $env:DRILL_NAME -Confirm:$false");
+        assert!(!powershell(&setup, "Get-ScheduledTask -TaskName $env:DRILL_NAME").status.success(), "the task is still registered");
+    }
+}
+
 #[test]
 fn a_refusing_engine_is_not_restarted() {
     let dir = state_dir("refuse");
@@ -184,6 +365,61 @@ fn a_refusing_engine_is_not_restarted() {
 
 /// Windows: the supervisor is killed outright (TerminateProcess, no stop request) and the engine,
 /// in the supervisor's Job Object, dies with it.
+/// Tracker #181: an engine without a container that prints the prompt, the code and the file of the
+/// shared vectors. With telemetry on no file of the node has a word of them, across a restart of the
+/// engine, and engine.log has the size of each line; off, the default, engine.log is the text.
+#[test]
+fn what_the_engine_prints_is_kept_as_sizes_while_telemetry_is_on() {
+    const TEXT: &str = "O-A1 synthetic prompt marigold O-A1 synthetic code maple O-A1 synthetic file sequoia";
+    fn files(dir: &Path) -> Vec<(PathBuf, String)> {
+        let entries = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path());
+        entries
+            .flat_map(|path| match path.is_dir() {
+                true => files(&path),
+                false => vec![(path.clone(), String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned())],
+            })
+            .collect()
+    }
+    for on in [true, false] {
+        // Short: the writer's sockets are below it, and a socket's path has a limit.
+        let root = std::env::temp_dir().join(format!("rse-{on}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("node");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        let port = free_port();
+        let mut sup = Command::new(SUPERVISOR)
+            .args(["server", "run", "--state-dir"])
+            .arg(&dir)
+            .args(["--port", &port.to_string()])
+            .args(engine_args(port, &["--print", TEXT]))
+            .env("CODEX_HOME", &root)
+            .env("XDG_STATE_HOME", root.join("s"))
+            .env("LOCALAPPDATA", root.join("s"))
+            .spawn()
+            .unwrap();
+        wait_until(30, "healthy", || healthy_pid(&dir).is_some());
+        let first = healthy_pid(&dir).unwrap();
+        kill_pid(first);
+        wait_until(30, "a second engine", || healthy_pid(&dir).is_some_and(|pid| pid != first));
+        let log = || std::fs::read_to_string(dir.join("engine.log")).unwrap_or_default();
+        let line = format!("child output bytes={}", "out ".len() + TEXT.len());
+        // Two streams of two engines.
+        let kept = if on { line.as_str() } else { TEXT };
+        wait_until(10, "both engines' lines", || log().matches(kept).count() == 4);
+        std::fs::write(dir.join("stop"), b"").unwrap();
+        wait_until(15, "the supervisor's end", || sup.try_wait().unwrap().is_some());
+        for (path, text) in files(&root) {
+            for word in ["marigold", "maple", "sequoia"] {
+                let own = !on && path.ends_with("engine.log");
+                assert_eq!(text.contains(word), own, "{word} in {}: {text}", path.display());
+            }
+        }
+        assert_eq!(log().contains("child output bytes="), on, "{}", log());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_killed_supervisor_takes_the_engine_with_it() {
@@ -412,6 +648,56 @@ impl ragon_supervisor::cli::NodeHooks for Recorder {
     fn on_state(&mut self, state: &str, admitting: bool) {
         self.states.lock().unwrap().push((state.to_string(), admitting));
     }
+}
+
+/// Hooks that ask for the engine at the port in `port` (0: where its command line says).
+struct Moves {
+    port: std::sync::Arc<std::sync::atomic::AtomicU16>,
+    followed: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl ragon_supervisor::cli::NodeHooks for Moves {
+    fn engine_port(&mut self) -> Option<u16> {
+        Some(self.port.load(std::sync::atomic::Ordering::SeqCst)).filter(|port| *port != 0)
+    }
+    fn follow_ports(&mut self, moved: bool) {
+        let mut followed = self.followed.lock().unwrap();
+        if followed.last() != Some(&moved) {
+            followed.push(moved);
+        }
+    }
+}
+
+/// A node that becomes a member of a cluster: its engine starts again on a port of this machine
+/// alone, and goes back to its public one when the node leaves.
+#[test]
+fn the_engine_moves_to_the_port_its_hooks_name_and_back() {
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+    use std::sync::{Arc, Mutex};
+    let dir = state_dir("moves");
+    let (public, private) = (free_port(), free_port());
+    let mut args: Vec<String> = ["run", "--state-dir", &dir.display().to_string(), "--port", &public.to_string()].map(String::from).to_vec();
+    args.extend(engine_args(public, &["--host", "0.0.0.0"]));
+    let opts = ragon_supervisor::cli::parse(&args).unwrap();
+    let (port, followed, stop) = (Arc::new(AtomicU16::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let mut hooks = Moves { port: port.clone(), followed: followed.clone() };
+    let thread_stop = stop.clone();
+    let runner = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &thread_stop, &mut hooks));
+    let open = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+
+    wait_until(30, "the engine at its public port", || open(public));
+    assert!(!open(private));
+    port.store(private, Ordering::SeqCst);
+    wait_until(30, "the engine at the private port", || open(private) && !open(public));
+    port.store(0, Ordering::SeqCst);
+    wait_until(30, "the engine back at its public port", || open(public) && !open(private));
+
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(runner.join().unwrap(), 0);
+    assert_eq!(*followed.lock().unwrap(), [false, true, false]);
+    let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap();
+    assert!(log.contains("follows a primary now") && log.contains("follows no primary any more"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Hooks that panic once the engine is healthy: a panic in the supervision loop, as the W16 soak's

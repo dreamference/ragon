@@ -11,6 +11,11 @@ use ragon_log::telemetry::{self, Writer};
 /// How often the switch is read, and a writer that ended is started again.
 pub const RECHECK: Duration = Duration::from_secs(5);
 
+/// Whether the switch is on now, in the config of the account this process runs as.
+pub fn on() -> bool {
+    telemetry::default_config().is_some_and(|config| telemetry::enabled_in(&config))
+}
+
 /// The writer, or its absence, as the supervision loop holds it.
 pub struct Lifecycle {
     /// The config file and the writer's directory; `None` for an account without a home.

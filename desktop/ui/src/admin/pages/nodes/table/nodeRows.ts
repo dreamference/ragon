@@ -1,7 +1,7 @@
 import type { Inputs } from "../../../transport";
 
 /** The states of a node, in the words of the primary (dreamference/node/group_endpoint/node_state.py). */
-export const nodeStates = ["ready", "testing", "held-out", "draining", "down", "certificate", "unpaired", "unknown"] as const;
+export const nodeStates = ["ready", "testing", "held-out", "draining", "down", "certificate", "unpaired", "old-way", "unknown"] as const;
 export type NodeStateWord = typeof nodeStates[number];
 
 /** One row of `fleet.nodes`; contracts/admin-api/nodes-page.json says what each field means. */

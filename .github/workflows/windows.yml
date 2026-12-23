@@ -673,6 +673,50 @@ jobs:
           } finally {
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
+      # `ragon app-server daemon update` (tracker #886): the built ragon asks a real gate, runs the
+      # script it hands over and drops an old daemon package; a refusal runs nothing. Windows starts
+      # no daemon, and updates none, from an elevated terminal, which this runner's is, so the tests
+      # run as a standard user made for them. A test that is skipped or missing fails the step.
+      - name: Daemon updates through the primary
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          if (-not (Test-Path $ragon)) { throw "$ragon is not there" }
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          & $python -m pip install -q -e ".[dev]" pytest
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          $name = "ragon-ci-daemon"
+          $plain = "Aa1!" + [Guid]::NewGuid().ToString("N").Substring(0, 24)
+          $password = ConvertTo-SecureString $plain -AsPlainText -Force
+          New-LocalUser -Name $name -Password $password | Out-Null
+          $work = Join-Path $env:RUNNER_TEMP "daemon-update"
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Copy-Item -Recurse (Split-Path $ragon) (Join-Path $work "ragon")
+          icacls $work /grant "${name}:(OI)(CI)F" | Out-Null
+          icacls $env:GITHUB_WORKSPACE /grant "${name}:(OI)(CI)RX" | Out-Null
+          icacls (Split-Path $python) /grant "${name}:(OI)(CI)RX" | Out-Null
+          $saved = @{ TEMP = $env:TEMP; TMP = $env:TMP }
+          try {
+            $env:TEMP = $work; $env:TMP = $work
+            $env:RAGON_REQUIRE_CONFORM = "1"
+            $env:RAGON_CONFORM_RAGON = Join-Path $work "ragon\ragon.exe"
+            $log = Join-Path $work "pytest.log"
+            $tests = @("an_update_hands_a_stopped_daemon_over", "a_primary_that_refuses", "with_the_switch_off", "an_idle_daemon_is_restarted") -join " or "
+            $words = "-m pytest tests/test_daemon_update.py -q -rs -p no:cacheprovider --basetemp `"$work\pytest`" -k `"$tests`""
+            $run = Start-Process -FilePath $python -ArgumentList $words -WorkingDirectory $env:GITHUB_WORKSPACE `
+              -Credential (New-Object Management.Automation.PSCredential(".\$name", $password)) -LoadUserProfile `
+              -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+            $null = $run.Handle
+            if (-not $run.WaitForExit(600000)) { $run.Kill(); throw "the tests did not end in 10 minutes" }
+            Get-Content $log, "$log.err" | Write-Host
+            if ($run.ExitCode -ne 0) { throw "the tests failed (exit $($run.ExitCode))" }
+            # 3 selections, 2 with 3 refusals, 2 switch states, 3 selections of a running daemon.
+            if (-not (Select-String -Path $log -Pattern "^14 passed" -Quiet)) { throw "not every test ran" }
+          } finally {
+            $env:TEMP = $saved.TEMP; $env:TMP = $saved.TMP
+            Remove-LocalUser -Name $name
+          }
       # `ragon uninstall` (WINDOWS_ARM section 16.4) on what install.ps1 installed: the folder (the
       # running ragon.exe by a detached step once it exits), the user's Path entry and the mDNS rule.
       # The runner is an administrator, so the firewall step runs without a prompt.
@@ -848,8 +892,10 @@ jobs:
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
   # codex-code-mode-host.exe inside, its tests and typecheck first, then the same hidden audit
   # session the Mac preview runs (the window opens, the bundled app-server starts, the app quits by
-  # itself), from where the installer put it. An NSIS installer (windows/installer.nsi), per user and
-  # unsigned like the rest of the Windows preview, installed, started and uninstalled here.
+  # itself), from where the installer put it. An NSIS installer (windows/installer.nsi), per user,
+  # installed, started and uninstalled here. The app, the uninstaller and the installer are signed when
+  # the release asks for it (`sign`) and its environment has the certificate; every other run builds
+  # them unsigned and says so. windows-signing.yml runs the signing with a test certificate.
   desktop:
     name: Desktop app - ${{ matrix.target }}
     needs: ragon
@@ -1103,6 +1149,31 @@ jobs:
           name: desktop-windows-${{ matrix.arch }}
           path: dist-desktop/Ragon-Setup-*.exe
           if-no-files-found: error
+
+  # The node's supervisor over its stand-in engine, the ways Windows runs it: `server start`, the
+  # installed service and a scheduled task. The engine is killed and must come back and answer.
+  # GitHub's runner always: a service and a task need an administrator.
+  supervisor-drills:
+    name: Supervisor drills (service and scheduled task)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      # Without the launcher's manifest above it, the crate builds alone (as in job `tools`).
+      - name: A killed engine comes back under start, service and task
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          for drill in a_started_server_comes_back_after_a_kill_and_answers \
+            registered::a_service_brings_a_killed_engine_back_and_status_says_so \
+            registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do
+            cargo test --release --test drills -- --exact --include-ignored --nocapture "$drill" | tee drill.log
+            # A name that matches nothing passes: one test must have run.
+            grep -q "^test result: ok. 1 passed" drill.log
+          done
 
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own

@@ -160,6 +160,8 @@ A failing test for a bug is written first, by a different job than the fix, and 
 - Rust: `#[ignore = "bug #N"]`. `scripts/known_bugs_rust.py` runs these in the release build and expects each to fail. Do not put one in a test file that a CI step runs with `--ignored`.
 - TypeScript: `test.fails(...)` (vitest) or `it.failing(...)` (jest), with `bug #N` in the title or in a comment on the line above.
 
+A marked test for an open bug with the label `security` is pushed together with its fix. If it has to land earlier, its commit subject and body, branch, name, comments and messages say only what must hold, in neutral words, and the details stay on the issue in the private tracker.
+
 `tests/test_known_bugs.py` checks marks and list against each other. Where a failing test is hard to produce, the issue gets the label `no-failing-test` and a one-line reason.
 
 ## The `Ragon-Tokens` and `Made-with: ragon` trailers

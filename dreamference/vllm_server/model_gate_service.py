@@ -318,6 +318,13 @@ CLOSE_BRACE: Final[int] = ord("}")
 # Answered by the gate itself, open to anyone, even while a run holds the gate: who this node is
 # and the CA its certificate is signed by (specs/DREAMFERENCE_AUTH.md §5.1, §6).
 INFO_PATH: Final[str] = "/ragon/v1/info"
+# The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
+CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
+PRIMARY_ONLY_CODE: Final[str] = "primary_only"
+PRIMARY_ONLY: Final[str] = (
+    "This machine is a node of a Ragon cluster and serves only its primary, {primary}. "
+    "Use {primary} instead: update Ragon on this computer, or set its address to that of {primary}."
+)
 VERSION_PATH: Final[str] = "/ragon/v1/version"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
@@ -337,6 +344,23 @@ INSTALL_SCRIPT: Final[bytes] = (
     b'exec "$ragon_bin" update\n'
 )
 SCRIPT_TYPE: Final[str] = "text/x-shellscript; charset=utf-8"
+# The same for a Windows daemon, behind `[features] remote_sessions`. The updater looks for the two
+# CODEX_ names before it runs a script, and the launcher it runs is never the daemon's own copy.
+POWERSHELL_INSTALL_PATH: Final[str] = "/ragon/v1/install.ps1"
+POWERSHELL_INSTALL_SCRIPT: Final[bytes] = (
+    b"$ErrorActionPreference = 'Stop'\r\n"
+    b"if ($env:CODEX_INSTALL_IF_LATEST -ne '1') { throw 'Expected a latest-channel update' }\r\n"
+    b"$ragon = Get-Command ragon -CommandType Application -ErrorAction Stop | Select-Object -First 1\r\n"
+    b"if ($env:CODEX_INSTALL_DAEMON_ONLY -eq '1') {\r\n"
+    b"    $packages = [IO.Path]::GetFullPath((Join-Path $env:CODEX_HOME 'packages')) + '\\'\r\n"
+    b"    if ($ragon.Source.StartsWith($packages, [StringComparison]::OrdinalIgnoreCase)) {\r\n"
+    b"        throw 'Expected the installed Ragon launcher outside the daemon package'\r\n"
+    b"    }\r\n"
+    b"}\r\n"
+    b"& $ragon.Source update\r\n"
+    b"exit $LASTEXITCODE\r\n"
+)
+POWERSHELL_SCRIPT_TYPE: Final[str] = "text/plain; charset=utf-8"
 # Codex's cloud environment lookups (`wham/environments`, `.../by-repo/...`): no task service
 # here, so they get the same 404 shape as `wham/tasks` (spec A8; the store is §7.5).
 CLOUD_ENV_TAIL: Final[str] = "wham/environments"
@@ -416,6 +440,7 @@ class ModelGateService:
         self.state_dir = state_dir
         self.server: asyncio.AbstractServer | None = None
         self.report: Any = None  # the port the primary asks (`--link`)
+        self.cluster_dir: Path | None = None  # this node's cluster certificate (`--cluster-tls`)
         self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
@@ -1129,6 +1154,79 @@ class ModelGateService:
                 cls.copy_body(reader, framing, None, DRAIN_LIMIT), DRAIN_TIMEOUT_S
             )
 
+    def primary_only(self, node: dict[str, Any]) -> bool:
+        """Whether this node accepts only its primary: `NodePrimaryOnly.on`, read here again.
+
+        Args:
+            node: The node's own record, `node.json`.
+        """
+        folder = self.cluster_dir
+        return (
+            folder is not None
+            and node.get("secondary") is True
+            and all((folder / name).is_file() for name in CLUSTER_FILES)
+        )
+
+    @classmethod
+    def from_container(cls, peer: str) -> bool:
+        """Whether a caller is in one of the networks Docker has on this machine."""
+        try:
+            networks = list(GateDoor.docker_gateways().values())
+        except (ImportError, OSError, AttributeError):  # Windows
+            return False
+        return cls.from_networks(peer, networks)
+
+    async def refuse_other_machine(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        caller: tuple[str, bytes],
+    ) -> bool:
+        """Refuses other machines on a paired node (FRONTDOOR R36, R59); True when it did.
+
+        The primary does not come here: it has the link port (`model_gate_report.py`). Who the node
+        is stays readable, because a client finds the primary with it.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            caller: The client's address and the raw head.
+        """
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        if not self.primary_only(node):
+            return False
+        method, path, headers = request
+        peer, head = caller
+        route = path.split("?", 1)[0]
+        if route == INFO_PATH and method in (METHOD_GET, METHOD_HEAD):
+            return False
+        here = self.on_this_machine(writer, peer) or self.from_container(peer)
+        if here and self.relayed_local(head):
+            return False
+        self.log(f"refused {method} {route} from {peer}: only the primary is served")
+        primary = node.get("follows_name") or node.get("follows") or "the primary"
+        # Answered first: a client may send no body before it hears from the gate.
+        await self.respond(
+            writer,
+            FORBIDDEN,
+            "Forbidden",
+            {
+                "type": "error",  # with it the Claude clients show the message too
+                "error": {
+                    "message": PRIMARY_ONLY.format(primary=primary),
+                    "type": "permission_error",
+                    "code": PRIMARY_ONLY_CODE,
+                    "param": None,
+                },
+            },
+            head_only=method == METHOD_HEAD,
+        )
+        waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        await self.drain(reader, self.framing(headers), waits)
+        return True
+
     @classmethod
     def is_loopback(cls, peer: str) -> bool:
         """True for a loopback peer, IPv4, IPv6 or IPv4-mapped."""
@@ -1341,18 +1439,23 @@ class ModelGateService:
                 writer, route.removeprefix(DESKTOP_PATH), head_only=head_only
             )
             return True
-        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, INSTALL_PATH):
+        installers = {
+            INSTALL_PATH: (SCRIPT_TYPE, INSTALL_SCRIPT),
+            POWERSHELL_INSTALL_PATH: (POWERSHELL_SCRIPT_TYPE, POWERSHELL_INSTALL_SCRIPT),
+        }
+        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, *installers):
             return False
-        if route == INSTALL_PATH:
+        if route in installers:
             config = self.placement.config()
-            if self.placement.unusable or (
-                config is not None and not await self.updates_enabled(config)
+            if (
+                self.placement.unusable
+                or (route == POWERSHELL_INSTALL_PATH and not self.remote_sessions_on())
+                or (config is not None and not await self.updates_enabled(config))
             ):
                 await self.respond_empty(writer, (FORBIDDEN, "Forbidden"), [])
                 return True
-            await self.respond_raw(
-                writer, (200, "OK", SCRIPT_TYPE), INSTALL_SCRIPT, head_only=head_only
-            )
+            content_type, script = installers[route]
+            await self.respond_raw(writer, (200, "OK", content_type), script, head_only=head_only)
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
             await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
@@ -1498,6 +1601,7 @@ class ModelGateService:
             context = (peer_address, state, head)
             if (
                 await self.refuse_unpaired(reader, writer, request, peer_address)
+                or await self.refuse_other_machine(reader, writer, request, (peer_address, head))
                 or await self.answer_here(reader, writer, request, context)
                 or await self.answer_claude(reader, writer, request, context)
             ):
@@ -4024,6 +4128,7 @@ def main(argv: list[str] | None = None) -> int:
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
     service.local_only = args.local_only
+    service.cluster_dir = Path(args.cluster_tls) if args.cluster_tls else None
     if args.link and args.cluster_tls:
         # The node's report to its primary (FRONTDOOR R35, R66), copied beside this file too. It is
         # loaded here because it needs `dreamference.node`, which imports this module's package.
