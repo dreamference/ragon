@@ -70,12 +70,13 @@ test("a folder of documents: its files, a Word preview, what a turn made, and th
 
   await row("receiving.docx").getByRole("button").click();
   // LibreOffice makes the page and a canvas shows it: the chapter's text is ink on it, not text in the document.
+  // On a 1280-pixel display the page is 266 pixels wide and its small letters are smoothed to grey: ink is anything clearly not paper.
   const sheet = preview().locator("canvas.pdf-page");
   await expect(sheet).toHaveCount(1, { timeout: 60_000 });
   const ink = () => sheet.evaluate((canvas: HTMLCanvasElement) => {
     const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
     let dark = 0;
-    for (let at = 0; at < data.length; at += 4) if (data[at + 3] > 200 && data[at] + data[at + 1] + data[at + 2] < 300) dark += 1;
+    for (let at = 0; at < data.length; at += 4) if (data[at + 3] > 200 && data[at] + data[at + 1] + data[at + 2] < 600) dark += 1;
     return dark;
   });
   await expect.poll(ink, { timeout: 20_000 }).toBeGreaterThan(500);

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+from picture_web import PictureWeb, level_off
 from recorded_engine import MODEL, REPLY, WINDOW, chunks, completion
 from test_model_gate_claude import Gate
 
@@ -38,6 +39,7 @@ CALL = {
     ]
 }
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+PICTURE = "http://pictures.example/a.png"
 TYPESCRIPT = Path(__file__).parent / "vendor_sdks"
 
 
@@ -91,7 +93,7 @@ def test_the_anthropic_python_sdk(gate):
     model = client.models.retrieve("claude-opus-5-6")
     assert (model.max_input_tokens, model.lifecycle) == (WINDOW, "active")
     assert model.capabilities.structured_outputs.supported is True
-    assert model.capabilities.effort.max.supported is False
+    assert model.capabilities.effort.max.supported is True
 
     gate.engine.queue(completion(matched_stop="END"))
     message = client.messages.create(
@@ -159,6 +161,66 @@ def test_the_anthropic_python_sdk_streams_and_uses_tools(gate):
     assert error.value.body["error"]["type"] == "api_error"
 
 
+def queue_the_thinking(gate):
+    """A reasoned answer whole and streamed, a plain one, an error, then an error and an answer."""
+    gate.engine.queue(completion({"reasoning_content": "Let me see."}))
+    pieces = ({"reasoning_content": "Let me"}, {"reasoning_content": " see."}, {"content": REPLY})
+    gate.engine.queue(chunks(*pieces))
+    gate.engine.queue(completion())
+    gate.engine.queue({"error": {"message": "slow"}}, 504)
+    gate.engine.queue({"error": {"message": "slow"}}, 504)
+    gate.engine.queue(completion())
+
+
+def the_thinking_arrived(gate):
+    """Budget and effort reached the engine, and its reasoning came back to it."""
+    assert len(gate.engine.generated) == 6
+    for asked in gate.engine.generated:
+        assert asked["thinking_token_budget"] == 1024
+        assert asked["chat_template_kwargs"] == {"enable_thinking": True, "reasoning_effort": "low"}
+    assert gate.engine.generated[2]["messages"][1] == {
+        "role": "assistant",
+        "content": REPLY,
+        "reasoning_content": "Let me see.",
+    }
+
+
+def test_the_anthropic_python_sdk_thinks_counts_and_reads_errors(gate):
+    anthropic = sdk("anthropic")
+    client = anthropic.Anthropic(
+        base_url=f"http://127.0.0.1:{gate.port}", api_key=KEY, max_retries=0, timeout=20
+    )
+    queue_the_thinking(gate)
+    asked = {
+        "model": MODEL,
+        "max_tokens": 2048,
+        "thinking": {"type": "enabled", "budget_tokens": 1024},
+        "output_config": {"effort": "low"},
+    }
+    whole = client.messages.create(messages=ASK, **asked)
+    assert [block.type for block in whole.content] == ["thinking", "text"]
+    assert whole.content[0].thinking == "Let me see."
+    with client.messages.stream(messages=ASK, **asked) as stream:
+        message = stream.get_final_message()
+    assert message.content[0].to_dict() == whole.content[0].to_dict()
+    client.messages.create(messages=[*ASK, message.to_param(), *ASK], **asked)
+
+    counted = client.messages.count_tokens(model=MODEL, messages=ASK)
+    assert counted.input_tokens == len(json.dumps(ASK).split())
+    with pytest.raises(anthropic.BadRequestError) as error:
+        old = {"anthropic-version": "2024-02-30"}
+        client.messages.count_tokens(model=MODEL, messages=ASK, extra_headers=old)
+    assert error.value.body["error"]["type"] == "invalid_request_error"
+    assert "anthropic-version" in error.value.body["error"]["message"]
+    with pytest.raises(anthropic.InternalServerError) as error:
+        client.messages.create(messages=ASK, **asked)
+    assert (error.value.status_code, error.value.body["error"]["type"]) == (504, "timeout_error")
+    # By itself the SDK asks again for an error that says so.
+    again = client.with_options(max_retries=1).messages.create(messages=ASK, **asked)
+    assert again.content[0].text == REPLY
+    the_thinking_arrived(gate)
+
+
 def the_images_arrived(gate):
     """The engine got the picture in the turn, then the one in the tool result."""
     seen = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PIXEL}"}}
@@ -171,7 +233,7 @@ def the_images_arrived(gate):
     }
 
 
-def test_the_anthropic_python_sdk_sends_images(gate):
+def test_the_anthropic_python_sdk_sends_images(gate, web):
     anthropic = sdk("anthropic")
     client = anthropic.Anthropic(
         base_url=f"http://127.0.0.1:{gate.port}", api_key=KEY, max_retries=0, timeout=20
@@ -194,7 +256,12 @@ def test_the_anthropic_python_sdk_sends_images(gate):
     assert client.messages.create(messages=turns, **asked).content[0].text == REPLY
     the_images_arrived(gate)
     assert client.models.retrieve(MODEL).capabilities.image_input.supported is True
-    source["media_type"] = "image/tiff"
+    source.clear()
+    source.update({"type": "url", "url": PICTURE})
+    assert client.messages.create(messages=turns, **asked).content[0].text == REPLY
+    the_images_arrived(gate)
+    source.clear()
+    source.update({"type": "base64", "media_type": "image/tiff", "data": PIXEL})
     with pytest.raises(anthropic.BadRequestError) as error:
         client.messages.create(messages=turns, **asked)
     assert error.value.body["error"]["type"] == "invalid_request_error"
@@ -247,8 +314,33 @@ def test_the_anthropic_typescript_sdk_streams_and_uses_tools(gate):
     the_tool_loops_were_whole(gate)
 
 
+def test_the_anthropic_typescript_sdk_thinks_counts_and_reads_errors(gate):
+    queue_the_thinking(gate)
+    read = typescript(gate, "thinking-count.mjs")
+    assert read["whole"] == [["thinking", "Let me see."], ["text", REPLY]]
+    assert read["same"] is True and read["counted"] == len(json.dumps(ASK).split())
+    assert read["version"] == {"typed": True, "status": 400, "type": "invalid_request_error"}
+    assert read["late"] == {"typed": True, "status": 504, "type": "timeout_error"}
+    assert read["again"] == REPLY
+    the_thinking_arrived(gate)
+
+
 def test_the_anthropic_typescript_sdk_sends_images(gate):
     read = typescript(gate, "images.mjs", PIXEL)
     assert read["text"] == REPLY
     the_images_arrived(gate)
     assert read["refused"] == {"typed": True, "status": 400}
+
+
+@pytest.fixture
+def web(gate, monkeypatch):
+    gate.service.auth.fetch = level_off
+    running = PictureWeb().start(monkeypatch)
+    yield running
+    running.stop()
+
+
+def test_the_anthropic_typescript_sdk_sends_images_by_url(gate, web):
+    assert typescript(gate, "images.mjs", "", PICTURE)["text"] == REPLY
+    the_images_arrived(gate)
+    assert web.seen == [("pictures.example", "/a.png")]

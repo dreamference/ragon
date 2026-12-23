@@ -32,6 +32,7 @@ from dreamference.node.group_endpoint.report_reader import ReportReader
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
 from dreamference.node.node_remove import NodeRemove
+from dreamference.node.removed_nodes import RemovedNodes
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_report import FOLLOW_S
@@ -128,10 +129,21 @@ class Engine:
         return None
 
 
+# Keeps each port of `_free_port` from the tests that run beside this one.
+RESERVED = []
+
+
 def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port that nobody listens on. On Linux no other test gets it before its server starts."""
+    kept = socket.socket()
+    if sys.platform == "linux":  # a server that sets SO_REUSEADDR too may still listen there
+        kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        RESERVED.append(kept)
+    kept.bind(("127.0.0.1", 0))
+    port = kept.getsockname()[1]
+    if sys.platform != "linux":
+        kept.close()
+    return port
 
 
 class Rig:
@@ -175,7 +187,7 @@ class Rig:
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
     def pair(self):
-        assert NodeCertificate.ensure(self.node.record) == ""
+        assert self.node.certify() == ""
         NodeCertificate.ensure_primary()
         self.until(lambda: self.is_open(self.link))
 
@@ -367,7 +379,7 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     nobody = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     nobody.load_verify_locations(ClusterTls.directory() / "trust.pem")
     assert _raw(rig.link, REPORT, nobody) == b""
-    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    assert nodes[OTHER].certify() == ""
     nobody.load_cert_chain(nodes[OTHER].folder / "node.pem")
     assert _raw(rig.link, REPORT, nobody) == b""
     public = _raw(rig.port, REPORT.replace(b"\r\n\r\n", b"\r\nconnection: close\r\n\r\n"))
@@ -408,6 +420,7 @@ def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
     assert NodeCertificate.renew_all() == []  # the daily run
     time.sleep(FOLLOW_S + 1)
     assert not rig.is_open(rig.link) and rig.fails() == UNREACHABLE
+    rig.node.follow()  # the removal took its pin
     rig.pair()
     assert rig.read().state == "ok"
 
@@ -426,11 +439,12 @@ def test_a_node_that_leaves_its_primary_itself_closes_the_port(rig):
     rig.until(lambda: not rig.is_open(rig.link))
 
 
-def test_a_node_that_is_off_when_it_is_detached_stays_paired(rig, nodes, tmp_path):  # noqa: F811
+def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(rig, nodes, tmp_path):  # noqa: F811
     nodes["offline"].add(NODE)
     detached = _detach(rig.node, tmp_path)
-    assert not detached["removed"] and "did not confirm" in detached["message"]
-    assert NodePairing.record_path(NODE).exists(), "a later try closes its port and drops its key"
+    assert detached["removed"] and detached["unconfirmed"] == ["cluster-secrets"]
+    assert not NodePairing.record_path(NODE).exists()
+    assert RemovedNodes.find(rig.node.record["name"]), "a later try closes its port"
 
 
 @pytest.mark.parametrize("metrics", ["late", "refused", "empty"])

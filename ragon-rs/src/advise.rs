@@ -292,8 +292,7 @@ fn register_known(codex_home: &Path, env: &ragon_advise::Env, node: Option<&str>
     let has_hooks_json = codex_home.join("hooks.json").is_file();
     if let Ok(exe) = std::env::current_exe() {
         let existing = std::fs::read_to_string(&config).unwrap_or_default();
-        let program = crate::compaction::quote_program(&exe.to_string_lossy(), cfg!(windows));
-        if let Ok(updated) = with_advisor_hooks(&existing, &config, &program, &hooks, !has_hooks_json)
+        if let Ok(updated) = with_advisor_hooks(&existing, &config, &exe, &hooks, !has_hooks_json, cfg!(windows))
             && updated != existing
         {
             let _ = crate::write_atomically(&config, updated.as_bytes());
@@ -328,9 +327,10 @@ fn search_for_the_next_session() {
 pub fn with_advisor_hooks(
     existing: &str,
     config: &Path,
-    program: &str,
+    exe: &Path,
     hooks: &[serde_json::Value],
     enabled: bool,
+    windows: bool,
 ) -> anyhow::Result<String> {
     let mut text = existing.to_string();
     for event in ["PostToolUse", "Stop"] {
@@ -346,7 +346,7 @@ pub fn with_advisor_hooks(
             status_message: leak(entry.and_then(|h| h["statusMessage"].as_str()).unwrap_or("")),
             context_limit: None,
         };
-        let command = format!("{program} advise --hook {event}");
+        let command = crate::compaction::hook_command_on(exe, &hook, "", windows);
         text = crate::compaction::with_session_hook(&text, config, &command, &hook, entry.is_some())?;
     }
     Ok(text)
@@ -460,7 +460,7 @@ mod tests {
         resolve::remember(&env.home, "advisor-box");
         let known = register_known(home.path(), &env, None, true, &search).unwrap();
         assert_eq!((known.peer.name.as_str(), known.source), ("advisor-box", Source::Remembered));
-        assert!(config().contains("advise --hook Stop") && config().contains("Advisor on advisor-box"), "{}", config());
+        assert!(config().contains("[[hooks.Stop]]") && config().contains("Advisor on advisor-box"), "{}", config());
         let named = register_known(home.path(), &env, Some("spark-2"), true, &search).unwrap();
         assert_eq!((named.peer.name.as_str(), named.source), ("spark-2", Source::Config));
 
@@ -468,7 +468,7 @@ mod tests {
         env.level = ragon_advise::Level::Off;
         assert_eq!(register_known(home.path(), &env, None, true, &search), None);
         assert_eq!(searches.get(), 1);
-        assert!(!config().contains("advise --hook"), "{}", config());
+        assert!(!config().contains("[[hooks.") && !config().contains("Advisor on"), "{}", config());
     }
 
     #[test]
@@ -534,13 +534,13 @@ mod tests {
     fn a_hook_of_the_user_that_also_ends_in_hook_stop_stays_as_it_is() {
         let config = Path::new("/tmp/codex/config.toml");
         let users = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"formatter --hook Stop\"\ntimeout = 5\n";
-        assert_eq!(with_advisor_hooks(users, config, "/bin/ragon", &[], true).unwrap(), users);
-        let on = with_advisor_hooks(users, config, "/bin/ragon", &entries(), true).unwrap();
+        assert_eq!(with_advisor_hooks(users, config, Path::new("/bin/ragon"), &[], true, false).unwrap(), users);
+        let on = with_advisor_hooks(users, config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
         assert!(on.starts_with(users.trim_end()) && on.contains("/bin/ragon advise --hook Stop"), "{on}");
         // An entry of an earlier install is still ours: replaced, then removed.
-        let moved = with_advisor_hooks(&on, config, "/opt/ragon", &entries(), true).unwrap();
+        let moved = with_advisor_hooks(&on, config, Path::new("/opt/ragon"), &entries(), true, false).unwrap();
         assert!(!moved.contains("/bin/ragon") && moved.matches("[[hooks.Stop]]").count() == 2, "{moved}");
-        let off = with_advisor_hooks(&moved, config, "/opt/ragon", &[], true).unwrap();
+        let off = with_advisor_hooks(&moved, config, Path::new("/opt/ragon"), &[], true, false).unwrap();
         assert!(off.contains("formatter --hook Stop") && !off.contains("advise --hook"), "{off}");
     }
 
@@ -555,10 +555,10 @@ mod tests {
             "python3 /bin/ragon advise --hook Stop",
         ] {
             let users = format!("[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"{command}\"\ntimeout = 5\n");
-            assert_eq!(with_advisor_hooks(&users, config, "/bin/ragon", &[], true).unwrap(), users);
-            let on = with_advisor_hooks(&users, config, "/bin/ragon", &entries(), true).unwrap();
+            assert_eq!(with_advisor_hooks(&users, config, Path::new("/bin/ragon"), &[], true, false).unwrap(), users);
+            let on = with_advisor_hooks(&users, config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
             assert!(on.starts_with(users.trim_end()), "{on}");
-            let off = with_advisor_hooks(&on, config, "/bin/ragon", &[], true).unwrap();
+            let off = with_advisor_hooks(&on, config, Path::new("/bin/ragon"), &[], true, false).unwrap();
             assert_eq!(off.trim_end(), users.trim_end());
         }
     }
@@ -638,6 +638,26 @@ mod tests {
         assert_eq!(resolve::recall(home.path()), None);
     }
 
+    #[test]
+    fn on_windows_the_advisor_hooks_are_encoded_and_replace_the_quoted_ones_in_place() {
+        let config = Path::new(r"C:\Ragon Home\config.toml");
+        let exe = Path::new(r"C:\Ragon's bin\ragon.exe");
+        // What an earlier version wrote: PowerShell refuses a quoted path followed by arguments.
+        let old = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = '\"C:\\Ragon\\ragon.exe\" advise --hook Stop'\n";
+        let on = with_advisor_hooks(old, config, exe, &entries(), true, true).unwrap();
+        let parsed: toml::Table = on.parse().unwrap();
+        for event in ["PostToolUse", "Stop"] {
+            let groups = parsed["hooks"][event].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{on}");
+            let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
+            let script = crate::compaction::decode_windows_hook_script(command).unwrap();
+            assert_eq!(script, format!(r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s bin\ragon.exe' advise --hook {event}; exit $LASTEXITCODE"));
+        }
+        assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, true).unwrap(), on);
+        let off = with_advisor_hooks(&on, config, exe, &[], true, true).unwrap();
+        assert!(!off.contains("[[hooks."), "{off}");
+    }
+
     fn entries() -> Vec<serde_json::Value> {
         ragon_advise::resolve::hook_registration(
             Some(&ragon_advise::resolve::Resolved {
@@ -653,19 +673,19 @@ mod tests {
     #[test]
     fn a_resolved_advisor_registers_both_hooks_with_timeout_and_message_and_none_removes_them() {
         let config = Path::new("/tmp/codex/config.toml");
-        let on = with_advisor_hooks("model = \"m\"\n", config, "/bin/ragon", &entries(), true).unwrap();
+        let on = with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &entries(), true, false).unwrap();
         assert!(on.contains("[[hooks.PostToolUse]]") && on.contains("[[hooks.Stop]]"), "{on}");
         assert!(on.contains("/bin/ragon advise --hook PostToolUse") && on.contains("/bin/ragon advise --hook Stop"), "{on}");
         assert!(on.contains("timeout = 1230") && on.contains("Advisor on adv is reviewing"), "{on}");
         assert!(on.contains("trusted_hash"), "Codex skips a hook nobody trusted: {on}");
         // Registered again: unchanged, no second group.
-        assert_eq!(with_advisor_hooks(&on, config, "/bin/ragon", &entries(), true).unwrap(), on);
+        assert_eq!(with_advisor_hooks(&on, config, Path::new("/bin/ragon"), &entries(), true, false).unwrap(), on);
         // No advisor (ADV-N2), advisor.level off, or hooks.json in use: the entries go.
-        for gone in [with_advisor_hooks(&on, config, "/bin/ragon", &[], true), with_advisor_hooks(&on, config, "/bin/ragon", &entries(), false)] {
+        for gone in [with_advisor_hooks(&on, config, Path::new("/bin/ragon"), &[], true, false), with_advisor_hooks(&on, config, Path::new("/bin/ragon"), &entries(), false, false)] {
             let gone = gone.unwrap();
             assert!(!gone.contains("advise --hook") && !gone.contains("Advisor on"), "{gone}");
             assert!(gone.contains("model = \"m\""));
         }
-        assert_eq!(with_advisor_hooks("model = \"m\"\n", config, "/bin/ragon", &[], true).unwrap(), "model = \"m\"\n");
+        assert_eq!(with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &[], true, false).unwrap(), "model = \"m\"\n");
     }
 }

@@ -61,6 +61,10 @@ MAX_LIMIT: Final[int] = 100
 MANUAL_ALPHABET: Final[str] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 MANUAL_HALF: Final[int] = 4
 NOT_FOUND: Final[str] = "Remote app server not found"
+DEVICE_ONLY: Final[str] = (
+    "This desktop pairs with a device, not with the account. Enter the code on the device; "
+    "it is still valid."
+)
 CLIENT_FIELDS: Final[tuple[str, ...]] = (
     "display_name",
     "device_type",
@@ -440,8 +444,14 @@ class RelayHosts:
             raise RelayError(404, "Pairing code not found")
         return {"claimed": record.claimed}
 
-    def claim(self, account: RelayAccount, data: dict[str, Any]) -> dict[str, Any]:
-        """A controller of the host's own account claims a code and becomes a paired client."""
+    def claim(
+        self, account: RelayAccount, data: dict[str, Any], *, for_account: bool = False
+    ) -> dict[str, Any]:
+        """A controller of the host's own account claims a code and becomes a paired client.
+
+        `for_account` is a claim by the account itself, which keeps no device credential: a
+        paired-only desktop refuses it before anything changes, so its code still pairs a device.
+        """
         recent = [t for t in self.failures.get(account.sub, []) if t > self.now() - CLAIM_WINDOW_S]
         if len(recent) >= MAX_CLAIM_FAILURES:
             raise RelayError(429, "Too many pairing attempts")
@@ -450,6 +460,8 @@ class RelayHosts:
         if record is None or record.claimed or host is None or host.owner != account.sub:
             self.failures[account.sub] = [*recent, self.now()]
             raise RelayError(404, "Pairing code not found")
+        if for_account and host.paired_only:
+            raise RelayError(409, DEVICE_ONLY)
         paired = self.clients.setdefault(host.environment_id, {})
         if len(paired) >= MAX_CLIENTS_PER_ENVIRONMENT:
             raise RelayError(409, "Too many paired clients")

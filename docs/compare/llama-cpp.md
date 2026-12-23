@@ -7,7 +7,7 @@ description: Compare Ragon and llama.cpp for local coding, model choice, and clo
 
 This page shows whether you need a coding agent on a node of your own (Ragon) or an inference engine to build on (llama.cpp).
 
-An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. llama.cpp is an open-source engine, under the MIT license, that runs language and multimodal models. [Ragon overview](https://ragon.dreamference.ai/docs/), [llama.cpp overview](https://github.com/ggml-org/llama.cpp).
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. llama.cpp is an open-source engine, under the MIT license, that runs language and multimodal models. [Ragon overview](https://ragon.dreamference.ai/docs/), [llama.cpp overview](https://github.com/ggml-org/llama.cpp).
 
 This page is written by the Ragon project, which builds Ragon.
 

@@ -1294,12 +1294,16 @@ def test_vllm_server_manager_fit_ragon_sessions_cuts_to_the_largest_that_fits(mo
         }
 
     monkeypatch.setattr(mgr, "ragon_serve_plan", plan)
-    assert mgr.fit_ragon_sessions(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe, 50.0, 12.0) == 2
+    assert (
+        mgr.fit_ragon_sessions(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe, 50.0, 12.0, 262_144)
+        == 2
+    )
     assert "Only 2 of 10 sessions fit in the memory available (50.0 GB)" in capsys.readouterr().out
     # No plan at all (an image older than --plan-only): not even one fits, the cut is refused.
     monkeypatch.setattr(mgr, "ragon_serve_plan", lambda *a, **k: None)
     assert (
-        mgr.fit_ragon_sessions(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe, 50.0, 12.0) is None
+        mgr.fit_ragon_sessions(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe, 50.0, 12.0, 262_144)
+        is None
     )
     # Not even one session fits: the loop runs out without a warning.
     monkeypatch.setattr(
@@ -1313,7 +1317,8 @@ def test_vllm_server_manager_fit_ragon_sessions_cuts_to_the_largest_that_fits(mo
         },
     )
     assert (
-        mgr.fit_ragon_sessions(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe, 50.0, 12.0) is None
+        mgr.fit_ragon_sessions(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe, 50.0, 12.0, 262_144)
+        is None
     )
     assert capsys.readouterr().out == ""
 

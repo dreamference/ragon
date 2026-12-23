@@ -14,3 +14,8 @@ python3 -m venv "$target/python"
 "$target/python/bin/python" -m pip install --quiet --only-binary=:all: \
   --no-binary=func-timeout -r "$here/requirements.txt"
 wait "$npm"
+# `cline` and its platform package both name a program `cline`, and npm 10 then links neither.
+(cd "$target/npm" && npm rebuild --ignore-scripts cline)
+for program in npm/node_modules/.bin/{codex,cline,cn} python/bin/openhands; do
+  test -x "$target/$program" || { echo "install.sh: $program is missing" >&2; exit 1; }
+done

@@ -135,6 +135,8 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
+| `--max-context` | Context length in tokens for this start, below the recipe's (the retry after a memory-short start) |
+| `--no-draft` | Start without the speculative drafter (the retry after a memory-short start) |
 | `--quantization` | Quantization method (int8, fp8, awq) |
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
@@ -184,6 +186,15 @@ Tail the model server Docker container logs.
 |---|---|
 | `target` | server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME (the TUI logs there, not to a file) One of: `server`, `mcp`. |
 | `--port` | Port of the server to tail logs for. |
+
+### `ragon-admin diag`
+
+Write a support bundle on this machine: versions, host checks, settings and logs, with secrets removed. Nothing is sent.
+
+| Option | Description |
+|---|---|
+| `--out` | File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz) |
+| `--content-record` | Also add this record of `ragon content-debug`: what you asked and the answers, as text. Give it once for each record. Without it the bundle has none. |
 
 ### `ragon-admin codex`
 
@@ -1046,13 +1057,14 @@ Pair with another node over SSH, once, so it can be managed from here.
 
 #### `ragon-admin node remove`
 
-Unpair a node: remove the key on both sides.
+Remove a node: revoke its certificate and delete the cluster's secrets on it.
 
 | Option | Description |
 |---|---|
 | `name` | The paired node. |
 | `--wipe` | Also delete the node's Ragon data. |
 | `--local-only` | Finish cleanup on this primary after verifying the secondary's pairing key is gone. |
+| `--yes` | Do not ask; needed without a terminal. |
 
 #### `ragon-admin node set`
 
@@ -1845,6 +1857,15 @@ Take the page's route off the relay box.
 |---|---|
 | `--yes` | Do not ask before starting. |
 | `--box-gone` | The box no longer exists: forget its route here. |
+
+#### `ragon-admin web public enable`
+
+Put the page on the internet (asks for a typed confirmation first).
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name (the one of the route by default) |
+| `--staging` | Try it with the authority's staging service, whose certificates browsers refuse. |
 
 #### `ragon-admin web public disable`
 

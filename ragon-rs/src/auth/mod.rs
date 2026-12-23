@@ -220,12 +220,34 @@ fn gate_client(gate: &str) -> anyhow::Result<reqwest::Client> {
     Ok(route.apply(reqwest::Client::builder()).no_proxy().danger_accept_invalid_certs(wants_pin(gate)).redirect(reqwest::redirect::Policy::none()).timeout(start_timeout(gate)).build()?)
 }
 
+/// The most a gate's document (its info, setup or CA) may be: each is a few KiB.
+const DOCUMENT_MAX: usize = 1 << 20;
+
+/// The body of `response`, counted as it arrives; `None` when it crosses `max` bytes, and nothing
+/// after that is read or kept. A length header is not trusted, and a chunked answer has none.
+pub(crate) async fn read_capped(mut response: reqwest::Response, max: usize) -> reqwest::Result<Option<Vec<u8>>> {
+    let mut body = Vec::new();
+    while let Some(piece) = response.chunk().await? {
+        if piece.len() > max - body.len() {
+            return Ok(None);
+        }
+        body.extend_from_slice(&piece);
+    }
+    Ok(Some(body))
+}
+
+/// The text of a gate's document; `None` when it breaks off or is larger than [`DOCUMENT_MAX`].
+async fn document_text(response: reqwest::Response) -> Option<String> {
+    let body = read_capped(response, DOCUMENT_MAX).await.ok().flatten()?;
+    Some(String::from_utf8_lossy(&body).into_owned())
+}
+
 async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
     let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    response.text().await.ok()
+    document_text(response).await
 }
 
 /// The gate's info document (`<gate>/ragon/v1/info`) over `client`; `None` when it does not answer
@@ -266,7 +288,7 @@ pub async fn gate_accounts(gate: &str) -> Option<bool> {
     if !response.status().is_success() {
         return None;
     }
-    let text = response.text().await.ok()?;
+    let text = document_text(response).await?;
     Some(parse_info(&text).is_some_and(|info| info.accounts))
 }
 
@@ -281,7 +303,7 @@ pub async fn gate_accounts_lenient(gate: &str) -> Option<bool> {
     if status.is_server_error() {
         return None;
     }
-    let text = response.text().await.ok()?;
+    let text = document_text(response).await?;
     if !status.is_success() {
         return if https_required(status.as_u16(), &text) { None } else { Some(false) };
     }
@@ -514,12 +536,11 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
         // An older node (no TLS on its port), or one that is not up yet.
         // A pinned node stays on HTTPS whatever the advert says: a name that gives no gate, or a pin
         // that cannot be read, is a refusal, never plain HTTP.
-        let pin = pin_of(node_id);
-        return match when_unanswered(host, node_name, overlay, pin.is_some(), https_gate_for(host, node_name)) {
+        return match when_unanswered(host, node_name, overlay, pin_of(node_id).is_some(), https_gate_for(host, node_name)) {
             Unanswered::AsIs => Ok(Secured::AsIs),
             Unanswered::Refuse(line) => bail!("{line}"),
-            Unanswered::Gate(gate) => match pin.map(std::fs::read) {
-                Some(Ok(pem)) => {
+            Unanswered::Gate(gate) => match pin::read_file(&pin::path(codex_home, node_id)) {
+                Ok(Some(pem)) => {
                     crate::destination::require_direct(&gate, codex_home)?;
                     crate::proxy::trust_node_ca(&pem);
                     Ok(Secured::Https(gate))
@@ -760,16 +781,29 @@ pub struct ProvenOverlay {
 /// `node_id`. Nothing from the answer is trusted before that, and nothing is cached: every start
 /// proves again.
 pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> Result<ProvenOverlay, OverlayProof> {
-    let ca_path = pin::path(codex_home, node_id);
-    let Ok(pem) = std::fs::read(&ca_path) else {
-        return Err(OverlayProof::NoPin);
-    };
+    use crate::remote_attach::Refusal;
+    let pin = held_pin(codex_home, node_id).map_err(|refusal| match refusal {
+        Refusal::PinNotOneCertificate => OverlayProof::Failed(format!("{overlay} cannot be checked: {refusal}")),
+        // None, or a file that is not read (a pipe, too large): there is no identity to check against.
+        _ => OverlayProof::NoPin,
+    })?;
+    prove_overlay_under(resolver, overlay, port, node_id, &pin).await
+}
+
+/// The CA pinned for `node_id`, read under the rules of [`crate::remote_attach::load_pin`].
+fn held_pin(codex_home: &Path, node_id: &str) -> Result<crate::remote_attach::Pin, crate::remote_attach::Refusal> {
+    crate::remote_attach::load_pin(crate::remote_attach::Host::current()?, codex_home, node_id)
+}
+
+/// [`prove_overlay`] under the `pin` of `node_id` its caller has read: the file is not read again, so
+/// the CA that is proven is the CA the caller checked.
+pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, port: u16, node_id: &str, pin: &crate::remote_attach::Pin) -> Result<ProvenOverlay, OverlayProof> {
     let failed = |why: String| OverlayProof::Failed(format!("{overlay} {why}"));
     let addresses = resolver(overlay, port);
     if addresses.is_empty() {
         return Err(OverlayProof::Unresolved);
     }
-    let binding = crate::proxy::OverlayBinding { node_id: node_id.to_string(), name: overlay.to_string(), addresses, ca_pem: pem, ca_path };
+    let binding = crate::proxy::OverlayBinding { node_id: node_id.to_string(), name: overlay.to_string(), addresses, ca_pem: pin.pem.clone().into_bytes(), ca_path: pin.ca_path.clone() };
     if reqwest::Certificate::from_pem(&binding.ca_pem).is_err() {
         return Err(failed(format!("cannot be checked: the CA pinned for node {node_id} cannot be read")));
     }
@@ -788,6 +822,7 @@ pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, cod
         // older gate; the proof is not made, and that is not an accusation.
         Probe::Status(status) if (300..400).contains(&status) => Err(failed("answers with a redirect, which is not followed".to_string())),
         Probe::Status(status) => Err(OverlayProof::NoAnswer(format!("answered {status}"))),
+        Probe::TooLarge => Err(failed("answers with far more than a node's info".to_string())),
         Probe::Silent => Err(OverlayProof::NoAnswer("did not answer".to_string())),
         Probe::Certificate => {
             // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
@@ -801,6 +836,8 @@ pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, cod
 enum Probe {
     /// Answered 200 with this body.
     Body(String),
+    /// Answered 200 with a body larger than [`DOCUMENT_MAX`].
+    TooLarge,
     /// Answered, with this status (busy, not found).
     Status(u16),
     /// The connection or the TLS handshake failed on the certificate or the protocol: another CA, a
@@ -812,8 +849,9 @@ enum Probe {
 
 async fn probe(client: &reqwest::Client, url: &str) -> Probe {
     match client.get(url).send().await {
-        Ok(response) if response.status().is_success() => match response.text().await {
-            Ok(text) => Probe::Body(text),
+        Ok(response) if response.status().is_success() => match read_capped(response, DOCUMENT_MAX).await {
+            Ok(Some(body)) => Probe::Body(String::from_utf8_lossy(&body).into_owned()),
+            Ok(None) => Probe::TooLarge,
             Err(_) => Probe::Silent,
         },
         Ok(response) => Probe::Status(response.status().as_u16()),
@@ -907,10 +945,15 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
 
 // This feature uses the user configuration tier shared with node settings.
 fn node_pairing_v2() -> bool {
+    user_feature("node_pairing_v2")
+}
+
+/// Whether the user's own `config.toml` turns NAME on under `[features]`; a workspace cannot.
+pub(crate) fn user_feature(name: &str) -> bool {
     ragon_airgapped::user_config_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
-        .and_then(|config| config.get("features")?.as_table()?.get("node_pairing_v2")?.as_bool())
+        .and_then(|config| config.get("features")?.as_table()?.get(name)?.as_bool())
         .unwrap_or(false)
 }
 

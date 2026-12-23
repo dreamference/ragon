@@ -18,6 +18,7 @@ from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_tunnel import PUBLIC_TUNNEL_UNIT, PublicWebTunnel
 
+pytestmark = pytest.mark.usefixtures("systemd_page")
 NAME = "node.example.test"
 BOX = "box.example.org"
 
@@ -130,6 +131,40 @@ def test_disable_says_so_when_the_route_could_not_be_stopped(node: Node, capsys)
     assert node.settings.read() is None and not node.listening
     out = capsys.readouterr().out
     assert PUBLIC_TUNNEL_UNIT in out and "The public page is off" not in out
+
+
+def test_a_tunnel_that_could_not_be_stopped_is_not_forgotten(node: Node, capsys) -> None:
+    node.open()
+    link = PublicWebTunnel.login_link()
+    link.parent.mkdir()
+    link.symlink_to(PublicWebTunnel.unit_path())
+    node.failing |= {"stop", "disable", "daemon-reload"}  # a shell without a user bus
+    admin = PublicWebAdmin(settings=node.settings, switch=node.switch)
+    for _ in range(2):
+        assert node.switch.disable() == 1, "nothing was stopped"
+        assert "The public page is off" not in capsys.readouterr().out
+        assert PublicWebTunnel.enabled() and not link.is_symlink()
+        assert PUBLIC_TUNNEL_UNIT in EgressAudit._public_web_exceptions()[0]
+    assert admin.status() == 0
+    assert "tunnel is still installed" in capsys.readouterr().out
+    node.failing.clear()
+    assert node.switch.disable() == 0 and not PublicWebTunnel.enabled()
+    assert "The public page is off" in capsys.readouterr().out
+    assert EgressAudit._public_web_exceptions() == []
+
+
+def test_airgapped_on_tries_again_until_the_tunnel_is_stopped(node: Node, capsys) -> None:
+    node.open()
+    node.level = "on"
+    node.failing.add("stop")
+    admin = PublicWebAdmin(settings=node.settings, switch=node.switch)
+    for _ in range(2):
+        assert admin.renew() == 0
+        out = capsys.readouterr().out
+        assert "not fully closed" in out and "was closed" not in out
+    node.failing.clear()
+    assert admin.renew() == 0 and "was closed" in capsys.readouterr().out
+    assert not PublicWebTunnel.enabled() and node.switch.close_if_airgapped() is False
 
 
 def test_disable_says_so_when_the_listener_still_answers(node: Node, capsys) -> None:

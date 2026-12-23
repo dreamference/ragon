@@ -584,6 +584,7 @@ fn status_and_the_session_agree_on_a_snap_browser() {
         airgapped: false,
         setting: BrowserSetting::User,
         unattended: false,
+        phone: false,
     };
     // The session's own candidates and choice; only the clean browser is a stand-in.
     let session = || {

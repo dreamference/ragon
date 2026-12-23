@@ -70,17 +70,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Final
 
 # Drive and Calendar for Ragon's apps. In the container this file runs as /config/service.py with
-# the reader staged beside it, so the plain import is the one that works there.
+# the reader and the upload staged beside it, so the plain import is the one that works there.
 try:
+    from dreamference.chat.google_drive_upload import GoogleDriveUpload
     from dreamference.chat.google_workspace_reader import (
         CALENDAR_SCOPE,
         DRIVE_SCOPE,
         GoogleWorkspaceReader,
     )
 except ImportError:  # pragma: no cover - the container's layout
+    from google_drive_upload import GoogleDriveUpload  # type: ignore
     from google_workspace_reader import CALENDAR_SCOPE, DRIVE_SCOPE, GoogleWorkspaceReader  # type: ignore
 
 # Inside the container the credentials directory is mounted here.
+DESK_WORK_FLAG: Final[str] = "desk-work.flag"
+DESK_WORK_ON: Final[bytes] = b"on\n"
 CONFIG_DIR: Final[str] = os.environ.get("RAGON_GMAIL_CONFIG", "/config")
 CREDENTIALS_NAME: Final[str] = "credentials.json"
 # Requests run on threads of their own and any of them may refresh a token: every rewrite of the
@@ -105,7 +109,8 @@ GOOGLE_OAUTH_SCOPES: Final[str] = EMAIL_SCOPE + " " + GMAIL_SCOPE
 
 # What each of Ragon's apps asks Google for (specs/DREAMFERENCE_RAGON_APPS.md §5.2). The full Drive
 # and Calendar scopes: GNOME's client is refused the read-only ones ("This app is blocked"),
-# so read-only is enforced here, where no write request exists.
+# so read-only is enforced here, where no write request exists but the two send verbs (a mail with
+# one file attached, a Drive upload), which need the user's approval card (DESK_WORK §8.1a).
 APP_SCOPES: Final[dict[str, str]] = {
     "gmail": GMAIL_SCOPE,
     "drive": DRIVE_SCOPE,
@@ -200,7 +205,6 @@ GNOME_SETTINGS_URI: Final[str] = "gnome-control-center://online-accounts"
 # What an unconnected search answers with. It names the place the user can act rather than a
 # command they would have to leave the app to run -- the model reads this and relays it.
 GMAIL_SEND_URL: Final[str] = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
-DRIVE_UPLOAD_API: Final[str] = "https://www.googleapis.com/upload/drive/v3"
 SEND_PATH: Final[str] = "/gmail/send"
 UPLOAD_PATH: Final[str] = "/drive/upload"
 META_HEADER: Final[str] = "X-Ragon-Meta"
@@ -210,8 +214,12 @@ MAX_RECIPIENTS: Final[int] = 10
 SEND_TIMEOUT_SECONDS: Final[int] = 120
 MAX_SEND_TEXT: Final[int] = 20_000
 MAX_SEND_SUBJECT: Final[int] = 500
+MAX_MAILBOX_LENGTH: Final[int] = 254
+MAX_LOCAL_PART_LENGTH: Final[int] = 64
+_MAIL_ATOM: Final[str] = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_MAIL_LABEL: Final[str] = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\@]+\.[^\s<>,;\"'()\\@]+$"
+    rf"{_MAIL_ATOM}(?:\.{_MAIL_ATOM})*@{_MAIL_LABEL}(?:\.{_MAIL_LABEL})+"
 )
 NOT_CONNECTED_MESSAGE: Final[str] = (
     "Gmail is not connected. Connect it with /apps in ragon, which opens this machine's Google sign-in."
@@ -1265,81 +1273,6 @@ class GmailSearchService:
         """
         return [part for part in message.walk() if not part.is_multipart() and part.get_filename()]
 
-    @staticmethod
-    def send_receipt(response: http.client.HTTPResponse) -> dict[str, Any]:
-        """Reads one bounded Google acknowledgement containing the created item ID."""
-        limit = 1_000_000
-        try:
-            raw = response.read(limit + 1)
-        except http.client.HTTPException as error:
-            raise ValueError("incomplete acknowledgement") from error
-        if len(raw) > limit:
-            raise ValueError("oversized acknowledgement")
-        receipt = json.loads(raw)
-        if (
-            not isinstance(receipt, dict)
-            or not isinstance(receipt.get("id"), str)
-            or not receipt["id"]
-        ):
-            raise ValueError("missing item ID")
-        return receipt
-
-    @classmethod
-    def drive_upload(
-        cls, accounts: list[dict[str, Any]], name: str, mime: str, data: bytes
-    ) -> dict[str, Any]:
-        """Uploads one new file to the root of My Drive of the first account holding Drive access.
-
-        A new file only: nothing is replaced or deleted. The caller (the launcher's MCP server)
-        has already had the user's approval for this one upload.
-
-        Args:
-            accounts (List[Dict[str, Any]]): Connected accounts with fresh access tokens.
-            name (str): The file name in Drive.
-            mime (str): The content type.
-            data (bytes): The file's bytes.
-
-        Returns:
-            Dict[str, Any]: `id`, `name` and `account`, or `error`.
-        """
-        holders = GoogleWorkspaceReader.holding(accounts, DRIVE_SCOPE)
-        if not holders:
-            return {"error": "No connected account has Drive access."}
-        account = holders[0]
-        boundary = "ragon" + hashlib.sha256(data[:4096] + name.encode()).hexdigest()[:24]
-        meta = json.dumps({"name": name}).encode()
-        body = (
-            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
-            + meta
-            + f"\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n".encode()
-            + data
-            + f"\r\n--{boundary}--".encode()
-        )
-        request = urllib.request.Request(
-            f"{DRIVE_UPLOAD_API}/files?uploadType=multipart&supportsAllDrives=true&fields=id,name",
-            data=body,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {account['access_token']}",
-                "Content-Type": f"multipart/related; boundary={boundary}",
-            },
-        )
-        try:
-            with GoogleWorkspaceReader.opener(request, timeout=SEND_TIMEOUT_SECONDS) as response:
-                answer = cls.send_receipt(response)
-        except (urllib.error.URLError, OSError, ValueError) as error:
-            code = getattr(error, "code", None)
-            return {
-                "error": f"Drive refused the upload (HTTP {code})."
-                if code
-                else "Delivery is unknown. Check Drive before retrying."
-            }
-        return {
-            "id": answer.get("id", ""),
-            "name": answer.get("name", name),
-            "account": account["email"],
-        }
-
     @classmethod
     def send_file(cls, meta: dict[str, Any], data: bytes) -> dict[str, Any]:
         """Sends one mail with one file attached, from the first connected account with Gmail access.
@@ -1359,7 +1292,13 @@ class GmailSearchService:
         if (
             not isinstance(recipients, list)
             or not 0 < len(recipients) <= MAX_RECIPIENTS
-            or not all(isinstance(a, str) and ADDRESS_PATTERN.match(a) for a in recipients)
+            or not all(
+                isinstance(a, str)
+                and len(a) <= MAX_MAILBOX_LENGTH
+                and a.find("@") <= MAX_LOCAL_PART_LENGTH
+                and ADDRESS_PATTERN.fullmatch(a)
+                for a in recipients
+            )
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
@@ -1399,7 +1338,7 @@ class GmailSearchService:
         )
         try:
             with GoogleWorkspaceReader.opener(request, timeout=SEND_TIMEOUT_SECONDS) as response:
-                cls.send_receipt(response)
+                GoogleDriveUpload.send_receipt(response)
         except (urllib.error.URLError, OSError, ValueError) as error:
             code = getattr(error, "code", None)
             return {
@@ -1428,7 +1367,7 @@ class GmailSearchService:
         accounts = cls.credentials()
         if not accounts:
             return {"error": NOT_CONNECTED_MESSAGE}
-        return cls.drive_upload(
+        return GoogleDriveUpload.upload(
             accounts, name, str(meta.get("type") or "application/octet-stream"), data
         )
 
@@ -1949,12 +1888,26 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         self._reply(400, {"error": "Invalid URL or exchange failed"})
 
+    @staticmethod
+    def _desk_work_enabled() -> bool:
+        """Read the flag staged from the primary configuration into the service mount."""
+        try:
+            return (pathlib.Path(CONFIG_DIR) / DESK_WORK_FLAG).read_bytes() == DESK_WORK_ON
+        except OSError:
+            return False
+
     def _send(self, path: str) -> None:
         """Answers `/gmail/send` and `/drive/upload`: behind the secret, never from a browser."""
         if self.headers.get("Origin") is not None:
             self._reply(403, {"error": "sending is only accepted from the launcher"})
             return
-        if not self._authorised():
+        if self._authorised():
+            self._send_authorised(path)
+
+    def _send_authorised(self, path: str) -> None:
+        """Read a bounded file and transfer it through the selected connector."""
+        if not self._desk_work_enabled():
+            self._reply(404, {"error": "desk work is off"})
             return
         lengths = self.headers.get_all("Content-Length", [])
         if (
@@ -1993,7 +1946,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
-        """Serves OAuth start, OAuth complete, account disconnect and the two send verbs."""
+        """Serves OAuth start, OAuth complete and account disconnect."""
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path in (SEND_PATH, UPLOAD_PATH):
             self._send(parsed.path)

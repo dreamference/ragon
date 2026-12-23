@@ -32,7 +32,7 @@ from typing import Final
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_name_publisher import ClusterNamePublisher
-from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
+from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError, Generation
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate import GATE_DIR
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
@@ -313,19 +313,32 @@ class ClusterDoor:
             sys.stderr.write(f"door: {line}\n")
 
     async def keep_certificate(self) -> None:
-        """Gets the door's certificate, renews it, and gets another when the names change."""
+        """Gets the door's certificate, renews it, and gets another when the names change.
+
+        A machine that joined another cluster and left it between two looks has that cluster's
+        authority in its trust file. So a look that finds other files than the last one had asks
+        for its own again.
+        """
         from dreamference.node.node_certificate import NodeCertificate
 
+        def files() -> Generation | None:
+            try:
+                return ClusterTls.generation()
+            except ClusterTlsError:
+                return None
+
         had: list[str] = []
+        known: Generation | None = None
         waited = 0.0
         while True:
             names = ClusterName.names()
+            found = files()  # Before the certificate is made, so that a change meanwhile is seen.
             if not self.open_here():
                 had = []  # Back as the primary, this machine needs a certificate at once.
-            elif names != had or waited >= RENEW_LOOK_S:
+            elif names != had or found is None or found != known or waited >= RENEW_LOOK_S:
                 try:
                     await asyncio.to_thread(NodeCertificate.ensure_primary, names)
-                    had, waited = names, 0.0
+                    had, known, waited = names, found, 0.0
                     self.say(f"open as https://{names[0]}")
                 except (ClusterAuthorityError, ClusterTlsError, OSError, ValueError) as error:
                     self.say(f"no certificate: {error}")

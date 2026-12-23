@@ -149,7 +149,7 @@ enum Broken {
     Node,
     /// The text offers a change to confirm; there is none in advisor mode.
     Offer,
-    /// A plain question about its page answered without any of the page's facts.
+    /// A factual answer without a citation that can be shown.
     Evidence,
 }
 
@@ -174,19 +174,13 @@ impl Broken {
             Broken::Shape => "Write exactly one JSON object with \"kind\" (answer, open, clarify, change or refuse) and \"answer\", and only the fields of the REPLY FORMAT.",
             Broken::Kind => "The request is a plain question: use kind \"answer\" and answer it from FACTS and the REFERENCE.",
             Broken::Empty => "\"answer\" is empty: write the text the administrator reads.",
-            Broken::Fact => "\"cite\" names a fact that is not in FACTS: copy each id as it is written there, or cite nothing.",
-            Broken::Place => "\"page\" and \"control\" must be a page, or a control on that page, that the REFERENCE lists; for a whole page leave \"control\" empty.",
+            Broken::Fact => "\"cite\" names a fact that is not in FACTS: copy each id as it is written there.",
+            Broken::Place => "Only link to an Admin page the REFERENCE lists. Use its id in \"page\" and leave \"control\" empty for a whole page, or name a control on that page. If no page applies, answer without a link.",
             Broken::Action => "Name only actions the REFERENCE lists; kind \"change\" needs one of them in \"action\".",
             Broken::Node => "\"node\" must be a node id from FLEET, or empty for the TARGET NODE.",
             Broken::Offer => "Your answer offers a change to confirm, and this box makes none: use kind \"change\" with its \"action\", or do not speak of a proposal.",
-            Broken::Evidence => "Your answer cites no fact, but FACTS holds what this page shows: cite the fact your answer rests on, and state its value.",
+            Broken::Evidence => "Your answer cites no fact that can be shown: copy an id from FACTS for a fact your answer rests on, and state its value.",
         }
-    }
-
-    /// Whether the reply may not be shown. An answer without a fact is asked for again, as the second pass does,
-    /// but is still an answer.
-    fn fatal(self) -> bool {
-        self != Broken::Evidence
     }
 }
 
@@ -194,7 +188,7 @@ impl Broken {
 const FORMAT: &str = "REPLY FORMAT. This replaces the JSON object described above. Write exactly one JSON object, \"kind\" first: \
 {\"kind\": \"answer|open|clarify|change|refuse\", \"answer\": \"...\", \"cite\": [\"<fact id>@<node id>, as written in FACTS\"], \
 \"page\": \"<page id or empty>\", \"control\": \"<control id or empty>\", \"node\": \"<fleet node id or empty>\", \"action\": \"<action id or empty>\"}. \
-\"answer\": answer the question in \"answer\" and list the facts it rests on in \"cite\"; also when this product has no such control. \
+\"answer\": answer the question in \"answer\" and cite at least one fact from FACTS that it rests on in \"cite\". \
 \"open\": the administrator wants to find, show or open something: say so in \"answer\" and put its page in \"page\" and its control in \"control\" (empty for the whole page). \
 \"clarify\": the request can mean two things: put your one question in \"answer\"; never ask for an input of a change. \
 \"change\": they ask you to do something: put the action in \"action\" and nothing about its inputs; the box itself explains the change and links to its page. \
@@ -366,12 +360,6 @@ struct Attempt {
     faults: Vec<Broken>,
 }
 
-impl Attempt {
-    fn showable(&self) -> bool {
-        self.reply.is_some() && !self.faults.iter().any(|fault| fault.fatal())
-    }
-}
-
 /// Reads and checks what the model wrote.
 fn attempt(reference: &Reference, catalogue: &AdminCatalogue, question: &Question, format: &Format, raw: &str) -> Attempt {
     let Ok(typed) = serde_json::from_str::<Typed>(raw) else {
@@ -405,15 +393,39 @@ fn attempt(reference: &Reference, catalogue: &AdminCatalogue, question: &Questio
             };
         }
     } else {
+        // An answer needs an explicit citation that survived the same checks as displayed evidence.
+        // Navigation, clarification and refusals do not need a fact.
+        if typed.kind == Kind::Answer
+            && !faults.contains(&Broken::Fact)
+            && !typed.cite.iter().filter_map(|id| cited_fact(question, id)).any(|fact| {
+                reply.body["citations"].as_array().is_some_and(|citations| {
+                    citations.iter().any(|citation| {
+                        citation["id"].as_str() == Some(fact.id.as_str())
+                            && citation["node"].as_str() == fact.node.as_deref()
+                    })
+                })
+            })
+        {
+            faults.push(Broken::Evidence);
+        }
         faults.extend(check::code_faults(reference, question, false, &reply).into_iter().filter_map(|fault| match fault {
             Fault::OfferWithoutCard => Some(Broken::Offer),
             Fault::UnknownAction => Some(Broken::Action),
-            Fault::EvidenceMissing => Some(Broken::Evidence),
             _ => None,
         }));
-        faults.sort();
-        faults.dedup();
     }
+    // The box can also derive a destination from a control or an action. Check the page the UI
+    // would receive, even when the model did not set the page field.
+    let linked_page = if let Some(proposed) = &reply.proposal {
+        action_place(reference, &proposed.action).map(|(page, _)| page)
+    } else {
+        reply.body.pointer("/destination/page").and_then(Value::as_str)
+    };
+    if linked_page.is_some_and(|page| !reference.pages.contains(page)) {
+        faults.push(Broken::Place);
+    }
+    faults.sort();
+    faults.dedup();
     Attempt { typed: Some(typed), reply: Some(reply), faults }
 }
 
@@ -507,7 +519,7 @@ pub(super) async fn answer(model: &dyn Model, reference: &Reference, catalogue: 
         Err(why) => why.to_string(),
     };
     let (chose, reply) = match second {
-        Ok(second) if second.showable() => ("second", second.reply),
+        Ok(second) if second.faults.is_empty() && second.reply.is_some() => ("second", second.reply),
         _ => ("none", None),
     };
     eprintln!("ragon web: ask typed reply: broke={before} after={after} chose={chose} added_ms={}", began.elapsed().as_millis());
@@ -682,6 +694,25 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_action_that_would_link_to_a_removed_page_is_asked_again() {
+        let mut reference = Reference::parse(REFERENCE_JSON).unwrap();
+        let control = reference.controls.iter_mut().find(|control| control.id == "node.user.invite" && control.kind == "action").unwrap();
+        control.page = "removed-page".into();
+        let model = Script::new(&[
+            json!({ "kind": "change", "answer": "", "action": "node.user.invite" }),
+            json!({ "kind": "open", "answer": "Use Accounts.", "page": "accounts" }),
+        ]);
+        let catalogue = crate::policy::Policy::parse(crate::policy::POLICY_JSON).unwrap().admin_actions;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (reply, _) = runtime.block_on(check::answer(&model, &reference, &catalogue, &question("accounts", "Invite someone."), &[], on()));
+
+        assert_eq!(model.calls(), 2, "{}", reply.body);
+        let sent = model.sent.lock().unwrap();
+        assert!(field(sent[1].0.last().unwrap(), "content").contains(Broken::Place.rule()));
+        assert_eq!(reply.body["destination"], json!({ "node": "node-a", "page": "accounts", "control": "accounts" }));
+    }
+
+    #[test]
     fn a_change_the_facts_show_made_is_answered_from_the_fact() {
         let model = Script::new(&[json!({ "kind": "change", "answer": "", "action": "forge.on" })]);
         let (reply, _) = ask(&model, &question("forge", "Turn on the forge."));
@@ -718,9 +749,9 @@ mod tests {
         let bare = json!({ "kind": "answer", "answer": "The usual one." });
         let model = Script::new(&[bare.clone(), good()]);
         assert_eq!(ask(&model, &question("dashboard", SERVED)).0.body["summary"], "This node serves Qwen3.8-27B.");
-        // Citation policy on an otherwise valid second answer belongs to #221.
         let model = Script::new(&[bare.clone(), bare.clone()]);
-        assert_eq!(ask(&model, &question("dashboard", SERVED)).0.body["summary"], "The usual one.");
+        assert_failed(&ask(&model, &question("dashboard", SERVED)), "dashboard");
+        assert_eq!(model.calls(), 2);
         for replies in [vec![bare.clone(), wrong_kind()], vec![bare.clone()]] {
             let model = Script::new(&replies);
             assert_failed(&ask(&model, &question("dashboard", SERVED)), "dashboard");

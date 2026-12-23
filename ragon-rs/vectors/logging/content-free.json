@@ -1,0 +1,489 @@
+{
+  "fields": [
+    {
+      "name": "sizes, counts and times stay",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "count",
+          "key": "n",
+          "value": 3
+        },
+        {
+          "type": "bytes",
+          "key": "size",
+          "value": 42
+        },
+        {
+          "type": "ms",
+          "key": "ms",
+          "value": 1.5
+        },
+        {
+          "type": "s",
+          "key": "took",
+          "value": 2.0
+        },
+        {
+          "type": "ratio",
+          "key": "r",
+          "value": 0.25
+        },
+        {
+          "type": "size_of",
+          "key": "prompt",
+          "value": "maple"
+        }
+      ],
+      "expected": "web INFO turn done n=3 size=42 ms=1.5 took=2 r=0.25 prompt=5"
+    },
+    {
+      "name": "a note becomes its size",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "quoted",
+          "key": "note",
+          "value": "marigold \"x\"\nnext"
+        }
+      ],
+      "expected": "web INFO turn done note_bytes=17"
+    },
+    {
+      "name": "a one-word note becomes its size",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "quoted",
+          "key": "note",
+          "value": "maple"
+        }
+      ],
+      "expected": "web INFO turn done note_bytes=5"
+    },
+    {
+      "name": "a size counts UTF-8 bytes",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "quoted",
+          "key": "note",
+          "value": "\u03c0"
+        }
+      ],
+      "expected": "web INFO turn done note_bytes=2"
+    },
+    {
+      "name": "a path becomes its size",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "path",
+          "key": "file",
+          "value": "src/sequoia.py"
+        }
+      ],
+      "expected": "web INFO turn done file_bytes=14"
+    },
+    {
+      "name": "a URL becomes its size",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "url",
+          "key": "to",
+          "value": "https://example.com/maple"
+        }
+      ],
+      "expected": "web INFO turn done to_bytes=25"
+    },
+    {
+      "name": "a pseudonym becomes a size",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "pseudo",
+          "key": "chat",
+          "value": "my chat"
+        }
+      ],
+      "expected": "web INFO turn done chat_bytes=7"
+    },
+    {
+      "name": "an error keeps its class only",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "error",
+          "key": "error",
+          "value": {
+            "class": "ValueError",
+            "message": "bad maple"
+          }
+        }
+      ],
+      "expected": "web INFO turn done error=ValueError error_bytes=9"
+    },
+    {
+      "name": "an error class loses its module",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "error",
+          "key": "error",
+          "value": {
+            "class": "json.decoder.JSONDecodeError",
+            "message": ""
+          }
+        }
+      ],
+      "expected": "web INFO turn done error=JSONDecodeError error_bytes=0"
+    },
+    {
+      "name": "an error class that is text is not one",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "error",
+          "key": "error",
+          "value": {
+            "class": "print(maple)",
+            "message": "x"
+          }
+        }
+      ],
+      "expected": "web INFO turn done error=Error error_bytes=1"
+    },
+    {
+      "name": "a long error class is not one",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "error",
+          "key": "error",
+          "value": {
+            "class": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "message": "x"
+          }
+        }
+      ],
+      "expected": "web INFO turn done error=Error error_bytes=1"
+    },
+    {
+      "name": "an error message in bytes that are no text",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "error",
+          "key": "error",
+          "value": {
+            "class": "OSError",
+            "hex": "ff6d61"
+          }
+        }
+      ],
+      "expected": "web INFO turn done error=OSError error_bytes=3"
+    },
+    {
+      "name": "ids and enums stay",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "id",
+          "key": "session",
+          "value": "s-3f2a9c"
+        },
+        {
+          "type": "enum",
+          "key": "finish",
+          "value": "stop",
+          "allowed": [
+            "stop",
+            "length"
+          ]
+        }
+      ],
+      "expected": "web INFO turn done session=s-3f2a9c finish=stop"
+    },
+    {
+      "name": "an id that is text is not one",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "id",
+          "key": "session",
+          "value": "sequoia"
+        }
+      ],
+      "expected": "web INFO turn done session=[id]"
+    },
+    {
+      "name": "an enum outside its set is other",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "enum",
+          "key": "finish",
+          "value": "maple",
+          "allowed": [
+            "stop"
+          ]
+        }
+      ],
+      "expected": "web INFO turn done finish=other"
+    },
+    {
+      "name": "an enum shaped like a file name is other",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "enum",
+          "key": "finish",
+          "value": "maple.py",
+          "allowed": [
+            "maple.py"
+          ]
+        }
+      ],
+      "expected": "web INFO turn done finish=other"
+    },
+    {
+      "name": "versions stay",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "version",
+          "key": "version",
+          "value": "0.9.12"
+        },
+        {
+          "type": "version",
+          "key": "sha",
+          "value": "1a2b3c4d5e6f"
+        },
+        {
+          "type": "version",
+          "key": "tag",
+          "value": "v1.2.3+cu130"
+        }
+      ],
+      "expected": "web INFO turn done version=0.9.12 sha=1a2b3c4d5e6f tag=v1.2.3+cu130"
+    },
+    {
+      "name": "a version shaped like a path is not one",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "version",
+          "key": "version",
+          "value": "src/maple.py"
+        }
+      ],
+      "expected": "web INFO turn done version=[version]"
+    },
+    {
+      "name": "loopback stays, another address does not",
+      "component": "web",
+      "level": "debug",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "addr",
+          "key": "a",
+          "value": "127.0.0.1"
+        },
+        {
+          "type": "addr",
+          "key": "b",
+          "value": "192.0.2.7"
+        },
+        {
+          "type": "addr",
+          "key": "c",
+          "value": "::1"
+        }
+      ],
+      "expected": "web DEBUG turn done a=127.0.0.1 b=[addr] c=::1"
+    },
+    {
+      "name": "a secret key stays masked",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "quoted",
+          "key": "api_key",
+          "value": "maple"
+        }
+      ],
+      "expected": "web INFO turn done api_key=[secret]"
+    },
+    {
+      "name": "an unknown kind is a type",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "prompt",
+          "key": "p",
+          "value": "maple"
+        }
+      ],
+      "expected": "web INFO turn done p=[type]"
+    },
+    {
+      "name": "a number that is text is not one",
+      "component": "web",
+      "level": "info",
+      "message": "turn done",
+      "fields": [
+        {
+          "type": "count",
+          "key": "n",
+          "value": "maple"
+        }
+      ],
+      "expected": "web INFO turn done n=[number]"
+    }
+  ],
+  "lines": [
+    {
+      "name": "a typed line",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done ms=3 finish=stop",
+      "allowed": true
+    },
+    {
+      "name": "a line without fields",
+      "line": "2026-11-11T11:20:00.123Z gate WARN log lines dropped",
+      "allowed": true
+    },
+    {
+      "name": "the sampler's site",
+      "line": "2026-11-11T11:20:00.123Z web WARN log lines suppressed site=\"turn done\" count=4",
+      "allowed": true
+    },
+    {
+      "name": "a component outside the table",
+      "line": "2026-11-11T11:20:00.123Z maple INFO turn done",
+      "allowed": false
+    },
+    {
+      "name": "a quoted value",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done note=\"maple\"",
+      "allowed": false
+    },
+    {
+      "name": "a quoted value under the name of an error",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done error_msg=\"maple\"",
+      "allowed": false
+    },
+    {
+      "name": "a path",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done file=src/sequoia.py",
+      "allowed": false
+    },
+    {
+      "name": "a file name",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done file=sequoia.py",
+      "allowed": false
+    },
+    {
+      "name": "a home path",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done file=~/sequoia",
+      "allowed": false
+    },
+    {
+      "name": "a site with text of another form",
+      "line": "2026-11-11T11:20:00.123Z web WARN log lines suppressed site=\"Marigold (x)\" count=4",
+      "allowed": false
+    },
+    {
+      "name": "plain text",
+      "line": "O-A1 synthetic file sequoia",
+      "allowed": false
+    },
+    {
+      "name": "text behind a time",
+      "line": "2026-11-11T11:20:00Z O-A1 synthetic file sequoia",
+      "allowed": false
+    },
+    {
+      "name": "JSON",
+      "line": "{\"text\":\"O-A1 synthetic code maple\"}",
+      "allowed": false
+    },
+    {
+      "name": "base64",
+      "line": "Ty1BMSBzeW50aGV0aWMgY29kZSBtYXBsZQ==",
+      "allowed": false
+    },
+    {
+      "name": "a second line behind a typed one",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done ms=3\nmaple",
+      "allowed": false
+    },
+    {
+      "name": "a word of more than 37 characters",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done finish=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "allowed": false
+    },
+    {
+      "name": "base64 as a value",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done finish=TzEgc3ludGhldGljIGZpbGUgc2VxdW9pYQoxMjM0",
+      "allowed": false
+    },
+    {
+      "name": "hex as a value",
+      "line": "2026-11-11T11:20:00.123Z web INFO turn done version=4f2d41312073796e74686574696320636f6465206d61706c65",
+      "allowed": false
+    },
+    {
+      "name": "no time",
+      "line": "web INFO turn done ms=3",
+      "allowed": false
+    },
+    {
+      "name": "an empty line",
+      "line": "",
+      "allowed": false
+    }
+  ]
+}

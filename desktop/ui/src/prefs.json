@@ -189,7 +189,8 @@
       "type": "boolean"
     },
     "shellApprovalDeny": {
-      "default": false,
+      "default": true,
+      "unreadable": false,
       "type": "boolean"
     },
     "quickEntry": {

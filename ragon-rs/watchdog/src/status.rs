@@ -3,7 +3,11 @@
 //! a request never waits for the repair ledger.
 
 use crate::alert::{AlertLine, Held};
-use crate::{Action, History, Observation, Outcome, Readiness, RequestResult, Role, Settings};
+use crate::repair::Report;
+use crate::{
+    Action, History, Observation, Outcome, Readiness, RequestResult, Role, SERVICES, Service,
+    Settings,
+};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
@@ -24,6 +28,7 @@ pub struct Status {
     /// The time of the last evaluation, also when it could take no sample.
     pub checked_at: u64,
     pub sample: Option<Observation>,
+    pub report: Report,
     pub history: Option<History>,
     pub alerts: Vec<AlertLine>,
     pub held: Option<Held>,
@@ -233,13 +238,26 @@ fn render(status: &Status) -> String {
         None => line("<p>none</p>"),
         Some(sample) => {
             line(&format!("<p>{}</p>\n<ul>", time(sample.now)));
-            let names = ["web", "code index", "node monitor", "chat", "signal"];
-            for (name, readiness) in names
+            for (name, readiness) in SERVICES
                 .into_iter()
+                .map(service_name)
                 .zip(sample.services)
                 .chain([("disk", sample.disk), ("model", sample.model)])
             {
                 line(&format!("<li>{name}: {}</li>", readiness_text(readiness)));
+            }
+            line("</ul>");
+        }
+    }
+    for (title, words) in [
+        ("Services left alone", status.report.unmanaged()),
+        ("Unavailable on this computer", status.report.unavailable()),
+        ("Repairs skipped", status.report.skipped()),
+    ] {
+        if !words.is_empty() {
+            line(&format!("<h2>{title}</h2>\n<ul>"));
+            for word in words {
+                line(&format!("<li>{word}</li>"));
             }
             line("</ul>");
         }
@@ -311,6 +329,16 @@ fn readiness_text(readiness: Readiness) -> &'static str {
         Readiness::Starting => "starting",
         Readiness::Failed => "failed",
         Readiness::Unknown => "unknown",
+    }
+}
+
+pub(crate) fn service_name(service: Service) -> &'static str {
+    match service {
+        Service::Web => "web",
+        Service::CodeIndex => "code index",
+        Service::NodeMonitor => "node monitor",
+        Service::Chat => "chat",
+        Service::Signal => "signal",
     }
 }
 

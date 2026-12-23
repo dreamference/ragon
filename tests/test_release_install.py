@@ -17,9 +17,11 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +43,7 @@ from dreamference.vllm_server import (
     VLLMServerManager,
     host_safety_setup,
 )
+from tests.conftest import UPDATE_CONTAINER_BINARIES
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "install.sh"
 
@@ -208,15 +211,21 @@ def binaries(
     signed=True,
     target=TARGET,
     node_fit=False,
+    launcher=None,
 ):
     """Release assets for `names`.
 
-    gzipped scripts that print their own name, the per-target sums file and, unless `signed` is false,
-    SHA256SUMS signed by the test's release key.
+    gzipped scripts that print their own name (or the supplied launcher bytes), the per-target
+    sums file and, unless `signed` is false, SHA256SUMS signed by the test's release key.
     """
     assets, sums = {}, []
     for name in names:
-        archive = gzip.compress(f"#!/bin/sh\necho {name} from the release\n".encode())
+        payload = (
+            launcher
+            if name == "ragon" and launcher is not None
+            else (f"#!/bin/sh\necho {name} from the release\n".encode())
+        )
+        archive = gzip.compress(payload)
         sums.append(f"{hashlib.sha256(archive).hexdigest()}  {name}-{target}.gz")
         assets[f"{name}-{target}.gz"] = archive + (b"tampered" if name == corrupt else b"")
     assets[f"ragon-{target}.sha256sums"] = ("\n".join(sums) + "\n").encode()
@@ -367,6 +376,7 @@ case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 faile
 [ -t 0 ] && echo "ragon-admin had a terminal on its standard input" >> "\$HOME/admin.log"
 exit 0
 ADMIN
+[ -z "\$FAKE_ADMIN_SCRIPT" ] || printf '%s\n' "\$FAKE_ADMIN_SCRIPT" > "$3/bin/ragon-admin"
 chmod +x "$3/bin/ragon-admin"
 EOF
     chmod +x "$3/bin/python"
@@ -395,9 +405,11 @@ def stand_in_terminal(typed):
     def read():
         while True:
             ready, _, _ = select.select([controller], [], [], 0.05)
-            if ready:
-                printed.extend(os.read(controller, 65536))
-            elif finished.is_set():
+            text = os.read(controller, 65536) if ready else b""
+            printed.extend(text)
+            # Once the session that held the terminal is gone, macOS reports it ready for ever and
+            # gives nothing to read.
+            if not text and finished.wait(0.05 if ready else 0):
                 return
 
     reader = threading.Thread(target=read, daemon=True)
@@ -405,6 +417,8 @@ def stand_in_terminal(typed):
         # Echoed input can stall PTY teardown on macOS.
         attrs = termios.tcgetattr(terminal)
         attrs[3] &= ~termios.ECHO
+        # With its buffer full, macOS gives "\r\r\n" for a line end: an empty line too many.
+        attrs[1] &= ~termios.ONLCR
         termios.tcsetattr(terminal, termios.TCSANOW, attrs)
         os.write(controller, typed.encode())
         reader.start()
@@ -415,6 +429,66 @@ def stand_in_terminal(typed):
             reader.join()
         os.close(terminal)
         os.close(controller)
+
+
+def run_on_terminal(command, typed, *, env=None, limit=120):
+    """Runs a command with a stand-in terminal as its standard input.
+
+    Returns its result and what it printed on the terminal. A command that is not done after `limit`
+    seconds is ended with everything it started, and the test fails with the output so far.
+    """
+    with stand_in_terminal(typed) as (terminal, printed):
+        child = subprocess.Popen(
+            command,
+            env=env,
+            stdin=terminal,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        late = False
+        try:
+            stdout, stderr = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            late = True
+            # The whole session: a process left behind would keep the pipes open.
+            os.killpg(child.pid, signal.SIGKILL)
+            stdout, stderr = child.communicate()
+    shown = printed.decode(errors="replace")
+    if late:
+        pytest.fail(
+            f"{command[0]} was not done after {limit} s. Its output so far:\n{stdout}{stderr}\n"
+            f"On the terminal:\n{shown}"
+        )
+    return subprocess.CompletedProcess(command, child.returncode, stdout, stderr), shown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
+def test_a_child_that_fills_the_terminal_just_before_its_exit_ends():
+    """More than any terminal buffer holds, with nobody else reading it (ragon-tracker#1234)."""
+    lines = 20_000
+    script = f"""
+import os
+os.write(1, b"done")
+text = b"0123456789\\n" * {lines}
+while text:
+    text = text[os.write(0, text):]
+"""
+    result, shown = run_on_terminal([sys.executable, "-I", "-c", script], "y\n", limit=60)
+    assert (result.returncode, result.stdout) == (0, "done"), result.stderr
+    assert shown.count("0123456789") == lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
+def test_a_child_that_never_ends_fails_the_test_with_its_output_so_far():
+    """Also when the process that hangs is a grandchild that keeps the pipes open."""
+    script = "echo on the pipe; echo on the terminal >&0; sleep 300 & wait"
+    started = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match="not done after 2 s") as failure:
+        run_on_terminal(["bash", "-c", script], "", limit=2)
+    assert time.monotonic() - started < 60
+    assert "on the pipe" in str(failure.value) and "on the terminal" in str(failure.value)
 
 
 def run_install(
@@ -507,19 +581,11 @@ def run_install(
             check=False,
             start_new_session=True,
         )
-    with stand_in_terminal(terminal_input) as (terminal, printed):
-        result = subprocess.run(
-            ["bash", str(KEYS["installer"]), *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=terminal,
-            timeout=120,
-            check=False,
-            start_new_session=True,
-        )
+    result, printed = run_on_terminal(
+        ["bash", str(KEYS["installer"]), *args], terminal_input, env=env
+    )
     if capture_terminal:
-        result.stdout += printed.decode()
+        result.stdout += printed
     return result
 
 
@@ -3809,47 +3875,48 @@ def test_an_unlisted_plugin_mirror_on_a_signed_release_stops_the_install(tmp_pat
 # touched (a separate install/provision step moves it). So the scenario starts from a prior node
 # release (a venv with the real dreamference package, in RAGON_E2E_NODE_IMAGE), seeds real legacy
 # Night Shift state (a timer unit and a recurring template), runs the real signed `ragon update`, then
-# reads the package metadata (unchanged), the migrated state the real admin left, and a tool-call
-# canary the node's own ToolCallCanary sends to a stub /v1/responses server (the model server itself is
-# not run: #279 owns the clean-Spark model run). Nothing touches the host: `--network none`,
-# read-only mounts (tests/conftest.py allows exactly this argv).
-#
-# Opt in with:
-#   RAGON_E2E_UPDATE_BIN=<ragon built with the test release key>  RAGON_E2E_UPDATE_KEY=<its private key>
-#   RAGON_E2E_NODE_IMAGE=<image with the node venv at /opt/node-venv, e.g. a Dockerfile
-#       `FROM python:3.12-slim` + `RUN python -m venv /opt/node-venv && /opt/node-venv/bin/pip install
-#       <prior release dreamference wheel>`; its admin must accept `night migrate --from-update`>
-#   RAGON_E2E_NODE_VERSION=<the prior release that wheel is, e.g. 0.9.10>
-#   RAGON_E2E_UPDATE_BIN_NO_MIGRATION=<same build with run_night_migration skipped> (negative control)
-# The test key is the public half swapped into ragon-rs/release-signing.pub for the Codex export build.
-
-E2E_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN")
-E2E_KEY = os.environ.get("RAGON_E2E_UPDATE_KEY")
-E2E_SKIPPED_BIN = os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
-E2E_IMAGE = os.environ.get("RAGON_E2E_NODE_IMAGE")
-E2E_NODE_VERSION = os.environ.get("RAGON_E2E_NODE_VERSION")
+# checks the launcher version, unchanged wheel, migrated state and a tool call through the
+# installed node's model gate. A deterministic backend behind the gate keeps this CPU-only.
+# The workflow sets the opt-in below via scripts/ci/node_update_container.py, using an ephemeral
+# release key and two test-only builds of the real updater. The normal release binary is the candidate.
+E2E_PREVIOUS_VERSION = "0.9.10.1"
 E2E_WINDOW = "01:30-06:45"
 
-needs_container = pytest.mark.skipif(
-    not (
-        all((E2E_BIN, E2E_KEY, E2E_IMAGE, E2E_NODE_VERSION))
-        and shutil.which("docker")
-        and shutil.which("openssl")
-    ),
-    reason="set RAGON_E2E_UPDATE_BIN, _UPDATE_KEY, _NODE_IMAGE and _NODE_VERSION (with docker and openssl)",
-)
+
+@pytest.fixture
+def update_container_inputs(request):
+    """Require the named launcher and all other inputs when the release workflow runs the pair."""
+    binary_env = UPDATE_CONTAINER_BINARIES[request.node.originalname]
+    variables = (
+        binary_env,
+        "RAGON_E2E_UPDATE_KEY",
+        "RAGON_E2E_NODE_IMAGE",
+        "RAGON_E2E_NODE_VERSION",
+        "RAGON_E2E_UPDATE_CANDIDATE",
+        "RAGON_E2E_UPDATE_CANDIDATE_VERSION",
+    )
+    missing = [name for name in variables if not os.environ.get(name)]
+    missing.extend(tool for tool in ("docker", "openssl") if not shutil.which(tool))
+    if missing:
+        detail = f"missing container update inputs: {', '.join(missing)}"
+        if os.environ.get("RAGON_REQUIRE_UPDATE_CONTAINER") == "1":
+            pytest.fail(detail)
+        pytest.skip(detail)
+    return {name: os.environ[name] for name in variables}, binary_env
+
 
 E2E_SERVER = r"""
 import json, ssl, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-names = json.load(open("/fixture/index.json"))
+release = json.load(open("/fixture/index.json"))
+names = release["assets"]
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
     def do_GET(self):
         base = "https://api.github.com/repos/test/ragon"
         if self.path.endswith("/releases/latest"):
-            body = json.dumps({"url": base + "/releases/1", "tag_name": "v9.9.9", "draft": False,
+            body = json.dumps({"url": base + "/releases/1", "tag_name": release["tag"], "draft": False,
                 "assets": [{"url": f"{base}/releases/assets/{i}", "id": i, "name": n, "size": 0}
                            for i, n in enumerate(names)]}).encode()
         elif "/releases/assets/" in self.path:
@@ -3867,7 +3934,7 @@ server.serve_forever()
 
 # Runs with the node venv's python, so every import is the installed (prior release) package.
 E2E_NODE_PROBE = r"""
-import json, os, sys, time
+import json, os, socket, sys, time
 from importlib import metadata
 from pathlib import Path
 home = Path(os.path.expanduser("~"))
@@ -3894,13 +3961,16 @@ elif command == "scheduler":  # the live scheduler the migration waits for: a he
                 json.dumps({"last_tick_ms": NightShiftAutomations.now_ms(), "next_due_ms": {}}),
                 encoding="utf-8")
             time.sleep(2)
-elif command == "stub":  # a /v1/responses server answering with one well-formed tool call
+elif command == "backend":  # the model side of the real gate
     from http.server import BaseHTTPRequestHandler, HTTPServer
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != "/v1/responses" or request["model"] != "canary-model":
+                self.send_error(404)
+                return
             item = {"type": "function_call", "name": "get_weather", "call_id": "call_1",
                     "arguments": json.dumps({"city": "Paris"})}
             events = [{"type": "response.output_item.done", "item": item},
@@ -3909,10 +3979,19 @@ elif command == "stub":  # a /v1/responses server answering with one well-formed
             self.send_response(200); self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body)
-    HTTPServer(("127.0.0.1", 8100), Handler).serve_forever()
+    HTTPServer(("127.0.0.1", 18000), Handler).serve_forever()
+elif command == "wait":
+    for _ in range(100):
+        try:
+            with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=1):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        sys.exit(f"port {sys.argv[2]} did not become ready")
 elif command == "canary":
     from dreamference.vllm_server.tool_call_canary import ToolCallCanary
-    passed, line = ToolCallCanary.run("http://127.0.0.1:8100", "canary-model", timeout=20)
+    passed, line = ToolCallCanary.run("http://127.0.0.1:8000", "canary-model", timeout=20)
     print(json.dumps({"passed": passed, "line": line}))
 elif command == "state":
     from dreamference.night_shift import NightShiftAutomations, NightShiftScheduler
@@ -3927,25 +4006,41 @@ elif command == "state":
     }))
 """
 
-E2E_SCENARIO = r"""set -u
+E2E_SCENARIO = r"""set -eu
 export HOME=/home/user SSL_CERT_FILE=/fixture/cert.pem RAGON_RELEASE_REPO=test/ragon
 NODE=/opt/node-venv; PY=$NODE/bin/python; PROBE="$PY /fixture/probe.py"
-mkdir -p $HOME/.local/bin $HOME/.local/share/dreamference/ragon/bin $HOME/stubbin
-cp /ragon-under-test $HOME/.local/share/dreamference/ragon/bin/ragon
-chmod +x $HOME/.local/share/dreamference/ragon/bin/ragon
+BIN=$HOME/.local/share/dreamference/ragon/bin/ragon
+mkdir -p $HOME/.local/bin "$(dirname "$BIN")" $HOME/stubbin $HOME/gate
+cp /ragon-under-test "$BIN"
+chmod +x "$BIN"
 ln -s $NODE/bin/ragon-admin $HOME/.local/bin/ragon-admin
 # systemd is not running here: a user systemctl that says "enabled" and succeeds
 printf '#!/bin/sh\n[ "$2" = is-enabled ] && echo enabled\nexit 0\n' > $HOME/stubbin/systemctl
 chmod +x $HOME/stubbin/systemctl; export PATH=$HOME/stubbin:$PATH
-$PROBE seed __WINDOW__ || echo "seed failed"
-$PROBE scheduler & $PROBE stub & $PY /fixture/server.py &
-sleep 2
-echo "state before: $($PROBE state)"
-$HOME/.local/share/dreamference/ragon/bin/ragon update > $HOME/update.log 2>&1; echo "update exit: $?"
-sed 's/^/update> /' $HOME/update.log
-echo "ragon: $($HOME/.local/share/dreamference/ragon/bin/ragon)"
-echo "state after: $($PROBE state)"
-echo "canary after: $($PROBE canary)"
+$PROBE seed __WINDOW__
+$PROBE scheduler & $PROBE backend & $PY /fixture/server.py &
+$PROBE wait 443
+$PROBE wait 18000
+# The model backend already answers, but the canary needs the node's serving port.
+canary=$($PROBE canary)
+echo "canary without gate: $canary"
+$PY -m dreamference.vllm_server.model_gate_service \
+    --listen 127.0.0.1:8000 --upstream 127.0.0.1:18000 --state "$HOME/gate" &
+$PROBE wait 8000
+version=$("$BIN" --version)
+echo "version before: $version"
+state=$($PROBE state)
+echo "state before: $state"
+status=0
+"$BIN" update > "$HOME/update.log" 2>&1 || status=$?
+echo "update exit: $status"
+sed 's/^/update> /' "$HOME/update.log"
+version=$("$BIN" --version)
+echo "version after: $version"
+state=$($PROBE state)
+echo "state after: $state"
+canary=$($PROBE canary)
+echo "canary after: $canary"
 """
 
 
@@ -3959,18 +4054,22 @@ def _scenario_json(out, prefix):
     return json.loads(lines[0])
 
 
-def assert_launcher_updated(out):
+def assert_launcher_updated(out, prior, candidate):
     """The signed candidate was installed over the old launcher."""
-    assert "update exit: 0" in out, out
-    assert "ragon: ragon from the release" in out, out
+    assert _scenario_lines(out, "update exit: ") == ["0"], out
+    assert _scenario_lines(out, "version before: ") == [f"ragon {prior}"], out
+    assert _scenario_lines(out, "version after: ") == [f"ragon {candidate}"], out
+    assert prior != candidate, out
 
 
-def assert_node_kept_and_serving(out):
+def assert_node_kept_and_serving(out, node_version):
     """The prior release's wheel stayed as it was and the canary is served, in both builds."""
     before = _scenario_json(out, "state before: ")
     after = _scenario_json(out, "state after: ")
-    assert before["package"] == E2E_NODE_VERSION, before
+    assert before["package"] == node_version, before
     assert after["package"] == before["package"], (before, after)  # the wheel is not updated
+    without_gate = _scenario_json(out, "canary without gate: ")
+    assert without_gate["passed"] is False, without_gate
     canary = _scenario_json(out, "canary after: ")
     assert canary["passed"] is True and "get_weather" in canary["line"], canary
 
@@ -3990,21 +4089,30 @@ def assert_night_migration_ran(out):
     assert after["templates"] == 0 and after["saved"] == 1, after
 
 
-def run_update_in_container(tmp_path, binary):
+def run_update_in_container(tmp_path, inputs):
     """Runs the scenario with `binary` as the node's installed ragon; returns its output."""
-    fixture = tmp_path / "fixture"
+    variables, binary_env = inputs
+    binary = Path(variables[binary_env]).resolve(strict=True)
+    candidate = Path(variables["RAGON_E2E_UPDATE_CANDIDATE"]).read_bytes()
+    fixture = tmp_path.resolve() / "fixture"
     (fixture / "assets").mkdir(parents=True)
     target = "x86_64-unknown-linux-gnu" if platform.machine() == "x86_64" else TARGET
-    assets = binaries(signed=False, target=target)
-    saved = KEYS["release"]
-    KEYS["release"] = Path(E2E_KEY)  # the key the binary under test trusts
+    assets = binaries(signed=False, target=target, launcher=candidate)
+    KEYS["container-update"] = Path(variables["RAGON_E2E_UPDATE_KEY"])
     try:
-        assets = sign(assets)
+        assets = sign(assets, key="container-update")
     finally:
-        KEYS["release"] = saved
+        del KEYS["container-update"]
     for name, body in assets.items():
         (fixture / "assets" / name).write_bytes(body)
-    (fixture / "index.json").write_text(json.dumps(list(assets)))
+    (fixture / "index.json").write_text(
+        json.dumps(
+            {
+                "assets": list(assets),
+                "tag": "v" + variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"],
+            }
+        )
+    )
     (fixture / "server.py").write_text(E2E_SERVER)
     (fixture / "probe.py").write_text(E2E_NODE_PROBE)
     (fixture / "scenario.sh").write_text(E2E_SCENARIO.replace("__WINDOW__", E2E_WINDOW))
@@ -4023,31 +4131,40 @@ def run_update_in_container(tmp_path, binary):
             "--add-host", "api.github.com:127.0.0.1",
             "-v", f"{fixture}:/fixture:ro",
             "-v", f"{binary}:/ragon-under-test:ro",
-            E2E_IMAGE, "sh", "/fixture/scenario.sh",
+            variables["RAGON_E2E_NODE_IMAGE"], "sh", "/fixture/scenario.sh",
         ],
         capture_output=True,
         text=True,
         timeout=300,
     )  # fmt: skip
-    return result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    return output
 
 
-@needs_container
 @pytest.mark.update_container
-def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(tmp_path):
-    out = run_update_in_container(tmp_path, E2E_BIN)
-    assert_launcher_updated(out)
-    assert_node_kept_and_serving(out)
+def test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration(
+    tmp_path, update_container_inputs
+):
+    variables, _ = update_container_inputs
+    out = run_update_in_container(tmp_path, update_container_inputs)
+    assert_launcher_updated(
+        out, E2E_PREVIOUS_VERSION, variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"]
+    )
+    assert_node_kept_and_serving(out, variables["RAGON_E2E_NODE_VERSION"])
     assert_night_migration_ran(out)
 
 
-@needs_container
 @pytest.mark.update_container
-@pytest.mark.skipif(not E2E_SKIPPED_BIN, reason="set RAGON_E2E_UPDATE_BIN_NO_MIGRATION")
-def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_path):
-    out = run_update_in_container(tmp_path, E2E_SKIPPED_BIN)
-    assert_launcher_updated(out)  # the signed update itself succeeds in both builds
-    assert_node_kept_and_serving(out)
+def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(
+    tmp_path, update_container_inputs
+):
+    variables, _ = update_container_inputs
+    out = run_update_in_container(tmp_path, update_container_inputs)
+    assert_launcher_updated(
+        out, E2E_PREVIOUS_VERSION, variables["RAGON_E2E_UPDATE_CANDIDATE_VERSION"]
+    )
+    assert_node_kept_and_serving(out, variables["RAGON_E2E_NODE_VERSION"])
     with pytest.raises(AssertionError):
         assert_night_migration_ran(out)
     after = _scenario_json(out, "state after: ")
@@ -4055,7 +4172,7 @@ def test_the_same_scenario_notices_a_build_that_skips_the_night_migration(tmp_pa
     assert not any("Night Shift migrated" in line for line in _scenario_lines(out, "update> ")), out
 
 
-def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatch):
+def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatch, tmp_path):
     import types
 
     from tests.conftest import _throwaway_update_container as allowed
@@ -4065,26 +4182,40 @@ def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatc
     monkeypatch.setenv("RAGON_E2E_NODE_IMAGE", "img:1")
     name = "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration"
 
-    def request(originalname=name, marked=True):
+    def request(originalname=name, marked=True, scratch=tmp_path):
         node = types.SimpleNamespace(
-            originalname=originalname, get_closest_marker=lambda _n: object() if marked else None
+            originalname=originalname,
+            get_closest_marker=lambda _n: object() if marked else None,
+            funcargs={"tmp_path": scratch},
         )
         return types.SimpleNamespace(node=node)
 
     good = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--platform", "linux/amd64",
-            "--add-host", "api.github.com:127.0.0.1", "-v", "/t/fixture:/fixture:ro",
+            "--add-host", "api.github.com:127.0.0.1", "-v", f"{tmp_path / 'fixture'}:/fixture:ro",
             "-v", "/b/ragon:/ragon-under-test:ro", "img:1", "sh", "/fixture/scenario.sh"]  # fmt: skip
     assert allowed(request(), good)
-    assert allowed(request(), [*good[:13], "/b/ragon-nomig:/ragon-under-test:ro", *good[14:]])
+    control = [*good[:13], "/b/ragon-nomig:/ragon-under-test:ro", *good[14:]]
+    control_name = "test_the_same_scenario_notices_a_build_that_skips_the_night_migration"
+    assert allowed(request(control_name), control)
+    assert not allowed(request(), control)
+    assert not allowed(request(scratch=None), good)
     bad = [
         [*good[:2], "--privileged", *good[2:]],
         [*good[:5], "host", *good[6:]],
         [*good, "-v", "/:/host:ro"],
         [*good[:14], "img:2", *good[15:]],
         [*good[:13], "/other/ragon:/ragon-under-test:ro", *good[14:]],
+        [*good[:11], "/other/fixture:/fixture:ro", *good[12:]],
         ["podman", *good[1:]],
     ]
     for argv in bad:
         assert not allowed(request(), argv), argv
     assert not allowed(request("test_other"), good)
     assert not allowed(request(marked=False), good)
+    with monkeypatch.context() as options:
+        options.setenv("RAGON_E2E_NODE_IMAGE", "--help")
+        assert not allowed(request(), [*good[:14], "--help", *good[15:]])
+    external = tmp_path / "external"
+    external.mkdir()
+    (tmp_path / "fixture").symlink_to(external, target_is_directory=True)
+    assert not allowed(request(), good)

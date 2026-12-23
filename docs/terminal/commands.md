@@ -48,9 +48,11 @@ Use `ragon worktree on` before starting a new interactive session in a Git repos
 | `ragon mcp`, `ragon plugin`, `ragon sandbox`, `ragon completion` | Manage MCP servers or plugins, use the sandbox, or print shell completions. |
 | `ragon skill`, `ragon prompt` | Manage [skills](../extend/skills.md) or choose a saved system prompt. |
 | `ragon automations` | Manage scheduled tasks. |
+| `ragon claude` | Off by default. Start your own Claude Code against your node, for one session; what follows goes to Claude Code. The answers come from the node's model, not from Claude. Set `claude_api = true` under `[features]` in `~/.config/dreamference/config.toml` on the node and on your computer. `ragon claude --env` prints the same settings for a shell, and `ragon claude --settings` writes them into Claude Code's own settings file after asking. |
 | `ragon ide install` | Install the bundled extension. See [Ragon in VS Code](../ide.md). |
 | `ragon app`, `ragon update`, `ragon uninstall`, `ragon doctor` | Open the desktop app, update, remove a supported client install, or check your setup. |
 | `ragon server start`, `ragon server stop`, `ragon server status` | Manage the model server on a Windows or Mac node. For Linux, use [`ragon-admin server`](../reference/admin.md#ragon-admin-server). |
+| `ragon content-debug` | Keep the text of your turns on this machine to look into a problem, list the records with their sizes, and delete them. Off until you turn it on. See [Troubleshooting](troubleshooting.md#keep-the-text-of-your-turns). |
 | `ragon audit egress` | Check network activity for a local Windows session. On Linux, see [`ragon-admin audit egress`](../reference/admin.md#ragon-admin-audit-egress). |
 
 On Linux and macOS, `ragon browser clear` clears the local profile for the terminal browser tool. See [Web and browser tools](web-search.md).

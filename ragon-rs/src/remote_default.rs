@@ -3,8 +3,8 @@
 //!
 //! Codex needs an address after `--remote`; Ragon gives the bare flag one, the primary's session
 //! address, with the signed-in account's token in a variable named by `--remote-auth-token-env`.
-//! Every form Codex accepts, and every form it refuses, goes to Codex unchanged (rule R1, test
-//! T2): only `--remote` as the last argument, or followed by another flag, is bare.
+//! Every form Codex accepts with one `--remote`, and every form it refuses, goes to Codex unchanged
+//! (rule R1, test T2): only `--remote` as the last argument, or followed by another flag, is bare.
 //!
 //! Two steps, because the gate is known only after the account start (`auth::start`):
 //!
@@ -26,9 +26,11 @@
 //! calls go to the primary under its pin, with the session's own token.
 //!
 //! An explicit address never gets the account's token: the user chose where it goes, and Codex's
-//! own `--remote-auth-token-env` is how they send one. Codex merges the root's `--remote` options
-//! with a subcommand's field by field, so a bare `--remote` beside one with an address is refused:
-//! the account's token would go to that address.
+//! own `--remote-auth-token-env` is how they send one.
+//!
+//! One line has one `--remote` ([`refuse_two`]). Codex takes a subcommand's remote options before the
+//! root's, each on its own, so with a bare `--remote` at the root and an address after the
+//! subcommand the account's token would go to that address.
 //!
 //! Behind [`SWITCH`] (on by default), two more:
 //!
@@ -59,14 +61,20 @@ pub const TOKEN_ENV: &str = "RAGON_REMOTE_AUTH_TOKEN";
 /// pin folder: the two pins, nothing else.
 pub const BUNDLE_FILE: &str = "session-ca.pem";
 
-/// A bare `--remote` beside a `--remote` with an address.
-pub const TWO_REMOTES: &str = "--remote is given twice, once bare and once with an address: give one of them.";
+/// The refusal of a second `--remote`.
+pub const TWO_REMOTES: &str = "--remote is given more than once: a session goes to one address. Give --remote once.";
 
 const REMOTE_FLAG: &str = "--remote";
 
 const TOKEN_FLAG: &str = "--remote-auth-token-env";
 
 const NODE_FLAG: &str = "--node";
+
+/// Commands Codex has too, but whose words the launcher reads itself (`prepare_args`, in lib.rs).
+/// They return or exit before [`fill`], and what `login` and `logout` hand to Codex leaves out the
+/// words before the command, so none of them sends the account's token to a `--remote` address.
+/// `doctor` is not one of them: it goes on to Codex.
+const READ_BY_THE_LAUNCHER: &[&str] = &["login", "logout", "sessions", "app"];
 
 /// A bare `--remote` found in the user's arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +86,71 @@ pub struct Bare {
     /// The node asked for with `--node <node>` (or `auto`, the least loaded), Ragon's flag beside a
     /// bare `--remote` only: the primary's one-shot choice for this session (row 3b).
     pub node: Option<String>,
+}
+
+/// Whether the word at `index` is a bare `--remote`: the last one, or followed by one that starts
+/// with `-`.
+fn is_bare(words: &[String], index: usize) -> bool {
+    words[index] == REMOTE_FLAG && words.get(index + 1).is_none_or(|next| next.starts_with('-'))
+}
+
+/// How many `--remote` and `--remote=<value>` there are in `words`, whoever reads them.
+fn count_remotes(words: &[String]) -> usize {
+    words.iter().filter(|word| *word == REMOTE_FLAG || word.starts_with("--remote=")).count()
+}
+
+/// Refuses a second `--remote` that Codex would read as its own, bare or with an address, before
+/// or after the subcommand. `command` is Codex's root definition (built) and `args` the command
+/// line, program name first, before [`mark`]; nothing is read or sent here.
+///
+/// The line is parsed by Codex's own definitions, so the words of a command that `ragon mcp add`
+/// or `ragon sandbox` runs do not count. A line Codex's grammar refuses is refused here too when it
+/// has two: that it cannot be read is no reason to go on to the account's token. The
+/// commands the launcher reads itself have their own options (`login --username <name>`), so only
+/// the words before them count. Nothing counts after `--` or beside `--help`.
+pub fn refuse_two(command: &Command, args: &[OsString]) -> Result<(), String> {
+    // Ragon's own flags are not in Codex's grammar: `--watch` goes here, `--node` below.
+    let (args, _) = crate::relay_forward::without_watch_flag(args.to_vec());
+    let given: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let end = given.iter().position(|word| word == "--").unwrap_or(given.len());
+    if count_remotes(&given[..end]) < 2 || given[..end].iter().any(|word| matches!(word.as_str(), "--help" | "-h" | "--version" | "-V")) {
+        return Ok(());
+    }
+    let mut words = Vec::with_capacity(given.len() + 2);
+    let mut index = 0;
+    while index < end {
+        if given[index] == NODE_FLAG {
+            index += 2;
+            continue;
+        }
+        if !given[index].starts_with("--node=") {
+            words.push(given[index].clone());
+            if is_bare(&given, index) {
+                words.push(PLACEHOLDER.to_string());
+            }
+        }
+        index += 1;
+    }
+    words.extend(given[end..].iter().cloned());
+    if let Some(first) = crate::first_positional(command, &words)
+        && (READ_BY_THE_LAUNCHER.contains(&words[first].as_str())
+            || (crate::LAUNCHER_SUBCOMMANDS.contains(&words[first].as_str()) && command.find_subcommand(&words[first]).is_none()))
+    {
+        return if count_remotes(&words[..first]) < 2 { Ok(()) } else { Err(TWO_REMOTES.into()) };
+    }
+    let Ok(root) = command.clone().try_get_matches_from(std::iter::once("ragon").chain(words.iter().map(String::as_str))) else {
+        return Err(TWO_REMOTES.into());
+    };
+    let (mut scope, mut matches, mut found) = (command, &root, 0);
+    loop {
+        if let Some(remote) = scope.get_arguments().find(|arg| arg.get_long() == Some("remote")) {
+            found += usize::from(matches.contains_id(remote.get_id().as_str()));
+        }
+        let Some((name, inner)) = matches.subcommand() else { break };
+        let Some(subcommand) = scope.find_subcommand(name) else { break };
+        (scope, matches) = (subcommand, inner);
+    }
+    if found < 2 { Ok(()) } else { Err(TWO_REMOTES.into()) }
 }
 
 /// Whether `config.toml`'s text leaves [`SWITCH`] on; a text that does not parse does not.
@@ -123,7 +196,7 @@ fn scan(command: &Command, words: &[String]) -> Scan {
             break;
         }
         if word == REMOTE_FLAG {
-            if next.is_none_or(|next| next.starts_with('-')) {
+            if is_bare(words, index) {
                 found.bare.get_or_insert(index);
             } else {
                 found.address = next.cloned();
@@ -161,7 +234,7 @@ fn scan(command: &Command, words: &[String]) -> Scan {
                 }
             }
         } else if at_root {
-            if crate::LAUNCHER_SUBCOMMANDS.contains(&word) {
+            if crate::is_launcher_subcommand(word) {
                 return Scan::default();
             }
             if let Some(subcommand) = command.find_subcommand(word) {
@@ -197,12 +270,12 @@ fn find(command: &Command, user_args: &[String], scoped: bool) -> Result<Option<
     let bare = if scoped {
         scan.bare
     } else {
-        (0..options.len()).find(|&i| options[i] == REMOTE_FLAG && user_args.get(i + 1).is_none_or(|next| next.starts_with('-')))
+        (0..options.len()).find(|&i| is_bare(user_args, i))
     };
     let Some(index) = bare else {
         return Ok(None);
     };
-    // Whatever the switch: Codex would pair the account's token with that address.
+    // [`refuse_two`] said so already; kept for a caller that comes here without it.
     if scan.address.is_some() {
         return Err(TWO_REMOTES.into());
     }
@@ -376,7 +449,7 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// The primary as this client finds it by its id: the remembered node, else a node on the network.
-fn find_primary(id: &str) -> Option<ragon_node_locator::Node> {
+pub(crate) fn find_primary(id: &str) -> Option<ragon_node_locator::Node> {
     use crate::node::Browser;
     if let Some(node) = ragon_node_locator::remembered().filter(|node| node.node == id) {
         return Some(node);
@@ -544,7 +617,8 @@ mod tests {
     }
 
     /// Codex's grammar as far as `--remote` goes: the root and the session subcommands declare it;
-    /// `exec` does not; `sandbox` and `mcp add` take the rest of the line as the command they run.
+    /// `exec` does not; `sandbox` and `mcp add` take the rest of the line as the command they run;
+    /// an option may take several values.
     fn codex_like() -> Command {
         use clap::Arg;
         let remote = || {
@@ -560,11 +634,16 @@ mod tests {
         let mut command = Command::new("ragon")
             .arg(Arg::new("config").short('c').long("config").global(true))
             .arg(Arg::new("model").short('m').long("model"))
+            .arg(Arg::new("image").short('i').long("image").num_args(1..))
             .args(remote())
             .arg(Arg::new("prompt"))
             .subcommand(session("resume"))
             .subcommand(session("fork"))
+            .subcommand(Command::new("agents").args(remote()))
             .subcommand(Command::new("exec").arg(Arg::new("prompt")))
+            .subcommand(Command::new("login"))
+            .subcommand(Command::new("logout"))
+            .subcommand(Command::new("doctor"))
             .subcommand(Command::new("sandbox").arg(trailing()))
             .subcommand(Command::new("mcp").subcommand(Command::new("add").arg(Arg::new("name")).arg(trailing())));
         command.build();
@@ -589,6 +668,65 @@ mod tests {
 
     fn bare(index: usize, own: Option<&str>) -> Option<Bare> {
         Some(Bare { index, own_token: own.map(str::to_string), node: None })
+    }
+
+    fn two(list: &[&str]) -> Result<(), String> {
+        let args: Vec<OsString> = std::iter::once("ragon").chain(list.iter().copied()).map(OsString::from).collect();
+        refuse_two(&codex_like(), &args)
+    }
+
+    #[test]
+    fn a_second_remote_is_refused() {
+        for line in [
+            &["--remote", "-m", "x", "resume", "--remote", "wss://o:1/"][..],
+            &["--remote", "wss://o:1/", "resume", "--remote"],
+            &["--remote=wss://o:1/", "resume", "--remote=wss://o:1/"],
+            &["--remote", "wss://o:1/", "--remote", "wss://p:1/"],
+            &["--remote", "--remote"],
+            &["resume", "--remote", "--remote=wss://o:1/"],
+            &["fix it", "--remote", "--remote", "wss://o:1/"],
+            // Ragon's flags, whose values are not commands.
+            &["--remote", "--node", "web", "resume", "--remote", "wss://o:1/"],
+            &["--remote", "--node=web", "resume", "--remote", "wss://o:1/"],
+            &["--remote", "wss://o:1/", "--watch", "web", "resume", "--remote", "wss://p:1/"],
+            // Both before one of Ragon's own commands.
+            &["--remote", "wss://o:1/", "--remote", "-m", "x", "web"],
+            &["--remote", "wss://o:1/", "--remote", "-m", "x", "login"],
+            &["--remote", "-m", "x", "agents", "--remote", "wss://o:1/"],
+            // A command Ragon adds a line to and Codex runs.
+            &["--remote", "-m", "x", "doctor", "--remote", "wss://o:1/"],
+            // Codex's grammar refuses the line anyway.
+            &["--remote", "-m", "x", "exec", "--remote", "wss://o:1/"],
+            &["--remote", "--unknown", "resume", "--remote", "wss://o:1/"],
+        ] {
+            assert_eq!(two(line), Err(TWO_REMOTES.to_string()), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_remote_that_is_not_the_sessions_is_not_a_second_one() {
+        for line in [
+            &["--remote"][..],
+            &["--remote", "wss://o:1/", "resume"],
+            &["-m", "x", "resume", "--remote=wss://o:1/"],
+            &["mcp", "add", "srv", "npx", "--remote", "a", "--remote", "b"],
+            &["sandbox", "app", "--remote", "--remote=b"],
+            &["web", "--remote", "a", "--remote", "b"],
+            // The word after `--username` is the name, whatever it looks like.
+            &["--remote=wss://o:1/", "login", "--username", "--remote=demo", "--password-stdin"],
+            &["--remote=wss://o:1/", "login", "--username=--remote=demo", "--password-stdin"],
+            &["--remote", "wss://o:1/", "login", "--username", "--remote=demo", "--create"],
+            // Read by the launcher, which refuses the word itself or hands it to Codex without the
+            // first one: the token goes to neither.
+            &["--remote", "-m", "x", "login", "--remote", "wss://o:1/"],
+            &["--remote", "-m", "x", "logout", "--remote", "wss://o:1/"],
+            &["--remote", "-m", "x", "sessions", "--remote", "wss://o:1/"],
+            &["--remote", "--", "--remote", "wss://o:1/"],
+            &["--remote", "wss://o:1/", "--", "--remote"],
+            &["--remote", "wss://o:1/", "--remote", "--help"],
+        ] {
+            assert_eq!(two(line), Ok(()), "{line:?}");
+        }
     }
 
     #[test]

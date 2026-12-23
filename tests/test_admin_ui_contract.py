@@ -325,7 +325,7 @@ def _sign_in_and_query_admin(client: _WebClient) -> dict[str, Any]:
     )
     assert login_status == 200, login_body
     client.bearer = str(login_body["access_token"])
-    assert "ragon_browser_device" in client.cookies
+    assert any(name.startswith("ragon_browser_device_") for name in client.cookies)
 
     sess_status, sess_body = client.request(
         "POST",

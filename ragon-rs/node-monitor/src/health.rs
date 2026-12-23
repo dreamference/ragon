@@ -6,6 +6,7 @@
 
 use crate::fleet_config::node_health_enabled;
 use crate::host::Host;
+use crate::health_identity::{self, Identity};
 use crate::{Item, State, status_json};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -21,9 +22,12 @@ pub const MAX_SNAPSHOT_BYTES: usize = 128 * 1024;
 /// An item the sampler no longer reports is dropped after two of its slowest interval (disks, 5 min).
 const ITEM_KEEP_SECS: i64 = 600;
 const MAX_RUN_CHARS: usize = 64;
+const MAX_IDENTITY_CHARS: usize = 64;
+/// An update replaces the package under a running monitor.
+const IDENTITY_SECS: i64 = 300;
 
 /// The measurements this version can report: the item, the key in its values, and the unit.
-const MEASUREMENTS: &[(&str, &str, &str)] = &[
+pub(crate) const MEASUREMENTS: &[(&str, &str, &str)] = &[
     ("engine_counters", "decode_seconds_total", "s"),
     ("engine_counters", "generation_tokens_total", "{token}"),
     ("engine_counters", "num_queue_reqs", "{request}"),
@@ -43,7 +47,13 @@ const MEASUREMENTS: &[(&str, &str, &str)] = &[
 ];
 
 /// Builds the document from the latest reading of every item and the time it was taken.
-fn document(run: &str, sequence: u64, now: i64, latest: &BTreeMap<String, (i64, Item)>) -> Value {
+fn document(
+    run: &str,
+    sequence: u64,
+    now: i64,
+    latest: &BTreeMap<String, (i64, Item)>,
+    identity: &Identity,
+) -> Value {
     let items: Vec<Item> = latest.values().map(|(_, item)| item.clone()).collect();
     let mut doc = status_json(&items);
     let mut measurements = Map::new();
@@ -68,6 +78,15 @@ fn document(run: &str, sequence: u64, now: i64, latest: &BTreeMap<String, (i64, 
         "capabilities": measurements.keys().collect::<Vec<_>>(),
         "measurements": measurements,
     });
+    // Left out when unknown, as an older version does.
+    for (key, value) in [
+        ("product", identity.product.as_deref()),
+        ("hardware", identity.hardware),
+    ] {
+        if let Some(value) = value {
+            doc["health"][key] = json!(value);
+        }
+    }
     doc
 }
 
@@ -88,6 +107,8 @@ pub struct Reporter {
     sequence: u64,
     latest: BTreeMap<String, (i64, Item)>,
     retired: bool,
+    identity: Identity,
+    identified: Option<i64>,
 }
 
 impl Reporter {
@@ -100,7 +121,19 @@ impl Reporter {
             sequence: 0,
             latest: BTreeMap::new(),
             retired: false,
+            identity: Identity::default(),
+            identified: None,
         }
+    }
+
+    /// Reads what this node is: the machine once, the installed version every few minutes.
+    pub fn identify(&mut self, now: i64, host: &dyn Host) {
+        match self.identified {
+            None => self.identity = Identity::read(host),
+            Some(last) if (0..IDENTITY_SECS).contains(&(now - last)) => return,
+            Some(_) => self.identity.product = health_identity::product(host),
+        }
+        self.identified = Some(now);
     }
 
     /// Takes the items of one sampler tick. Switched off, it removes the snapshot an earlier run
@@ -122,7 +155,8 @@ impl Reporter {
         }
         self.retired = false;
         self.sequence += 1;
-        let text = document(&self.run, self.sequence, now, &self.latest).to_string();
+        let text =
+            document(&self.run, self.sequence, now, &self.latest, &self.identity).to_string();
         if text.len() > MAX_SNAPSHOT_BYTES {
             return Err(io::Error::other("the health snapshot exceeds its size cap"));
         }
@@ -193,6 +227,9 @@ pub struct Snapshot {
     pub position: Option<(String, u64)>,
     pub node: State,
     pub items: Vec<ItemReading>,
+    /// The peer's installed Ragon and its kind of machine, when it says so.
+    pub product: Option<String>,
+    pub hardware: Option<String>,
     capabilities: Vec<String>,
     measurements: BTreeMap<String, WireMeasurement>,
 }
@@ -227,6 +264,8 @@ struct WireHealth {
     capabilities: Vec<String>,
     #[serde(default)]
     measurements: BTreeMap<String, WireMeasurement>,
+    product: Option<String>,
+    hardware: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -252,8 +291,10 @@ impl Snapshot {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let doc: WireDocument = serde_json::from_str(text)?;
-        let (version, position, capabilities, measurements) = match doc.health {
-            None => (0, None, Vec::new(), BTreeMap::new()),
+        let short =
+            |text: Option<String>| text.filter(|text| text.chars().count() <= MAX_IDENTITY_CHARS);
+        let (version, position, capabilities, measurements, identity) = match doc.health {
+            None => (0, None, Vec::new(), BTreeMap::new(), (None, None)),
             Some(h) if h.version == 0 || h.run.chars().count() > MAX_RUN_CHARS => {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -262,6 +303,7 @@ impl Snapshot {
                 Some((h.run, h.sequence)),
                 h.capabilities,
                 h.measurements,
+                (short(h.product), short(h.hardware)),
             ),
         };
         Ok(Self {
@@ -277,6 +319,8 @@ impl Snapshot {
                     detail: i.detail,
                 })
                 .collect(),
+            product: identity.0,
+            hardware: identity.1,
             capabilities,
             measurements,
         })
@@ -385,7 +429,13 @@ mod tests {
         let fixture = include_str!("../tests/fixtures/health-v1.json");
         assert_eq!(
             serde_json::from_str::<Value>(fixture).unwrap(),
-            document("1700000000-42", 7, 100, &BTreeMap::from(latest))
+            document(
+                "1700000000-42",
+                7,
+                100,
+                &BTreeMap::from(latest),
+                &Identity::default()
+            )
         );
         assert_eq!(Snapshot::parse(fixture).unwrap().version, 1);
     }
@@ -406,6 +456,42 @@ mod tests {
             .observe(4, &[memory(7)], false)
             .unwrap();
         assert!(path.exists(), "a document of another writer stays");
+    }
+
+    #[test]
+    fn a_snapshot_says_what_the_node_is_and_follows_an_update() {
+        use crate::fake::FakeHost;
+        let host = |version: &str| {
+            let lib = "/home/u/.local/share/dreamference/venv/lib";
+            let package = format!("dreamference-{version}.dist-info");
+            let mut host = FakeHost::default()
+                .dir(lib, &["python3.12"])
+                .dir(&format!("{lib}/python3.12/site-packages"), &[&package])
+                .file("/proc/cpuinfo", "model name\t: AMD RYZEN AI MAX+ 395\n");
+            host.home = Some("/home/u".into());
+            host
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut reporter = Reporter::new(dir.path(), "r".into());
+        let mut says = |now, version| {
+            reporter.identify(now, &host(version));
+            reporter.observe(now, &[memory(7)], true).unwrap();
+            let snapshot = read(dir.path());
+            (snapshot.product.unwrap(), snapshot.hardware.unwrap())
+        };
+        let chip = "amd-ryzen-ai-max-395".to_owned();
+        assert_eq!(says(1000, "0.9.11"), ("0.9.11".into(), chip.clone()));
+        assert_eq!(says(1000 + IDENTITY_SECS - 1, "0.9.12").0, "0.9.11");
+        assert_eq!(
+            says(1000 + IDENTITY_SECS, "0.9.12"),
+            ("0.9.12".into(), chip)
+        );
+
+        let long = format!(
+            r#"{{"node":{{"state":"ok"}},"health":{{"version":1,"run":"r","sequence":1,"product":"{}"}}}}"#,
+            "9".repeat(MAX_IDENTITY_CHARS + 1)
+        );
+        assert_eq!(Snapshot::parse(&long).unwrap().product, None);
     }
 
     #[cfg(unix)]
@@ -458,6 +544,8 @@ mod tests {
     #[test]
     fn a_restarted_reporter_is_newer_and_a_repeated_sequence_is_not() {
         let at = |run: &str, sequence| Snapshot {
+            product: None,
+            hardware: None,
             version: 1,
             position: Some((run.into(), sequence)),
             node: State::Ok,

@@ -735,6 +735,18 @@ mod query_tests {
         assert!(inputs("s=a&s=b", specs).is_none());
     }
 
+    /// The primary forwards what this fills in, and a node from before the drafter switch refuses a start
+    /// that names it: the switch travels only when it was asked for.
+    #[test]
+    fn an_ordinary_start_is_not_given_the_drafter_switch() {
+        let catalogue = &crate::policy::Policy::embedded().admin_actions;
+        let start = canonical_inputs(catalogue, "server.start", &json!({ "port": 8000 }));
+        assert_eq!(start["noGate"], json!(false));
+        assert_eq!(start.get("noDraft"), None);
+        let asked = canonical_inputs(catalogue, "server.start", &json!({ "noDraft": true }));
+        assert_eq!(asked["noDraft"], json!(true));
+    }
+
     #[test]
     fn a_list_field_collects_repeats_in_order() {
         let got = inputs("id=a&id=b", json!({ "id": "list:text" })).unwrap();

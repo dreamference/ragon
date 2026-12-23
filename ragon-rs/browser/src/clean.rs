@@ -229,20 +229,16 @@ impl CleanBrowser {
                 "An absolute Chromium executable path is required",
             ));
         }
-        let suppress_background = crate::config::browser_airgap_layers(codex_home)?;
-        // Chromium can override UserDataDir in the macOS child before reading the locked profile.
-        if suppress_background && cfg!(target_os = "macos") {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Clean Chromium background suppression cannot guarantee the locked profile on macOS",
-            ));
-        }
+        // Both parts of the switch are Linux only: on macOS Chromium can override UserDataDir in
+        // the child before it reads the locked profile, so the browser starts there as without it.
+        let suppress_background =
+            cfg!(target_os = "linux") && crate::config::browser_airgap_layers(codex_home)?;
         // Read once: if it changes before the browser runs, the kill switch ends that browser.
         let contained = kill.allowed() == Allowed::Contained;
         if contained && !suppress_background {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "the browser cannot run without a network: features.browser_airgap_layers is off",
+                "the browser cannot run without a network: that needs Linux and features.browser_airgap_layers on",
             ));
         }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
@@ -1012,7 +1008,7 @@ fn remove_entry(parent: &File, name: &CStr) -> io::Result<()> {
 
 /// A stand-in browser that writes its arguments as one line of `$0-launches`, answers every
 /// command a launch sends and ends on `Browser.close`.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) const ANSWERING_BROWSER: &str = r#"#!/bin/bash
 printf '%s\t' "$@" >> "$0-launches"; echo >> "$0-launches"
 while IFS= read -r -d '' request <&3; do
@@ -1273,22 +1269,39 @@ IFS= read -r -d '' request <&3
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn background_suppression_refuses_mac_before_profile_access_or_spawn() {
+    fn the_airgap_layers_switch_changes_nothing_on_a_mac() {
         let scratch = Scratch::new();
-        fs::write(
-            scratch.0.join("config.toml"),
-            "[features]\nbrowser_airgap_layers = true\n",
-        )
-        .unwrap();
-        let executable = scratch.executable(r#"touch "$0-spawned""#);
+        let executable = scratch.executable("");
+        fs::write(&executable, ANSWERING_BROWSER).unwrap();
+        let launches = scratch.0.join("chromium-launches");
         for mode in [Mode::Headless, Mode::Headed] {
-            let Err(error) = CleanBrowser::launch(&executable, &scratch.0, mode) else {
-                panic!("macOS clean launch accepted");
-            };
-            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            let mut started = Vec::new();
+            for on in [false, true] {
+                fs::write(
+                    scratch.0.join("config.toml"),
+                    format!("[features]\nbrowser_airgap_layers = {on}\n"),
+                )
+                .unwrap();
+                CleanBrowser::launch(&executable, &scratch.0, mode).unwrap().close().unwrap();
+                started.push(fs::read_to_string(&launches).unwrap());
+                fs::remove_file(&launches).unwrap();
+            }
+            assert!(started[0].contains("--user-data-dir=."));
+            assert_eq!(started[0], started[1]);
         }
-        assert!(!scratch.0.join("browser").exists());
-        assert!(!scratch.0.join("chromium-spawned").exists());
+        assert!(scratch.0.join("browser").join(PROFILE).exists());
+        assert!(!scratch.0.join("browser").join(BACKGROUND_OFF_PROFILE).exists());
+
+        // `/airgapped on` still leaves no browser, with the switch on.
+        assert!(!can_contain(&scratch.0));
+        for allowed in [Allowed::Contained, Allowed::None] {
+            let kill = KillSwitch::default();
+            kill.allow(allowed);
+            assert!(
+                CleanBrowser::launch_with(&executable, &scratch.0, Mode::Headless, &kill).is_err()
+            );
+        }
+        assert!(!launches.exists());
     }
 
     #[test]

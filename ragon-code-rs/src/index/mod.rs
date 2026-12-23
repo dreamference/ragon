@@ -105,7 +105,13 @@ pub fn spawn_supervisor_child(repo: &Repo, plan: &plan::Plan) -> Result<std::pro
         &serde_json::to_vec_pretty(plan)?,
     )?;
     crate::paths::migrate_old_code_index_logs(repo);
-    let log = crate::paths::open_code_index_log()?;
+    // With telemetry on, the supervisor writes its outcomes itself ([`supervise`]).
+    let (out, err) = if crate::paths::telemetry_on() {
+        (Stdio::null(), Stdio::null())
+    } else {
+        let log = crate::paths::open_code_index_log()?;
+        (log.try_clone()?.into(), log.into())
+    };
     let exe = std::env::current_exe()?;
     let mut command = Command::new(exe);
     command
@@ -113,8 +119,8 @@ pub fn spawn_supervisor_child(repo: &Repo, plan: &plan::Plan) -> Result<std::pro
         .arg(&path)
         .current_dir(&repo.root)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
+        .stdout(out)
+        .stderr(err);
     // Its own session, so it outlives the process that started it.
     #[cfg(unix)]
     // SAFETY: setsid is async-signal-safe and touches nothing the parent shares.
@@ -150,6 +156,15 @@ pub fn supervise(plan_path: &str) -> Result<()> {
             crate::manifest::now_rfc3339(),
             outcome.status()
         );
+        if crate::paths::telemetry_on() {
+            let word = match outcome {
+                supervisor::Outcome::Ok => "ok",
+                supervisor::Outcome::Failed(_) => "failed",
+                supervisor::Outcome::Deferred(_) => "deferred",
+            };
+            let line = format!("outcome={word}");
+            let _ = crate::paths::append_code_index_line(&plan.main_root, "run ended", &line);
+        }
     }
     let _ = std::fs::remove_file(&marker);
     let _ = std::fs::remove_file(plan.state_dir.join("code_index.building"));

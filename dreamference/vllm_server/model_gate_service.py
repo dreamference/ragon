@@ -47,6 +47,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import sys
 import time
 import urllib.parse
@@ -154,7 +155,14 @@ RESPONSES_PATH: Final[str] = "/v1/responses"
 OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
     "openai_plan", default=None
 )
+# The reference of the API key a connection's request came with, for its usage (CL-47).
+CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+    "caller_key", default=None
+)
+# What reads that key's usage from the answer of a generation request (`ModelGateKeyMeter`).
+KEY_METER: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar("key_meter", default=None)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
+CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
 FRAMING_CHUNKED: Final[str] = "chunked"
@@ -285,6 +293,8 @@ BAD_GATEWAY: Final[int] = 502
 # The job a generation request names (`X-Ragon-Job`) and the answer's `usage` object, logged once
 # per tagged request. A tag outside the allowed characters is ignored, so the log line stays one line.
 JOB_HEADER: Final[bytes] = b"x-ragon-job"
+# Set by `ModelGate.telemetry_mounts` while `[features] telemetry` is on: the telemetry writer's directory.
+TELEMETRY_DIR_ENV: Final[str] = "RAGON_TELEMETRY_DIR"
 JOB_TAG_MAX: Final[int] = 120
 JOB_TAG_CHARS: Final[str] = "._:-/@+"
 USAGE_KEY: Final[bytes] = b'"usage":'
@@ -298,6 +308,7 @@ CLOSE_BRACE: Final[int] = ord("}")
 # Answered by the gate itself, open to anyone, even while a run holds the gate: who this node is
 # and the CA its certificate is signed by (specs/DREAMFERENCE_AUTH.md §5.1, §6).
 INFO_PATH: Final[str] = "/ragon/v1/info"
+VERSION_PATH: Final[str] = "/ragon/v1/version"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
 # 0045 points it here instead of the vendor's): it runs `ragon update`, nothing else (spec Q3, A9).
@@ -421,10 +432,31 @@ class ModelGateService:
         self.cloud.note_restart()
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
         self.cloud_reports_reading = 0
+        self.telemetry = self.load_telemetry()
         self.claude: Any = None  # the Claude routes, loaded on their first request
+        self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
+        self.key_usage: Any = None  # what each API key used, loaded with the first count
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
+
+    def load_telemetry(self) -> tuple[Any, Any] | None:
+        """The tracing module and the gate's producer, loaded only while telemetry is on.
+
+        `ModelGate.telemetry_mounts` names the writer's directory in the environment then.
+        """
+        directory = os.environ.get(TELEMETRY_DIR_ENV)
+        if not directory:
+            return None
+        try:
+            try:
+                module = importlib.import_module("dreamference.vllm_server.model_gate_trace")
+            except ImportError:
+                module = importlib.import_module("model_gate_trace")
+            return module.ModelGateTrace, module.ModelGateTrace.load(directory)
+        except (ImportError, RuntimeError) as error:
+            self.log(f"telemetry did not start: {type(error).__name__}")
+            return None
 
     # -- the rules -----------------------------------------------------------------------------
 
@@ -441,7 +473,7 @@ class ModelGateService:
         try:
             with Path(path).open("r", encoding="utf-8") as handle:
                 record = json.load(handle)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return record if isinstance(record, dict) else None
 
@@ -875,6 +907,7 @@ class ModelGateService:
         replacement: tuple[bytes, bytes] | None = None,
         tap: dict[str, Any] | None = None,
         extra: list[tuple[str, str]] | None = None,
+        note: Callable[[int], None] | None = None,
     ) -> None:
         """Copies the engine's answer.
 
@@ -890,6 +923,10 @@ class ModelGateService:
                 sink.write(head)
                 await sink.drain()
                 continue
+            if note is not None:
+                note(code)
+            if tap is not None:
+                tap["status"] = code
             sink.write(GateCompat.head_with(cls.rewrite_head(head), extra or []))
             await sink.drain()
             break
@@ -1133,8 +1170,8 @@ class ModelGateService:
         """
         if self.tls_context is None or writer.get_extra_info("ssl_object") is not None:
             return False
-        if self.is_loopback(peer_address):
-            return False
+        if self.is_loopback(peer_address) or self.is_claude(request):
+            return False  # The Claude routes apply the rule themselves, in the API's shape.
         method, path, headers = request
         if not self.needs_https(path, headers):
             self.count_plain(peer_address)
@@ -1231,7 +1268,7 @@ class ModelGateService:
             await writer.drain()
 
     async def answer_node_route(self, writer: asyncio.StreamWriter, method: str, path: str) -> bool:
-        """Answers node identity and installer requests.
+        """Answers node identity, version and installer requests.
 
         True when the path was one of them.
         """
@@ -1244,7 +1281,7 @@ class ModelGateService:
                 writer, route.removeprefix(DESKTOP_PATH), head_only=head_only
             )
             return True
-        if route not in (INFO_PATH, CA_PATH, INSTALL_PATH):
+        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, INSTALL_PATH):
             return False
         if route == INSTALL_PATH:
             config = self.placement.config()
@@ -1259,6 +1296,11 @@ class ModelGateService:
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
             await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
+        elif route == VERSION_PATH:
+            node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+            await self.respond(
+                writer, 200, "OK", {"version": node.get("version")}, head_only=head_only
+            )
         elif self.ca_pem is None:
             await self.respond(
                 writer,
@@ -1318,17 +1360,42 @@ class ModelGateService:
             await self.answer_node_route(writer, method, path)
             or await self.answer_choice_route(reader, writer, request)
             or await self.answer_placement_route(reader, writer, request, peer_address)
+            or await self.answer_relay_account(reader, writer, request, peer_address)
             or await self.control.answer(reader, writer, request)
             or await self.answer_cloud_route(reader, writer, request, peer_address)
         ):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
 
+    async def begin_trace(
+        self, writer: asyncio.StreamWriter, request: tuple[str, str, list[tuple[bytes, bytes]]]
+    ) -> Any:  # noqa: ANN401 - a ModelGateTrace, whose module is loaded only while telemetry is on
+        """The spans of a generation request, or None: another path, or telemetry is off."""
+        method, path, headers = request
+        if not self.telemetry or method != POST or path not in gate_adapters.GENERATION_PATHS:
+            return None
+        return await self.telemetry[0].begin(self.telemetry[1], writer, headers)
+
+    @classmethod
+    def note(cls, trace: Any, step: str, *args: object) -> Any:  # noqa: ANN401 - see begin_trace
+        """Tell the request's trace of a step (`ModelGateTrace.<step>`); nothing without a trace."""
+        return getattr(trace, step)(*args) if trace else None
+
+    async def open_engine(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+        """A connection to the engine, or None when it takes none in time."""
+        try:
+            return await asyncio.wait_for(
+                asyncio.open_connection(*self.upstream), UPSTREAM_CONNECT_TIMEOUT_S
+            )
+        except (TimeoutError, OSError):
+            return None
+
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serves one connection: one request, decided, then refused or streamed through."""
         upstream_writer: asyncio.StreamWriter | None = None
         tasks: list[asyncio.Task] = []
         tap: dict[str, Any] | None = None
+        trace: Any = None  # the request's spans, while telemetry is on
         try:
             peer = writer.get_extra_info("peername")
             peer_address = str(peer[0]) if peer else ""
@@ -1348,23 +1415,23 @@ class ModelGateService:
             ):
                 return
             framing = self.framing(headers)
+            trace = await self.begin_trace(writer, request)
             admitted = await self.admit(
                 reader, writer, (method, path, peer_address, head, headers), (state, framing)
             )
-            if admitted is None or await self.answered_by_node(
-                reader, writer, request, (peer_address, admitted)
-            ):
+            engine_head = await self.head_for_engine(
+                reader, writer, request, (peer_address, admitted), trace
+            )
+            if admitted is None or engine_head is None:
                 return
             user, _, forward = admitted
-            try:
-                upstream_reader, upstream_writer = await asyncio.wait_for(
-                    asyncio.open_connection(*self.upstream), UPSTREAM_CONNECT_TIMEOUT_S
-                )
-            except (TimeoutError, OSError):
+            opened = await self.open_engine()
+            if opened is None:
+                self.note(trace, "unreachable")
                 await self.respond_bad_gateway(writer, method)
                 return
-            assert upstream_writer is not None
-            upstream_writer.write(forward[0] + (forward[1] or b""))
+            upstream_reader, upstream_writer = opened
+            upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
 
             async def client_side() -> None:
@@ -1372,7 +1439,7 @@ class ModelGateService:
                     await self.copy_body(reader, framing, upstream_writer)
                 await self.watch_client(reader)
 
-            tap = self.usage_tap(method, path, headers)
+            tap = self.answer_tap(method, path, headers)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
@@ -1384,12 +1451,14 @@ class ModelGateService:
                         forward[2],
                         tap,
                         self.answer_headers(method, path, headers),
+                        trace.answered if trace else None,
                     )
                 ),
             ]
             # The answer is over when the engine closes (it was asked to) or the client leaves,
             # which also tells the engine to stop generating.
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            self.note(trace, "copied", tasks[1])
         except (
             ConnectionError,
             asyncio.IncompleteReadError,
@@ -1399,8 +1468,37 @@ class ModelGateService:
         ):
             pass
         finally:
+            left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
-            self.log_usage(tap)
+            self.end_tap(tap, left=left)
+            self.note(trace, "finish")
+
+    async def head_for_engine(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        caller: tuple[str, Any],
+        trace: Any,  # noqa: ANN401 - see begin_trace
+    ) -> bytes | None:
+        """The head the own engine gets, or None when the client has its answer already.
+
+        That is after a refusal, and after an answer of the cluster's nodes. `caller` is as for
+        `answered_by_node`, with None for `admit`'s answer after a refusal.
+        """
+        if caller[1] is None:
+            self.note(trace, "refused")
+            return None
+        head = caller[1][2][0]
+        engine_head = self.note(trace, "forwarding", head) or head
+        answered = await self.answered_by_node(reader, writer, request, caller)
+        if answered is None:
+            if await self.refuse_held(reader, writer, request, caller):
+                self.note(trace, "refused")
+                return None
+            return engine_head
+        self.note(trace, "by_node", answered.outcome, answered.status)
+        return None
 
     async def answered_by_node(
         self,
@@ -1408,10 +1506,10 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         request: tuple[str, str, list[tuple[bytes, bytes]]],
         context: tuple[str, tuple[str, str | None, tuple[bytes, bytes | None, Any]]],
-    ) -> bool:
-        """Lets the cluster's nodes answer a request; False without nodes, and nothing was done.
+    ) -> Any:  # noqa: ANN401 - a ForwardResult, whose module is loaded only when there are nodes
+        """Lets the cluster's nodes answer a request; None without nodes, and nothing was done.
 
-        False too for old-style `functions`: only the way without nodes translates the answer back.
+        None too for old-style `functions`: only the way without nodes translates the answer back.
 
         Args:
             reader: The client's stream.
@@ -1421,10 +1519,55 @@ class ModelGateService:
         """
         plan = OPENAI_PLAN.get()
         if self.nodes is None or (plan is not None and plan.functions):
-            return False
+            return None
         peer_address, (user, subject, forward) = context
+        run_networks = self.state(self.state_dir).get("networks") or []
+        if self.from_networks(peer_address, run_networks):
+            return None  # the run's own, paused or not: it measures this machine's engine
         caller = (user, subject, peer_address)
-        return bool(await self.nodes.answer(reader, writer, request, caller, forward))
+        return await self.nodes.answer(reader, writer, request, caller, forward)
+
+    def maintenance_here(self, state: dict[str, Any], peer: str, method: str) -> "Decision | None":
+        """The refusal of what only the own engine of a primary under maintenance could answer.
+
+        None without nodes, as maintenance then stops no model request, and for a run's own.
+        """
+        if method != POST or self.nodes is None or not self.nodes.active():
+            return None
+        if self.from_networks(peer, state.get("networks") or []):
+            return None
+        return self.placement.check_maintenance()
+
+    async def refuse_held(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, tuple[str, str | None, tuple[bytes, bytes | None, Any]]],
+    ) -> bool:
+        """Refuses what only the own engine could answer while it is held; True when it did.
+
+        During a run `divert` let the request in because the cluster has nodes. Maintenance holds
+        the engine of a primary with nodes too; without nodes it stops no model request. The
+        arguments are those of `answered_by_node`.
+        """
+        if self.nodes is None:
+            return False
+        method, path, headers = request
+        peer_address, (_, _, forward) = context
+        state = self.state(self.state_dir)
+        framing = self.framing(headers) if forward[1] is None else ("none", 0)  # the body was read
+        waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        if self.allows(state, peer_address, method, path):
+            maintenance = self.maintenance_here(state, peer_address, method)
+            if maintenance is None:
+                return False
+            self.log(f"refused {method} {path} from {peer_address} (maintenance)")
+            await self.drain(reader, framing, waits)
+            await self.respond_placement_refusal(writer, maintenance)
+            return True
+        await self.refuse(reader, writer, state, framing, waits, (method, path, peer_address))
+        return True
 
     # -- the remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6) -------
 
@@ -1463,6 +1606,37 @@ class ModelGateService:
         lines += [f"{name}: {value}" for name, value in (extra or [])]
         writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
         await writer.drain()
+
+    def relay_placement_enabled(self, config: "Config | None") -> bool:
+        """Whether the primary may use the paired-host controller.
+
+        Without placement data only a node that names itself as its own primary counts: a missing
+        or malformed record, and a node with no primary yet, prove nothing.
+        """
+        if not self.control.enabled(self.state_dir):
+            return False
+        if config is not None:
+            return config.role == gate_placement.PRIMARY
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        node_id = node.get("node_id")
+        own_primary = isinstance(node_id, str) and node_id and node_id == node.get("primary_id")
+        return bool(own_primary) and not node.get("secondary") and not self.placement.unusable
+
+    async def answer_relay_account(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> bool:
+        """Dispatches the controller account routes before model proxying."""
+        if request[1].split("?", 1)[0] not in gate_control.ACCOUNT_ROUTES:
+            return False
+        if not await self.precheck_session(writer, request[2], peer_address):
+            return True
+        return await self.control.answer_account(
+            reader, writer, request, self.relay_placement_enabled(self.placement.config())
+        )
 
     async def answer_front_door(
         self,
@@ -1526,8 +1700,7 @@ class ModelGateService:
         if admitted is None:
             return
         user, managed = admitted
-        kind = self.auth.client_kind(headers)
-        if await self.control.attach(reader, writer, headers, (kind, context[0])):
+        if await self.attach_controller(reader, writer, headers, (config, context[0])):
             return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:
@@ -1559,8 +1732,8 @@ class ModelGateService:
     ) -> bool:
         """Answers a Claude client while `[features] claude_api` is on (RAGON_CLAUDE_API §2).
 
-        The switch is read, and the adapter loaded, only for a path such a client uses; with it
-        off every request goes on as before.
+        The switch is read, and the adapter loaded, only for a path such a client uses or with the
+        version header it sends; with the switch off every request goes on as before.
 
         Args:
             reader: The client's stream.
@@ -1571,17 +1744,110 @@ class ModelGateService:
         Returns:
             bool: True when the request was answered here.
         """
-        method, path, headers = request
-        if not path.startswith(CLAUDE_PATHS) or method == METHOD_OPTIONS:
-            return False
-        if (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get("claude_api") is not True:
-            return False
-        if self.claude is None:
-            self.claude = self.load_claude().ModelGateClaudeRoute(self)
-        if not self.claude.applies(method, path, headers):
+        if not self.is_claude(request):
             return False
         await self.claude.answer(reader, writer, request, context)
         return True
+
+    def claude_api(self) -> bool:
+        """Whether `[features] claude_api` is on, read anew each time."""
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return node.get("claude_api") is True
+
+    def is_claude(self, request: tuple[str, str, list[tuple[bytes, bytes]]]) -> bool:
+        """Whether a request (method, path, headers) is one for the Claude routes, now loaded."""
+        method, path, headers = request
+        known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
+        if not known or method == METHOD_OPTIONS or not self.claude_api():
+            return False
+        if self.claude is None:
+            self.claude = self.load_claude().ModelGateClaudeRoute(self)
+        return bool(self.claude.applies(method, path, headers))
+
+    def answer_tap(
+        self,
+        method: str,
+        path: str,
+        headers: list[tuple[bytes, bytes]],
+        body: bytes | None = None,
+    ) -> dict[str, Any] | None:
+        """What reads the usage of an answer: for a request that names its job or came with a key.
+
+        Args:
+            method: The request's method.
+            path: Its path.
+            headers: Its headers, names lowercased.
+            body: The engine's request, when it is not the one `adapter_request` read.
+
+        Returns:
+            dict | None: The tap for `feed_usage` and `end_tap`; None when nothing is counted.
+        """
+        tap = self.usage_tap(method, path, headers)
+        key = CALLER_KEY.get()
+        if (
+            key is None
+            or method != POST
+            or path not in gate_adapters.GENERATION_PATHS
+            or not self.claude_api()
+        ):
+            return tap
+        meter = KEY_METER.get() if body is None else self.key_meter(path, body)
+        counted = {"key": key, "requests": 1, "meter": meter}
+        return {"carry": b"", "usage": None, **(tap or {}), **counted}
+
+    def key_meter(self, path: str, body: bytes) -> Any:  # noqa: ANN401 - as `load_key_usage`
+        """A `ModelGateKeyMeter` for a request; None when nothing is counted."""
+        if CALLER_KEY.get() is None or not self.claude_api():
+            return None
+        return self.load_key_usage("model_gate_key_meter").ModelGateKeyMeter(path, body)
+
+    def end_tap(self, tap: dict[str, Any] | None, *, left: bool = False) -> None:
+        """Logs a tagged request's usage and counts a key's, once its connection is closed.
+
+        Args:
+            tap: `answer_tap()`'s answer after the engine's was copied.
+            left: Whether the client left before the end of it.
+        """
+        if tap is None:
+            return
+        meter = tap.get("meter")
+        if meter is not None and tap["usage"] is None:
+            tap["usage"] = meter.usage
+        if tap.get("job"):
+            self.log_usage(tap)
+        if tap.get("key"):
+            if self.key_usage is None:
+                counts = self.load_key_usage().ModelGateKeyUsage
+                self.key_usage = counts(self.state_dir, self.log)
+                self.write_when_stopped()
+            used = tap["usage"]
+            if used is None and meter is not None:
+                used = meter.used(tap.get("status"), left=left)
+            self.key_usage.add(tap["key"], used, tap["requests"])
+
+    def write_when_stopped(self) -> None:
+        """Has the keys' counts written at `docker stop`, whose signal does to the gate what it did."""
+        loop = asyncio.get_running_loop()
+
+        async def write() -> None:
+            await self.key_usage.close()
+            loop.remove_signal_handler(signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        def start() -> None:
+            self.stopping = asyncio.ensure_future(write())
+
+        # Only the main thread's loop can have a handler, and the gate's is that one.
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(signal.SIGTERM, start)
+
+    @classmethod
+    def load_key_usage(cls, name: str = "model_gate_key_usage") -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
+        """The usage counts' module, imported on first use so a gate without it still starts."""
+        try:
+            return importlib.import_module(f"dreamference.vllm_server.{name}")
+        except ImportError:
+            return importlib.import_module(name)
 
     @classmethod
     def load_claude(cls) -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
@@ -1622,12 +1888,48 @@ class ModelGateService:
         return json.dumps(plan.record).encode("utf-8")
 
     def openai_reader(self, source: asyncio.StreamReader) -> Any:  # noqa: ANN401 - a reader's two calls
-        """The engine's answer; through the adapter for a client that sent `functions`."""
-        plan = OPENAI_PLAN.get()
-        if plan is None or not plan.functions:
+        """The engine's answer; through the adapter for a client that sent `functions`.
+
+        A stream that is counted for a key is read along on its way.
+        """
+        plan, meter = OPENAI_PLAN.get(), KEY_METER.get()
+        functions = plan is not None and plan.functions
+        metered = meter is not None and meter.stream
+        if not functions and not metered:
             return source
-        pieces = self.load_claude().ModelGateClaudeRoute(self).pieces
-        return self.openai().OpenaiFunctionAnswer(source, functools.partial(pieces, tap=None))
+        pieces = functools.partial(self.load_claude().ModelGateClaudeRoute(self).pieces, tap=None)
+        answer: Any = source
+        if metered:
+            reads = self.load_key_usage("model_gate_metered_answer")
+            answer = reads.ModelGateMeteredAnswer(answer, pieces, meter)
+        return self.openai().OpenaiFunctionAnswer(answer, pieces) if functions else answer
+
+    async def attach_controller(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple["Config | None", str],
+    ) -> bool:
+        """Drives a paired host, or uses the owner's drive, admin watch and device policy."""
+        config, peer_address = context
+        named = (gate_control.WATCH_HEADER, gate_control.PAIRED_CLIENT_HEADER)
+        chosen = any(self.control.header(headers, name) is not None for name in named)
+        if chosen or not self.relay_placement_enabled(config):
+            return await self.control.attach(
+                reader, writer, headers, (self.auth.client_kind(headers), peer_address)
+            )
+        maintenance = self.placement.check_maintenance()
+        if maintenance is not None:
+            await self.respond_placement_refusal(writer, maintenance)
+            return True
+        account = await self.control.pairing_account(headers)
+        target = self.control.paired_target(account.sub) if account is not None else None
+        if account is None or target is None:
+            return False
+        host, client_id = target
+        await self.control.drive(reader, writer, (headers, host, account), client_id=client_id)
+        return True
 
     @classmethod
     def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
@@ -1884,6 +2186,9 @@ class ModelGateService:
             return
         user, handed = found
         route: tuple[Target | None, str | None] = (None, None)
+        if handed is not None and handed.startswith(gate_placement.RELAY_TARGET):
+            await self.attach_relay_ticket(reader, writer, headers, (config, user, handed))
+            return
         if handed is not None:
             route = self.placement.forward_ticket(config, handed, user) or (None, None)
             if route[0] is None:
@@ -1901,10 +2206,33 @@ class ModelGateService:
             reader, writer, headers, (user, peer_address), route, (config, None, {})
         )
 
+    async def attach_relay_ticket(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple["Config | None", str, str],
+    ) -> None:
+        """Redeems a primary-issued relay ticket while its host is still paired and linked."""
+        config, owner, handed = context
+        target = (
+            self.control.paired_target(owner, handed.removeprefix(gate_placement.RELAY_TARGET))
+            if config is not None
+            and self.relay_placement_enabled(config)
+            and self.placement.check_maintenance() is None
+            else None
+        )
+        if target is None:
+            await self.control.answer_json(writer, 503, {"detail": "This host is not available"})
+            return
+        host, client_id = target
+        account = gate_control.RelayAccount(owner, host.owner_name)
+        await self.control.drive(reader, writer, (headers, host, account), client_id=client_id)
+
     async def respond_placement_refusal(
         self, writer: asyncio.StreamWriter, decision: "Decision"
     ) -> None:
-        """Answers an attach placement refused."""
+        """Answers what placement or maintenance refused."""
         reasons = {401: "Unauthorized", 502: "Bad Gateway", 503: "Service Unavailable"}
         await self.respond(
             writer,
@@ -2134,7 +2462,9 @@ class ModelGateService:
                 writer, 200 if accepted else FORBIDDEN, "OK" if accepted else "Forbidden", {}
             )
             return
-        decision = await self.placement.place(config, user, hint or {}, caller)
+        decision = await self.place_relays(config, headers, caller)
+        if decision is None:
+            decision = await self.placement.place(config, user, hint or {}, caller)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
             return
@@ -2152,6 +2482,23 @@ class ModelGateService:
             await self.respond(
                 writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket, **why}
             )
+
+    async def place_relays(
+        self, config: "Config", headers: list[tuple[bytes, bytes]], caller: str
+    ) -> "Decision | None":
+        """Places the caller's account on its paired host when the primary can offer one."""
+        if (
+            not self.relay_placement_enabled(config)
+            or self.placement.check_maintenance() is not None
+        ):
+            return None
+        account = await self.control.pairing_account(headers)
+        if account is None:
+            return None
+        target = self.control.paired_target(account.sub)
+        if target is None:
+            return None
+        return self.placement.relay_ticket(config, caller, account.sub, target[0].server_id)
 
     async def precheck_session(
         self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]], peer_address: str
@@ -2547,6 +2894,8 @@ class ModelGateService:
             )
         else:
             self.log(f"request user={user} kind={kind} {method} {path}")
+            key = outcome.get("key")
+            CALLER_KEY.set(key if isinstance(key, str) else None)
         return str(user), outcome["sub"] if credentialed else None
 
     async def divert(
@@ -2595,7 +2944,9 @@ class ModelGateService:
         if method == METHOD_OPTIONS:
             await self.respond_preflight(writer, head)
             return True
-        if not self.allows(state, peer_address, method, path):
+        if not self.allows(state, peer_address, method, path) and not (
+            self.nodes is not None and self.nodes.open_while_held(method, path, framing)
+        ):
             await self.refuse(
                 reader, writer, state, framing, expects_continue, (method, path, peer_address)
             )
@@ -3271,7 +3622,7 @@ class ModelGateService:
         if (
             method != POST
             or path not in gate_adapters.GENERATION_PATHS
-            or not (for_node or self.body_is_read(listing, framing))
+            or not (for_node or self.body_is_read(listing, framing) or self.counts_chunked(framing))
         ):
             return self.rewrite_head(head, key), None, None
         refusal, sent, replacement = await self.read_and_rewrite(
@@ -3280,6 +3631,9 @@ class ModelGateService:
         if refusal is not None:
             await self.respond(writer, refusal[0], "Refused", refusal[1])
             return None
+        meter = self.key_meter(path, sent)
+        KEY_METER.set(meter)
+        sent = sent if meter is None else meter.body
         return self.rewrite_head(head, key, len(sent)), sent, replacement
 
     async def refuse_route(
@@ -3389,6 +3743,11 @@ class ModelGateService:
         if GateCompat.unknown(model, ids):
             return (HTTP_NOT_FOUND, GateCompat.unknown_model(model)), body
         return None, body
+
+    def counts_chunked(self, framing: tuple[str, int]) -> bool:
+        """Whether a chunked body is read all the same, to count what its key uses."""
+        chunked = framing[0] == gate_adapters.FRAMING_CHUNKED
+        return chunked and CALLER_KEY.get() is not None and self.claude_api()
 
     @classmethod
     def body_is_read(cls, listing: dict[str, object] | None, framing: tuple[str, int]) -> bool:
@@ -3523,6 +3882,8 @@ class ModelGateService:
                 reporting.cancel()
             if self.nodes is not None:
                 self.nodes.close()
+            if self.key_usage is not None:
+                await self.key_usage.close()
 
 
 def _address(text: str) -> tuple[str, int]:

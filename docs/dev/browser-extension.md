@@ -46,6 +46,9 @@ The package is not published in any store.
 4. A pop-up from an agent tab is adopted once per command, the rest are closed; an agent tab that
    reaches an internal page (redirect) is blanked and reported.
 5. Losing the link, a protocol breach or a bad frame closes the link and every agent window.
+   Firefox ends an idle background page after 30 seconds, whatever its socket does, so a paired
+   extension calls `runtime.getPlatformInfo()` every ten seconds. If Firefox ends the page all the
+   same, the extension closes the link and its windows first.
 6. Permissions: `scripting` and http/https hosts (the host access also lets it read the address
    and title of its own tabs; an internal page shows no address and fails closed); no tabs,
    storage, cookies, history,
@@ -64,7 +67,10 @@ The package is not published in any store.
 
 `node --test browser-extension/firefox/test/*.test.mjs`, `cargo test -p ragon-browser --lib
 ext_bridge` (on the build host), `python scripts/build_firefox_extension.py --out dist` (lint,
-then a deterministic zip and its hash; no store submission).
+then a deterministic zip and its hash; no store submission). `pytest
+tests/test_firefox_extension_idle.py` pairs the extension in a real headless Firefox and waits
+longer than Firefox's limit; it needs `firefox` and `geckodriver` and skips without them
+(`RAGON_REQUIRE_FIREFOX=1` makes that a failure).
 
 ## The tools over the extension (BX1b)
 
@@ -130,7 +136,7 @@ played by a thread.
 
 ## Not done yet
 
-- The same suite in a real Firefox (a Linux build host with Firefox and geckodriver).
+- The rest of the suite in a real Firefox; only staying paired and closing the windows are tested there.
 - Store listing: a developer account, screenshots, signing and review (owner steps).
 - Settings > Browser > Agent permissions in the desktop app showing `SETTINGS_TEXT` (the row that
   builds that page, BU27/BU28; there is no such page in this tree yet).

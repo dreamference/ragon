@@ -90,6 +90,7 @@ impl Primary {
             now,
             boot: 1,
             services,
+            service_restart_allowed: [true; 5],
             disk: Readiness::Passing,
             model: Readiness::Disabled,
             window: RecoveryWindow::Ready,

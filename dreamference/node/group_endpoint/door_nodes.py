@@ -6,10 +6,10 @@ The gate runs in a container and cannot look a node up on the network. The host 
     {"version": 1, "nodes": {"<node id>": {"host": "<address>", "port": 18200, "tested": true}}}
 
 `port` is the node's link port (`ModelGate.link_port`), `tested` whether it passed its self-test,
-`problem` why it is held out, `version` and `build` what it was tested with, and `primary` the build
-that this primary served then. A pass counts only for the version and the build this primary serves
-now: after a change, and when a row or `served.json` does not name them, the node is held out until
-it is tested again.
+`problem` why it is held out, `version` and `build` what it was tested with, `speed` its tokens per
+second then, and `primary` the build that this primary served then. A pass counts only for the
+version and the build this primary serves now: after a change, and when a row or `served.json` does
+not name them, the node is held out until it is tested again.
 No file, or no node in it, means a primary without nodes. `placement.json` is not this list: it
 names machines that may run remote sessions, with their keys, and turns that placement on.
 """
@@ -24,6 +24,7 @@ from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
 NODES_FILE: Final[str] = "frontdoor-nodes.json"
 VERSION: Final[int] = 1
 MAX_PORT: Final[int] = 65535
+MAX_SPEED: Final[float] = 1e9
 # What this primary serves, written when its model server starts (`ModelGate.write_served`).
 SERVED_FILE: Final[str] = "served.json"
 OTHER_VERSION: Final[str] = "version"
@@ -40,6 +41,7 @@ class DoorNode:
         tested: It passed its self-test and may take requests.
         problem: Why it is held out; empty for one that passed or was not tested yet.
         passed: The version and the build it passed with; None for one that did not pass.
+        speed: Its tokens per second in that test; None when it is not known.
     """
 
     host: str
@@ -47,6 +49,7 @@ class DoorNode:
     tested: bool
     problem: str = ""
     passed: tuple[str, str] | None = None
+    speed: float | None = None
 
     @classmethod
     def parse(cls, node_id: str, row: dict[str, Any], own: tuple[str, str] | None = None) -> Self:
@@ -79,7 +82,11 @@ class DoorNode:
             return cls(host, port, False, OTHER_VERSION)
         if found[2] != own[1]:
             return cls(host, port, False, OTHER_MODEL)
-        return cls(host, port, True, "", (str(passed[0]), str(passed[1])))
+        speed = row.get("speed")
+        # A node that passed takes requests, whatever stands there for its speed.
+        known = isinstance(speed, int | float) and not isinstance(speed, bool)
+        reading = speed if known and 0 < (speed or 0) <= MAX_SPEED else None
+        return cls(host, port, True, "", (str(passed[0]), str(passed[1])), reading)
 
 
 def read_door_nodes(folder: Path) -> dict[str, DoorNode] | None:

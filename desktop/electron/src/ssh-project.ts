@@ -192,6 +192,13 @@ export class SshProject {
     }
   }
 
+  /** Ends an open project as a lost connection does, so its window is told; one still opening fails. */
+  end(detail: string): void {
+    const open = this.child !== null && this.failOpen === null;
+    this.close(detail);
+    if (open) this.disconnected(detail);
+  }
+
   close(detail = "The SSH connection was closed or timed out."): void {
     const child = this.child;
     this.child = null;
@@ -208,7 +215,7 @@ export class SshProject {
 
   private checkEnabled(): void {
     if (!sshProjectsEnabled(this.home)) {
-      this.close();
+      this.end("Remote sessions are switched off.");
       throw new Error("SSH projects are disabled. Set features.remote_sessions to true in your Ragon configuration.");
     }
   }

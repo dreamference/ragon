@@ -8,6 +8,7 @@ import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 from pathlib import Path
 from typing import Final
 from unittest.mock import patch
@@ -33,8 +34,8 @@ LANDING_ARGS: Final = [
 ]
 
 
-def job(name: str) -> dict[str, str | int | None]:
-    """Create a completed job in the fixture's current attempt."""
+def job(name: str) -> dict:
+    """Create a completed job, with its sign-in steps, in the fixture's current attempt."""
     return {
         "name": name,
         "head_sha": HEAD,
@@ -43,6 +44,12 @@ def job(name: str) -> dict[str, str | int | None]:
         "status": "completed",
         "conclusion": "success",
         "runner_id": 7,
+        "steps": [
+            {"name": step, "status": "completed", "conclusion": "success"}
+            for _platform, start, steps in required_ci.SIGNIN_ROWS
+            if name == start or (start.endswith((" ", "(")) and name.startswith(start))
+            for step in steps
+        ],
     }
 
 
@@ -59,6 +66,31 @@ def release_defaults() -> dict:
         for name, definition in definitions.items()
         if "default" in definition
     }
+
+
+def replay_release(records: list[dict], inputs: dict) -> tuple[int, str, str]:
+    """Run the release-build check on the given jobs and return its exit code and output."""
+    env = {
+        "BUILD_INPUTS": json.dumps(inputs),
+        "MAC_ENGINE_STAGED": "",
+        "WINDOWS_RUNNER_CONFIGURED": "false",
+        "GITHUB_REPOSITORY": "example/project",
+        "GITHUB_SHA": HEAD,
+        "GITHUB_RUN_ID": "42",
+        "GITHUB_RUN_ATTEMPT": "2",
+    }
+    output, errors = StringIO(), StringIO()
+    with (
+        patch.object(sys, "argv", ["required_ci_jobs.py", "release-build"]),
+        patch.dict("os.environ", env, clear=True),
+        patch.object(
+            required_ci, "api_json", return_value=[{"total_count": len(records), "jobs": records}]
+        ),
+        redirect_stdout(output),
+        redirect_stderr(errors),
+    ):
+        code = required_ci.main()
+    return code, output.getvalue(), errors.getvalue()
 
 
 def replay_landing(
@@ -237,6 +269,66 @@ class TestRequiredCIJobs(unittest.TestCase):
                 api.assert_called_once_with(JOBS_ENDPOINT, paginate=True)
                 self.assertIn(message, errors.getvalue())
 
+    def test_release_check_has_a_sign_in_row_per_platform(self) -> None:
+        inputs = release_defaults()
+        inputs.update({"skip_release_notes": True, "build_clients": True, "build_windows": True})
+        planned = required_ci.release_build_jobs(
+            inputs, mac_engine_staged="", windows_runner_configured=False
+        )
+        code, out, _errors = replay_release([job(name) for name in planned], inputs)
+        self.assertEqual(code, 0)
+        for platform in ("Web", "Linux app", "Windows app", "Mac app"):
+            self.assertIn(f"Sign-in on {platform}: passed\n", out)
+        rows = (
+            ("build / ragon", "Web"),
+            ("build / desktop (amd64)", "Linux app"),
+            ("build / windows / Desktop app - x86_64-pc-windows-msvc", "Windows app"),
+            ("build / desktop-mac / Mac preview - x64", "Mac app"),
+        )
+        results = ("missing", "skipped", "failure", "cancelled")
+        for (name, platform), result in product(rows, results):
+            with self.subTest(name=name, result=result):
+                records = [job(planned_name) for planned_name in planned]
+                steps = next(record for record in records if record["name"] == name)["steps"]
+                broken = steps.pop()
+                if result != "missing":
+                    steps.append({**broken, "conclusion": result})
+                code, out, errors = replay_release(records, inputs)
+                self.assertEqual(code, 1)
+                self.assertIn(f"Sign-in on {platform}: failed\n", out)
+                refusal = f"Sign-in on {platform}: {name}: {broken['name']}: {result}\n"
+                self.assertIn(refusal, errors)
+
+    def test_a_platform_left_out_of_the_build_has_no_sign_in_verdict(self) -> None:
+        inputs = release_defaults()
+        inputs.update({"skip_release_notes": True, "build_clients": True, "build_windows": False})
+        planned = required_ci.release_build_jobs(
+            inputs, mac_engine_staged="", windows_runner_configured=False
+        )
+        code, out, _errors = replay_release([job(name) for name in planned], inputs)
+        self.assertEqual(code, 0)
+        self.assertIn("Sign-in on Windows app: not built in this run\n", out)
+
+    def test_every_sign_in_row_is_a_real_step_of_its_platforms_job(self) -> None:
+        jobs = {
+            "Web": ("release-build.yml", "ragon"),
+            "Linux app": ("release-build.yml", "desktop"),
+            "Windows app": ("windows.yml", "desktop"),
+            "Mac app": ("mac-preview.yml", "build"),
+        }
+        self.assertEqual({row[0] for row in required_ci.SIGNIN_ROWS}, set(jobs))
+        rows = [(row[0], name) for row in required_ci.SIGNIN_ROWS for name in row[2]]
+        for platform, name in rows:
+            file, key = jobs[platform]
+            with self.subTest(platform=platform, step=name):
+                steps = workflow(file)["jobs"][key]["steps"]
+                [step] = [step for step in steps if step.get("name") == name]
+                self.assertIn(step.get("continue-on-error"), (None, False))
+                self.assertNotIn("|| true", step["run"])
+                if name == required_ci.DESKTOP_SIGNIN_STEP:
+                    self.assertIn("scripts/desktop_signin_release_check.py", step["run"])
+                    self.assertIn('--version "$RAGON_VERSION"', step["run"])
+
     def test_candidate_requires_planned_jobs_and_allows_staging_alternatives(self) -> None:
         inputs = release_defaults()
         inputs.update({"build_clients": True, "build_ide_extension": True})
@@ -353,3 +445,76 @@ class TestRequiredCIJobs(unittest.TestCase):
                         ["bash", "-c", step["run"]], env=env, capture_output=True, check=False
                     )
                     self.assertEqual(result.returncode, int(disabled in required))
+
+
+class TestBuildHostSteps(unittest.TestCase):
+    """Replay the reports of landings that are tested on build hosts, where no hosted run exists."""
+
+    PLAN: Final = {
+        "python": ["tests/test_a.py"],
+        "node": {"ide/vscode": ["src/a.ts"]},
+        "crates": ["ragon-chat"],
+        "alone": [],
+    }
+    NAMES: Final = ("python", "rust", "ide/vscode-types", "ide/vscode-package", "ide/vscode")
+
+    def check(self, steps: list[tuple[str, str]], **changed: object) -> tuple[int, str]:
+        """Run the program as a landing does, with the report on its standard input."""
+        report = {
+            "head": HEAD,
+            "plan": self.PLAN,
+            "steps": [{"name": name, "conclusion": conclusion} for name, conclusion in steps],
+            **changed,
+        }
+        script = Path(required_ci.__file__)
+        result = subprocess.run(
+            [sys.executable, str(script), "build-hosts", "--head", HEAD],
+            input=json.dumps(report),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def test_every_planned_step_ran(self) -> None:
+        # each host installs for itself, so that step may come twice
+        green = [("install", "success"), ("install", "success")]
+        green += [(name, "success") for name in self.NAMES]
+        self.assertEqual(
+            self.check(green), (0, f"All {len(self.NAMES)} required CI jobs passed on {HEAD}.\n")
+        )
+        green[2] = ("python", "known-red")
+        self.assertEqual(self.check(green)[0], 0)
+
+    def test_a_skipped_missing_red_or_doubled_step_refuses(self) -> None:
+        for name in self.NAMES:
+            others = [(other, "success") for other in self.NAMES if other != name]
+            for steps, reason in (
+                ([], "missing"),
+                ([(name, "skipped")], "skipped"),
+                ([(name, "failure")], "failure"),
+                ([(name, "")], "no conclusion"),
+                ([(name, "success")] * 2, "ambiguous step name"),
+            ):
+                with self.subTest(name=name, reason=reason):
+                    code, said = self.check(others + steps)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"Required CI job failed: {name}: {reason}\n", said)
+
+    def test_a_step_outside_the_plan_that_failed_refuses(self) -> None:
+        steps = [(name, "success") for name in self.NAMES]
+        self.assertEqual(self.check([*steps, ("install", "failure")])[0], 1)
+
+    def test_a_report_that_proves_nothing_refuses(self) -> None:
+        steps = [(name, "success") for name in self.NAMES]
+        empty = {"python": [], "node": {}, "crates": [], "alone": []}
+        for changed, reason in (
+            ({"head": "b" * 40}, "different commit"),
+            ({"plan": empty}, "no tests"),
+            ({"plan": {**self.PLAN, "node": {"new/app": ["a.ts"]}}}, "new/app"),
+            ({"plan": {}}, "could not be verified"),
+        ):
+            with self.subTest(reason=reason):
+                code, said = self.check(steps, **changed)
+                self.assertEqual(code, 1)
+                self.assertIn(reason, said)

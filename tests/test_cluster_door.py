@@ -36,13 +36,15 @@ from dreamference.node.cluster_name_publisher import ClusterNamePublisher
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
-from tests.test_cluster_certificates import authority, primary, pytestmark  # noqa: F401
+from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[1]
 HOST = "ragon.local"
@@ -949,6 +951,59 @@ def test_the_name_follows_the_role_in_one_running_door(
         loop.stop()
     assert until(lambda: network.published == [])
     assert until(lambda: "not running" in ClusterNamePublisher.read_state().get("detail", ""))
+
+
+def test_a_join_and_a_leave_between_two_looks_leave_the_door_its_own_authority(
+    primary,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr("dreamference.node.cluster_door.RETRY_S", 0.02)
+    looks, asked = [], []
+    look = threading.Lock()  # Held here, it keeps the door from looking at its role.
+    really, ensure = ClusterDoor.open_here, NodeCertificate.ensure_primary
+
+    def role():
+        with look:
+            looks.append(really())
+            return looks[-1]
+
+    def asks(names):
+        asked.append(names)
+        return ensure(names)
+
+    monkeypatch.setattr(ClusterDoor, "open_here", staticmethod(role))
+    monkeypatch.setattr(NodeCertificate, "ensure_primary", staticmethod(asks))
+
+    def settled():
+        """The door has looked again and found nothing to do."""
+        before = len(asked), len(looks)
+        return until(lambda: len(looks) > before[1] + 3) and len(asked) == before[0]
+
+    other = Authority(tmp_path / "other-cluster")
+    trust = other.run("init").stdout
+    loop = Loop()
+    try:
+        asyncio.run_coroutine_threadsafe(
+            ClusterDoor(MODEL_PORT).serve([], publish=False), loop.loop
+        )
+        assert until(settled)
+        own = ClusterTls.authority_pem()
+        with look:
+            NodeSettings.write_value("primary", "99999999-2222-4333-8444-555555555555")
+            request = NodeCertificateReceiver.request()
+            signed = other.run("sign-node", NodeIdentity.read(), request=request).stdout
+            NodeCertificateReceiver.install(signed, trust)
+            NodeCertificateReceiver.install("", "")
+            NodeSettings.write_value("primary", None)
+            assert ClusterTls.authority_pem() in trust
+            seen = len(looks)
+        assert until(lambda: ClusterTls.authority_pem() == own)
+        assert all(looks[seen:]), "the door never saw this machine as a node"
+        ClusterTls.primary_client_context()  # The certificate and the trust are of one cluster.
+        assert until(settled), "it does not ask the root helper on every look"
+    finally:
+        loop.stop()
 
 
 def test_install_and_the_closing_step_need_the_name_on_the_network(network, monkeypatch, capsys):

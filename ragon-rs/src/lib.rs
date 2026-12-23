@@ -52,6 +52,7 @@ pub mod audit;
 pub mod auth;
 pub mod automations;
 pub mod chat;
+pub mod claude;
 pub mod code_index;
 pub mod compat;
 pub mod compat_agents;
@@ -64,6 +65,7 @@ pub mod compat_keys;
 pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
+pub mod daemon_env;
 pub mod delegate;
 pub mod desk_path;
 pub mod desk_release;
@@ -106,6 +108,7 @@ pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+mod relay_cmd;
 pub mod relay_forward;
 pub mod release_signature;
 pub mod remote_attach;
@@ -124,6 +127,7 @@ pub mod summary_cap;
 #[cfg(unix)]
 pub mod sync;
 
+mod content_debug;
 pub mod turn_trace;
 mod turn_trace_hooks;
 pub mod uninstall;
@@ -183,15 +187,22 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec", "ide", "exec-server",
+    "content-debug", "ide-bridge", "relay", "relay-forward", "admin-exec", "ide", "exec-server",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
-    "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
+    "content-debug", "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
+    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay", "relay-forward", "advise", "admin-exec", "ide",
+    "claude",
 ];
+
+/// Whether WORD is a subcommand of the launcher's for this user: `claude` only once it is switched
+/// on (claude.rs), and a prompt until then.
+pub fn is_launcher_subcommand(word: &str) -> bool {
+    LAUNCHER_SUBCOMMANDS.contains(&word) && (word != "claude" || claude::on())
+}
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
@@ -369,11 +380,51 @@ pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
     Ok(help::parse::<T>(args))
 }
 
+// Set only after a normal launcher invocation has prepared its configuration. The TUI
+// uses this solely for implicit local daemon selection, before it probes the control socket.
+static IMPLICIT_DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn implicit_daemon_allowed() -> bool {
+    IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The original argument parse distinguishes user settings from the launcher's injected -c
+/// arguments, even when the user explicitly supplied the same key and value as the launcher.
+fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
+    let enabled = std::fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
+        .unwrap_or(false);
+    enabled
+        && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+            matches.subcommand_name().is_none()
+                && [
+                    "raw_overrides",
+                    "enable",
+                    "disable",
+                    "web_search",
+                    "auto_review",
+                    "worktree",
+                    "no_daemon",
+                    "config_profile_v2",
+                    "strict_config",
+                    "bypass_hook_trust",
+                    "oss",
+                    "remote",
+                    "remote_auth_token_env",
+                ]
+                .iter()
+                .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+        })
+}
+
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
 ///
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
+    daemon_env::note();
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {
@@ -387,6 +438,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `--adapter <name>` is Ragon's too (adapter.rs), taken out before the subcommand is found:
     // Codex does not know it, so its value would be taken for the subcommand.
     let (args, adapter_flag) = adapter::without_flag(args);
+    // Two `--remote` could send the account's token to the second address (remote_default.rs):
+    // refused before anything about the session is looked up.
+    if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        remote_default::refuse_two(command, &args).map_err(anyhow::Error::msg)?;
+    }
     // `--watch <host id>` beside `--remote` is Ragon's (relay_forward.rs; REMOTE_SESSIONS §7.4):
     // `--remote` goes through a loopback listener that names the watched host in the upgrade.
     let args = relay_forward::with_watch(args).await.map_err(anyhow::Error::msg)?;
@@ -418,7 +474,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
         && compat_print::is_print(&user_args, |word| {
-            command.find_subcommand(word).is_some() || LAUNCHER_SUBCOMMANDS.contains(&word)
+            command.find_subcommand(word).is_some() || is_launcher_subcommand(word)
         })
     {
         // Refused before any child or model server where the mode's rules cannot be enforced.
@@ -511,19 +567,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `uninstall` removes this release install of the client (uninstall.rs; WINDOWS_ARM §16.4).
-    if let Some(index) = subcommand
-        && user_args[index] == "uninstall"
-    {
-        std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
-    }
-    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
-        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+        && let Some(code) = update_rollback::run(&user_args[index + 1..])
     {
-        eprintln!("{reason}");
-        std::process::exit(1);
+        std::process::exit(code);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand
@@ -614,6 +663,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "threads"
     {
         std::process::exit(threads::run_cli(&user_args[index + 1..]));
+    }
+    // `content-debug` switches the private record of a turn's text and lists and deletes its records
+    // (content_debug.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "content-debug"
+    {
+        std::process::exit(content_debug::run_cli(&user_args[index + 1..]));
     }
     // `notice` is the hook that shows the start-up lines inside the TUI (notice.rs).
     if let Some(index) = subcommand
@@ -737,6 +793,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(ide_install::run_cli(&user_args[index + 1..]).await);
     }
+    // `claude` starts the user's own Claude Code against the node (claude.rs), once switched on;
+    // until then the word is a prompt.
+    if let Some(index) = subcommand
+        && user_args[index] == "claude"
+        && claude::on()
+    {
+        std::process::exit(claude::run_cli(&user_args[index + 1..]).await);
+    }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
     if let Some(index) = subcommand
@@ -768,6 +832,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "compat"
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
+    }
+    if let Some(index) = subcommand
+        && user_args[index] == "relay"
+    {
+        std::process::exit(relay_cmd::run_cli(&user_args[index + 1..]).await);
     }
     // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
     // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
@@ -921,6 +990,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         notice::say(&line);
     }
 
+    // While the texts of the turns are being recorded, every session says so.
+    if let Some(line) = content_debug::startup_line() {
+        notice::say(&line);
+    }
     // The interactive TUI (no subcommand, or a prompt) says once what a night run finished.
     let interactive = subcommand.is_none_or(|index| command.find_subcommand(&user_args[index]).is_none());
     for line in compat::startup_lines(&compat_mode, interactive) {
@@ -991,6 +1064,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         if let Some(line) = slower {
             notice::say(&line);
         }
+    }
+    if subcommand.is_some_and(|index| user_args[index] == "app-server")
+        && let Ok(installed) = std::env::var("RAGON_DESKTOP_UPDATE_NOTICE_VERSION")
+    {
+        // Beside the start, not before it: a node without a version route is looked for on the network.
+        let host = host.clone();
+        tokio::spawn(async move {
+            if let Some(version) = update::newer_desktop_version(&host, &installed, node::advertised_version).await {
+                eprintln!("ragon-desktop-update: {version}");
+            }
+        });
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
@@ -1154,7 +1238,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(args, &declared_apps);
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home, ragon_airgapped::user_config_file().as_deref()).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
@@ -1211,6 +1295,28 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
+    let implicit_daemon = interactive
+        && configured.level == airgapped::Level::Off
+        && compat_mode.mode == compat::Mode::Off
+        && !refine::enabled_now()
+        && std::env::var_os("RAGON_API_KEY").is_none()
+        && std::env::var_os("OPENAI_API_KEY").is_none()
+        && adapter_flag.is_none()
+        && ordinary_daemon_launch(command, &original, &codex_home);
+    // A command runs with the daemon's environment, so only a terminal with the same one joins.
+    let shares = implicit_daemon && daemon_env::may_join(&codex_home);
+    if implicit_daemon && !shares {
+        notice::say("ragon: this terminal's environment differs from the shared server's, so this chat runs on its own.");
+    }
+    let given = |word: &str| user_args.iter().any(|arg| arg == word);
+    let starts_daemon = app_server && given("daemon") || subcommand.is_some_and(|index| user_args[index] == "remote-control");
+    // Codex also asks `app-server --managed-daemon --help` whether the option exists.
+    if app_server && given("--managed-daemon") && given("--listen") {
+        daemon_env::record(&codex_home);
+    } else if shares || starts_daemon {
+        daemon_env::pass_on();
+    }
+    IMPLICIT_DAEMON.store(shares, std::sync::atomic::Ordering::Relaxed);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 

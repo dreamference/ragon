@@ -27,6 +27,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
@@ -101,7 +103,7 @@ pub const DROP_DEFAULT: bool = false;
 /// and the notice are `SessionStart` hooks; refine mode's is a `UserPromptSubmit` one (refine.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionHook {
-    /// The command's last word or words, which is also how the launcher recognises its own group.
+    /// The subcommand's word or words, which the launcher uses to recognise its own group.
     pub subcommand: &'static str,
     /// Whether the launcher writes one more word after the subcommand (`notice <hash>`).
     pub takes_argument: bool,
@@ -408,26 +410,97 @@ pub fn hook_command(exe: &Path) -> String {
 /// A hook's command line: `<exe> <subcommand>[ <argument>]`, the path quoted where it has to be.
 /// `argument` must be a plain word (letters, digits, `-`, `_`).
 pub fn hook_command_for(exe: &Path, hook: &SessionHook, argument: &str) -> String {
-    let program = quote_program(&exe.to_string_lossy(), cfg!(windows));
-    match argument {
-        "" => format!("{program} {}", hook.subcommand),
-        argument => format!("{program} {} {argument}", hook.subcommand),
+    hook_command_on(exe, hook, argument, cfg!(windows))
+}
+
+pub(crate) fn hook_command_on(exe: &Path, hook: &SessionHook, argument: &str, windows: bool) -> String {
+    let args = match argument {
+        "" => hook.subcommand.to_string(),
+        argument => format!("{} {argument}", hook.subcommand),
+    };
+    if windows {
+        windows_hook_command(exe, &args)
+    } else {
+        format!("{} {args}", quote_program(&exe.to_string_lossy()))
     }
 }
 
-/// The program part of a hook's command line, quoted for the shell Codex runs hooks through.
-///
-/// A POSIX shell elsewhere: single quotes, only when the path is not plain. `cmd.exe` on Windows,
-/// which does not understand single quotes: the path always goes in double quotes (a Windows path
-/// is never plain, and `C:\Users\Jane Doe` splits at the space). Codex wraps the whole line in one
-/// more pair of quotes for `cmd /C` (`hooks/src/engine/command_runner.rs`), so cmd's quote stripping
-/// takes those and leaves these. A Windows path cannot contain `"`.
-pub fn quote_program(path: &str, windows: bool) -> String {
-    if windows {
-        return format!("\"{path}\"");
-    }
+/// Quote the program for POSIX shells, leaving plain paths alone.
+pub(crate) fn quote_program(path: &str) -> String {
     let plain = path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
     if plain { path.to_string() } else { format!("'{}'", path.replace('\'', r"'\''")) }
+}
+
+pub(crate) fn powershell_literal(text: &str) -> String {
+    let mut quoted = String::from("'");
+    for ch in text.chars() {
+        // PowerShell treats typographic single quotation marks as delimiters too.
+        if matches!(ch, '\'' | '‘' | '’' | '‚' | '‛') {
+            quoted.push(ch);
+        }
+        quoted.push(ch);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// The text between the quotes of a [`powershell_literal`]: each doubled quotation mark is one.
+fn unquote_powershell(quoted: &str) -> String {
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(ch) = chars.next() {
+        text.push(ch);
+        if matches!(ch, '\'' | '‘' | '’' | '‚' | '‛') {
+            chars.next();
+        }
+    }
+    text
+}
+
+const WINDOWS_HOOK_INVOKE: &str = "$ErrorActionPreference='Stop'; & ";
+const WINDOWS_HOOK_EXIT: &str = "; exit $LASTEXITCODE";
+const WINDOWS_POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
+const WINDOWS_HOOK_PREFIX: &str =
+    r#" -NoProfile -Command ". ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"#;
+const WINDOWS_HOOK_SUFFIX: &str = r#"'))))" ; exit $LASTEXITCODE"#;
+
+/// Run Ragon directly in the inner shell so it inherits the hook's streams. Arguments are
+/// fixed words or hex supplied by the caller.
+pub(crate) fn windows_hook_command(exe: &Path, args: &str) -> String {
+    let program = powershell_literal(&exe.to_string_lossy());
+    windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"))
+}
+
+/// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
+/// sees it. In PowerShell, the outer exit forwards the inner exit status through `-Command`. In
+/// cmd, the suffix is passed to the inner PowerShell as more script text, after the script's exit.
+pub(crate) fn windows_hook_script_command(script: &str) -> String {
+    // Resolve the system executable before running in the workspace. In particular, cmd searches
+    // the working directory for a bare program name, including for a trusted hook.
+    let system_root = std::env::var("SystemRoot").ok().filter(|root| {
+        let bytes = root.as_bytes();
+        bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1..3) == Some(b":\\")
+            && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
+    });
+    let root = system_root.as_deref().unwrap_or(r"C:\Windows").trim_end_matches('\\');
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!(r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_PREFIX}{}{WINDOWS_HOOK_SUFFIX}", STANDARD.encode(bytes))
+}
+
+pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
+    let (program, script) = command.split_once(WINDOWS_HOOK_PREFIX)?;
+    if !program.ends_with(WINDOWS_POWERSHELL) {
+        return None;
+    }
+    let encoded = script.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
+    let bytes = STANDARD.decode(encoded).ok()?;
+    let (words, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
+    String::from_utf16(&utf16).ok()
 }
 
 /// The hash Codex compares with `hooks.state.<key>.trusted_hash` before it runs a hook
@@ -479,29 +552,34 @@ pub fn with_ledger_hook(existing: &str, config_path: &Path, command: &str, enabl
 
 /// The file name of the program of a command line the launcher could have written for `hook`:
 /// `<program> <subcommand>`, with one plain argument when the hook takes one. The program is a single
-/// path written exactly as [`quote_program`] writes it, so neither `python3 /opt/ragon guard` nor
-/// `format-report|/opt/ragon guard` is one.
+/// path written exactly as the launcher writes it, so neither `python3 /opt/ragon guard` nor
+/// `format-report|/opt/ragon guard` is one. On Windows that is the PowerShell script of
+/// [`windows_hook_command`], or the double-quoted path an earlier version wrote.
 fn registered_program(command: &str, hook: &SessionHook, windows: bool) -> Option<String> {
+    let script = if windows { decode_windows_hook_script(command) } else { None };
+    let invocation = match &script {
+        Some(script) => script.strip_prefix(WINDOWS_HOOK_INVOKE)?.strip_suffix(WINDOWS_HOOK_EXIT)?,
+        None => command,
+    };
     let before = |text: &str| Some(text.strip_suffix(hook.subcommand)?.strip_suffix(' ')?.to_string());
     let plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    let program = before(command).or_else(|| {
-        let (head, argument) = command.rsplit_once(' ')?;
+    let program = before(invocation).or_else(|| {
+        let (head, argument) = invocation.rsplit_once(' ')?;
         if hook.takes_argument && plain(argument) { before(head) } else { None }
     })?;
-    let quote = if windows { '"' } else { '\'' };
-    let quoted = program.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote));
-    let path = match quoted {
-        Some(path) if windows => path.to_string(),
-        Some(path) => path.replace(r"'\''", "'"),
-        None => program.clone(),
-    };
+    let within = |quote: char| program.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote));
     // Writing the path again must give the same text: whatever else a shell would read in it (an
     // operator, a second word, a substitution) comes back quoted, and so differs.
-    // A plain word needs no quotes on Windows either, though the launcher writes them there.
-    let written = quote_program(&path, windows) == program || quote_program(&path, false) == program;
-    if !written || (windows && path.contains('"')) {
-        return None;
-    }
+    let path = if script.is_some() {
+        let path = unquote_powershell(within('\'')?);
+        (powershell_literal(&path) == program).then_some(path)?
+    } else if let Some(path) = within('"').filter(|_| windows) {
+        (!path.contains('"')).then(|| path.to_string())?
+    } else {
+        // Single quotes are the POSIX form; on Windows only a plain path goes without quotes.
+        let path = within('\'').filter(|_| !windows).map_or_else(|| program.clone(), |path| path.replace(r"'\''", "'"));
+        (quote_program(&path) == program).then_some(path)?
+    };
     let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
     let name = path.rsplit(separators).next()?;
     // Only Windows runs the same program under another case or without `.exe`; elsewhere `RAGON` and
@@ -560,7 +638,9 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
     let groups = hooks[hook.event].or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     let Some(groups) = groups.as_array_of_tables_mut() else { return Ok(existing.to_string()) };
 
-    let program_of = |text: &str| registered_program(text, hook, cfg!(windows));
+    // On Windows the launcher always writes the encoded form, so the command itself says whose rules hold.
+    let windows = decode_windows_hook_script(command).is_some();
+    let program_of = |text: &str| registered_program(text, hook, windows);
     let launcher = program_of(command);
     let runs_ours = |text: &str| launcher.is_some() && program_of(text) == launcher;
     let is_ours = |group: &Table| {
@@ -1059,11 +1139,23 @@ mod tests {
         ] {
             assert_eq!(registered_program(command, &LEDGER_HOOK, true).as_deref(), program, "{command}");
         }
+        let encoded = |script: &str| windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{script}{WINDOWS_HOOK_EXIT}"));
+        for (script, program) in [
+            (r"'C:\Ragon''s bin\Ragon.EXE' ledger", Some("ragon")),
+            (r"'C:\O’’Brien\ragon.exe' ledger", Some("ragon")),
+            (r"'C:\bin\formatter.exe' ledger", Some("formatter")),
+            (r"'C:\a.exe' | & 'C:\Ragon\ragon.exe' ledger", None),
+            (r"'C:\a.exe' 'C:\Ragon\ragon.exe' ledger", None),
+            (r"'C:\Ragon\ragon.exe' ledger --check", None),
+        ] {
+            assert_eq!(registered_program(&encoded(script), &LEDGER_HOOK, true).as_deref(), program, "{script}");
+            // Elsewhere the launcher never writes this form.
+            assert_eq!(registered_program(&encoded(script), &LEDGER_HOOK, false), None, "{script}");
+        }
     }
 
     /// `RAGON` and `ragon.exe` are other programs than `ragon`, so the user's hook that runs one stays
-    /// as it is, with the launcher's own switched on or off. On Windows they are the launcher.
-    #[cfg(not(windows))]
+    /// as it is, with the launcher's own switched on or off.
     #[test]
     fn a_program_whose_name_differs_only_in_case_or_exe_is_the_users() {
         let path = Path::new("/h/config.toml");
@@ -1084,7 +1176,7 @@ mod tests {
     #[test]
     fn a_users_pipeline_is_kept_and_a_moved_launcher_is_found() {
         let path = Path::new("/h/config.toml");
-        let new_place = format!("{} ledger", quote_program("/new place/ragon", cfg!(windows)));
+        let new_place = format!("{} ledger", quote_program("/new place/ragon"));
         for operator in ["|", ";", "&&", " | "] {
             let theirs = format!(
                 "[[hooks.SessionStart]]\nmatcher = \"compact\"\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"report{operator}/opt/ragon ledger\"\n"
@@ -1206,7 +1298,10 @@ mod tests {
         let config = dir.join("config.toml");
         std::fs::write(&config, "a = 1\n").unwrap();
         register_ledger_hook(&config, true).unwrap();
-        assert!(std::fs::read_to_string(&config).unwrap().contains("ledger"));
+        // The whole command: on Windows it is encoded, so the subcommand is not in the file as a word.
+        let written: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
+        let command = hook_command(&std::env::current_exe().unwrap());
+        assert_eq!(written["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str(), Some(command.as_str()));
         std::fs::write(&config, "a = 1\n").unwrap();
         std::fs::write(dir.join("hooks.json"), "{}").unwrap();
         register_ledger_hook(&config, true).unwrap();
@@ -1275,15 +1370,100 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_path_is_quoted_for_cmd() {
-        // cmd.exe does not understand single quotes, and a path with a space would split there.
+    fn a_windows_ledger_command_replaces_the_old_command_once_and_is_trusted() {
+        let path = Path::new(r"C:\Ragon Home\config.toml");
+        let exe = Path::new(r"C:\Ragon's bin\ragon.exe");
+        let old = r#""C:\Ragon's bin\ragon.exe" ledger"#;
+        let command = windows_hook_command(exe, "ledger");
         assert_eq!(
-            quote_program(r"C:\Users\Jane Doe\AppData\Local\Programs\Ragon\bin\ragon.exe", true),
-            r#""C:\Users\Jane Doe\AppData\Local\Programs\Ragon\bin\ragon.exe""#
+            decode_windows_hook_script(&command).as_deref(),
+            Some(r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s bin\ragon.exe' ledger; exit $LASTEXITCODE")
         );
-        assert_eq!(quote_program(r"C:\Program Files (x86)\Ragon\ragon.exe", true), r#""C:\Program Files (x86)\Ragon\ragon.exe""#);
-        // The POSIX rule is unchanged.
-        assert_eq!(quote_program("/opt/ragon/bin/ragon", false), "/opt/ragon/bin/ragon");
-        assert_eq!(quote_program("/home/o'b/ragon", false), r"'/home/o'\''b/ragon'");
+        let before = with_ledger_hook("", path, old, true).unwrap();
+        let upgraded = with_ledger_hook(&before, path, &command, true).unwrap();
+        assert_eq!(with_ledger_hook(&upgraded, path, &command, true).unwrap(), upgraded);
+        // A later launch can resolve PowerShell under a different SystemRoot.
+        let (original_root, suffix) = command.split_once(WINDOWS_POWERSHELL).unwrap();
+        let other_root = if original_root.eq_ignore_ascii_case(r"D:\WinNT\") { r"E:\WinNT\" } else { r"D:\WinNT\" };
+        let command = format!("{other_root}{WINDOWS_POWERSHELL}{suffix}");
+        let upgraded = with_ledger_hook(&upgraded, path, &command, true).unwrap();
+        assert_eq!(with_ledger_hook(&upgraded, path, &command, true).unwrap(), upgraded);
+        let parsed: toml::Table = upgraded.parse().unwrap();
+        let hooks = &parsed["hooks"];
+        let groups = hooks["SessionStart"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["hooks"][0]["command"].as_str(), Some(command.as_str()));
+        let mut identity = groups[0].as_table().unwrap().clone();
+        identity.insert("event_name".into(), "session_start".into());
+        let handler = &mut identity.get_mut("hooks").unwrap().as_array_mut().unwrap()[0];
+        handler.as_table_mut().unwrap().insert("async".into(), false.into());
+        let hash = codex_config::version_for_toml(&toml::Value::Table(identity));
+        let state = hooks["state"].as_table().unwrap();
+        assert_eq!(state.len(), 1);
+        let key = format!("{}:session_start:0:0", path.display());
+        assert_eq!(state[&key]["trusted_hash"].as_str(), Some(hash.as_str()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_generated_windows_hook_passes_through_stdin_stdout_and_exit_status() {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("Hook's directory");
+        std::fs::create_dir(&directory).unwrap();
+        let findstr = directory.join("findstr.exe");
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system.join("findstr.exe"), &findstr).unwrap();
+
+        let run = |shell: &str, line: &str, stdin: &[u8]| {
+            let mut command = Command::new(shell);
+            if shell == "cmd.exe" {
+                command.arg("/C").raw_arg(format!(r#""{line}""#));
+            } else {
+                command.args(["-NoProfile", "-Command", line]);
+            }
+            let mut child = command
+                .current_dir(&directory)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            child.wait_with_output().unwrap()
+        };
+
+        // This is the JSON pipe Codex supplies. findstr echoes only input containing the sentinel.
+        let payload = b"{\"sentinel\":\"hook input\"}\r\n";
+        for shell in ["powershell.exe", "pwsh.exe", "cmd.exe"] {
+            if shell == "pwsh.exe"
+                && Command::new(shell).arg("-Version").output().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            let output = run(shell, &windows_hook_command(&findstr, "sentinel"), payload);
+            assert_eq!(output.status.code(), Some(0), "{shell}: {output:?}");
+            assert_eq!(output.stdout, payload, "{shell}");
+
+            let output = run(shell, &windows_hook_command(&findstr, "/R ["), b"");
+            assert_eq!(output.status.code(), Some(2), "{shell}: {output:?}");
+
+            // The nonexistent path and findstr with the guard's args both fail before judging.
+            for program in [&directory.join("missing.exe"), &findstr] {
+                let output = run(shell, &crate::compat_permissions::guard_command_for(program, &[], true), b"");
+                assert!(output.status.success(), "{shell}: {output:?}");
+                let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(answer, crate::compat_permissions::guard_failed_answer(), "{shell}");
+            }
+        }
+    }
+
+    #[test]
+    fn posix_program_quoting_is_unchanged() {
+        assert_eq!(quote_program("/opt/ragon/bin/ragon"), "/opt/ragon/bin/ragon");
+        assert_eq!(quote_program("/home/o'b/ragon"), r"'/home/o'\''b/ragon'");
     }
 }

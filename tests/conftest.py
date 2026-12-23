@@ -470,6 +470,12 @@ def _refuse_real_docker(monkeypatch, request):
                 raise AssertionError(
                     f"a test tried to run a real systemd command: {argv!r}; mock it"
                 )
+            # On a Mac the page's units carry the product's own labels: a test would load, or stop,
+            # the agents of the user who runs it.
+            if Path(str(program)).name == "launchctl" and _changes_launchd(argv):
+                raise AssertionError(
+                    f"a test tried to run a real launchd command: {argv!r}; mock it"
+                )
             # Provisioning (specs/DREAMFERENCE_RAGON_FLEET.md §14): no test may reach another
             # machine or become root.
             # Wi-Fi power saving (vllm_server/wifi_power_save.py): a test may never change this
@@ -558,12 +564,14 @@ THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
 UPDATE_CONTAINER_MARK: str = "update_container"
 
 
-UPDATE_CONTAINER_TESTS: frozenset[str] = frozenset(
-    {
-        "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration",
-        "test_the_same_scenario_notices_a_build_that_skips_the_night_migration",
-    }
-)
+UPDATE_CONTAINER_BINARIES: dict[str, str] = {
+    "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration": (
+        "RAGON_E2E_UPDATE_BIN"
+    ),
+    "test_the_same_scenario_notices_a_build_that_skips_the_night_migration": (
+        "RAGON_E2E_UPDATE_BIN_NO_MIGRATION"
+    ),
+}
 
 
 def _throwaway_update_container(request, argv) -> bool:
@@ -575,27 +583,24 @@ def _throwaway_update_container(request, argv) -> bool:
     """
     if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK):
         return False
-    if getattr(request.node, "originalname", None) not in UPDATE_CONTAINER_TESTS:
-        return False
-    if not isinstance(argv, (list, tuple)):
+    binary_env = UPDATE_CONTAINER_BINARIES.get(getattr(request.node, "originalname", None))
+    binary = os.environ.get(binary_env) if binary_env else None
+    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
+    scratch = request.node.funcargs.get("tmp_path")
+    if not (binary and image and isinstance(scratch, Path) and isinstance(argv, (list, tuple))):
         return False
     words = [str(w) for w in argv]
-    binaries = {
-        os.environ.get("RAGON_E2E_UPDATE_BIN"),
-        os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION"),
-    } - {None, ""}
-    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
-    if len(words) != 17 or not image or Path(words[0]).name != "docker":
+    if len(words) != 17 or Path(words[0]).name != "docker" or image.startswith("-"):
         return False
-    fixture, binary = words[11], words[13]
+    fixture = scratch.resolve() / "fixture"
     return (
         words[1:7] == ["run", "--rm", "--pull=never", "--network", "none", "--platform"]
         and words[7] in ("linux/amd64", "linux/arm64")
         and words[8:11] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
-        and fixture.endswith("/fixture:/fixture:ro")
+        and words[11] == f"{fixture}:/fixture:ro"
+        and not fixture.is_symlink()
         and words[12] == "-v"
-        and binary.endswith(":/ragon-under-test:ro")
-        and binary[: -len(":/ragon-under-test:ro")] in binaries
+        and words[13] == f"{Path(binary).resolve()}:/ragon-under-test:ro"
         and words[14:] == [image, "sh", "/fixture/scenario.sh"]
     )
 
@@ -2358,6 +2363,15 @@ def _changes_systemd(argv) -> bool:
     return bool(verbs) and verbs[0] not in READ_ONLY_SYSTEMCTL
 
 
+# launchctl verbs that only read.
+READ_ONLY_LAUNCHCTL: tuple = ("print", "print-disabled", "list", "managername", "version")
+
+
+def _changes_launchd(argv) -> bool:
+    words = [str(w) for w in argv[1:]] if isinstance(argv, (list, tuple)) else str(argv).split()[1:]
+    return bool(words) and words[0] not in READ_ONLY_LAUNCHCTL
+
+
 # nmcli and iw words that change something; a reading (`device status`, `connection show`,
 # `get power_save`) has none of them.
 NETWORK_CHANGING_WORDS: tuple = (
@@ -2392,6 +2406,32 @@ def _changes_something(argv) -> bool:
     if words[0] in ("image", "container", "network", "volume") and len(words) > 1:
         return words[1] not in ("inspect", "ls")
     return True
+
+
+@pytest.fixture(autouse=True)
+def _no_page_agent_of_this_mac(monkeypatch):
+    # The public page's agents of the user who runs the suite must not decide a test: launchd has
+    # none, and a call that would change something is refused by `_refuse_real_docker`.
+    from dreamference.remote.remote_public_web_launchd import ABSENT, PublicWebLaunchd
+
+    real = PublicWebLaunchd._run
+
+    def run(argv):
+        if argv[:2] == ["launchctl", "print"]:
+            import subprocess
+
+            return subprocess.CompletedProcess(argv, ABSENT, "", "no such service in tests")
+        return real(argv)
+
+    monkeypatch.setattr(PublicWebLaunchd, "_run", staticmethod(run))
+
+
+@pytest.fixture
+def systemd_page(monkeypatch):
+    """The public page's units are systemd's, on a Mac that runs the test too."""
+    from dreamference.remote.remote_public_web_launchd import PublicWebLaunchd
+
+    monkeypatch.setattr(PublicWebLaunchd, "here", staticmethod(lambda: False))
 
 
 @pytest.fixture(autouse=True)
@@ -2485,6 +2525,19 @@ def _isolate_home(tmp_path_factory, monkeypatch):
                     attribute,
                     type(value)(relocated) if isinstance(value, Path) else str(relocated),
                 )
+
+
+@pytest.fixture(autouse=True)
+def _private_runtime_folder(request, monkeypatch):
+    # `ragon web serve` finds the app-server's socket in XDG_RUNTIME_DIR, not under HOME. On a
+    # machine whose user has Ragon running, a page under test showed that user's own chats, and a
+    # turn sent from it would have run there. The folder is short: a socket's path has a limit.
+    if not request.path.name.endswith("_browser.py"):
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True) as folder:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", folder)
+        yield
 
 
 def _under_real_home(value) -> bool:
@@ -2691,6 +2744,15 @@ LINUX_ONLY_TESTS = {
             "test_every_list_prints_one_json_line_per_template",
         ),
     ),
+    "test_admin_start_failure.py": (
+        "the test runs a server job, which macOS refuses by design (admin/runner.py)",
+        (
+            "test_a_lost_record_write_leaves_no_context_above_the_plan",
+            "test_the_context_and_the_failure_share_one_write",
+            "test_the_job_record_keeps_the_context_the_engine_was_given",
+            "test_the_job_record_keeps_the_engines_own_smaller_plan",
+        ),
+    ),
     "test_desktop.py": (
         "the sandbox profile is AppArmor (Linux only)",
         ("test_the_script_changes_nothing_when_nothing_is_needed",),
@@ -2766,6 +2828,7 @@ LINUX_ONLY_TESTS = {
         (
             "test_a_cancelled_job_holds_the_node_until_its_unit_stopped",
             "test_a_failed_or_interrupted_job_lets_the_node_go",
+            "test_a_forced_reboot_or_shutdown_passes_a_member_job",
             "test_a_held_member_still_reads_energy_and_labs_and_refuses_their_changes",
             "test_a_job_folder_half_pruned_never_holds_the_node",
             "test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_may_run",

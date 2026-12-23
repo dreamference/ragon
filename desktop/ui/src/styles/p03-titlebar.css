@@ -22,8 +22,8 @@ html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
 @media (min-width: 761px) {
   .title-row + .work { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }
   .title-row + .work > :is(.thread-pane, .page) { height: 100%; }
-  .title-row + .work .sidebar-body { margin-right: 4px; border: 1px solid var(--line); border-radius: 10px; }
-  .title-row + .work > :is(.thread-pane, .page) { border: 1px solid var(--line); border-radius: 10px; box-sizing: border-box; }
+  .title-row + .work .sidebar-body { margin-right: 4px; border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; }
+  .title-row + .work > :is(.thread-pane, .page) { border: 1px solid light-dark(var(--line), #1d1d1d); border-radius: 10px; box-sizing: border-box; }
   /* A pane open beside the chat joins its right edge. */
   .title-row + .work:is(.review-open, .plain-work) > :is(.thread-pane, .page) { border-radius: 10px 0 0 10px; }
 }

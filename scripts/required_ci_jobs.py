@@ -43,6 +43,14 @@ SUCCESS: Final = "success"
 LANDING: Final = "landing"
 MERGE_GROUP: Final = "merge_group"
 PULL_REQUEST: Final = "pull_request"
+BUILD_HOSTS: Final = "build-hosts"
+# The step ran, and every test that failed in it fails on the line without the change too.
+KNOWN_RED: Final = "known-red"
+APP_STEPS: Final = {
+    "desktop/ui": ("desktop/ui-types", "desktop/ui"),
+    "desktop/electron": ("desktop/electron-types", "desktop/electron"),
+    "ide/vscode": ("ide/vscode-types", "ide/vscode-package", "ide/vscode"),
+}
 LANDING_JOBS: Final = {
     "rust-lint.yml": (
         "lint (ragon-web-rs)",
@@ -52,6 +60,23 @@ LANDING_JOBS: Final = {
     ),
     "search-service-conformance.yml": ("conformance",),
 }
+DESKTOP_SIGNIN_STEP: Final = "Packaged desktop sign-in"
+# The release check's sign-in rows (tracker #862): the platform, the jobs that build it (by the start of
+# their name) and the steps of each such job that sign in for real. A job can be green with the step
+# skipped or taken out of the workflow, so the steps are checked by name.
+SIGNIN_ROWS: Final = (
+    (
+        "Web",
+        "build / ragon",
+        (
+            "Gate browser sign-in against the real accounts service",
+            "Test web sign-in in all browser engines",
+        ),
+    ),
+    ("Linux app", "build / desktop (", (DESKTOP_SIGNIN_STEP,)),
+    ("Windows app", "build / windows / Desktop app - ", (DESKTOP_SIGNIN_STEP,)),
+    ("Mac app", "build / desktop-mac / Mac preview - ", (DESKTOP_SIGNIN_STEP,)),
+)
 ENABLED: Final = "true"
 HOSTED_WINDOWS: Final = "github"
 
@@ -165,6 +190,41 @@ def check_required_jobs(
     return failures
 
 
+def signin_rows(jobs: list[dict[str, Any]], required: list[str]) -> tuple[list[str], list[str]]:
+    """Return one line per platform's sign-in row, and one refusal per step that did not pass."""
+    lines: list[str] = []
+    failures: list[str] = []
+    for platform, start, steps in SIGNIN_ROWS:
+        exact = not start.endswith((" ", "("))
+        planned = [
+            name for name in required if (name == start if exact else name.startswith(start))
+        ]
+        bad = [
+            f"Sign-in on {platform}: {name}: {step}: {result}"
+            for name in planned
+            for step in steps
+            if (result := step_result(jobs, name, step)) != SUCCESS
+        ]
+        failures.extend(bad)
+        outcome = "failed" if bad else "passed"
+        lines.append(f"Sign-in on {platform}: {outcome if planned else 'not built in this run'}")
+    return lines, failures
+
+
+def step_result(jobs: list[dict[str, Any]], name: str, step: str) -> str:
+    """Return the conclusion of the one step called `step` in the one job called `name`."""
+    found = [
+        record
+        for job in jobs
+        if job["name"] == name
+        for record in job.get("steps") or []
+        if record["name"] == step
+    ]
+    if len(found) != 1:
+        return "ambiguous step name" if found else "missing"
+    return found[0].get("conclusion") or "no conclusion"
+
+
 def paginated_records(endpoint: str, key: str) -> list[dict[str, Any]]:
     """Read every record, refusing inconsistent pagination."""
     pages = api_json(endpoint, paginate=True)
@@ -245,6 +305,43 @@ def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> lis
     return failures
 
 
+def build_host_steps(plan: dict[str, Any]) -> list[str]:
+    """List the steps that a landing's test plan asks of the build hosts, whatever they reported."""
+    apps = plan["node"]
+    if unknown := sorted(set(apps) - set(APP_STEPS)):
+        raise ValueError(f"no steps are known for {', '.join(unknown)}")
+    steps = ["python"] if plan["python"] else []
+    if plan["crates"] or plan["alone"]:
+        steps.append("rust")
+    steps.extend(step for app, names in APP_STEPS.items() if apps.get(app) for step in names)
+    if not steps:
+        raise ValueError("the landing plan has no tests")
+    return steps
+
+
+def build_host_failures(report: dict[str, Any], head: str) -> tuple[list[str], int]:
+    """Verify the test steps that a landing program ran on build hosts, where GitHub has no run of the head.
+
+    The report is {"head": SHA, "plan": {"python", "node", "crates", "alone"}, "steps": [{"name", "conclusion"}]}.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("landing requires a full commit SHA")
+    if report["head"] != head:
+        raise ValueError("the report belongs to a different commit")
+    required = build_host_steps(report["plan"])
+    failures = []
+    for name in required:
+        count = sum(step["name"] == name for step in report["steps"])
+        if count != 1:
+            failures.append(f"{name}: {'ambiguous step name' if count else 'missing'}")
+    failures.extend(
+        f"{step['name']}: {step['conclusion'] or 'no conclusion'}"
+        for step in report["steps"]
+        if step["conclusion"] not in (SUCCESS, KNOWN_RED)
+    )
+    return failures, len(required)
+
+
 def release_failures() -> tuple[list[str], str, int]:
     """Verify the current build attempt using the declared release plan."""
     head = os.environ["GITHUB_SHA"]
@@ -257,15 +354,18 @@ def release_failures() -> tuple[list[str], str, int]:
         windows_runner_configured=os.environ["WINDOWS_RUNNER_CONFIGURED"] == ENABLED,
     )
     jobs = paginated_records(f"{endpoint}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    rows, signin_failures = signin_rows(jobs, required)
+    sys.stdout.write("".join(f"{row}\n" for row in rows))
     return (
-        check_required_jobs(jobs, required, head=head, run_id=run_id, attempt=attempt),
+        check_required_jobs(jobs, required, head=head, run_id=run_id, attempt=attempt)
+        + signin_failures,
         head,
         len(required),
     )
 
 
 def main() -> int:
-    """Check a landing head or the current release build attempt."""
+    """Check a landing head, on GitHub or on build hosts, or the current release build attempt."""
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     landing = modes.add_parser(LANDING)
@@ -273,6 +373,8 @@ def main() -> int:
     landing.add_argument("--head", required=True)
     landing.add_argument("--event", choices=(PULL_REQUEST, MERGE_GROUP), default=MERGE_GROUP)
     landing.add_argument("--wait-seconds", type=int, default=0)
+    hosts = modes.add_parser(BUILD_HOSTS, help="check a landing program's report, read from stdin")
+    hosts.add_argument("--head", required=True)
     modes.add_parser("release-build")
     args = parser.parse_args()
     try:
@@ -280,6 +382,9 @@ def main() -> int:
             head = args.head
             failures = landing_failures(args.repo, head, args.event, args.wait_seconds)
             count = sum(map(len, LANDING_JOBS.values()))
+        elif args.mode == BUILD_HOSTS:
+            head = args.head
+            failures, count = build_host_failures(json.load(sys.stdin), head)
         else:
             failures, head, count = release_failures()
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:

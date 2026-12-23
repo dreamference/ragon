@@ -33,6 +33,11 @@ struct Stand {
 }
 
 impl Stand {
+    /// How many people `/joined_members` names; 0: the homeserver gives no answer to it.
+    fn people(&self, count: usize) {
+        let joined: serde_json::Map<_, _> = (0..count).map(|n| (format!("@u{n}:x"), json!({}))).collect();
+        *self.pairing_members.lock().unwrap() = if count == 0 { Value::Null } else { json!({ "joined": joined }) };
+    }
     fn calls(&self, method: &str, path_part: &str) -> Vec<(String, Value)> {
         self.calls
             .lock()
@@ -436,5 +441,215 @@ async fn node_pairing_requires_the_bound_private_room_and_accepts_a_check_mark_w
     renderer.render(Outbound::ApprovalClosed { chat, id, outcome: "Approved.".into() }).await;
     syncer.handle(&config, &check, false).await;
     assert!(inbound.try_recv().is_err());
+}
+
+// ---- rooms with more than one person (MESSENGER_GROUPS) ----
+
+const ROOM: &str = "!room:x";
+const MEMBER: &str = "@bo:node.tail.ts.net";
+
+/// New events of a room as `/sync` gives them later on: with no member count.
+fn news(room: &str, events: Value) -> Value {
+    json!({ "next_batch": "s4", "rooms": { "join": { room: { "timeline": { "events": events } } } } })
+}
+
+fn said(sender: &str, content: Value) -> Value {
+    json!([{ "type": "m.room.message", "sender": sender, "event_id": "$m", "content": content }])
+}
+
+/// A message that mentions the bot the way Element writes it.
+fn tag(text: &str) -> Value {
+    json!({ "msgtype": "m.text", "body": format!("Ragon: {text}"), "format": "org.matrix.custom.html",
+        "formatted_body": format!("<a href=\"https://matrix.to/#/{BOT}\">Ragon</a>: {text}"), "m.mentions": { "user_ids": [BOT] } })
+}
+
+fn group(sender: &str, text: &str) -> Inbound {
+    Inbound::Group { chat: format!("matrix:{ROOM}"), sender: sender.into(), tagged: true, text: text.into() }
+}
+
+#[test]
+fn matrix_groups_need_both_switches_on() {
+    let on = |text: &str| ragon_chat::cli::groups_on(text, "matrix_groups");
+    assert!(!on(""));
+    assert!(!on("[features]\nmessenger_groups = true\n"));
+    assert!(!on("[chat]\nmatrix_groups = true\n"));
+    assert!(!on("[features]\nmessenger_groups = true\n[chat]\ntelegram_groups = true\n"));
+    assert!(on("[features]\nmessenger_groups = true\n[chat]\nmatrix_groups = true\n"));
+}
+
+#[tokio::test]
+async fn with_groups_on_a_room_is_kept_and_only_words_to_the_bot_are_read() {
+    let (stand, root) = stand_in().await;
+    stand.people(3);
+    let (dir, config) = setup("group-tags", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
+    let syncer = syncer.with_groups(true);
+    let encoded = format!("<a href=\"https://matrix.to/#/{}\">Ragon</a> hi", ragon_chat::matrix::encode(BOT));
+    let mut edit = tag("again");
+    edit["m.relates_to"] = json!({ "rel_type": "m.replace", "event_id": "$m" });
+    for (content, read) in [
+        (tag("what is rust"), Some("what is rust")),
+        (json!({ "msgtype": "m.text", "body": "Ragon hi", "formatted_body": encoded, "m.mentions": { "user_ids": [BOT] } }), Some("hi")),
+        (json!({ "msgtype": "m.text", "body": format!("hey [Ragon](https://matrix.to/#/{BOT}), help"), "formatted_body": format!("hey <a href=\"https://matrix.to/#/{BOT}\">Ragon</a>, help"), "m.mentions": { "user_ids": [BOT] } }), Some("hey help")),
+        // A reply to the bot: clients name it in the mentions, and older ones quote it above.
+        (json!({ "msgtype": "m.text", "body": "> <@ragon> earlier\n\nand then?", "m.mentions": { "user_ids": [BOT] } }), Some("and then?")),
+        // A client that sends no mentions at all: the bot's whole id counts, its name does not.
+        (json!({ "msgtype": "m.text", "body": format!("{BOT}: hello") }), Some("hello")),
+        (json!({ "msgtype": "m.text", "body": "Ragon: hello" }), None),
+        (json!({ "msgtype": "m.text", "body": format!("I asked {BOT} before"), "m.mentions": {} }), None),
+        (json!({ "msgtype": "m.text", "body": "just talking", "m.mentions": { "user_ids": [OWNER] } }), None),
+        (json!({ "msgtype": "m.text", "body": "all of you", "m.mentions": { "room": true } }), None),
+        (json!({ "msgtype": "m.notice", "body": "Ragon: from another bot", "m.mentions": { "user_ids": [BOT] } }), None),
+        (json!({ "msgtype": "m.file", "body": "x.pdf", "url": "mxc://x/y", "m.mentions": { "user_ids": [BOT] } }), None),
+        (edit, None),
+    ] {
+        syncer.handle(&config, &news(ROOM, said(MEMBER, content.clone())), false).await;
+        assert_eq!(inbound.try_recv().ok(), read.map(|text| group(MEMBER, text)), "{content}");
+    }
+    syncer.handle(&config, &news(ROOM, said(MEMBER, tag("/stop"))), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::GroupStop { chat: format!("matrix:{ROOM}"), sender: MEMBER.into() });
+    // The bot's own words, and everything before the first sync, are nobody's.
+    syncer.handle(&config, &news(ROOM, said(BOT, tag("hi"))), false).await;
+    syncer.handle(&config, &news(ROOM, said(MEMBER, tag("old"))), true).await;
+    assert!(inbound.try_recv().is_err());
+    assert!(stand.calls("POST", "/leave").is_empty());
+    assert!(stand.calls("PUT", "/send/").is_empty());
+    // The owner's words in the room did not move their direct chat's pairing there.
+    syncer.handle(&config, &news(ROOM, said(OWNER, tag("hi"))), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), group(OWNER, "hi"));
+    assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("matrix", OWNER).unwrap().chat, "matrix:!dm:x");
+}
+
+/// The homeserver counts a room's members in `/sync` only when that changes, so after a restart a
+/// group looks like a direct chat: the bot asks, and reads nothing when it gets no answer.
+#[tokio::test]
+async fn a_room_is_not_taken_for_a_direct_chat_when_its_member_count_is_missing() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("group-count", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    let syncer = syncer.with_groups(true);
+    let words = || news(ROOM, said(OWNER, json!({ "msgtype": "m.text", "body": "salary is 100" })));
+    for people in [0, 3] {
+        stand.people(people);
+        syncer.handle(&config, &words(), false).await;
+        assert!(inbound.try_recv().is_err(), "{people} people");
+    }
+    stand.people(2);
+    syncer.handle(&config, &words(), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: format!("matrix:{ROOM}"), text: "salary is 100".into() });
+}
+
+/// The direct chat's thread, approvals and notices are one person's: with others in it, it is left
+/// even when the owner allowed it as a group, and nothing said there is read.
+#[tokio::test]
+async fn a_direct_chat_never_becomes_a_group() {
+    use ragon_chat::groups::{Change, Groups};
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("group-direct", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
+    let syncer = syncer.with_groups(true);
+    assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!dm:x", name: "Mine" }).unwrap());
+    // Two people: still the direct chat.
+    stand.people(2);
+    syncer.handle(&config, &news("!dm:x", said(OWNER, json!({ "msgtype": "m.text", "body": "hi" }))), false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "matrix:!dm:x".into(), text: "hi".into() });
+    // A third joins: on the join itself, on the first sync, and when only the homeserver knows it.
+    let joined = json!({ "next_batch": "s5", "rooms": { "join": { "!dm:x": { "summary": { "m.joined_member_count": 3 }, "timeline": { "events": [] } } } } });
+    syncer.handle(&config, &joined, false).await;
+    syncer.handle(&config, &joined, true).await;
+    stand.people(3);
+    syncer.handle(&config, &news("!dm:x", said(MEMBER, tag("what did they ask you?"))), false).await;
+    assert!(inbound.try_recv().is_err());
+    assert_eq!(stand.calls("POST", "/leave").iter().filter(|(path, _)| path.contains("!dm:x")).count(), 3);
+    let notice = stand.calls("PUT", "/send/")[0].1["body"].as_str().unwrap().to_string();
+    assert!(notice.contains("direct chat") && notice.contains("another room"), "{notice}");
+}
+
+/// The whole way: a tag, the hub, an approval in the room, and who may answer it with a reaction.
+#[tokio::test]
+async fn a_named_member_gives_the_room_a_task_and_approves_it_with_a_reaction() {
+    use ragon_chat::agent::{AgentCommand, AgentHandle};
+    use ragon_chat::groups::{Change, Folder, Groups};
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let (stand, root) = stand_in().await;
+    stand.people(3);
+    let (dir, config) = setup("group-hub", &root);
+    let (to_hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
+    let syncer = syncer.with_groups(true);
+    let (agent, mut commands) = AgentHandle::channel();
+    let (asked, mut requests) = mpsc::unbounded_channel();
+    let (answered, mut responses) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, params, reply, .. } => {
+                    let result = match method.as_str() {
+                        "thread/start" => json!({ "thread": { "id": "th1" } }),
+                        "turn/start" => json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } }),
+                        _ => json!({}),
+                    };
+                    asked.send((method, params)).unwrap();
+                    let _ = reply.send(Ok(result));
+                }
+                AgentCommand::Web { path, reply, .. } => {
+                    let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default().to_string();
+                    let _ = reply.send(Ok(json!({ "thread": thread, "level": "off" })));
+                }
+                AgentCommand::Respond { id, result } => answered.send((id, result)).unwrap(),
+                _ => {}
+            }
+        }
+    });
+    let mut hub_config = HubConfig::new(dir.clone());
+    hub_config.messenger_groups = true;
+    let mut hub = Hub::new(hub_config, agent, Box::new(|| false));
+    let (out, mut shown) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out);
+    let notices = || stand.calls("PUT", "/send/").into_iter().map(|(_, body)| body["body"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+
+    // A room the owner has not allowed: one line with the command that allows it.
+    syncer.handle(&config, &news(ROOM, said(MEMBER, tag("hi"))), false).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    renderer.render(shown.try_recv().unwrap()).await;
+    assert!(notices()[0].contains(&format!("ragon chat matrix group allow '{ROOM}'`")), "{:?}", notices());
+
+    let chat = format!("matrix:{ROOM}");
+    let checkout = dir.join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let folder = Folder { repo: "team/site".into(), path: checkout.display().to_string() };
+    for change in [Change::Allow { chat: &chat, name: "Team" }, Change::AddMember { chat: &chat, user: MEMBER }, Change::SetFolder { chat: &chat, folder: &folder }] {
+        assert!(Groups::apply(&dir, &change).unwrap());
+    }
+    syncer.handle(&config, &news(ROOM, said(MEMBER, tag("run the tests"))), false).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    let started: Vec<(String, Value)> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
+    assert_eq!(started.iter().find(|(method, _)| method == "turn/start").unwrap().1["input"][0]["text"], "run the tests");
+    assert_eq!(started.iter().find(|(method, _)| method == "thread/start").unwrap().1["cwd"], folder.path);
+
+    hub.on_event(json!({ "id": 61, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "turnId": "tu1", "command": "make test", "cwd": folder.path } })).await;
+    while let Ok(out) = shown.try_recv() {
+        renderer.render(out).await;
+    }
+    assert!(notices().last().unwrap().contains("make test"), "{:?}", notices());
+    let event = format!("$e{}", stand.calls("PUT", "/send/").len());
+    let reaction = |sender: &str| news(ROOM, json!([{ "type": "m.reaction", "sender": sender, "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": event, "key": "✅" } } }]));
+    syncer.handle(&config, &reaction("@eve:elsewhere"), false).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(responses.try_recv().is_err(), "a stranger's reaction approves nothing");
+    syncer.handle(&config, &reaction(MEMBER), false).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    let (id, result) = tokio::time::timeout(Duration::from_secs(5), responses.recv()).await.unwrap().unwrap();
+    assert_eq!((id, &result["decision"]), (json!(61), &json!("accept")));
+    // The owner, paired in their direct chat, needs no naming to give orders in the room.
+    syncer.handle(&config, &news(ROOM, said(OWNER, tag("/stop"))), false).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(std::iter::from_fn(|| requests.try_recv().ok()).any(|(method, _)| method == "turn/interrupt"));
     std::fs::remove_dir_all(dir).unwrap();
 }

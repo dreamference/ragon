@@ -6,6 +6,7 @@
 [recorded]
 "terminal, one prompt" = "test_one_prompt_in_the_terminal"
 "terminal, interactive" = "test_an_interactive_session_in_a_terminal"
+"terminal, started by `ragon claude`" = "test_a_session_started_by_ragon_claude"
 "terminal, settings from the user's settings file" = "test_the_settings_can_come_from_the_users_settings_file"
 "Agent SDK, Python" = "test_an_agent_sdk_loop[python]"
 "Agent SDK, TypeScript" = "test_an_agent_sdk_loop[typescript]"
@@ -21,7 +22,6 @@
 
 # What no recorded session covers, and what it waits for.
 [missing]
-"VS Code extension" = "needs the editor's window and the settings `ragon claude --settings` writes (CA12)"
-"JetBrains plugin" = "needs the IDE's window and the settings `ragon claude --settings` writes (CA12)"
-"started by `ragon claude`" = "the command is not built (CA12); the tests set the same settings themselves"
+"VS Code extension" = "needs the editor's window and the settings `ragon claude --settings` writes"
+"JetBrains plugin" = "needs the IDE's window and the settings `ragon claude --settings` writes"
 "web search through the node" = "not on the node yet (CA9)"

@@ -64,7 +64,7 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
       out.deleteStatus = answer.status();
       await page.waitForSelector("#revoke-all-dialog", { state: "hidden", timeout: 8000 });
     } else if (action === "signout") {
-      // A device session signs out through DELETE /access/session, then clears ragonDeviceSession (account.js).
+      // A device session signs out through DELETE /access/session, then ends it in ragonDeviceSession (account.js).
       const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && new URL(r.url()).pathname.endsWith("/access/session"), { timeout: 15000 });
       await page.click("#signout");
       const answer = await deleted;

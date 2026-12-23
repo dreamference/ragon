@@ -1,8 +1,8 @@
 """A back end that plays recorded chat answers to the gate, for the tests of the Claude routes.
 
-It answers `GET /v1/models` with one model and `POST /v1/chat/completions` with the next queued
-answer, else a plain one, in the shapes ragon-serve and SGLang send. Every request it got is kept
-in `seen` as (path, headers, body).
+It answers `GET /v1/models` with one model, `POST /tokenize` with a count of the words, and
+`POST /v1/chat/completions` with the next queued answer, else a plain one, in the shapes ragon-serve
+and SGLang send. Every request it got is kept in `seen` as (path, headers, body).
 """
 
 import json
@@ -12,6 +12,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MODEL = "served-model"
 WINDOW = 4096
 REPLY = "pong"
+
+
+def with_accounts(folder, port):
+    """The gate's file as it runs on its own, with the accounts service at another port."""
+    return (
+        f"import functools, sys; sys.path.insert(0, {str(folder)!r}); "
+        "import model_gate_service as gate; gate.ModelGateService = "
+        f"functools.partial(gate.ModelGateService, accounts=('127.0.0.1', {port})); "
+        "sys.exit(gate.main(sys.argv[1:]))"
+    )
 
 
 def completion(message=None, finish="stop", usage=None, **choice):
@@ -95,8 +105,19 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
         self.server.seen.append((self.path, dict(self.headers), body))
-        if self.path == "/v1/responses" and self.server.responses is not None:
+        if self.path == "/v1/responses" and (
+            self.server.responses is not None or self.server.play_responses is not None
+        ):
             self.answer_response(body)
+            return
+        if self.path == "/tokenize":
+            if self.server.tokenize != 200:
+                self.reply(self.server.tokenize, {"error": {"message": "no route"}})
+            elif isinstance(body, dict) and body.get("messages"):
+                count = len(json.dumps(body["messages"]).split())
+                self.reply(200, {"tokens": [1] * count, "count": count, "max_model_len": WINDOW})
+            else:
+                self.reply(400, {"error": {"message": "messages or prompt is required"}})
             return
         if self.path != "/v1/chat/completions":
             self.reply(404, {"error": {"message": "no route"}})
@@ -118,6 +139,9 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
 
     def answer_response(self, body):
         """A Responses answer: `server.responses(body)` gives its output items."""
+        if self.server.play_responses is not None:
+            self.stream(self.server.play_responses)
+            return
         items = self.server.responses(body)
         answer = {
             "id": "resp_1",
@@ -192,7 +216,9 @@ class RecordedEngine:
             True  # False: a model without images; None: an engine that does not say
         )
         self.server.owner = "ragon-engine"
+        self.server.tokenize = 200  # 404: a build of the engine without the route
         self.server.responses = None  # (body) -> output items, for a test of /v1/responses
+        self.server.play_responses = None  # the parts of a streamed /v1/responses answer, as is
         self.server.chat = None  # (body) -> chunks, in place of the queue
         self.server.left = threading.Event()
         self.server.stopping = threading.Event()
@@ -210,6 +236,11 @@ class RecordedEngine:
     def generated(self):
         """The bodies of the generation requests, oldest first."""
         return [body for path, _, body in self.server.seen if path == "/v1/chat/completions"]
+
+    @property
+    def counted(self):
+        """The bodies of the token count requests, oldest first; the gate's empty ones left out."""
+        return [body for path, _, body in self.server.seen if path == "/tokenize" and body]
 
     @property
     def seen(self):

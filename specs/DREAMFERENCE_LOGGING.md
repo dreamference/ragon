@@ -50,7 +50,7 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
 - **O5.** The bundle command is `ragon-admin diag`, also `ragon diag`; there is no `support bundle` (§9); decided 2026-11-08.
 - **O6.** One Rust crate, `ragon-rs/logs`, serves `ragon logs` and `ragon diag`; the `ragon-admin` forms forward to it (§8.1); decided 2026-11-08.
 - **O7.** A paired device may view the Diagnostics page only; levels and bundles are changed and made on the node by its owner (§10); decided 2026-11-08.
-- **O8.** Codex's `logs_2.sqlite` keeps upstream's TRACE filter and retention; it is an artefact, bundled only as a re-redacted lifecycle extract (§3.4, §7.6); decided 2026-11-08.
+- **O8.** Codex's `logs_2.sqlite` keeps upstream's TRACE filter and retention, and since 0.9.12 only the size of any text (OBSERVABILITY O4, which supersedes this row there); it is an artefact, bundled only as a re-redacted lifecycle extract (§3.4, §7.6); decided 2026-11-08.
 - **O9.** A non-loopback address is `[addr]` at `info`, as is at `debug` and `trace`, and a pseudonym in every bundle (§5.3, §7.3); decided 2026-11-08.
 - **O10.** `--enable-log-requests --enable-log-outputs --max-log-len 2048` are removed from the vLLM launch builder in P0 (§13); decided 2026-11-08.
 - **O11.** Retention: files 10 MiB x 5 per component, compressed, at most 14 days, 256 MiB for the directory; containers 10 MiB x 3 (engine 20 MiB x 5); the last 20 start records per component; incident records 30 days, at most 50 files (§6); decided 2026-11-08.
@@ -146,6 +146,7 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
 - Codex writes its `tracing` events to `~/.ragon/logs_2.sqlite`; patch 0014 moved the home there. The filter is `codex-rs/state/src/log_db.rs:61` `default_filter()`:
   - **TRACE for every target**;
   - except that the HTTP transport, the SSE targets and the TUI streaming targets (`codex_tui::markdown_stream` included, by patch 0037) are capped at DEBUG, so request bodies and the model's reply text stay out of the default store;
+  - of the fields and messages of a row only numbers, listed identifiers and listed messages are kept, and the size of anything else (patch 0037);
   - and `ragon exec` does not install the layer: the file is created but gets no rows.
 - Retention is `LOG_RETENTION_DAYS = 10` (`state/src/runtime/logs.rs:3`), pruned only by the startup maintenance; a long-lived app-server never prunes by age. Each partition is also capped at 10 MiB and 1,000 rows.
 - `ragon-admin logs mcp` (`cli/dreamference_cli_controller.py:4162`) reads the database read-only (`SELECT … ORDER BY rowid DESC LIMIT 8000`) and keeps MCP lifecycle lines.
@@ -156,7 +157,7 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
   - 0015 sets `OtelExporter::None` and removes Statsig;
   - 0037 logs each submission by id and operation kind only (no prompt, shell command or tool response) and caps `codex_tui::markdown_stream` at DEBUG.
 
-- The audit of what the store records at TRACE (P7) found two content leaks, both closed by patch 0037: the submission's payload and the TUI's streamed reply; the owner's decision kept O8 (upstream's filter and retention). What it stores, its retention and how to re-run the audit after a Codex bump: `docs/dev/codex-log-store.md`.
+- The audit of what the store records at TRACE (P7) found two content leaks, both closed by patch 0037: the submission's payload and the TUI's streamed reply; the owner's decision kept O8 (upstream's filter and retention). A second audit (0.9.12) found more text at other targets; a row now has the size of a text in its place. What it stores, its retention and how to re-run the audit after a Codex bump: `docs/dev/codex-log-store.md`.
 
 ### 2.4 The engine (`ragon-engine/`, read-only here)
 
@@ -687,7 +688,7 @@ A **log** describes what the software did, under §7.1.
 
 | Artefact | Why it is one |
 |---|---|
-| Codex rollouts (`~/.ragon/sessions/`) and the SQLite stores, `logs_2.sqlite` included (O8) | conversations; Codex's TRACE store holds tool names and paths, not prompts or reply text since patch 0037 (audited in `docs/dev/codex-log-store.md`) |
+| Codex rollouts (`~/.ragon/sessions/`) and the SQLite stores, `logs_2.sqlite` included (O8) | conversations; Codex's TRACE store holds ids, tool names and numbers, and the size of any text, since patch 0037 (audited in `docs/dev/codex-log-store.md`) |
 | Night Shift's `night/logs/<task>.*` | the agent's transcript, its test output, its diff |
 | Node jobs' `jobs/<id>/output.log` | the user's script's output |
 | SWE-bench run records and harness logs, `night-traces/`, `turn-end-compaction/` | benchmark transcripts |

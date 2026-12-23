@@ -6,7 +6,7 @@ export const areas = localized({
   accounts: "Accounts", usage: "Usage", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
+  sidecars: "Sidecars", keys: "Keys and certificates", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", traces: "Traces", developer: "Developer",
 });
 // Catalogue identifiers also appear in the documented API. Keep the labels shared by both hosts.
 export const catalogueText = localized({
@@ -35,7 +35,6 @@ export const catalogueText = localized({
     "node.id": "Show node ID",
     "node.enable": "Enable node membership",
     "node.disable": "Disable node membership",
-    "node.join-code": "Create a node join code",
     "node.add": "Add a node",
     "node.remove": "Remove node",
     "node.set": "Set node options",
@@ -274,6 +273,15 @@ export const en = localized({
   startEffect: (node: string) => msg("Start the model server on {node} with its configured options.", { node }),
   restartEffect: (node: string) => msg("Restart the model server on {node} with its configured options. Running sessions will end.", { node }),
   typeOnNode: (node: string) => msg("The web server cannot do this. Type the command in a terminal on {node}.", { node }),
+  startRecovery: "Retry the failed start",
+  startFailureCause: { memory: "The last start failed: the host is short of memory.", port: "The last start failed: the port is busy.", gpu: "The last start failed: the GPU is taken." },
+  startSmallerContext: (tokens: number) => msg("Start with a smaller context ({tokens} tokens)", { tokens }),
+  startSmallerContextEffect: (node: string, tokens: number) => msg("Start the model server on {node} with its context cut to {tokens} tokens, leaving its other options as configured.", { node, tokens }),
+  startWithoutDrafter: "Start without the drafter",
+  startWithoutDrafterEffect: (node: string) => msg("Start the model server on {node} without the speculative drafter, leaving its other options as configured. Generation is slower.", { node }),
+  startOtherPort: (port: number) => msg("Start on port {port}", { port: String(port) }),
+  startOtherPortEffect: (node: string, port: number) => msg("Start the model server on {node} on port {port} instead of the busy one. Clients of the old port must be pointed at the new one.", { node, port: String(port) }),
+  startRetryNoGate: "The model gate will be off.",
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
@@ -387,6 +395,7 @@ export const unavailableArea = localized({
   energy: ["Energy telemetry is unavailable for this node.", "Select a node that reports power and temperature."],
   labs: ["Labs controls are unavailable on this node.", "Select a node that exposes experimental features."],
   audit: ["Audit search is unavailable on this node.", "Select the primary to query the fleet audit log."],
+  traces: ["Telemetry is off on the primary, so no traces are shown.", "Turn on telemetry in the primary's configuration, then open Admin again."],
   developer: ["Developer requires an enabled source checkout.", "On a source-capable node, enable Developer in Settings."],
 } as const satisfies Record<Area, readonly [string, string]> & Record<string, string | readonly [string, string]>);
 

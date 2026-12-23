@@ -256,13 +256,13 @@ describe("end-to-end cloud lifecycle over loopback HTTP", () => {
 });
 
 describe("the list of earlier tasks", () => {
-  const list = async (reply: { status: number; body: unknown } | Error, switchOn = true) => {
+  const list = async (reply: { status: number; body: unknown } | Error, switchOn = true, cursor: string | null = null) => {
     const { home, codexHome } = makeHome(`[features]\nremote_sessions = ${switchOn}\n`, { OPENAI_API_KEY: "tok-1" });
-    const transport = vi.fn(async () => {
+    const transport = vi.fn(async (_request: { url: string }) => {
       if (reply instanceof Error) throw reply;
       return { status: reply.status, body: JSON.stringify(reply.body) };
     });
-    return { answer: await listCloudTasks(codexHome, home, { env: {}, httpTransport: transport }), transport };
+    return { answer: await listCloudTasks(codexHome, home, cursor, { env: {}, httpTransport: transport }), transport };
   };
   const row = (id: unknown, turn_status: string, more: object = {}) => ({
     id, title: `Title of ${String(id)}`, task_status_display: { environment_label: "Alpha", latest_turn_status_display: { turn_status } }, ...more,
@@ -272,18 +272,32 @@ describe("the list of earlier tasks", () => {
     const { answer } = await list({ status: 200, body: { items: [
       row("task_2", "in_progress"), row("../x", "completed"), null, row("task_0", "completed", { archived: true }), row("task_1", "completed", { title: " ", task_status_display: null }),
     ], cursor: "20" } });
-    expect(answer).toEqual({ enabled: true, error: null, tasks: [
+    expect(answer).toEqual({ enabled: true, error: null, cursor: "20", tasks: [
       { id: "task_2", title: "Title of task_2", environmentLabel: "Alpha", status: "in_progress" },
       { id: "task_1", title: "task_1", environmentLabel: "", status: "pending" },
     ] });
   });
 
   it("answers with the reason when the primary refuses or cannot be reached, and asks nothing while switched off", async () => {
-    expect((await list({ status: 401, body: { error: { message: "Sign in again." } } })).answer).toEqual({ enabled: true, tasks: [], error: "Sign in again." });
+    expect((await list({ status: 401, body: { error: { message: "Sign in again." } } })).answer).toEqual({ enabled: true, tasks: [], cursor: null, error: "Sign in again." });
     expect((await list(new Error("The primary node could not be reached."))).answer.error).toBe("The primary node could not be reached.");
     const off = await list({ status: 200, body: { items: [row("task_1", "completed")] } }, false);
-    expect(off.answer).toEqual({ enabled: false, tasks: [], error: null });
+    expect(off.answer).toEqual({ enabled: false, tasks: [], cursor: null, error: null });
     expect(off.transport).not.toHaveBeenCalled();
+  });
+
+  it("asks for the page the primary's cursor names, and says when there is none after it", async () => {
+    const page = (cursor: unknown) => ({ status: 200, body: { items: [row("task_1", "completed")], cursor } });
+    const asked = async (from: string | null, next: unknown) => {
+      const { answer, transport } = await list(page(next), true, from);
+      return [new URL(transport.mock.calls[0][0].url).search, answer.cursor];
+    };
+    expect(await asked(null, "20")).toEqual(["?limit=20", "20"]);
+    expect(await asked("20", "40")).toEqual(["?limit=20&cursor=20", "40"]);
+    expect(await asked("40", null)).toEqual(["?limit=20&cursor=40", null]);
+    expect(await asked("a&limit=1", "b")).toEqual(["?limit=20&cursor=a%26limit%3D1", "b"]);
+    // A page that names itself, or no page at all, is not offered.
+    for (const next of ["20", "", 40, undefined, "x".repeat(257)]) expect((await asked("20", next))[1]).toBeNull();
   });
 
   it("a task opened from the list keeps its branch unknown", async () => {

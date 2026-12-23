@@ -123,6 +123,15 @@ class PublicWebCertificate:
         )
         return issued
 
+    def due(self, name: str, *, staging: bool = False) -> bool:
+        """Whether a certificate has to be asked for: none is kept, or its renewal is due.
+
+        Turning the page off and on again keeps the certificate: the authority issues only a few a
+        week for one name.
+        """
+        window = self._window(name, staging=staging)
+        return window is None or renew_due(window, int(self.clock()))
+
     def renew_if_due(self, name: str, *, staging: bool = False) -> str:
         """`kept`, `renewed`, `refused` (air-gapped) or `failed`; a failure keeps the old certificate."""
         now = int(self.clock())

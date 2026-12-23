@@ -87,12 +87,20 @@ const journey = (kind: "admin" | "user") => async (): Promise<void> => {
 test("the packaged app signs in and out as an admin; a wrong password does not", journey("admin"));
 test("the packaged app signs in and out as a user; a wrong password does not", journey("user"));
 
-test("the packaged app does not sign in with the one-time password of an admin's reset", async () => {
+test("the packaged app takes the one-time password of an admin's reset only for choosing a new one", async () => {
   test.setTimeout(240_000);
   app = await startApp(url);
   const { page } = app;
   await expect(page.locator("#account-username")).toBeVisible({ timeout: 90_000 });
   await sendSignIn(page, read("reset-user"), read("reset-pass"));
-  await expect(form(page).getByRole("alert")).toContainText("must be changed first", { timeout: 60_000 });
+  // Not a session: the form stays and asks for the new password, twice.
+  await expect(page.locator("#account-confirm")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator("#account-password")).toHaveValue("");
   await expect(form(page)).toHaveCount(1);
+
+  const chosen = `chosen-${read("reset-pass")}`;
+  await page.locator("#account-password").fill(chosen);
+  await page.locator("#account-confirm").fill(chosen);
+  await form(page).locator("button[type=submit]").click();
+  await expectSignedInAs(page, read("reset-user"));
 });

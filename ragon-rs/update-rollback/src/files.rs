@@ -69,7 +69,7 @@ struct SavedFile {
     access: String,
 }
 
-fn at(path: &Path, error: impl std::fmt::Display) -> String {
+pub(crate) fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
 }
 
@@ -500,9 +500,14 @@ impl Drop for Lock {
 
 /// Take a lock without waiting.
 pub(crate) fn lock(path: &Path) -> Result<Lock> {
-    let file = os::private(OpenOptions::new().create(true).truncate(false).write(true))
-        .open(path)
-        .map_err(|error| at(path, error))?;
+    take(open_lock(path).map_err(|error| at(path, error))?, path)
+}
+
+pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
+    os::private(OpenOptions::new().create(true).truncate(false).write(true)).open(path)
+}
+
+pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
     match file.try_lock() {
         Ok(()) => Ok(Lock(file)),
         Err(TryLockError::WouldBlock) => {

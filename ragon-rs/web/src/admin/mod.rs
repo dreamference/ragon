@@ -41,6 +41,7 @@ mod rest;
 pub mod runtime;
 mod seams;
 mod text;
+mod traces;
 pub mod warm_worker;
 mod wire_json;
 
@@ -1453,6 +1454,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         }
         return rest::command(&server, &caller, &headers, &head.uri, op, node, body).await;
     }
+    if let Some((op, params)) = &fixed
+        && traces::handles(&op.id)
+    {
+        return traces::serve(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default(), params.id).await;
+    }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
         let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
@@ -1996,6 +2002,7 @@ async fn status_facts(server: &Arc<Server>, caller: &Caller, question: &ask::Que
                 let read = match tokio::time::timeout_at(limit, runner.run(request)).await {
                     Ok(RunAnswer::Done { result }) => ask::Read::Answer(result),
                     Ok(RunAnswer::Failed { reason }) => ask::Read::Refused(reason),
+                    Ok(RunAnswer::Busy) => ask::Read::Refused(text::say(text::MEMBER_BUSY, &[])),
                     _ => ask::Read::Unanswered,
                 };
                 ask::status_facts(&node, action, &read, &audit::stamp(server.admin.clock.now()))
@@ -2143,6 +2150,9 @@ fn nodes(server: &Server) -> Response {
     let ask_mode = if server.admin.parts().ask_acting { "acting" } else { "advisor" };
     let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now), "askMode": ask_mode });
     drop(state);
+    if server.telemetry.store().is_some() {
+        body["telemetry"] = Value::Bool(true);
+    }
     if let Some((folder, name)) = server.public_certificate.get() {
         if let Some(warning) = crate::public_cert::banner(folder, name, now) {
             body["publicCertificateWarning"] = Value::String(warning.text);
@@ -2338,6 +2348,35 @@ fn sanitize_certificate_row(
     }))
 }
 
+/// The most days of a key's use that are passed on: what the node keeps.
+const KEY_USAGE_DAYS: usize = 90;
+
+/// A key's counted use by UTC day (RAGON_CLAUDE_API CL-47), of a node that counts it; None without
+/// one whole row. A row passes only when it is a date and three counts.
+fn sanitize_key_usage(raw: Option<&Value>) -> Option<Vec<Value>> {
+    let rows: Vec<Value> = raw?
+        .as_array()?
+        .iter()
+        .filter_map(|row| {
+            let day = row.get("day")?.as_str()?;
+            let count = |name: &str| row.get(name).and_then(Value::as_u64);
+            let dated = day.len() == 10
+                && day.bytes().enumerate().all(|(at, byte)| match at {
+                    4 | 7 => byte == b'-',
+                    _ => byte.is_ascii_digit(),
+                });
+            dated.then_some(json!({
+                "day": day,
+                "requests": count("requests")?,
+                "inputTokens": count("input_tokens")?,
+                "outputTokens": count("output_tokens")?,
+            }))
+        })
+        .take(KEY_USAGE_DAYS)
+        .collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
 fn sanitize_regular_keys(fields: &serde_json::Map<String, Value>) -> (Vec<Value>, bool) {
     if fields.get("regularKeysUnavailable").and_then(Value::as_bool) == Some(true)
         || fields.get("keysUnavailable").and_then(Value::as_bool) == Some(true)
@@ -2420,6 +2459,9 @@ fn sanitize_regular_keys(fields: &serde_json::Map<String, Value>) -> (Vec<Value>
                 "status": "active",
                 "revocable": true,
             }));
+            if let (Some(usage), Some(Value::Object(key))) = (sanitize_key_usage(map.get("usage")), out.last_mut()) {
+                key.insert("usage".into(), Value::Array(usage));
+            }
         } else {
             let Some(account_id) = map.get("accountId").and_then(Value::as_str) else {
                 return (Vec::new(), true);
@@ -2733,6 +2775,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                     None => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
                 }
             }
+            RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2807,6 +2850,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
             RunAnswer::Failed { reason } if known_unavailable_failure_code(&reason).is_some() => {
                 answer(StatusCode::OK, json!({ "items": [] }))
             }
+            RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
         };
@@ -2848,6 +2892,7 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
                 None => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
             }
         }
+        RunAnswer::Busy => failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
         RunAnswer::Unavailable => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
         _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
     }
@@ -4032,17 +4077,18 @@ async fn run(
             }
             answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
         }
-        RunAnswer::Unavailable => {
+        RunAnswer::Busy | RunAnswer::Unavailable => {
+            let busy = matches!(outcome, RunAnswer::Busy);
             release();
             if remember {
                 admin.state().forget(&receipt_actor, &nonce);
             }
             settle(ClaimPhase::Retryable, None, None);
             if let Some((id, _)) = &ask {
-                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: String::new() });
+                admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Failed { summary: if busy { text::say(text::MEMBER_BUSY, &[]) } else { String::new() } });
             }
             write("failed", None);
-            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+            failure(StatusCode::SERVICE_UNAVAILABLE, if busy { text::MEMBER_BUSY } else { text::NOT_READY }, json!({}))
         }
     }
 }
@@ -4105,6 +4151,33 @@ mod tests {
         let result = move_result(json!({"ok": true, "summary": "Moved.", "primary": "n2", "steps": [step], "manual": []}));
         assert_eq!(result["summary"], "Moved.");
         assert_eq!(result["move"], json!({"ok": true, "primary": "n2", "steps": [step], "manual": []}));
+    }
+
+    #[test]
+    fn a_keys_counts_pass_the_allowlist_and_nothing_else_of_them_does() {
+        let day = json!({"day": "2026-12-22", "requests": 3, "input_tokens": 300, "output_tokens": 60, "key": "sk-ragon-secret"});
+        let keys = |usage: Value| {
+            let id = "a".repeat(32);
+            let row = json!({
+                "selector": format!("{id}:{id}"), "accountId": id, "username": "ana", "keyId": id, "name": "work",
+                "status": "active", "usage": usage,
+            });
+            let fields = json!({"regularKeys": [row]});
+            let (rows, unavailable) = sanitize_regular_keys(fields.as_object().unwrap());
+            assert!(!unavailable && rows.len() == 1);
+            rows[0].clone()
+        };
+        let passed = json!({"day": "2026-12-22", "requests": 3, "inputTokens": 300, "outputTokens": 60});
+        assert_eq!(keys(json!([day]))["usage"], json!([passed]));
+        let odd = json!([
+            day, 3, {"day": "2026-12-22"}, {"day": "<b>today</b>", "requests": 1, "input_tokens": 1, "output_tokens": 1},
+            {"day": "2026-12-22", "requests": -1, "input_tokens": 1, "output_tokens": 1},
+        ]);
+        assert_eq!(keys(odd)["usage"], json!([passed]));
+        for none in [json!([]), json!("x"), json!(null), json!([{"day": "2026-12-22"}])] {
+            assert!(keys(none).get("usage").is_none());
+        }
+        assert_eq!(keys(Value::Array(vec![day; 200]))["usage"].as_array().unwrap().len(), KEY_USAGE_DAYS);
     }
 
     #[test]

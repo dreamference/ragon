@@ -731,6 +731,60 @@ pub fn sealed_in(dir: &Path, pid: u32) -> bool {
         .any(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| text.trim() == own))
 }
 
+/// The `config` entry with which `ragon web` tells the shared app-server that a thread belongs to a
+/// phone bridge and may have the browser tools (BROWSER_USE §15.2 BR-8).
+pub const PHONE_BROWSER_CONFIG: &str = "ragon_phone_browser";
+
+/// The start of the name of a bridge mark: `<this>-<thread>`, beside the seals.
+const BRIDGE_MARK: &str = "ragon-bridge-thread";
+
+/// Where the phone bridge marks the threads whose turn it is running: the runtime directory, which
+/// a sandboxed command cannot write; where there is none (macOS), the Ragon home.
+pub fn bridge_marks_dir(codex_home: &Path) -> PathBuf {
+    runtime_dir().unwrap_or_else(|| codex_home.to_path_buf())
+}
+
+fn bridge_mark(dir: &Path, thread: &str) -> Option<PathBuf> {
+    let named = !thread.is_empty()
+        && thread.len() <= 64
+        && thread.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    named.then(|| dir.join(format!("{BRIDGE_MARK}-{thread}")))
+}
+
+/// Marks `thread` in `dir` as one whose running turn came from a phone. `proof` is a fresh secret:
+/// the browser takes an approval only with it, so only the bridge that wrote the mark can approve.
+pub fn mark_bridge_thread(dir: &Path, thread: &str, proof: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = bridge_mark(dir, thread)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a thread id"))?;
+    // A mark left by a bridge that was stopped mid-turn holds a proof nobody has any more.
+    match std::fs::remove_file(&path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&path)?.write_all(proof.as_bytes())
+}
+
+/// Removes the mark when the bridge's turn is over.
+pub fn unmark_bridge_thread(dir: &Path, thread: &str) {
+    if let Some(path) = bridge_mark(dir, thread) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The proof in `thread`'s mark; None when no phone turn runs in it or the mark cannot be read.
+pub fn bridge_proof(dir: &Path, thread: &str) -> Option<String> {
+    let path = bridge_mark(dir, thread)?;
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read_to_string(path).ok().filter(|proof| proof.len() >= 32)
+}
+
 /// Whether `id` may name a seal: ids are UUIDs, as for [`session_file`].
 fn seal_file_name(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -917,6 +971,11 @@ fn resolve_in_with(
     )
 }
 
+/// Whether a session that works in `cwd` must have no network.
+pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
+    resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
+}
+
 /// Resolves the level for a command the agent runs, from the ids Codex puts in its environment:
 /// the thread's own, then the root session's, so a subagent without a file of its own takes its
 /// parent's.
@@ -938,10 +997,16 @@ pub fn sealed_for_command() -> bool {
 /// §7.3). `get` looks a variable up in that map; the level variable falls back to this process's,
 /// which the command inherits.
 pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    sealed_for_env_in(get, &cwd)
+}
+
+/// Resolves the command's air-gap level before spawn, relative to its sandbox policy directory.
+pub fn sealed_for_env_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     let thread = get("CODEX_THREAD_ID").unwrap_or_default();
     let session = get("CODEX_SESSION_ID").unwrap_or_default();
     let environment = get(ENV_VAR).or_else(|| std::env::var(ENV_VAR).ok());
-    resolve_with(&[thread.as_str(), session.as_str()], environment).level == Level::On
+    resolve_in(&[thread.as_str(), session.as_str()], environment, cwd).level == Level::On
 }
 
 /// Whether a command Codex would run in its read-only sandbox gets the network. Sandboxed commands
@@ -951,8 +1016,14 @@ pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
 /// the command's environment as `get`, as [`sealed_for_env`] takes it. Not at `on`, and not when the
 /// user said no network ([`READ_ONLY_NETWORK_ENV_VAR`] in this process's environment).
 pub fn read_only_network(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    read_only_network_in(get, &cwd)
+}
+
+/// [`read_only_network`] for a command whose sandbox policy directory is `cwd`.
+pub fn read_only_network_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     read_only_network_allowed(std::env::var(READ_ONLY_NETWORK_ENV_VAR).ok().as_deref())
-        && !sealed_for_env(get)
+        && !sealed_for_env_in(get, cwd)
 }
 
 /// Whether [`READ_ONLY_NETWORK_ENV_VAR`]'s value leaves the read-only sandbox its network: anything
@@ -1206,6 +1277,43 @@ pub fn validate_cloud_tasks_base_url(input: &str) -> Result<String, &'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bridge_mark_holds_its_proof_until_the_turn_ends() {
+        let dir = std::env::temp_dir().join(format!("ragon-bridge-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = ("a".repeat(64), "b".repeat(64));
+        assert_eq!(bridge_proof(&dir, "th-1"), None);
+        mark_bridge_thread(&dir, "th-1", &first).unwrap();
+        assert_eq!(bridge_proof(&dir, "th-1"), Some(first));
+        assert_eq!(bridge_proof(&dir, "th-2"), None);
+        // The next turn's mark replaces the last one's proof.
+        mark_bridge_thread(&dir, "th-1", &second).unwrap();
+        assert_eq!(bridge_proof(&dir, "th-1"), Some(second.clone()));
+        unmark_bridge_thread(&dir, "th-1");
+        assert_eq!(bridge_proof(&dir, "th-1"), None);
+        for odd in ["", "../x", "a/b", "a b", &"x".repeat(65)] {
+            assert!(mark_bridge_thread(&dir, odd, &second).is_err(), "{odd:?}");
+        }
+        // A mark without a real proof lets nothing through.
+        mark_bridge_thread(&dir, "th-3", "").unwrap();
+        assert_eq!(bridge_proof(&dir, "th-3"), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            mark_bridge_thread(&dir, "th-4", &second).unwrap();
+            let mark = bridge_mark(&dir, "th-4").unwrap();
+            assert_eq!(std::fs::metadata(&mark).unwrap().permissions().mode() & 0o777, 0o600);
+            // A link is not a mark, and marking replaces the link, not what it points at.
+            let linked = bridge_mark(&dir, "th-5").unwrap();
+            std::os::unix::fs::symlink(&mark, &linked).unwrap();
+            assert_eq!(bridge_proof(&dir, "th-5"), None);
+            mark_bridge_thread(&dir, "th-5", &"c".repeat(64)).unwrap();
+            assert_eq!(bridge_proof(&dir, "th-4"), Some(second));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn config(path: &str, text: &str) -> (PathBuf, String) {
         (PathBuf::from(path), text.to_string())

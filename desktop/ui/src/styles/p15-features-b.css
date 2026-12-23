@@ -284,6 +284,9 @@ button.worked-for:hover { background: none; color: var(--text); }
 /* The tab area's New tab menu (TabArea.tsx, DESKTOP §16 B28). */
 .new-tab { position: relative; display: inline-flex; }
 .new-tab-menu { left: 0; right: auto; min-width: 140px; }
+/* In the header of a home screen it is the last control: a rounder button, its menu inside the window. */
+.bar .new-tab > button.icon { border-radius: 12.5px; }
+.bar .new-tab-menu { inset-inline: auto 0; }
 .tab-body .terminal-host { height: 100%; }
 /* Files from answers (AskFiles.tsx, DESKTOP §16 B30). */
 .dialog.ask-files { width: min(640px, 92vw); max-height: 80vh; display: flex; flex-direction: column; }

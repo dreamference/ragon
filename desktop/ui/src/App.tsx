@@ -15,7 +15,7 @@ import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseN
 import * as bridge from "./bridge";
 import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { StartRow, type StartNode } from "./StartRow";
+import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
@@ -67,7 +67,7 @@ import { continueInProject, continueTargets, type ContinueTarget } from "./conti
 import { artifactKind, createdArtifacts } from "./artifacts";
 import { keptQuestions, transcript } from "./recall";
 import { FileSearch } from "./FileSearch";
-import { TabArea } from "./TabArea";
+import { NewTabMenu, TabArea, type NewTabChoices } from "./TabArea";
 import { PR_TAB, REVIEW_TAB, fileTab, previewTab, surfaceOf, tabbedTerminals, terminalTab, withTab, withoutTab, type WorkspaceTab } from "./tabs";
 import { TerminalView } from "./TerminalView";
 import { PreviewTab } from "./PreviewTab";
@@ -76,7 +76,7 @@ import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
-import { AutomationsPanel } from "./AutomationsPanel";
+import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
@@ -272,6 +272,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The chats were read once: until then the sidebar draws the outline of its rows. */
   const [chatsRead, setChatsRead] = useState(false);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [approveForMe, setApproveForMe] = useState(false);
@@ -605,7 +606,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
   const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
-  const [cloudTasks, setCloudTasks] = useState<bridge.CloudTaskRow[]>([]);
+  const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
@@ -730,6 +731,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setServedModel(started.served_model);
       setAskRoot(started.ask_root ?? null);
       setSlowerMode(started.slower_mode ?? null);
+      if (started.update_version) setUpdateVersion(started.update_version);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
@@ -885,8 +887,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }),
       message: (message) => client.receive(message),
       stderr: (line) => dispatch({ type: "stderr", line }),
+      desktopUpdate: setUpdateVersion,
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
+        setUpdateVersion(null);
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
@@ -3333,6 +3337,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       event.preventDefault();
       setSettingsPage("general");
       setSettingsOpen((open) => !open);
+    } else if (event.key === "Escape" && event.defaultPrevented) {
+      // A menu over the page took it: the page stays.
     } else if (event.key === "Escape" && escapeLayerOpen) {
       closeEscapeLayers();
     } else if (event.key === "Escape" && choice.ids.length) {
@@ -3397,10 +3403,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
     void Promise.all([
       bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
-      bridge.cloud.tasks().catch((error) => ({ enabled: true, tasks: [], error: reason(error) })),
+      bridge.cloud.tasks().catch((error) => ({ enabled: true, ...NO_CLOUD_TASKS, error: reason(error) })),
     ]).then(([envs, tasks]) => {
       setCloudEnvs(envs.enabled ? envs.environments : []);
-      setCloudTasks(tasks.enabled ? tasks.tasks : []);
+      setCloudTasks(tasks.enabled ? tasks : NO_CLOUD_TASKS);
       setCloudError(
         envs.enabled && envs.error ? `Cloud is not available: ${envs.error}` : tasks.enabled && tasks.error ? `Earlier cloud tasks could not be read: ${tasks.error}` : null,
       );
@@ -3408,6 +3414,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
       }
     });
+  };
+  const olderCloudTasks = (cursor: string) => {
+    const failed = (reason: string) => setCloudError(`Earlier cloud tasks could not be read: ${reason}`);
+    bridge.cloud.tasks(cursor).then((more) => {
+      if (more.error) return failed(more.error);
+      setCloudError(null);
+      setCloudTasks((list) => (more.enabled ? withOlderTasks(list, cursor, more) : NO_CLOUD_TASKS));
+    }).catch((error) => failed(error instanceof Error ? error.message : String(error)));
   };
   /** Opens an earlier cloud task: read first, so the view never shows an empty answer for a finished one. */
   const openCloudTask = (row: bridge.CloudTaskRow) => {
@@ -3634,7 +3648,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(selectedRepo) }] : []),
     ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
-  ];
+  ].map((space) => ({ ...space, open: () => { setSettingsOpen(false); space.open(); } }));
+  const newTab: NewTabChoices = { terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null };
   const nodeLine = (() => {
     const load = workingCount(state);
     const slower = slowerModeLabel(slowerMode);
@@ -3687,7 +3702,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" aria-label={desktopText("chats")}>
-        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
@@ -3939,6 +3954,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             })} />
           ) : null}
           {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {!selected && canCompose && !incognitoShown && !showWorkspaceTabs && !POPOUT && !IN_EDITOR ? <NewTabMenu {...newTab} iconSize={16} /> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
@@ -3962,6 +3978,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
 
+        {HOST === "electron" && updateVersion && !POPOUT ? (
+          <div className="notice restore-notice" role="status">
+            Ragon {updateVersion} is available. Quit Ragon, then run <code>ragon update</code> in a terminal.
+            <button type="button" className="link-button" onClick={() => void copyText("ragon update").then((copied) => {
+              if (copied) notice("Update command copied.");
+            })}>Copy update command</button>
+          </div>
+        ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
@@ -4168,8 +4192,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
             cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
             cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
-            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks : []}
+            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks.tasks : []}
             onCloudTask={openCloudTask}
+            onMoreCloudTasks={view === "work" && HOST === "electron" && cloudTasks.cursor !== null ? () => olderCloudTasks(cloudTasks.cursor!) : null}
             cloudError={view === "work" && HOST === "electron" ? cloudError : null}
             onCloudEnvironment={(env) =>
               setNewChoice((current) => ({
@@ -4320,7 +4345,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (tab?.kind === "terminal") closeTerminal(tab.processId);
           closeTabKey(key);
         }}
-          onNewTab={{ terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null }}
+          onNewTab={newTab}
           workspaceLayout={prefs.layout} setWorkspaceLayout={(layout) => updatePrefs({ layout })}
           treeShown={paneTree} onToggleTree={composeRoot ? () => (view === "ask" ? setAskTree : setTreeShown)((shown) => !shown) : null}
           tree={paneTree && composeRoot ? (
@@ -4401,7 +4426,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
               defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
               permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
-          ) : null}
+          ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}

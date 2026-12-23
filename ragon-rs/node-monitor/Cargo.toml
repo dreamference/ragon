@@ -23,6 +23,7 @@ name = "ragon-node-monitor"
 path = "src/main.rs"
 
 [dependencies]
+ragon-log = { path = "../log" }
 ragon-monitor = { path = "../monitor" }
 serde = { version = "1", features = ["derive"] }
 libc = "0.2.182"

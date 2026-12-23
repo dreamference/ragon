@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = (ROOT / "install.ps1").read_text(encoding="utf-8")
 HARNESS = ROOT / "tests" / "windows" / "install-wsl.tests.ps1"
+OFF, ON = "$WslOffered = $false\n", "$WslOffered = $true\n"
 
 
 def _at(text: str, needle: str, start: int = 0) -> int:
@@ -146,12 +147,63 @@ def test_the_powershell_harness_passes_under_powershell_7() -> None:
         ("", "", False),
         ("0.9.11", "", False),
         ("v0.9.11-beta.1", "0", False),
-        ("0.9.10", "1", False),
         ("", "1", True),
         ("0.9.11", "1", True),
     ],
 )
 def test_whatif_entry_point_is_offline_and_read_only(tmp_path, release, opt_in, expect_wsl):
+    """With the WSL part switched on in a copy, as the node proof does; as shipped it refuses."""
+    installer = tmp_path.parent / f"{tmp_path.name}-install.ps1"
+    installer.write_text(INSTALL.replace(OFF, ON) if expect_wsl else INSTALL, encoding="utf-8")
+    done = _run_installer(tmp_path, "-Role node -WhatIf", release, opt_in, installer)
+    assert done.returncode == 0, done.stderr
+    assert ("wsl --import Ragon" in done.stdout) == expect_wsl
+    assert ("one restart" in done.stdout.lower()) == expect_wsl
+    assert "The node, in order" in done.stdout
+    # pwsh itself makes AppData under USERPROFILE on Windows; the script writes nothing.
+    assert [p.name for p in tmp_path.iterdir() if p.name != "AppData"] == []
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="requires PowerShell")
+@pytest.mark.parametrize("release", ["", "0.9.10", "0.9.12"])
+@pytest.mark.parametrize("command", ["-Role node", "-Role node -WhatIf"])
+def test_the_opt_in_is_refused_before_anything_is_read_or_changed(tmp_path, command, release):
+    done = _run_installer(tmp_path, command, release, "1")
+    said = " ".join(done.stdout.split())
+    assert done.returncode != 0
+    assert "this release has no WSL distribution" in said
+    assert "nothing was changed" in said
+    assert "Remove-Item Env:RAGON_ENABLE_WSL" in said
+    for later in ("Dry run", "in order", "fit:", "lookup", "download", "wrote", "Windows features"):
+        assert later not in said + done.stderr
+    assert [p.name for p in tmp_path.iterdir() if p.name != "AppData"] == []
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="requires PowerShell")
+@pytest.mark.parametrize("command", ["-Role client", "-Role node -Uninstall"])
+def test_a_client_and_an_uninstall_are_not_stopped_by_the_opt_in(tmp_path, command):
+    done = _run_installer(tmp_path, command, "0.9.12", "1")
+    assert "WSL distribution" not in done.stdout + done.stderr
+
+
+def test_the_refusal_stands_before_the_preview_and_no_page_offers_the_opt_in() -> None:
+    assert INSTALL.count(OFF) == 1
+    refusal = _at(INSTALL, 'if ($env:RAGON_ENABLE_WSL -eq "1" -and -not $WslOffered')
+    assert refusal < _at(INSTALL, "if ($WhatIf) {")
+    pages = [p for p in (ROOT / "docs").rglob("*.md") if "RAGON_ENABLE_WSL" in p.read_text("utf-8")]
+    assert pages == []
+    help_text = INSTALL[: _at(INSTALL, "param(")]
+    assert "RAGON_ENABLE_WSL" not in help_text
+
+
+def _run_installer(
+    tmp_path: Path,
+    command: str,
+    release: str,
+    opt_in: str,
+    installer: Path = ROOT / "install.ps1",
+) -> subprocess.CompletedProcess[str]:
+    """Runs install.ps1 itself, with everything that looks up, downloads or writes failing."""
     script = r"""
 $ErrorActionPreference = 'Stop'
 function Invoke-RestMethod { throw 'release lookup during preview' }
@@ -161,13 +213,13 @@ function Set-Content { throw 'write during preview' }
 function Enable-WindowsOptionalFeature { throw 'changed Windows features' }
 function Get-WindowsOptionalFeature { @{ State = 'Disabled' } }
 function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
-& $env:INSTALL_TEST_SCRIPT -Role node -WhatIf -Version $env:INSTALL_TEST_VERSION
-"""
+& $env:INSTALL_TEST_SCRIPT COMMAND -Version $env:INSTALL_TEST_VERSION
+""".replace("COMMAND", command)
     env = dict(
         os.environ,
         INSTALL_TEST_VERSION=release,
         RAGON_ENABLE_WSL=opt_in,
-        INSTALL_TEST_SCRIPT=str(ROOT / "install.ps1"),
+        INSTALL_TEST_SCRIPT=str(installer),
         PROCESSOR_ARCHITECTURE="AMD64",
         LOCALAPPDATA=str(tmp_path),
         ProgramData=str(tmp_path),
@@ -177,16 +229,10 @@ function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
         SystemRoot=str(tmp_path),
         DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
     )
-    done = subprocess.run(
+    return subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
         env=env,
         capture_output=True,
         text=True,
         timeout=30,
     )
-    assert done.returncode == 0, done.stderr
-    assert ("wsl --import Ragon" in done.stdout) == expect_wsl
-    assert ("one restart" in done.stdout.lower()) == expect_wsl
-    assert "The node, in order" in done.stdout
-    # pwsh itself makes AppData under USERPROFILE on Windows; the script writes nothing.
-    assert [p.name for p in tmp_path.iterdir() if p.name != "AppData"] == []

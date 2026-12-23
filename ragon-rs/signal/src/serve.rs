@@ -38,6 +38,8 @@ use crate::gate::Verdict;
 use crate::group_turns::Do;
 use crate::group_turns::GroupTurns;
 use crate::groups;
+use crate::strangers;
+use crate::strangers::Strangers;
 use crate::rpc;
 use crate::rpc::Launch;
 use crate::rpc::SignalCli;
@@ -70,18 +72,20 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// How long an answer for someone who is not a named member may take.
+const ANSWER_LIMIT: Duration = Duration::from_secs(180);
 const HELD_MESSAGES: usize = 64;
 const HELD_ENVELOPE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 enum Held {
     Other(Value),
-    Tagged { group: String, sender: String, text: String, timestamp: u64 },
+    Tagged { group: String, sender: String, role: groups::Role, text: String, timestamp: u64 },
 }
 
 // Keep only the authorized question while waiting for the air-gap level.
 // Malformed group envelopes must not fall through to the raw one-to-one queue.
-fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, now: u64) -> Option<Held> {
+fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, strangers: bool, now: u64) -> Option<Held> {
     if count >= HELD_MESSAGES { return None; }
     let own = envelope::OwnAccount { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
     let linked_group = matches!(config.mode, Mode::Linked { .. }) &&
@@ -90,9 +94,9 @@ fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory
         let envelope = envelope::parse(&params, own)?;
         let envelope::Body::Group(message) = envelope.body else { return None };
         let own = groups::Own { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
-        let decision = groups::decide(&groups::Groups::load(dir), memory, true, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
+        let decision = groups::decide(&groups::Groups::load(dir), memory, true, strangers, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
         return match decision {
-            groups::Decision::Turn { group, sender, text, .. } => Some(Held::Tagged { group, sender, text, timestamp: envelope.timestamp }),
+            groups::Decision::Turn { group, sender, role, text, .. } => Some(Held::Tagged { group, sender, role, text, timestamp: envelope.timestamp }),
             _ => None,
         };
     }
@@ -155,6 +159,13 @@ fn reader_discard(state_dir: &Path) -> (HeldSet, crate::rpc::Discard) {
     (held, discard)
 }
 
+/// How a question of someone who may only get answers ended.
+struct Answered {
+    group: String,
+    /// The thread and its answer.
+    result: Result<(String, String), agent::NoAnswer>,
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -205,6 +216,12 @@ struct Daemon {
     group_turns: GroupTurns,
     /// What the bridge sent into groups, and the group messages already handled.
     group_memory: groups::Memory,
+    /// Whether others than the owner and the named members get answers in an allowed group; off
+    /// until `ragon web` says that it is on.
+    strangers_on: bool,
+    /// Their questions, and the links that answer them, each apart from the bridge's own.
+    strangers: Strangers,
+    answering: tokio::task::JoinSet<Answered>,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
     /// The way to the telemetry writer, while `[features] telemetry` is on.
@@ -350,6 +367,9 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         airgap_known: false,
         group_turns: GroupTurns::default(),
         group_memory: groups::Memory::default(),
+        strangers_on: false,
+        strangers: Strangers::default(),
+        answering: tokio::task::JoinSet::new(),
         held: Vec::new(),
         held_attachments,
         night_seen: start.conversation.night_seen.clone(),
@@ -440,7 +460,7 @@ pub(crate) async fn serve_inner(
                     daemon.on_signal(params).await;
                 } else {
                     let downloaded = envelope::attachment_ids(&params);
-                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, now_ms());
+                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, daemon.strangers_on, now_ms());
                     if !matches!(pending, Some(Held::Other(_))) { daemon.forget(&downloaded); }
                     if let Some(message) = pending { daemon.held.push(message); }
                 }
@@ -453,6 +473,7 @@ pub(crate) async fn serve_inner(
             } => {
                 daemon.on_incoming(incoming.unwrap_or(Incoming::Closed)).await;
             }
+            Some(answered) = daemon.answering.join_next() => daemon.on_answered(answered).await,
             _ = tick.tick() => {
                 if daemon.unlinked() {
                     daemon.signal.kill().await;
@@ -514,11 +535,13 @@ impl Daemon {
     /// web` without them leaves the defaults.
     async fn poll_settings(&mut self) {
         if let Ok(settings) = agent::chat_settings(self.config.port, &self.cookie).await {
+            self.bridge.desk_work = settings.desk_work;
             self.bridge.new_thread_after_ms = settings.new_thread_after_ms;
             self.bridge.limits = crate::limits::Limits::from_settings(&settings);
             self.night_reports = settings.night_reports;
             self.automation_reports = settings.automation_reports;
             self.sync_notices = settings.sync_notices;
+            self.strangers_on = settings.strangers;
         }
     }
 
@@ -702,8 +725,11 @@ impl Daemon {
             for held in std::mem::take(&mut self.held) {
                 match held {
                     Held::Other(params) => self.on_signal(params).await,
-                    Held::Tagged { group, sender, text, timestamp } => {
-                        if now_ms().saturating_sub(timestamp) <= crate::gate::STALE_MS && self.group_authorized(&group, &sender) {
+                    Held::Tagged { timestamp, .. } if now_ms().saturating_sub(timestamp) > crate::gate::STALE_MS => {}
+                    Held::Tagged { group, sender, role: groups::Role::AnswersOnly, text, .. } => self.on_stranger(&group, &sender, &text).await,
+                    // Who is no longer named gets nothing for a tag that was held as a member's.
+                    Held::Tagged { group, sender, role: groups::Role::Member, text, .. } => {
+                        if self.group_authorized(&group, &sender) {
                             let todo = self.group_turns.message(&group, &sender, &text);
                             self.carry_out_groups(todo).await;
                         }
@@ -843,13 +869,97 @@ impl Daemon {
         let own = groups::Own { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
         let allowed = groups::Groups::load(&self.state_dir);
         let linked = self.linked();
-        let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
-        if let groups::Decision::Turn { group, sender, text, .. } = decision {
+        let decision = groups::decide(&allowed, &mut self.group_memory, linked, self.strangers_on, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
+        if let groups::Decision::Turn { group, sender, role, text, .. } = decision {
+            if role == groups::Role::AnswersOnly {
+                self.on_stranger(&group, &sender, &text).await;
+                return;
+            }
             let todo = self.group_turns.message(&group, &sender, &text);
             if !todo.is_empty() {
                 self.accepted.insert(Some(group), Instant::now());
             }
             self.carry_out_groups(todo).await;
+        }
+    }
+
+    /// Whether someone who is not a named member may get an answer in this group now.
+    fn answers_allowed(&self, group: &str) -> bool {
+        self.strangers_on && self.linked() && !self.bridge.airgapped() && groups::Groups::load(&self.state_dir).is_allowed(group)
+    }
+
+    /// A tag of someone who may only get answers (GR-9). It never reaches `group_turns` or the
+    /// bridge's own link: neither the group's thread nor a named member's later turn holds it (GR-10).
+    async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
+        if self.answers_allowed(group) {
+            let next = self.strangers.message(group, sender, text, now_ms());
+            self.next_answer(group, next).await;
+        }
+    }
+
+    async fn next_answer(&mut self, group: &str, next: strangers::Next) {
+        match next {
+            strangers::Next::Nothing => {}
+            strangers::Next::Say(line) => self.say_in_group(group, None, line).await,
+            strangers::Next::Ask { group, text } => {
+                let (port, cookie) = (self.config.port, self.cookie.clone());
+                self.answering.spawn(async move {
+                    let result = agent::answer(port, &cookie, &text, ANSWER_LIMIT).await;
+                    Answered { group, result }
+                });
+            }
+        }
+    }
+
+    /// A stranger's question ended: its answer goes into the group, if the group still may have one.
+    async fn on_answered(&mut self, answered: Result<Answered, tokio::task::JoinError>) {
+        let Ok(Answered { group, result }) = answered else {
+            self.strangers.forget();
+            return;
+        };
+        match result {
+            Ok((thread, answer)) => self.say_in_group(&group, Some(&thread), answer.trim()).await,
+            Err(agent::NoAnswer::Sealed) => {}
+            Err(agent::NoAnswer::Failed(error)) => {
+                self.note_error(format!("a question in a Signal group got no answer: {error}"));
+                self.say_in_group(&group, None, "I could not answer that.").await;
+            }
+        }
+        // What waited is dropped with the group or the switch; else the next one is asked.
+        loop {
+            let next = self.strangers.done(&group);
+            if next == strangers::Next::Nothing || self.answers_allowed(&group) {
+                return self.next_answer(&group, next).await;
+            }
+        }
+    }
+
+    /// Text for someone who is not a named member, with the prefix on every part; `thread` is where
+    /// it came from. Each part asks again whether it may go.
+    async fn say_in_group(&mut self, group: &str, thread: Option<&str>, text: &str) {
+        for part in crate::group_turns::answer_parts(text) {
+            if let Some(thread) = thread
+                && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false)
+            {
+                return;
+            }
+            if !self.answers_allowed(group) || !self.send_group_part(group, &part).await {
+                return;
+            }
+        }
+    }
+
+    /// Sends one part into a group and remembers it as the bridge's; whether it went.
+    async fn send_group_part(&mut self, group: &str, part: &Styled) -> bool {
+        match self.signal.call("send", rpc::group_send_params(group, part)).await {
+            Ok(result) => {
+                self.group_memory.note_sent(group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms));
+                true
+            }
+            Err(err) => {
+                self.note_error(format!("could not send to a Signal group: {err}"));
+                false
+            }
         }
     }
 
@@ -885,13 +995,7 @@ impl Daemon {
                             break;
                         }
                         if !self.group_authorized(&group, &sender) { break; }
-                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
-                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
-                            Err(err) => {
-                                self.note_error(format!("could not send to a Signal group: {err}"));
-                                break;
-                            }
-                        }
+                        if !self.send_group_part(&group, &part).await { break; }
                     }
                 }
                 Do::Respond { id, result } => {
@@ -1159,6 +1263,7 @@ impl Daemon {
                 }
             }
             Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": ["automation_update"] }), Pending::OpenThread).await,
+            Action::StartDeskThread => self.request("thread/start", json!({ "prompt": "desk-work" }), Pending::OpenThread).await,
             Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
@@ -1516,15 +1621,21 @@ mod tests {
         let mut memory = groups::Memory::default();
         let mut msg = json!({"envelope":{"timestamp":10,"sourceUuid":"own","dataMessage":{"groupInfo":{"groupId":"room"},
             "message":"chatter","attachments":[{"id":"private-file","contentType":"image/png"}]}}});
-        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, false, 11).is_none());
         msg["envelope"]["dataMessage"]["mentions"] = json!([{"uuid":"own"}]);
         msg["envelope"]["dataMessage"]["message"] = json!("question");
-        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, 11).is_none());
-        let Some(Held::Tagged { group, sender, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11) else { panic!("no tagged question") };
+        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, false, 11).is_none());
+        let Some(Held::Tagged { group, sender, role: groups::Role::Member, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, false, 11) else { panic!("no tagged question") };
         assert_eq!((group.as_str(), sender.as_str(), text.as_str(), timestamp), ("room","own","question",10));
+        // Someone who is not named is held with that role, and only while such tags get answers.
+        msg["envelope"]["sourceUuid"] = json!("someone");
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, false, 11).is_none());
+        let held = hold_message(msg.clone(), 0, &config, &dir, &mut memory, true, 11);
+        assert!(matches!(held, Some(Held::Tagged { role: groups::Role::AnswersOnly, .. })), "{held:?}");
+        msg["envelope"]["sourceUuid"] = json!("own");
         msg["envelope"].as_object_mut().unwrap().remove("timestamp");
-        assert!(hold_message(msg, 0, &config, &dir, &mut memory, 11).is_none());
-        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(msg, 0, &config, &dir, &mut memory, false, 11).is_none());
+        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, false, 11).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1619,6 +1730,9 @@ mod tests {
             airgap_known: true,
             group_turns: GroupTurns::default(),
             group_memory: groups::Memory::default(),
+            strangers_on: false,
+            strangers: Strangers::default(),
+            answering: tokio::task::JoinSet::new(),
             held: Vec::new(),
             held_attachments: HeldSet::default(),
             night_seen: None,
@@ -2166,7 +2280,7 @@ done
         }
         groups::Groups::apply(&state, &groups::Change::AddMember { group: "named", user: "friend" }).unwrap();
         groups::Groups::apply(&state, &groups::Change::AddMember { group: "stale", user: "friend" }).unwrap();
-        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), text: "question".into(), timestamp });
+        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), role: groups::Role::Member, text: "question".into(), timestamp });
         // One tag per round, so each effect shows alone. "removed": the sender was named when the tag
         // was held and is not now; "gone": the group is no longer allowed.
         let cases = [

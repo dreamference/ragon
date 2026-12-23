@@ -277,13 +277,17 @@ ragon cloud list
 ragon apply <task_id>
 ```
 
-To include uncommitted changes when submitting a cloud task, enable the default-off switch in
+To run several attempts of a cloud task or to include uncommitted changes, enable the default-off switch in
 `~/.local/state/dreamference/model-gate/config.toml` on the primary:
 
 ```toml
 [features]
 remote_sessions = true
 ```
+
+`ragon cloud exec --attempts 2` runs the task twice, up to four times. `ragon cloud` opens the task
+list; in a task with several attempts, Tab and Shift+Tab move between them. While the switch is off,
+only the first attempt is shown.
 
 Set `CODEX_STARTING_DIFF` to a Git patch against the target branch when running
 `ragon cloud exec`. The patch can be up to 128 KiB within the request size limit. The node applies
@@ -312,18 +316,22 @@ The primary's web server has a small page for a phone: it lists your sessions, a
 answers its approvals and starts a cloud task. It is off until you switch it on, on the primary:
 
 ```bash
-touch ~/.ragon/web/phone-page     # switch the page on; delete the file to switch it off
+ragon web phone on      # switch the page on and show where to open it; `off` switches it off
 ```
 
 Open `/phone` at the address of your [Web UI](../apps/web.md) and sign in with your Ragon account. To
 start a cloud task, enter the environment's id from `ragon-admin cloud environments list` and run `ragon login`
 on the primary once with the same account: the page sends the task with the primary's own sign-in, not
-with the phone's.
+with the phone's, and the primary renews that sign-in when it has expired.
 
 Over the internet the page stays closed unless you also create `~/.ragon/web/phone-internet`. Anyone
 who can sign in to your account can then do from there what they can do at home, approvals included.
-If the primary's gate does not listen on port 8000, write its address on that machine, such as
-`127.0.0.1:8100`, to `~/.ragon/web/phone-primary`.
+
+If the primary's gate does not listen on port 8000, name its address on that machine:
+
+```bash
+ragon web phone on --primary 127.0.0.1:8100     # `--primary default` goes back to port 8000
+```
 
 ## What does this change about privacy?
 

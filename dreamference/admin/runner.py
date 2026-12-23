@@ -116,6 +116,8 @@ PURE_INSTRUCTION_READS: Final[frozenset[str]] = frozenset(
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
+SERVER_START_ACTION: Final[str] = "server.start"
+MAX_TCP_PORT: Final[int] = 65535
 DASHBOARD: Final[str] = "dashboard.summary"
 METRICS_HISTORY: Final[str] = "metrics.history"
 FLEET_TAG_SET: Final[str] = "fleet.tag.set"
@@ -241,6 +243,11 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
 )
 LINUX_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"backup.set", "audit.egress"})
 AUDIT_EGRESS: Final[str] = "audit.egress"
+# Switches an action always sets: a readable report, and no second question after the password.
+ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
+    AUDIT_EGRESS: ("json",),
+    "node.remove": ("yes",),
+}
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
 CLAUDE_MODE: Final[str] = "claude"
@@ -265,7 +272,6 @@ PICK: Final[str] = "pick:"
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
-        "node.join-code",
         "node.user.invite",
         "node.user.key",
         "node.user.reset",
@@ -851,7 +857,7 @@ class AdminRunner:
                 namespace.compat = CLAUDE_MODE
             else:
                 setattr(namespace, surface, True)
-            namespace.json = True
+        vars(namespace).update(dict.fromkeys(ALWAYS_ON.get(action, ()), True))
         for field, value in inputs.items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 continue
@@ -989,8 +995,7 @@ class AdminRunner:
             shown = SECRET_PLACEHOLDER if kind in ("secret", "secret?") else value
             tokens = cls._tokens(option, shown)
             (words if option.option_strings else positional).extend(tokens)
-        if action == AUDIT_EGRESS:
-            words.append("--json")
+        words.extend(f"--{switch}" for switch in ALWAYS_ON.get(action, ()))
         return shlex.join([*words, *positional])
 
     @classmethod
@@ -1896,6 +1901,8 @@ class AdminRunner:
             else None
         )
 
+        facts: dict[str, Any] = {}
+
         def work(
             inputs: Mapping[str, Any],
             *,
@@ -1917,7 +1924,8 @@ class AdminRunner:
             )
             job_token = cls._job_id.set(job_id)
             try:
-                return cls._run_queued_action(action, inputs)
+                with cls._context_told(action, facts):
+                    return cls._run_queued_action(action, inputs)
             finally:
                 cls._job_id.reset(job_token)
                 cls._step_up.reset(step_token)
@@ -1928,8 +1936,39 @@ class AdminRunner:
             or action in cls.HANDLERS
             or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
         )
-        status = cls.run_job(job_id, work, private_output=private_output)
+        status = cls.run_job(
+            job_id,
+            work,
+            private_output=private_output,
+            facts=facts,
+        )
         return cls._finish_executed_job(job_id, status)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _context_told(action: str, facts: dict[str, Any]) -> Iterator[None]:
+        """While a `server.start` runs, keeps the context it was last told in `facts`, or none.
+
+        The record gets it in the one write that ends the job. Written while the start ran, a later
+        write that failed left the recipe's 196,608 in place of the 65,536 the engine had planned.
+        """
+        if action != SERVER_START_ACTION:
+            yield
+            return
+        from dreamference.admin.jobs import CONTEXT_FIELD
+        from dreamference.vllm_server.vllm_server_manager import CONTEXT_SINK
+
+        def keep(tokens: int | None) -> None:
+            if tokens is None:
+                facts.pop(CONTEXT_FIELD, None)
+            else:
+                facts[CONTEXT_FIELD] = tokens
+
+        token = CONTEXT_SINK.set(keep)
+        try:
+            yield
+        finally:
+            CONTEXT_SINK.reset(token)
 
     @classmethod
     def _finish_executed_job(cls, job_id: str, status: int) -> int:
@@ -1986,6 +2025,7 @@ class AdminRunner:
         function: Callable[..., Mapping[str, Any]],
         *,
         private_output: bool = False,
+        facts: Mapping[str, Any] | None = None,
     ) -> int:
         """Runs a queued action inside the job store's streaming stdout and stderr capture.
 
@@ -1993,6 +2033,7 @@ class AdminRunner:
             job_id: The queued job's id.
             private_output: Keep raw output and exception details out of the job history.
             function: The selected action, called with restored inputs and the progress and log hooks.
+            facts: Record fields the action fills in, written together with the job's end.
 
         Returns:
             The job's exit status.
@@ -2013,7 +2054,7 @@ class AdminRunner:
                     return {"ok": False, "summary": cls._text("exited", code=str(stop.code))}
                 raise RuntimeError(str(stop.code)) from None
 
-        return AdminJobs.execute(job_id, invoke, private_output=private_output)
+        return AdminJobs.execute(job_id, invoke, private_output=private_output, facts=facts)
 
     @classmethod
     def _unsafe_inputs(
@@ -2800,14 +2841,17 @@ class AdminRunner:
     @classmethod
     def server_logs(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Tails bounded Docker lifecycle events, with no request logs or container attributes."""
+        from dreamference.admin import start_failure
         from dreamference.node.node_advertiser import NodeAdvertiser
 
-        port = inputs.get("port") or NodeAdvertiser.model_port()
-        container = f"dreamference-vllm-{port}"
         events = ("start", "stop", "restart", "oom", SERVER_EXIT)
         now = int(time.time())
+        container = ""
         try:
-            result = subprocess.run(
+            # Inside: a configured port nobody can read costs the events, never the known failure.
+            port = inputs.get("port") or NodeAdvertiser.model_port()
+            container = f"dreamference-vllm-{port}"
+            output = start_failure.docker_events(
                 [
                     "docker",
                     "events",
@@ -2823,15 +2867,12 @@ class AdminRunner:
                     "--format",
                     '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
                 ],
-                capture_output=True,
-                text=True,
-                check=True,
                 timeout=5,
             )
-        except (OSError, subprocess.SubprocessError):
-            return {"summary": "Server events unavailable", "fields": {}}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output = None
         tail = []
-        for line in result.stdout.splitlines():
+        for line in (output or "").splitlines():
             name, _, entry = line.partition(" ")
             event, _, exit_code = entry.partition(" ")
             if (
@@ -2840,9 +2881,59 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
+        fields = cls._last_start_failure() if start_failure.recovery_enabled() else {}
+        if output is not None:
+            fields["events"] = tail[-min(inputs["lines"], 100) :]
         return {
-            "summary": "Server events",
-            "fields": {"events": tail[-min(inputs["lines"], 100) :]},
+            "summary": "Server events" if output is not None else "Server events unavailable",
+            "fields": fields,
+        }
+
+    @classmethod
+    def _last_start_failure(cls) -> dict[str, Any]:
+        """Classify the latest failed start from its own bounded log and recorded inputs.
+
+        A container event cannot be tied to one start attempt, so only the attempt's own log names
+        a cause. A recorded port that is no port gives no failure; an omitted one is the CLI's
+        default. Only the cause, the port, the context, the platform's smallest context and the
+        settings a retry repeats leave here; an attempt those cannot describe gets no settings, and
+        a platform that cannot be read gives no smallest context.
+        """
+        from dreamference.admin import start_failure
+        from dreamference.admin.jobs import CONTEXT_FIELD, STATE_FAILED, AdminJobs
+        from dreamference.config.ports import DEFAULT_MODEL_PORT
+        from dreamference.hardware import gpu_platform
+
+        starts = [
+            record for record in AdminJobs.records() if record.get("action") == SERVER_START_ACTION
+        ]
+        # Two starts nothing puts in order (records from before `created_ns`) have no newest one.
+        tied = len({AdminJobs.creation_order(start) for start in starts[:2]}) < len(starts[:2])
+        if not starts or tied or starts[0].get("state") != STATE_FAILED:
+            return {}
+        record = starts[0]
+        try:
+            text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
+        except (OSError, KeyError, ValueError):
+            text = ""
+        inputs = record.get("inputs", {})
+        if not isinstance(inputs, Mapping):
+            return {}
+        attempted = inputs.get("port", DEFAULT_MODEL_PORT)
+        cause = start_failure.classify(text)
+        if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
+            return {}
+        context = start_failure.attempted_context(record.get(CONTEXT_FIELD))
+        settings = start_failure.retry_settings(inputs)
+        smallest = None
+        with contextlib.suppress(OSError, ValueError):
+            smallest = gpu_platform.smallest_context()
+        return {
+            "failure": cause,
+            "failed_port": attempted,
+            **({"failed_context": context} if context is not None else {}),
+            **({"min_context": smallest} if smallest is not None else {}),
+            **({"failed_settings": settings} if settings is not None else {}),
         }
 
     @classmethod

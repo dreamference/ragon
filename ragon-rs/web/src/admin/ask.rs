@@ -4097,6 +4097,10 @@ mod tests {
         // A reviewed flag left out is the ordinary command: force off, the build is not forced.
         let build = checked(reference, &catalogue, &question("developer", "Rebuild the agent."), r#"{"answer":"x","propose":{"action":"codex.build","node":"node-1","inputs":{}}}"#);
         assert_eq!(build.proposal.map(|proposed| proposed.inputs), Some(json!({ "force": false, "noAudit": false })));
+        // A start with the saved settings needs nothing more, and never names the drafter switch: a node from
+        // before that switch refuses the whole start for a field its catalogue does not list.
+        let start = checked(reference, &catalogue, &question("server", "Start the model server on node-1."), r#"{"answer":"x","propose":{"action":"server.start","node":"node-1","inputs":{}}}"#);
+        assert_eq!(start.proposal.as_ref().map(|proposed| proposed.inputs.get("noDraft")), Some(None), "{}", start.body);
         // A benchmark safeguard left out is asked for, never recorded as off (x2-secrev-1473 round 2): validation
         // after set-up and image builds, the run's loop, test and finish guards.
         let bench = question("benchmark", "Start a SWE-bench run.");

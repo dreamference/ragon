@@ -32,6 +32,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
@@ -108,6 +109,10 @@ ERROR_MAX: Final[int] = 500
 
 RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
+# When the record was made, in nanoseconds: two jobs of one second share the same `started`.
+CREATED_FIELD: Final[str] = "created_ns"
+# The context (tokens) a `server.start` was given, written with its end and never before.
+CONTEXT_FIELD: Final[str] = "context"
 BUNDLE_FILE: Final[str] = "bundle.tar.gz"
 BUNDLE_CAP_BYTES: Final[int] = 16 * 1024 * 1024
 SHA256_HEX_LEN: Final[int] = 64
@@ -617,6 +622,15 @@ class AdminJobs:
             return None
         return None
 
+    @staticmethod
+    def creation_order(record: Mapping[str, Any]) -> tuple[str, int]:
+        """Sorts records by when they were made: `started` has one second, `created_ns` splits it.
+
+        A record from before `created_ns` counts as the oldest of its second.
+        """
+        created = record.get(CREATED_FIELD)
+        return str(record.get("started", "")), created if type(created) is int else 0
+
     @classmethod
     def _history_at(cls, store_fd: int | Path) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
         """Return the sorted history and each job's inode-bound prune record name."""
@@ -635,7 +649,7 @@ class AdminJobs:
         # A pending record owns this ID until the original directory has been removed.
         records.update(pending)
         history = sorted(
-            records.values(), key=lambda entry: str(entry[0].get("started", "")), reverse=True
+            records.values(), key=lambda entry: cls.creation_order(entry[0]), reverse=True
         )
         return history, set(pending)
 
@@ -830,6 +844,7 @@ class AdminJobs:
             "inputs": shown,
             "admin": {"id": admin["id"], "username": admin["username"]},
             "started": cls.stamp(),
+            CREATED_FIELD: time.time_ns(),
             "ended": None,
             "state": STATE_QUEUED,
             "stage": "",
@@ -1236,7 +1251,12 @@ class AdminJobs:
 
     @classmethod
     def finish(
-        cls, job_id: str, state: str, result: Mapping[str, Any] | None = None, note: str = ""
+        cls,
+        job_id: str,
+        state: str,
+        result: Mapping[str, Any] | None = None,
+        note: str = "",
+        facts: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Ends an open job; an ended one keeps its state (a cancel is not overwritten).
 
@@ -1245,6 +1265,7 @@ class AdminJobs:
             state: One of the final states.
             result: The result envelope; its `once` field is dropped.
             note: A one-line reason.
+            facts: Record fields that hold only for the ended job, so they share its one write.
 
         Returns:
             Optional[Dict[str, Any]]: The record as it now stands.
@@ -1253,6 +1274,7 @@ class AdminJobs:
         def change(record: dict[str, Any]) -> bool:
             if record.get("state") not in OPEN_STATES:
                 return False
+            record.update(facts or {})
             record.update(state=state, ended=cls.stamp())
             if result is not None:
                 record["result"] = {
@@ -1765,6 +1787,7 @@ class AdminJobs:
         function: Callable[..., Mapping[str, Any]],
         *,
         private_output: bool = False,
+        facts: Mapping[str, Any] | None = None,
     ) -> int:
         """Runs a queued job's function in the unit and records how it ended.
 
@@ -1778,6 +1801,7 @@ class AdminJobs:
             job_id: The job's id.
             private_output: Discard raw output and exception details from result handlers.
             function: `function(inputs, progress=..., log=...)`.
+            facts: Record fields the function fills in while it runs; they join the record with its end.
 
         Returns:
             int: 0 when the job is done, 1 otherwise.
@@ -1807,17 +1831,18 @@ class AdminJobs:
                     result = dict(function(inputs, progress=progress, log=log))
             except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
                 if private_output:
-                    cls.finish(job_id, STATE_FAILED, {"ok": False})
+                    cls.finish(job_id, STATE_FAILED, {"ok": False}, facts=facts)
                     return 1
                 message = cls.scrub(str(error), hidden)
                 log(f"error: {type(error).__name__}: {message}")
-                cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
+                failure = {"ok": False, "error": message[:ERROR_MAX]}
+                cls.finish(job_id, STATE_FAILED, failure, facts=facts)
                 return 1
             # `ok` decides the state and is no secret: a hidden input never rewrites it.
             ok = result.pop("ok", True)
             result = {"ok": ok, **cls.scrub(result, hidden)}
             state = STATE_DONE if ok else STATE_FAILED
-            ended = cls.finish(job_id, state, result)
+            ended = cls.finish(job_id, state, result, facts=facts)
             cls.cap_log(job_id)
             return 0 if ended and ended.get("state") == STATE_DONE else 1
 
@@ -1862,6 +1887,51 @@ class AdminJobs:
                 return cls._cap_log_unlocked(path, cap)
         except OSError:
             return False
+
+    @classmethod
+    def read_log_tail(cls, job_id: str, limit: int) -> str:
+        """Read at most the last limit bytes from this job's regular log file."""
+        name = cls.job_dir(job_id).name
+        # Windows has neither of the first two flags, and would translate line ends without the last.
+        flags = os.O_RDONLY
+        for name_of_flag in ("O_NONBLOCK", "O_NOFOLLOW", "O_BINARY"):
+            flags |= getattr(os, name_of_flag, 0)
+        with (
+            cls._directory_fd(cls.jobs_dir()) as store,
+            cls._directory_fd(name, dir_fd=store) as directory,
+        ):
+            descriptor = (
+                cls._open_plain_file(directory / LOG_FILE, flags)
+                if isinstance(directory, Path)
+                else os.open(LOG_FILE, flags, dir_fd=directory)
+            )
+            with os.fdopen(descriptor, "rb") as stream:
+                return cls._tail_of(stream.fileno(), limit)
+
+    @staticmethod
+    def _open_plain_file(path: Path, flags: int) -> int:
+        """Open a file by path, refusing a link or anything swapped in between the look and the open."""
+        seen = path.lstat()
+        if not stat.S_ISREG(seen.st_mode):
+            raise ValueError("invalid job log")
+        descriptor = os.open(path, flags)
+        if not os.path.samestat(seen, os.fstat(descriptor)):
+            os.close(descriptor)
+            raise ValueError("invalid job log")
+        return descriptor
+
+    @staticmethod
+    def _tail_of(descriptor: int, limit: int) -> str:
+        """The last limit bytes of an open log, refused unless it is a regular file."""
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("invalid job log")
+        # `os.pread` is Unix only.
+        os.lseek(descriptor, max(0, info.st_size - limit), os.SEEK_SET)
+        tail = bytearray()
+        while len(tail) < limit and (chunk := os.read(descriptor, limit - len(tail))):
+            tail.extend(chunk)
+        return tail.decode("utf-8", "replace")
 
     @classmethod
     def read_log(cls, job_id: str, offset: int = 0) -> tuple[str, int]:

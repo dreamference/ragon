@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const PEER: &str = r#"{"node":{"state":"ok"},"items":[]}"#;
+const PEER: &str = r#"{"node":{"state":"down"},"items":[{"name":"engine_health","state":"down","detail":"refused"}]}"#;
 
 /// The rest of what systemd says about the web server's unit.
 const UNIT: &str =
@@ -137,6 +137,39 @@ fn switched_on_it_writes_the_snapshot_and_asks_the_peer() {
             .all(|l| l.ends_with(" -p 22 -- u@127.0.0.1 monitor-status")),
         "{line}"
     );
+    // It judges the peer, whose model server is down, and opens the history.
+    let state = status.parent().unwrap();
+    wait_for("the peer has no state", || {
+        states(&state.join("monitor.sqlite")).is_some_and(|doc| {
+            let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+            doc["health"] == "down" && doc["incident"]["finding"]["topic"] == "model"
+        })
+    });
+    wait_for("no history", || {
+        state.join("health-history.sqlite").exists()
+    });
+}
+
+/// What the primary has stored about its one peer.
+fn states(db: &Path) -> Option<String> {
+    let store = ragon_node_monitor::store::Store::open(db).ok()?;
+    let mut stmt = store.conn().prepare("SELECT doc FROM health_state").ok()?;
+    stmt.query_row([], |row| row.get(0)).ok()
+}
+
+/// The record of this node's own repairs cannot be read; the admins still hear of the peer.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unreadable_repair_record_does_not_silence_the_peers_health() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".local/share/dreamference/monitor/node");
+    std::fs::create_dir_all(state.join("repair.json")).unwrap();
+    let _monitor = start(home.path(), "true");
+    let db = state.join("monitor.sqlite");
+    wait_for("no notice", || {
+        ragon_node_monitor::store::Store::read_notices(&db, 0)
+            .is_ok_and(|batch| batch.notices.iter().any(|n| n.events[0].node == "peer"))
+    });
 }
 
 #[test]
@@ -156,6 +189,8 @@ fn switched_off_it_samples_and_neither_writes_nor_asks() {
         "the monitor keeps running"
     );
     assert!(!state.join("status.json").exists());
+    assert_eq!(states(&db), None, "no state is judged");
+    assert!(!state.join("health-history.sqlite").exists());
     assert!(!home.path().join("ssh.log").exists());
     assert!(!state.join("repair.json").exists());
     assert_eq!(restarts(home.path()), "");
@@ -268,5 +303,43 @@ fn two_monitors_with_other_stores_share_the_tries_and_the_notice() {
     for db in &dbs {
         assert!(Store::read_notices(db, 0).unwrap().notices.is_empty());
         assert!(!db.with_file_name("repair.json").exists());
+    }
+}
+
+/// The program as the primary's watchdog runs it: the state a dead service left, one restart, and
+/// nothing with the switch off or for a service that is not the account's.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_watchdog_asks_the_program_and_gets_one_restart() {
+    let home = tempfile::tempdir().unwrap();
+    web_is_dead(home.path());
+    prepare(home.path(), "true");
+    let ask = |arguments: &[&str]| {
+        let output = command(home.path())
+            .arg("watchdog-repair")
+            .args(arguments)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), text.trim().to_owned())
+    };
+    let says = |word: &str| (0, word.to_owned());
+    assert_eq!(ask(&["web"]), says("free"));
+    assert_eq!(ask(&["web", "--restart", "w-1"]), says("refused"));
+    assert_eq!(restarts(home.path()), "");
+    let config = home.path().join(".config/dreamference/config.toml");
+    std::fs::write(config, "[features]\nprimary_watchdog = true\n").unwrap();
+    assert_eq!(ask(&["web", "--restart", "w-1"]), says("submitted"));
+    assert_eq!(ask(&["web", "--restart", "w-1"]), says("submitted"));
+    assert_eq!(restarts(home.path()).matches(" start ").count(), 1);
+    assert_eq!(ask(&["web"]), says("passing"));
+    for wrong in [
+        &["signal"][..],
+        &["ragon-web.service"],
+        &["web", "--restart", "a b"],
+        &["web", "--restart"],
+        &[],
+    ] {
+        assert_eq!(ask(wrong).0, 2, "{wrong:?}");
     }
 }

@@ -28,7 +28,7 @@ function read<T>(file: string, decode: (text: string) => T): T | null {
   }
 }
 
-/** Read the desktop user's release switch at app-server startup. */
+/** The desktop user's release switch as the file has it now. */
 export function remoteSessionsEnabled(home: string | null): boolean {
   if (!home) return false;
   try {
@@ -162,6 +162,12 @@ export class RemoteSessions {
     this.opening.clear();
   }
 
+  /** The release switch is off: every open connection ends, and its window is told. */
+  switchedOff(): void {
+    this.opening.clear();
+    for (const connection of this.connections.values()) connection.close();
+  }
+
   private paired(home: string, scope: string): Record<string, string> {
     const stored = read(path.join(home, "desktop-paired-devices.json"), JSON.parse);
     return Object.fromEntries(Object.entries(stored?.[scope] ?? {}).filter(
@@ -184,10 +190,10 @@ export class RemoteSessions {
   async handle(window: number, message: RemoteControllerAction): Promise<unknown> {
     const home = this.home();
     const enabled = this.available && remoteSessionsEnabled(home);
+    if (!enabled) this.switchedOff();
     if (message.action === "controller-status") return enabled;
     if (message.action === "close") return this.close(window);
     if (!enabled || !home) {
-      this.close(window);
       throw new Error("Remote sessions are switched off");
     }
     const auth = credentials(home);
@@ -310,6 +316,13 @@ function identifier(value: string): string {
   return value;
 }
 
+/** One `remoteControl/*` request to this computer's own app-server; throws what it refused with. */
+export async function remoteHostRequest(server: Requester, method: string, params: object = {}): Promise<unknown> {
+  const reply = await server.request(`remoteControl/${method}`, params) as { result?: unknown; error?: { message?: string } } | null;
+  if (reply?.error || reply?.result === undefined) throw new Error(reply?.error?.message || "The remote session request failed.");
+  return reply.result;
+}
+
 /** Desktop-only requests. The shared renderer and web policy still refuse remoteControl/*. */
 export async function remoteSessionsRequest(server: Requester, enabled: boolean, action: RemoteHostAction): Promise<unknown> {
   if (!enabled) {
@@ -317,11 +330,7 @@ export async function remoteSessionsRequest(server: Requester, enabled: boolean,
     throw new Error("Remote sessions are switched off.");
   }
 
-  async function request(method: string, params: object = {}) {
-    const reply = await server.request(`remoteControl/${method}`, params) as { result?: unknown; error?: { message?: string } } | null;
-    if (reply?.error || reply?.result === undefined) throw new Error(reply?.error?.message || "The remote session request failed.");
-    return reply.result;
-  }
+  const request = (method: string, params?: object) => remoteHostRequest(server, method, params);
 
   switch (action.action) {
     case "status": return request("status/read");

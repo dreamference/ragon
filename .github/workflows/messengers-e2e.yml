@@ -17,9 +17,10 @@ on:
 permissions:
   contents: read
 
+# A called run sees its caller's ref: a release and a dry run on one branch must not cancel each other.
 concurrency:
-  group: messengers-e2e-${{ github.ref }}
-  cancel-in-progress: true
+  group: messengers-e2e-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   messengers-e2e:

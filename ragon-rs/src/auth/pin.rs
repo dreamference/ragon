@@ -32,6 +32,41 @@ pub fn path(codex_home: &Path, node_id: &str) -> PathBuf {
     codex_home.join("nodes").join(safe.trim_matches('.')).join("ca.pem")
 }
 
+/// The bytes of a pin file, `None` when there is none, else why it is not read. The one reader of
+/// the pin store's files: a regular file of at most 64 KiB (a CA is under 4 KiB). A link, a pipe or
+/// a file that grew cannot hold a command up or fill its memory.
+pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    const MAX_PIN: u64 = 64 << 10;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let unreadable = |error: std::io::Error| error.kind().to_string();
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(error)),
+    };
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PIN + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_PIN {
+        return Err("the pin exceeds the size limit".into());
+    }
+    Ok(Some(bytes))
+}
+
 /// Whether any node is paired with this machine: a pinned CA of one is stored. Reads a folder only.
 pub fn any(codex_home: &Path) -> bool {
     std::fs::read_dir(codex_home.join("nodes")).is_ok_and(|nodes| nodes.flatten().any(|node| node.path().join("ca.pem").is_file()))
@@ -74,11 +109,8 @@ fn lock_pins(target: &Path) -> anyhow::Result<std::fs::File> {
 }
 
 fn held_matches(path: &Path, presented: &str) -> std::io::Result<Option<bool>> {
-    match std::fs::read_to_string(path) {
-        Ok(stored) => Ok(Some(canonical(&stored) == canonical(presented))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    let stored = read_file(path).map_err(|why| std::io::Error::other(format!("{}: {why}", path.display())))?;
+    Ok(stored.map(|stored| canonical(&String::from_utf8_lossy(&stored)) == canonical(presented)))
 }
 
 /// Who holds `id` here, for a refusal: the node's name when `node.json` is for that id, else the id.
@@ -168,7 +200,14 @@ fn name_file(codex_home: &Path, host: &str) -> PathBuf {
 
 /// The id last trusted at `host`, if any.
 pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
-    std::fs::read_to_string(name_file(codex_home, host)).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
+    name_record(codex_home, host).ok().flatten()
+}
+
+/// [`trusted_at`], or why the record is not read.
+fn name_record(codex_home: &Path, host: &str) -> std::io::Result<Option<String>> {
+    let file = name_file(codex_home, host);
+    let bytes = read_file(&file).map_err(|why| std::io::Error::other(format!("{}: {why}", file.display())))?;
+    Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok()).map(|id| id.trim().to_string()).filter(|id| !id.is_empty()))
 }
 
 /// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
@@ -183,7 +222,7 @@ pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
 pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
     let record = name_file(codex_home, host);
     let _names = lock_pins(&record)?;
-    let former = trusted_at(codex_home, host).filter(|former| former != node_id);
+    let former = name_record(codex_home, host)?.filter(|former| former != node_id);
     if held_matches(&path(codex_home, node_id), presented)?.is_none()
         && let Some(former) = &former
         && held_matches(&path(codex_home, former), presented)? == Some(false)
@@ -441,5 +480,45 @@ mod bundle_tests {
         assert!(reset(root, "id"));
         assert!(!gate.exists() && !web.exists());
         assert!(!reset(root, "id"));
+    }
+
+    /// A held pin that cannot be read whole is an error: neither a match nor a first contact.
+    #[test]
+    fn a_pin_larger_than_the_limit_is_neither_known_nor_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let file = path(home.path(), "id");
+        assert_eq!(check_or_pin(home.path(), "id", "A").unwrap(), Outcome::Pinned(file.clone()));
+        assert_eq!(check_or_pin(home.path(), "id", "A").unwrap(), Outcome::Known(file.clone()));
+        let large = format!("A{}", "\n".repeat(64 << 10));
+        std::fs::write(&file, &large).unwrap();
+        let error = check_or_pin(home.path(), "id", "A").unwrap_err().to_string();
+        assert!(error.contains("size limit"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), large);
+    }
+
+    /// A name record that cannot be read whole is an error too: another primary under the same name
+    /// is never taken for a first contact.
+    #[test]
+    fn a_name_record_larger_than_the_limit_is_no_first_contact() {
+        let home = tempfile::tempdir().unwrap();
+        meet(home.path(), "mill.local", "id", "A").unwrap();
+        assert_eq!(trusted_at(home.path(), "mill.local").as_deref(), Some("id"));
+        std::fs::write(name_file(home.path(), "mill.local"), format!("id{}", " ".repeat(64 << 10))).unwrap();
+        let error = meet(home.path(), "mill.local", "other", "B").unwrap_err().to_string();
+        assert!(error.contains("size limit"), "{error}");
+        assert!(!path(home.path(), "other").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_folder_in_a_pins_place_is_not_read() {
+        let home = tempfile::tempdir().unwrap();
+        let (target, link) = (home.path().join("target"), home.path().join("link"));
+        std::fs::write(&target, "A").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(read_file(&target), Ok(Some(b"A".to_vec())));
+        assert!(read_file(&link).is_err());
+        assert!(read_file(home.path()).is_err());
+        assert_eq!(read_file(&home.path().join("none")), Ok(None));
     }
 }

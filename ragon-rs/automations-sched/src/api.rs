@@ -819,6 +819,7 @@ impl Api {
             state,
             machine: Some(self.machine.clone()),
             thread_id,
+            turn_id: None,
             worktree,
             branch,
             diff_stat,

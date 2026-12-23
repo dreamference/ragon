@@ -1,0 +1,189 @@
+// The release switch turned off, and on again, in one running app: what was already open ends.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { powerSaveBlocker } from "electron";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { remoteSessionsEnabled } from "./bridge";
+import { RemoteAwake } from "./remote-awake";
+import { applyRemoteSwitch, followRemoteSwitch, type RemoteParts } from "./remote-switch";
+import { AppServer } from "./server";
+import { SshProject } from "./ssh-project";
+import { nodeScript } from "./test-ragon";
+
+vi.mock("electron", () => ({ powerSaveBlocker: { start: vi.fn(() => 42), stop: vi.fn() }, powerMonitor: {} }));
+
+let dir = "";
+let cleanups: (() => void)[] = [];
+
+const switchTo = (value: string) => fs.writeFileSync(path.join(dir, "config.toml"), `[features]\nremote_sessions = ${value}\n`);
+const enabled = () => remoteSessionsEnabled(dir);
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remote-switch-"));
+  vi.stubEnv("CODEX_HOME", dir);
+  switchTo("true");
+});
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function parts(own: Partial<RemoteParts> = {}): RemoteParts {
+  return {
+    enabled, awake: { followSwitch: vi.fn() }, sessions: { switchedOff: vi.fn() }, sshProjects: new Map(),
+    closeSshProject: vi.fn(), server: { followRemoteSwitch: vi.fn(async () => {}) }, ...own,
+  };
+}
+
+/** The app-server's own remote control: a stored choice, a state for this process, and a log of what was asked. */
+const agent = `
+const fs = require("fs");
+const log = require("path").join(process.env.CODEX_HOME, "remote.log");
+let status = "disabled", stored = false; const refuse = { enable: 1, disable: 1 };
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const answer = (body) => console.log(JSON.stringify({ id, ...body }));
+  if (!method.startsWith("remoteControl/")) return answer({ result: {} });
+  if (params.ephemeral && refuse[method.slice(14)]-- > 0) return answer({ error: { message: "try again" } });
+  if (method === "remoteControl/enable") { status = "connected"; if (!params.ephemeral) stored = true; }
+  if (method === "remoteControl/disable") { status = "disabled"; if (!params.ephemeral) stored = false; }
+  fs.appendFileSync(log, method.slice(14) + (params.ephemeral ? " ephemeral" : "") + " stored=" + stored + "\\n");
+  answer({ result: { status, serverName: "host", installationId: "i", environmentId: "e" } });
+});
+`;
+const changes = () => fs.readFileSync(path.join(dir, "remote.log"), "utf8").split("\n").filter((line) => /^(en|dis)able/.test(line));
+
+async function host() {
+  vi.stubEnv("RAGON_BIN", nodeScript(dir, "ragon", agent));
+  const answers: unknown[] = [];
+  const server = new AppServer(null, {
+    deliver: (message) => { if (message.channel === "work://message") answers.push(message.payload); }, busyChanged: () => {},
+  });
+  cleanups.push(() => server.stop());
+  server.start();
+  await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" } } });
+  await server.send({ method: "initialized" });
+  return { server, answers };
+}
+
+it("stops hosting in the running server when the switch goes off, and resumes it when it is on again", async () => {
+  const { server, answers } = await host();
+  expect(await server.remoteSessions({ action: "enable" })).toMatchObject({ status: "connected" });
+  cleanups.push(followRemoteSwitch(parts({ server }), 20));
+
+  switchTo("false");
+  // Refused at once, before the next look at the file, and the attached computer loses its access.
+  await expect(server.remoteSessions({ action: "pair" })).rejects.toThrow("switched off");
+  await expect(server.remoteSessions({ action: "enable" })).rejects.toThrow("switched off");
+  expect(await server.remoteSessions({ action: "status" })).toBeNull();
+  // The stand-in refuses the first time, here and on the way back: it is asked again.
+  await vi.waitFor(() => expect(changes()).toEqual(["enable stored=true", "disable ephemeral stored=true"]), 5000);
+
+  // The same process goes on with the person's own work.
+  expect(server.running).toBe(true);
+  await server.send({ id: 2, method: "thread/list", params: {} });
+  await vi.waitFor(() => expect(answers).toContainEqual({ id: 2, result: {} }), 5000);
+
+  switchTo("true");
+  await vi.waitFor(() => expect(changes().at(-1)).toBe("enable ephemeral stored=true"), 5000);
+  expect(await server.remoteSessions({ action: "status" })).toMatchObject({ status: "connected" });
+  expect(changes()).toHaveLength(3);
+}, 20_000);
+
+it("resumes nothing over the person's own choice", async () => {
+  const { server } = await host();
+  await server.remoteSessions({ action: "enable" });
+  switchTo("false");
+  await expect(server.followRemoteSwitch()).rejects.toThrow("try again");
+  await server.followRemoteSwitch();
+  switchTo("true");
+  // The first resume is refused; the person turns access off before the next one.
+  expect(await server.remoteSessions({ action: "disable" })).toMatchObject({ status: "disabled" });
+  await server.followRemoteSwitch();
+  expect(await server.remoteSessions({ action: "status" })).toMatchObject({ status: "disabled" });
+  expect(changes()).toEqual(["enable stored=true", "disable ephemeral stored=true", "disable stored=false"]);
+}, 20_000);
+
+it("does not start hosting for a person who had it off, nor in a server started with the switch off", async () => {
+  const first = await host();
+  switchTo("false");
+  await first.server.followRemoteSwitch();
+  switchTo("true");
+  await first.server.followRemoteSwitch();
+  expect(await first.server.remoteSessions({ action: "status" })).toMatchObject({ status: "disabled" });
+  expect(changes()).toEqual([]);
+
+  switchTo("false");
+  const second = await host();
+  switchTo("true");
+  await second.server.followRemoteSwitch();
+  expect(await second.server.remoteSessions({ action: "status" })).toBeNull();
+  await expect(second.server.remoteSessions({ action: "enable" })).rejects.toThrow("switched off");
+  expect(changes()).toEqual([]);
+}, 20_000);
+
+it("releases the idle blocker when the switch goes off, and a preference saved then takes none", () => {
+  const unwatch = vi.fn();
+  const awake = new RemoteAwake(enabled, (changed) => { changed(true); return unwatch; });
+  const all = parts({ awake });
+  awake.setPreference(true);
+  applyRemoteSwitch(all);
+  expect(powerSaveBlocker.start).toHaveBeenCalledTimes(1);
+
+  switchTo("false");
+  applyRemoteSwitch(all);
+  expect(powerSaveBlocker.stop).toHaveBeenCalledExactlyOnceWith(42);
+  expect(unwatch).toHaveBeenCalledTimes(1);
+  expect(awake.available).toBe(false);
+  awake.setPreference(false);
+  awake.setPreference(true);
+  expect(powerSaveBlocker.start).toHaveBeenCalledTimes(1);
+
+  switchTo("true");
+  applyRemoteSwitch(all);
+  expect(powerSaveBlocker.start).toHaveBeenCalledTimes(2);
+});
+
+it.each(["false", '"true"', "not toml"])("ends open connections and SSH projects at %s, and nothing at true", (value) => {
+  const end = vi.fn();
+  const all = parts({ sshProjects: new Map([[7, { end }]]) });
+  applyRemoteSwitch(all);
+  expect(all.sessions.switchedOff).not.toHaveBeenCalled();
+  expect(end).not.toHaveBeenCalled();
+  switchTo(value);
+  applyRemoteSwitch(all);
+  expect(all.sessions.switchedOff).toHaveBeenCalledTimes(1);
+  expect(end).toHaveBeenCalledExactlyOnceWith("Remote sessions are switched off.");
+  expect(all.closeSshProject).toHaveBeenCalledExactlyOnceWith(7);
+});
+
+it.skipIf(process.platform === "win32")("ends an SSH project that is only listening, and tells its window once", async () => {
+  // Opens the folder and the agent's WebSocket, then stays for as long as its input does.
+  const ssh = nodeScript(dir, "ssh", `
+console.log("RAGON_PROJECT_CWD=/work");
+process.stdin.on("end", () => process.exit(0)).once("data", (request) => {
+  const key = /^sec-websocket-key: *(\\S+)/im.exec(request.toString())[1];
+  const accept = require("crypto").createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+  process.stdout.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: " + accept + "\\r\\n\\r\\n");
+});
+`);
+  const said = vi.fn();
+  const project = new SshProject(dir, vi.fn(), said);
+  cleanups.push(() => project.close());
+  expect(await project.open(ssh, "box", "/work")).toBe("/work");
+  const all = parts({ sshProjects: new Map([[1, project]]) });
+  applyRemoteSwitch(all);
+  expect(() => project.send({ id: 1, method: "thread/list", params: {} })).not.toThrow();
+
+  switchTo("false");
+  applyRemoteSwitch(all);
+  expect(said).toHaveBeenCalledExactlyOnceWith("Remote sessions are switched off.");
+  expect(() => project.send({ id: 2, method: "thread/list", params: {} })).toThrow("disabled");
+  expect(said).toHaveBeenCalledTimes(1);
+});

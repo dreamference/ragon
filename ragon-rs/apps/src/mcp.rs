@@ -88,6 +88,7 @@ impl Backend for Live {
 
     fn sends_allowed(&self) -> bool {
         std::env::var(SEND_CARD_ENV).is_ok_and(|value| value.trim() == "1")
+            && crate::desk_work_enabled(ragon_airgapped::user_config_file().as_deref())
     }
 
     fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), http::PostError> {
@@ -190,7 +191,12 @@ struct SendConsent {
     forms: bool,
     serial: u64,
     pending: Option<PendingSend>,
+    /// How long a prompt may stay unanswered; `None` is [`APPROVAL_TTL`] (a test sets it).
+    ttl: Option<Duration>,
 }
+
+/// An approval prompt that is answered later than this is a refusal, and the next send replaces it.
+const APPROVAL_TTL: Duration = Duration::from_secs(300);
 
 impl SendConsent {
     fn dispatch(&mut self, app: App, backend: &dyn Backend, message: &Value) -> Option<Value> {
@@ -204,7 +210,7 @@ impl SendConsent {
             let approved = message["jsonrpc"] == "2.0" && message.get("error").is_none()
                 && message["result"]["action"] == "accept"
                 && message["result"]["content"]["confirm"] == true
-                && pending.started.elapsed() < Duration::from_secs(300);
+                && pending.started.elapsed() < self.ttl.unwrap_or(APPROVAL_TTL);
             return handle(app, backend, &pending.request, self.forms, approved);
         }
         if method == Some("initialize") {
@@ -217,6 +223,10 @@ impl SendConsent {
                 self.pending = None;
             }
             return None;
+        }
+        // An unanswered prompt expires: it no longer blocks the next send (its late reply is refused).
+        if self.pending.as_ref().is_some_and(|p| p.started.elapsed() >= self.ttl.unwrap_or(APPROVAL_TTL)) {
+            self.pending = None;
         }
         let name = message["params"]["name"].as_str().unwrap_or_default();
         if method == Some("tools/call") && is_send(name) && self.forms && backend.sends_allowed() && !backend.air_gapped()
@@ -654,7 +664,7 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8], project_docs: &[String]) -
 
 /// Finds the one file a send verb may read: a plain name (no folder, no path, no hidden file) of a
 /// regular file that, once links are resolved, still sits directly in the working folder.
-fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
+pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0', '\r', '\n'])
@@ -662,13 +672,14 @@ fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u
     if !plain {
         return Err("file must be the name of a file in the working folder, with no folder or path.".into());
     }
-    let target = folder.join(name);
+    let canonical_folder = folder.canonicalize().map_err(|error| format!("The working folder cannot be read: {error}"))?;
+    let target = canonical_folder.join(name);
     let meta = std::fs::symlink_metadata(&target).map_err(|_| format!("There is no file {name} in the working folder."))?;
     if !meta.file_type().is_file() {
         return Err(format!("{name} is not a plain file of the working folder (links and folders are refused)."));
     }
     let resolved = target.canonicalize().map_err(|error| format!("{name} cannot be read: {error}"))?;
-    if resolved.parent() != Some(folder) {
+    if resolved.parent() != Some(canonical_folder.as_path()) {
         return Err(format!("{name} is not inside the working folder."));
     }
     // One open, then every check on the open file: nothing swapped in after the checks is read.
@@ -677,11 +688,21 @@ fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc_nofollow());
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A link swapped in after the checks opens as the link itself, not its target.
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let mut file = options.open(&resolved).map_err(|error| format!("{name} cannot be read: {error}"))?;
     let opened = file.metadata().map_err(|error| format!("{name} cannot be read: {error}"))?;
-    if !opened.is_file() || opened.len() as usize > cap {
+    // The open file must be the very file the name showed (also where O_NOFOLLOW does not exist).
+    if !opened.is_file() || opened_is_link(&opened) || !same_file(&meta, &opened) {
+        return Err(format!("{name} changed while it was being read; nothing was sent."));
+    }
+    if opened.len() as usize > cap {
         return Err(format!("{name} is not a plain file of at most {} MiB.", cap / (1024 * 1024)));
     }
     let mut bytes = Vec::new();
@@ -694,17 +715,48 @@ fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u
     Ok((name.to_string(), bytes))
 }
 
-/// The content type for a file name, from its extension; anything else is plain bytes.
-/// `O_NOFOLLOW` (the value differs by platform; no libc dependency for one constant).
-#[cfg(target_os = "linux")]
-fn libc_nofollow() -> i32 {
-    0o400000
-}
-#[cfg(all(unix, not(target_os = "linux")))]
-fn libc_nofollow() -> i32 {
-    0x100
+/// Windows `FILE_FLAG_OPEN_REPARSE_POINT`: open a link or junction itself instead of following it.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT`: the file is a symbolic link, junction or mount point.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+/// Whether Windows file attributes mark a reparse point (a link of any kind): such a file is refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn attributes_are_link(attributes: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// Whether the opened file is a link on a platform whose open can return one (Windows).
+fn opened_is_link(opened: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        attributes_are_link(opened.file_attributes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opened;
+        false
+    }
+}
+
+/// Whether two metadata records are one file: device and inode on unix; elsewhere the length and
+/// the modification time (anything else is not the same file, so the send is refused).
+fn same_file(before: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        before.dev() == opened.dev() && before.ino() == opened.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        before.len() == opened.len() && matches!((before.modified(), opened.modified()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
+/// The content type for a file name, from its extension; anything else is plain bytes.
 fn content_type(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
         Some("pdf") => "application/pdf",
@@ -755,6 +807,9 @@ fn send(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value
     };
     meta["name"] = json!(file_name);
     meta["type"] = json!(content_type(&file_name));
+    if http::encode(&meta.to_string()).len() > http::MAX_META_BYTES {
+        return text_result("Nothing was sent (the message text is too long for one request; shorten it).".into(), true);
+    }
     let path = if sending { "/gmail/send" } else { "/drive/upload" };
     match backend.post(path, &meta.to_string(), &bytes) {
         Err(http::PostError::Before(error)) => text_result(format!("Nothing was sent ({error})."), true),
@@ -1209,6 +1264,90 @@ mod tests {
         let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
         assert!(session.dispatch(App::Gmail, &stub, &reply).is_none());
         assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_unanswered_approval_expires_and_a_late_accept_posts_nothing() {
+        let (stub, _) = sender("expiry");
+        let request = json!({"id": 8, "method":"tools/call", "params":{"name":"gmail_send_file", "arguments":mail("letter.pdf")}});
+        let mut session = SendConsent { forms: true, ttl: Some(Duration::ZERO), ..Default::default() };
+        let prompt = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        let late = session.dispatch(App::Gmail, &stub, &accept).unwrap();
+        assert_eq!(late["result"]["isError"], true);
+        assert!(stub.posted.borrow().is_empty());
+        // Within the time the same accept sends exactly once.
+        let mut session = SendConsent { forms: true, ..Default::default() };
+        let prompt = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        assert_eq!(session.dispatch(App::Gmail, &stub, &accept).unwrap()["result"]["isError"], false);
+        assert_eq!(stub.posted.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_expired_prompt_is_replaced_by_the_next_send_and_the_old_reply_is_dead() {
+        let (stub, _) = sender("expiry-replace");
+        let request = json!({"id": 8, "method":"tools/call", "params":{"name":"gmail_send_file", "arguments":mail("letter.pdf")}});
+        let mut session = SendConsent { forms: true, ..Default::default() };
+        let first = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        // A second send while the first is still live is not prompted.
+        assert_eq!(session.dispatch(App::Gmail, &stub, &request).unwrap()["result"]["isError"], true);
+        session.pending.as_mut().unwrap().started -= Duration::from_secs(301);
+        let second = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        assert_eq!(second["method"], "elicitation/create");
+        assert_ne!(first["id"], second["id"]);
+        let old = json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        assert!(session.dispatch(App::Gmail, &stub, &old).is_none());
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_reparse_point_attribute_is_a_link_and_is_refused() {
+        assert!(attributes_are_link(0x0400));
+        assert!(attributes_are_link(0x0400 | 0x20));
+        assert!(!attributes_are_link(0x20));
+        assert!(!attributes_are_link(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_regular_file_in_the_working_folder_can_be_opened_for_sending() {
+        let (_, folder) = sender("plain-file");
+        std::os::unix::fs::symlink("letter.pdf", folder.join("link.pdf")).expect("link");
+        assert!(sendable_file(&folder, "link.pdf", 1024).is_err());
+        assert!(sendable_file(&folder, "letter.pdf", 1024).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_identity_check_matches_the_same_file_only() {
+        let (_, folder) = sender("file-identity");
+        let file = folder.join("letter.pdf");
+        std::fs::copy(&file, folder.join("copy.pdf")).expect("copy");
+        let named = std::fs::symlink_metadata(&file).expect("named");
+        let opened = std::fs::File::open(&file).unwrap().metadata().expect("opened");
+        let distinct = std::fs::metadata(folder.join("copy.pdf")).expect("distinct");
+        assert!(same_file(&named, &opened));
+        assert!(!same_file(&named, &distinct));
+    }
+
+    #[test]
+    fn a_description_too_long_for_one_header_is_refused_before_anything_is_posted() {
+        let (stub, _) = sender("long-meta");
+        let mut long = mail("letter.pdf");
+        long["body"] = json!("ж".repeat(20_000));
+        let refused = call(App::Gmail, &stub, "gmail_send_file", &long);
+        assert_eq!(refused["isError"], true);
+        assert!(text(&refused).contains("Nothing was sent"), "{}", text(&refused));
+        assert!(stub.posted.borrow().is_empty());
+        let mut short = mail("letter.pdf");
+        short["body"] = json!("ж".repeat(1_000));
+        assert_eq!(call(App::Gmail, &stub, "gmail_send_file", &short)["isError"], false);
+        assert_eq!(stub.posted.borrow().len(), 1);
+        // The transport refuses it too, before it connects anywhere.
+        let meta = json!({"body": "ж".repeat(20_000)}).to_string();
+        let error = http::post("127.0.0.1:1", "/gmail/send", None, &meta, b"x", Duration::from_millis(50)).unwrap_err();
+        assert!(matches!(error, http::PostError::Before(ref m) if m.contains("too long")), "{error:?}");
     }
 
     #[test]

@@ -37,7 +37,7 @@ app.whenReady().then(async () => {
   for (const gate of [true, false]) {
     fs.writeFileSync(path.join(home, "config.toml"), `[features]\nremote_sessions = ${gate}\n`);
     let external;
-    const awake = new RemoteAwake(remoteSessionsEnabled(home), (listener) => {
+    const awake = new RemoteAwake(() => remoteSessionsEnabled(home), (listener) => {
       external = listener;
       listener(true);
       return () => { external = undefined; };
@@ -57,8 +57,15 @@ app.whenReady().then(async () => {
         await assertNativeTrace(["inhibit", "uninhibit", "inhibit"]);
         awake.setPreference(false);
         assert.equal(powerSaveBlocker.isStarted(starts[1]), false, "turning off the setting must release the blocker");
+        awake.setPreference(true);
+        assert.equal(powerSaveBlocker.isStarted(starts[2]), true, "turning the setting on again must acquire a blocker");
+        fs.writeFileSync(path.join(home, "config.toml"), "[features]\nremote_sessions = false\n");
+        awake.followSwitch();
+        assert.equal(powerSaveBlocker.isStarted(starts[2]), false, "the switch going off must release the blocker");
+        awake.setPreference(true);
+        assert.equal(starts.length, 3, "the setting must acquire nothing while the switch is off");
       }
-      await assertNativeTrace(["inhibit", "uninhibit", "inhibit", "uninhibit"]);
+      await assertNativeTrace(["inhibit", "uninhibit", "inhibit", "uninhibit", "inhibit", "uninhibit"]);
       console.log(`remote_sessions=${gate}: native Electron blocker assertions passed`);
     } finally {
       awake.setPreference(false);

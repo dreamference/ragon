@@ -168,7 +168,7 @@ def refresh_status(stack, token):
 
 def test_sign_out_revokes_this_browsers_session_and_only_that_one(stack):
     # The browser signs in through the password form (a device session), so Sign out takes the page's
-    # device branch: DELETE /access/session, then ragonDeviceSession.clear() (account.js).
+    # device branch: DELETE /access/session, then ragonDeviceSession.end() (account.js).
     store = stack["store"]
     signed_in = drive(stack, "signin")["stored"]
     first = signed_in["refresh"]

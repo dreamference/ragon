@@ -189,7 +189,7 @@ class PairingCompletion:
             and answer.get("status") == PAIRING_COMPLETED
             and answer.get("id") == request_id
             and NodeServe.finish_pairing(key)
-            and NodeAdminRuntime.follow_authorized_primary(self.primary_id)
+            and NodeAdminRuntime.follow_authorized_primary(self.primary_id, request_id)
         )
         if paired:
             self._install_certificate(answer)

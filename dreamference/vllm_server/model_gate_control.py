@@ -32,7 +32,8 @@ import hashlib
 import importlib
 import json
 import sys
-from collections.abc import Awaitable, Callable
+import tomllib
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -76,6 +77,14 @@ else:
 SERVER_PATH: Final[str] = "/backend-api/wham/remote/control/server"
 DESKTOP_SERVER_PATH: Final[str] = relay.DESKTOP_PREFIX + "server"
 HOSTS_PATH: Final[str] = "/ragon/v1/control/hosts"
+RELAY_CLAIM_PATH: Final[str] = "/ragon/v1/relay/claim"
+RELAY_HOSTS_PATH: Final[str] = "/ragon/v1/relay/hosts"
+RELAY_REVOKE_PATH: Final[str] = "/ragon/v1/relay/revoke"
+ACCOUNT_ROUTES: Final[dict[str, str]] = {
+    RELAY_CLAIM_PATH: "POST",
+    RELAY_HOSTS_PATH: "GET",
+    RELAY_REVOKE_PATH: "POST",
+}
 ME_PATH: Final[str] = "/ragon/v1/users/me"
 WATCH_PATH: Final[str] = "/ragon/v1/control/watch"
 WATCH_HEADER: Final[bytes] = b"ragon-watch"
@@ -321,6 +330,135 @@ class ModelGateControl:
             shown.update(owner=host.owner, owner_name=host.owner_name)
         return shown
 
+    @staticmethod
+    def enabled(state_dir: str) -> bool:
+        """Reads the default-off controller switch from the gate's config.toml."""
+        try:
+            with (Path(state_dir) / "config.toml").open("rb") as stream:
+                features = tomllib.load(stream).get("features")
+        except (OSError, ValueError, RecursionError):
+            return False
+        return isinstance(features, dict) and features.get("remote_sessions") is True
+
+    async def answer_account(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        enabled: bool,
+    ) -> bool:
+        """Answers the account's claim, list and revoke routes on the enabled primary."""
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        wanted = ACCOUNT_ROUTES.get(route)
+        if wanted is None:
+            return False
+        if not enabled:
+            await self.answer_json(writer, 404, {"detail": "Not Found"})
+            return True
+        if method != wanted:
+            await self.respond(writer, 405, "Method Not Allowed", {}, [("Allow", wanted)])
+            return True
+        try:
+            answer = await self.account_reply(reader, headers, route)
+        except relay.RelayError as error:
+            await self.answer_json(writer, error.status, {"detail": error.detail})
+        else:
+            await self.answer_json(writer, 200, answer)
+        return True
+
+    async def account_reply(
+        self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], route: str
+    ) -> dict[str, Any]:
+        """Checks the account and returns the account-scoped result."""
+        account = await self.hosts.account(headers)
+        if route == RELAY_HOSTS_PATH:
+            return {
+                "hosts": [
+                    {
+                        "server_id": host.server_id,
+                        "name": host.name,
+                        "linked": host.connected,
+                        "paired": bool(self.hosts.clients.get(host.environment_id)),
+                        "device_only": host.paired_only,
+                    }
+                    for host in self.hosts.hosts.values()
+                    if host.owner == account.sub
+                ]
+            }
+        try:
+            body = await asyncio.wait_for(self.read_body(reader, headers), ACCOUNTS_TIMEOUT_S)
+        except (TimeoutError, asyncio.IncompleteReadError) as error:
+            raise relay.RelayError(400, "Incomplete body") from error
+        if body is None:
+            raise relay.RelayError(413, "Body too large")
+        try:
+            return self.change_pairing(account, route, body)
+        except RecursionError as error:
+            raise relay.RelayError(400, "Request body is not JSON") from error
+
+    def change_pairing(self, account: RelayAccount, route: str, body: bytes) -> dict[str, Any]:
+        """Claims a code via the landed registry, or removes a host owned by the account."""
+        data = self.hosts.json(body)
+        self.hosts.sweep()
+        if route == RELAY_CLAIM_PATH:
+            code = data.get("code")
+            if not isinstance(code, str) or not code or len(code) > 64:
+                raise relay.RelayError(400, "Invalid pairing code")
+            # Full codes are 32 characters. The host can also show a short XXXX-XXXX code.
+            field = "manual_pairing_code" if len(code) == 9 and code[4] == "-" else "pairing_code"
+            claimed = self.hosts.claim(account, {field: code}, for_account=True)
+            return {**claimed, "name": self.hosts.hosts[claimed["server_id"]].name}
+        server_id = data.get("server_id")
+        if not isinstance(server_id, str) or self.hosts.owner_of(server_id) != account.sub:
+            raise relay.RelayError(404, "Remote app server not found")
+        self.hosts.drop_host(server_id)
+        return {"revoked": server_id}
+
+    def paired_target(
+        self, owner: str, server_id: str | None = None
+    ) -> tuple[RelayHost, str] | None:
+        """Picks an owned, paired live host with the fewest active streams.
+
+        Never a paired-only desktop: it admits its own device's credential, not the account.
+        """
+        hosts: Iterable[RelayHost]
+        if server_id is None:
+            hosts = self.hosts.hosts.values()
+        else:
+            host = self.hosts.hosts.get(server_id)
+            hosts = (host,) if host is not None else ()
+        candidates = [
+            (host, clients)
+            for host in hosts
+            if host.owner == owner
+            and host.connected
+            and not host.paired_only
+            and host.server_id in self.hub.sockets
+            and (clients := self.hosts.clients.get(host.environment_id))
+            and len(self.hub.streams.get(host.server_id, {})) < relay_link.MAX_STREAMS_PER_HOST
+        ]
+        if not candidates:
+            return None
+        host, clients = min(
+            candidates,
+            key=lambda row: (
+                len(self.hub.streams.get(row[0].server_id, {})),
+                -row[0].last_seen,
+                row[0].server_id,
+            ),
+        )
+        return host, next(iter(clients))
+
+    async def pairing_account(self, headers: list[tuple[bytes, bytes]]) -> RelayAccount | None:
+        """Returns the stable account id for paired placement when a host may be available."""
+        if not self.hub.sockets:
+            return None
+        try:
+            return await self.hosts.account(headers)
+        except relay.RelayError:
+            return None
+
     # ---- front-door attaches ------------------------------------------------------------
 
     async def attach(
@@ -403,6 +541,7 @@ class ModelGateControl:
         writer: asyncio.StreamWriter,
         target: tuple[list[tuple[bytes, bytes]], RelayHost, RelayAccount],
         *,
+        client_id: str | None = None,
         desktop_credential: str | None = None,
     ) -> None:
         """The owner's attach: one envelope stream to the host, bytes of JSON-RPC both ways."""
@@ -410,49 +549,55 @@ class ModelGateControl:
         access = ControlAccess.decide(self.hosts.owner_of(host.server_id), account.sub, watch=False)
         try:
             link = self.hub.open_stream(
-                host, account.sub, access, desktop_credential=desktop_credential
+                host, account.sub, access, client_id, desktop_credential=desktop_credential
             )
         except (PermissionError, ConnectionError):
             await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
             return
-        if not await self.accept(writer, headers):
+        client = None
+        try:
+            if not await self.accept(writer, headers):
+                await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
+                return
+            client = WsLink(reader, writer, server_side=True)
+            self.log(f"remote control attached host={host.server_id}")
+            await self.race(
+                [self.from_controller(host, client, link), self.to_controller(link, client)]
+            )
+        finally:
+            # Also when the upgrade cannot be written or this is cancelled: a stream left open would
+            # count against the host's limit for as long as the host stays linked.
             await link.close()
-            await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
-            return
-        client = WsLink(reader, writer, server_side=True)
-        self.log(f"remote control attached host={host.server_id}")
+            if client is not None:
+                with contextlib.suppress(OSError, ConnectionError):
+                    await client.close()
+                self.log(f"remote control closed host={host.server_id}")
 
-        async def up() -> None:
-            while (message := await client.recv()) is not None:
-                method = message.get("method")
-                if (
-                    host.paired_only
-                    and isinstance(method, str)
-                    and method.startswith("remoteControl/")
-                ):
-                    if "id" in message:
-                        await client.send(
-                            {
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "error": {
-                                    "code": -32600,
-                                    "message": "Manage remote access from the desktop.",
-                                },
-                            }
-                        )
-                    continue
-                await link.send(message)
+    @staticmethod
+    async def from_controller(host: RelayHost, client: WsLink, link: Any) -> None:  # noqa: ANN401
+        """The controller's messages; a paired-only desktop keeps its remote access to itself."""
+        while (message := await client.recv()) is not None:
+            method = message.get("method")
+            if host.paired_only and isinstance(method, str) and method.startswith("remoteControl/"):
+                if "id" in message:
+                    await client.send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "error": {
+                                "code": -32600,
+                                "message": "Manage remote access from the desktop.",
+                            },
+                        }
+                    )
+                continue
+            await link.send(message)
 
-        async def down() -> None:
-            while (message := await link.recv()) is not None:
-                await client.send(message)
-
-        await self.race([up(), down()])
-        await link.close()
-        with contextlib.suppress(OSError, ConnectionError):
-            await client.close()
-        self.log(f"remote control closed host={host.server_id}")
+    @staticmethod
+    async def to_controller(link: Any, client: WsLink) -> None:  # noqa: ANN401
+        """The host's messages, until its stream ends."""
+        while (message := await link.recv()) is not None:
+            await client.send(message)
 
     @staticmethod
     async def race(work: list[Awaitable[Any]]) -> Any:  # noqa: ANN401

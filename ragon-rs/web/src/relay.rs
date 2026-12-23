@@ -104,6 +104,9 @@ pub struct Shared {
     /// checkout, by request id: answered, the checkout's `app_threads` list is updated in
     /// `$CODEX_HOME/chat-repos/index.json`.
     pub repo_openers: Mutex<HashMap<String, PathBuf>>,
+    /// Thread openers of desk threads from a phone (desk_phone.rs), by request id: answered, the
+    /// thread is recorded with the chosen folder the policy wrote as its `cwd`.
+    pub desk_openers: Mutex<HashMap<String, PathBuf>>,
     /// The folder each thread works in, as the server named it (`thread_place`).
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
@@ -117,6 +120,8 @@ pub struct Shared {
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
+    /// Runner-owned turn IDs by thread, seen on this connection.
+    pub heartbeat_turns: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Shared {
@@ -126,6 +131,15 @@ impl Default for Shared {
 }
 
 impl Shared {
+    fn track_desk_opener(&self, id: String, folder: PathBuf) -> Result<(), String> {
+        let mut opening = self.desk_openers.lock().unwrap_or_else(|p| p.into_inner());
+        if opening.len() >= 128 || opening.contains_key(&id) {
+            return Err("Too many pending desk requests or a duplicate request ID.".into());
+        }
+        opening.insert(id, folder);
+        Ok(())
+    }
+
     pub fn for_tab(tab_id: u64) -> Self {
         Self {
             tab_id,
@@ -134,11 +148,13 @@ impl Shared {
             openers: Mutex::new(HashMap::new()),
             answer_threads: Mutex::default(),
             repo_openers: Mutex::new(HashMap::new()),
+            desk_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
             running_turns: Mutex::new(HashMap::new()),
             traces: Mutex::new(None),
             bridge: false,
+            heartbeat_turns: Mutex::new(HashMap::new()),
         }
     }
 
@@ -155,8 +171,51 @@ impl Shared {
     }
 }
 
-/// Whether a server request is `codex_app.automation_update` on a phone bridge's thread (its Ask
-/// folder is named `chat-…`), which only a bridge may answer (AUTOMATIONS §5).
+/// Withholds only the runner's turn, even when the thread also has interactive callers.
+fn is_heartbeat_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
+    if method != "item/tool/call" {
+        return false;
+    }
+    let namespace = value.pointer("/params/namespace").and_then(Value::as_str);
+    let Some(tool) = value.pointer("/params/tool").and_then(Value::as_str) else { return false };
+    if !crate::automation_tool::is_automation_tool(namespace, tool) {
+        return false;
+    }
+    let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
+    let Some(turn) = value.pointer("/params/turnId").and_then(Value::as_str) else { return false };
+    let observed = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner())
+        .get(thread).is_some_and(|id| id == turn);
+    observed || ragon_automations_sched::heartbeat_run_owns_turn(&server.config.codex_home, thread, turn)
+}
+
+/// Uses the app-server's structured client message ID, which the UI policy reserves for the runner.
+fn note_heartbeat_turn(shared: &Shared, method: &str, params: Option<&Value>) {
+    use ragon_automations_sched::ragon_automations::HEARTBEAT_CLIENT_ID_PREFIX;
+
+    let Some(params) = params else { return };
+    let Some(thread) = params.get("threadId").and_then(Value::as_str) else { return };
+    let mut turns = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner());
+    match method {
+        "item/started" | "item/completed"
+            if params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage")
+                && params.pointer("/item/clientId").and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with(HEARTBEAT_CLIENT_ID_PREFIX)) =>
+        {
+            if let Some(turn) = params.get("turnId").and_then(Value::as_str) {
+                turns.insert(thread.to_owned(), turn.to_owned());
+            }
+        }
+        "turn/completed"
+            if turns.get(thread).map(String::as_str) == params.pointer("/turn/id").and_then(Value::as_str) =>
+        {
+            turns.remove(thread);
+        }
+        _ => {}
+    }
+}
+
+/// Whether a server request is an automation update on a phone bridge's thread, which only the
+/// bridge may answer (AUTOMATIONS §5).
 fn is_phone_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
     if method != "item/tool/call" {
         return false;
@@ -417,6 +476,7 @@ impl Tab {
                 task.abort();
             }
             self.upstream_tx = None;
+            self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.reader = None;
         }
     }
@@ -517,6 +577,10 @@ impl Tab {
             return Err("the agent's server is not running".to_string());
         };
         let message = watch_message(self.watch, message)?;
+        if message.get("method").is_some() && let Some(id) = message.get("id")
+            && self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&id.to_string()) {
+            return Err("A desk request with this ID is already pending.".into());
+        }
         let policy = &self.server.policy;
         // A named prompt's text is read before vetting: composing it may take a moment.
         let named = message
@@ -524,7 +588,7 @@ impl Tab {
             .and_then(Value::as_str)
             .filter(|method| policy.prompt_openers.contains(*method))
             .and_then(|_| message.get("params")?.get(&policy.prompt_field)?.as_str())
-            .filter(|name| *name != "default" && policy.named_prompts.contains(*name))
+            .filter(|name| *name != "default" && (policy.named_prompts.contains(*name) || policy.desk_prompts.contains(*name)))
             .map(str::to_string);
         let ask_root = self.server.ask_root();
         let compose_cwd = message
@@ -534,9 +598,12 @@ impl Tab {
             .filter(|cwd| crate::chat_repos::repo_checkout(&self.server.config.codex_home, cwd).is_some())
             .unwrap_or_else(|| ask_root.clone());
         let is_repo_prompt = named.as_ref().is_some_and(|name| policy.repo_prompts.contains(name));
+        let is_desk_prompt = named.as_ref().is_some_and(|name| policy.desk_prompts.contains(name));
         let composed = match named {
             Some(name) => {
-                let text = crate::prompts::composed(&self.server.config.launch, &name, &compose_cwd).await?;
+                // A desk thread reads the text of the prompt for Work from a phone.
+                let source = if is_desk_prompt { crate::desk_phone::PROMPT_TEXT } else { name.as_str() };
+                let text = crate::prompts::composed(&self.server.config.launch, source, &compose_cwd).await?;
                 Some((name, text))
             }
             None => None,
@@ -583,6 +650,9 @@ impl Tab {
             self.server.chat_repos.resolve_pending_approval(&id.to_string());
         }
         check_bridge_repo_turn(&self.server, self.bridge, &vetted)?;
+        if self.bridge && crate::phone_browser::on(&self.server.config.codex_home) {
+            crate::phone_browser::name_thread(&mut vetted);
+        }
         if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
             self.server.chat_repos.note_tab_thread(self.shared.tab_id, thread_id);
         }
@@ -597,11 +667,30 @@ impl Tab {
         if opener
             && let (Some(id), Some(cwd)) = (vetted.get("id"), vetted.get("params").and_then(|p| p.get("cwd")).and_then(Value::as_str))
         {
-            if ask::is_folder(&ask_root, std::path::Path::new(cwd)) {
+            let desk_fork = if method == Some("thread/fork") {
+                let parent = vetted.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default();
+                crate::desk_phone::recorded_folder(&self.server.config.codex_home, parent).map_err(|e| e.to_string())?
+            } else { None };
+            if is_desk_prompt || desk_fork.is_some() {
+                self.shared.track_desk_opener(id.to_string(), desk_fork.unwrap_or_else(|| PathBuf::from(cwd)))?;
+            } else if ask::is_folder(&ask_root, std::path::Path::new(cwd)) {
                 self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             } else if is_repo_prompt || is_repo_fork {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             }
+        }
+        if method == Some("thread/archive")
+            && ragon_automations_sched::ragon_automations::chat_heartbeats_enabled(
+                &self.server.config.codex_home,
+            )
+            && let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
+                &self.server.config.codex_home,
+                self.server.automations.machine(),
+                thread_id,
+                ragon_automations_sched::serve::now_ms(),
+            );
         }
         if method == Some("turn/start") {
             if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
@@ -664,6 +753,7 @@ impl Tab {
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.trace(TurnTraces::disconnected);
             self.server.forget_tab(self.id);
             if announce {
@@ -996,6 +1086,19 @@ pub fn handle_notification_repo_limits(
                 }
             }
         }
+        "thread/archived"
+            if ragon_automations_sched::ragon_automations::chat_heartbeats_enabled(
+                &server.config.codex_home,
+            ) =>
+        {
+            let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
+            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
+                &server.config.codex_home,
+                server.automations.machine(),
+                thread_id,
+                ragon_automations_sched::serve::now_ms(),
+            );
+        }
         "thread/closed" => {
             let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
             server.chat_repos.remove_thread_watches(thread_id);
@@ -1025,6 +1128,17 @@ pub fn deliver(
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
         return;
     }
+    if matches!(kind, Incoming::Response) {
+        let key = value["id"].to_string();
+        let folder = shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        if let Some(folder) = folder && value.get("error").is_none() {
+            let id = value.pointer("/result/thread/id").and_then(Value::as_str).unwrap_or_default();
+            if let Err(error) = crate::desk_phone::record_thread(&server.config.codex_home, id, &folder) {
+                let _ = out.send(event("work://message", json!({"id":value["id"], "error":{"code":-32603,"message":format!("Could not record desk thread: {error}")}})));
+                return;
+            }
+        }
+    }
     if let Some((thread, cwd)) = thread_place(&value) {
         shared.places.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.clone(), PathBuf::from(&cwd));
         server.chat_repos.record_thread_place(&thread, PathBuf::from(cwd));
@@ -1048,6 +1162,14 @@ pub fn deliver(
             // A phone thread's automation_update goes to the bridge alone: a tab that merely views
             // the thread must neither answer it nor see it, or the phone's YES is bypassed.
             if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
+                return;
+            }
+            // While a heartbeat turn runs on the thread, its run's connection alone answers.
+            if is_heartbeat_automation_request(server, shared, &method, &value) {
+                return;
+            }
+            // So with what the browser asks in a phone's thread (phone_browser.rs).
+            if !shared.bridge && crate::phone_browser::is_question(&method, &value) {
                 return;
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
@@ -1080,6 +1202,7 @@ pub fn deliver(
                 shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
             }
             shared.trace(|traces| traces.notification(&method, value.get("params")));
+            note_heartbeat_turn(shared, &method, value.get("params"));
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
@@ -1163,6 +1286,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_the_browser_asks_reaches_the_bridge_tab_only_and_only_it_can_answer() {
+        let server = phone_test_server("phone-browser");
+        let ask = |name: &str| {
+            json!({"id": 6, "method": "mcpServer/elicitation/request", "params": {
+                "threadId": "t", "turnId": "u", "serverName": name, "mode": "form", "message": "Open?", "requestedSchema": {}}})
+            .to_string()
+        };
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        for (bridge, name, delivered) in
+            [(false, "ragon_browser", false), (true, "ragon_browser", true), (false, "notes", true), (true, "notes", true)]
+        {
+            let shared = if bridge { Shared::for_bridge_tab(7) } else { Shared::for_tab(7) };
+            let (out, mut rx) = mpsc::unbounded_channel();
+            deliver(&server, &shared, &out, 7, &ask(name), &up_tx);
+            assert_eq!(rx.try_recv().is_ok(), delivered, "bridge={bridge} server={name}");
+            // What a tab was never shown, the policy lets it not answer.
+            assert_eq!(shared.pending.lock().unwrap().contains("6"), delivered);
+        }
+    }
+
+    #[tokio::test]
     async fn a_phone_threads_automation_update_reaches_the_bridge_tab_only() {
         let server = phone_test_server("phone-auto");
         let root = server.ask_root();
@@ -1193,6 +1337,107 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
+    #[tokio::test]
+    async fn a_heartbeat_turns_automation_update_reaches_neither_tabs_nor_bridges() {
+        use ragon_automations_sched::ragon_automations::{
+            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
+        };
+        let server = phone_test_server("hb-auto");
+        std::fs::create_dir_all(&server.config.codex_home).unwrap();
+        std::fs::write(
+            server.config.codex_home.join("config.toml"),
+            "[features]\nchat_heartbeats = true\n",
+        ).unwrap();
+        let thread = "33333333-3333-4333-8333-333333333333";
+        let file = AutomationFile::new(
+            AutomationCreate {
+                id: Some("hb".to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: "hb".to_string(),
+                prompt: "Check.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(thread.to_string()),
+                destination: Some("thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap();
+        let store = AutomationStore::new(&server.config.codex_home);
+        store.create(&file, None).unwrap();
+        let call = |id: u64, turn: &str, args: Value| {
+            json!({"id": id, "method": "item/tool/call", "params": {
+                "threadId": thread, "turnId": turn, "callId": "c", "namespace": "codex_app",
+                "tool": "automation_update", "arguments": args}})
+            .to_string()
+        };
+        let modes = [
+            json!({"mode": "update", "id": "other", "prompt": "x"}),
+            json!({"mode": "delete", "id": "other"}),
+            json!({"mode": "create", "name": "n", "prompt": "p", "rrule": "FREQ=DAILY"}),
+            json!({"mode": "update", "id": "hb", "cwds": ["/tmp"]}),
+        ];
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        let delivered = |bridge: bool, id: u64, args: Value| {
+            let shared = if bridge { Shared::for_bridge_tab(9) } else { Shared::for_tab(9) };
+            let (out, mut rx) = mpsc::unbounded_channel();
+            deliver(&server, &shared, &out, 9, &call(id, "t", args), &up_tx);
+            (rx.try_recv().is_ok(), shared)
+        };
+        // No heartbeat run yet: the thread is an ordinary one.
+        assert!(delivered(false, 1, modes[0].clone()).0);
+        // A run in flight: no tab and no bridge sees or answers it, whatever the mode.
+        let mut rec = RunRecord::starting("run-1", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+        rec.state = ragon_automations_sched::ragon_automations::RunState::Running;
+        rec.thread_id = Some(thread.to_owned());
+        rec.turn_id = Some("t".to_owned());
+        store.save_run(&rec).unwrap();
+        for (n, args) in modes.iter().enumerate() {
+            for bridge in [false, true] {
+                let (seen, shared) = delivered(bridge, 10 + n as u64, args.clone());
+                assert!(!seen, "bridge={bridge} args={args}");
+                assert!(shared.pending.lock().unwrap().is_empty());
+            }
+        }
+        // Another turn on the same thread still reaches the tool handler.
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let shared = Shared::for_tab(9);
+        deliver(&server, &shared, &out, 9, &call(19, "other-turn", modes[0].clone()), &up_tx);
+        assert!(rx.try_recv().is_ok());
+
+        // The run ends: the thread is ordinary again.
+        rec.state = ragon_automations_sched::ragon_automations::RunState::Done;
+        store.save_run(&rec).unwrap();
+        assert!(delivered(false, 20, modes[0].clone()).0);
+        // A quoted tag in interactive input must not divert its tool request.
+        let shared = Shared::for_tab(9);
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let item = |client_id: &str, text: &str| {
+            json!({"method": "item/started", "params": {"threadId": thread, "turnId": "t", "item": {
+                "type": "userMessage", "clientId": client_id, "content": [{"type": "text", "text": text}]}}})
+            .to_string()
+        };
+        deliver(&server, &shared, &out, 9, &item("composer-1", "Can you describe `<heartbeat>` and change my schedule?"), &up_tx);
+        assert!(rx.try_recv().is_ok());
+        deliver(&server, &shared, &out, 9, &call(29, "t", modes[1].clone()), &up_tx);
+        assert!(rx.try_recv().is_ok(), "quoted markup must reach the tool handler");
+
+        // A structured runner marker also works before the runner saves the turn ID.
+        deliver(&server, &shared, &out, 9, &item("ragon-heartbeat:run-2", "<heartbeat>\n</heartbeat>"), &up_tx);
+        assert!(rx.try_recv().is_ok());
+        deliver(&server, &shared, &out, 9, &call(30, "t", modes[1].clone()), &up_tx);
+        assert!(rx.try_recv().is_err());
+        let done = json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "t", "status": "completed"}}});
+        deliver(&server, &shared, &out, 9, &done.to_string(), &up_tx);
+        assert!(rx.try_recv().is_ok());
+        deliver(&server, &shared, &out, 9, &call(31, "t", modes[1].clone()), &up_tx);
+        assert!(rx.try_recv().is_ok());
+    }
+
     #[test]
     fn the_ask_root_is_named_as_a_thread_names_its_cwd() {
         let plain = |path: &str| plain_path(path.to_string());
@@ -1202,6 +1447,19 @@ mod tests {
         assert_eq!(plain("/home/u/.ragon/ask"), "/home/u/.ragon/ask");
         // No drive letter (a volume GUID): the prefix is part of the path.
         assert_eq!(plain(r"\\?\Volume{0}\ask"), r"\\?\Volume{0}\ask");
+    }
+
+    #[test]
+    fn pending_desk_openers_refuse_duplicates_and_overflow() {
+        let shared = Shared::default();
+        for n in 0..128 {
+            shared.track_desk_opener(n.to_string(), PathBuf::from("chosen")).unwrap();
+            assert!(shared.track_desk_opener(n.to_string(), PathBuf::from("replacement")).is_err());
+        }
+        assert!(shared.track_desk_opener("extra".into(), PathBuf::from("chosen")).is_err());
+        let openers = shared.desk_openers.lock().unwrap();
+        assert_eq!(openers.len(), 128);
+        assert!(openers.values().all(|p| p == std::path::Path::new("chosen")));
     }
 
     #[test]

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel
+from dreamference.remote.remote_public_box_log import LOG_SOCKET, PublicBoxLog
 from dreamference.remote.remote_public_route import (
     _FORWARD_PORTS,
     PROXY_V2_SIGNATURE,
@@ -65,6 +66,8 @@ def test_the_generated_files_match_their_golden_files():
     _golden("authorized_keys", RemotePublicRoute.authorized_line(KEY) + "\n")
     _golden("setup.sh", RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x"))
     _golden("remove.sh", RemotePublicRoute.remove_script())
+    for name, data in PublicBoxLog.files().items():
+        _golden(name, data.decode())
     _golden("forwards.txt", "\n".join(RemotePublicRoute.forwards()) + "\n")
 
 
@@ -127,7 +130,8 @@ def test_the_box_never_terminates_tls_or_reads_http():
 
 
 def test_the_control_route_lines_are_the_ones_of_the_released_configuration():
-    old = RemoteBox.haproxy_config(BOX).splitlines()
+    # The connection log goes to a socket of its own, which the box's journal does not read (PW-48).
+    old = RemoteBox.haproxy_config(BOX).replace(" /dev/log ", f" {LOG_SOCKET} ").splitlines()
     new = RemotePublicRoute.haproxy_config(BOX, PUBLIC).splitlines()
     for line in old:
         if not line.startswith("#"):
@@ -156,9 +160,13 @@ def test_public_relay_frontends_share_one_source_connection_budget():
 
 def test_no_box_log_removes_every_log_line():
     config = RemotePublicRoute.haproxy_config(BOX, PUBLIC, box_log=False)
-    assert "log /dev/log" not in config and "tcplog" not in config and "    no log" in config
+    assert "/dev/log" not in config and "tcplog" not in config and "    no log" in config
     with_log = RemotePublicRoute.haproxy_config(BOX, PUBLIC)
-    assert "option tcplog" in with_log and "log /dev/log local0" in with_log
+    assert (
+        "option tcplog" in with_log
+        and f"    log {LOG_SOCKET} local0" in with_log
+        and " /dev/log" not in with_log
+    )
 
 
 # -- fail closed on inputs ----------------------------------------------------------------------------
@@ -436,6 +444,7 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
         "/opt": root / "opt",
         "/etc": root / "etc",
         "/var/lib": root / "var/lib",
+        "/var/log": root / "var/log",
     }
     for path in resources.values():
         path.mkdir(parents=True)

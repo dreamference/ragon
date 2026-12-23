@@ -55,7 +55,8 @@ jobs:
       - name: a-cli-01 Codex suite on the patched tree (ragon-admin codex test)
         id: a-cli-01
         continue-on-error: true
-        run: ragon-admin codex test
+        # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
+        run: ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
         id: b-node-04
@@ -73,6 +74,11 @@ jobs:
         run: |
           pip install pexpect pyte
           RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_ragon_session_with_stand_in.py -q -rs
+      # A continued chat is in the thread list before it has a message of its own, also after a restart.
+      - name: A forked chat stays in the list (built ragon)
+        id: fork-list
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_fork_in_thread_list_built.py -q -rs
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         id: b-file-05
@@ -96,6 +102,11 @@ jobs:
         run: |
           pip install pexpect pyte
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_night_slash.py -q -rs
+      # Trackers #878, #879 and #895: the client's own `cloud diff` and `cloud apply` take the chosen one of two attempts, or the first.
+      - name: Cloud attempts through the built client (trackers 878, 879, 895)
+        id: cloud-attempts
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_cloud_attempts.py -q -rs
       # b-desk-03, tracker #45: desk check renders real office files with LibreOffice.
       - name: b-desk-03 desk check with real tools (tracker 45)
         id: b-desk-03
@@ -186,6 +197,8 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
+      # The panel in the package is built from desktop/ui; packaging fails without it.
+      - run: npm ci --ignore-scripts --prefix ../../desktop/ui
       - name: b-ide-01 typecheck
         id: b-ide-01-typecheck
         continue-on-error: true
@@ -193,7 +206,8 @@ jobs:
       - name: b-ide-01 vitest (panel, context, account, node, bundle)
         id: b-ide-01
         continue-on-error: true
-        run: npm test
+        # On CI the bundle test reads a packed .vsix: this packs one and runs the whole suite on it.
+        run: npm run package
       - name: Name the red steps in the run summary
         if: always()
         working-directory: ${{ github.workspace }}

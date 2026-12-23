@@ -629,6 +629,8 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     let resolution = resolve(&inputs, &MdnsBrowser);
     let missed = browse_missed(&resolution);
     let over_overlay = matches!(resolution, Resolution::Overlay { .. });
+    // A last address or an overlay name was not advertised just now: its version may be an old one.
+    let browsed = matches!(resolution, Resolution::Found { .. } | Resolution::Choose { .. } | Resolution::Least { .. });
     // What NetBird's peer list says is told only once the remembered address has not answered (B-5).
     let mut after_silence: Option<String> = None;
     let (node, state, remember, note) = match resolution {
@@ -696,6 +698,9 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     if remember {
         remember_node(&node);
     }
+    if browsed {
+        let _ = ADVERTISED_NODE.set(node.clone());
+    }
     version_notice(&node);
     let host = if over_overlay { overlay_session(&crate::auth::system_resolver, locator::codex_home().as_deref(), &node).await? } else { secured(node.model_url(), &node).await? };
     let answered = answers(&host).await;
@@ -713,11 +718,49 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
 /// A remembered node on a VPN address still proves its identity by certificate name.
 async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
     let home = locator::codex_home().context("missing client home")?;
-    let crate::destination::Destination::Overlay(addresses) = crate::destination::inspect(host, &home)? else {
+    checked_overlay_at(&crate::auth::system_resolver, &home, host, node).await
+}
+
+/// [`checked_overlay`] for the Ragon home `home`; `resolver` answers for an overlay name.
+async fn checked_overlay_at(resolver: crate::auth::Resolver<'_>, home: &Path, host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
+    match overlay_target(home, host, node) {
+        Ok(Some(target)) => target.session(resolver, home, None).await.map(Some),
+        Ok(None) => Ok(None),
+        Err(refusal) => {
+            crate::proxy::bind_overlay(None);
+            Err(refusal)
+        }
+    }
+}
+
+/// The remembered node an address on the overlay stands for, not proven yet.
+pub(crate) struct OverlayTarget {
+    /// The node, with the port of the address.
+    pub(crate) node: Node,
+    /// The addresses found for a name outside the overlay; empty for an overlay name, which the
+    /// resolver answers.
+    addresses: Vec<std::net::SocketAddr>,
+}
+
+impl OverlayTarget {
+    /// [`overlay_session`] with this node, under `pin` when the caller has read the node's pin.
+    pub(crate) async fn session(&self, resolver: crate::auth::Resolver<'_>, home: &Path, pin: Option<&crate::remote_attach::Pin>) -> anyhow::Result<String> {
+        if self.addresses.is_empty() {
+            return overlay_session_under(resolver, Some(home), &self.node, pin).await;
+        }
+        let resolve = |_: &str, port: u16| self.addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), port)).collect();
+        overlay_session_under(&resolve, Some(home), &self.node, pin).await
+    }
+}
+
+/// Which node a session to `host` would have to prove, before anything is read of its pin or sent;
+/// `None` when `host` is not on the overlay. An address there that is not `node`'s is refused.
+pub(crate) fn overlay_target(home: &Path, host: &str, node: Option<&Node>) -> anyhow::Result<Option<OverlayTarget>> {
+    let crate::destination::Destination::Overlay(addresses) = crate::destination::inspect(host, home)? else {
         return Ok(None);
     };
     if addresses.is_empty() {
-        return overlay_host_session(&crate::auth::system_resolver, Some(&home), host, node).await.map(Some);
+        return Ok(Some(OverlayTarget { node: overlay_host_node(host, node)?, addresses }));
     }
     let url = reqwest::Url::parse(host)?;
     let name = url.host_str().unwrap_or("").trim_matches(['[', ']']);
@@ -725,8 +768,7 @@ async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Opti
         bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY);
     };
     let node = Node { model_port: url.port_or_known_default().unwrap_or(node.model_port), ..node.clone() };
-    let resolve = |_: &str, port: u16| addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), port)).collect();
-    overlay_session(&resolve, Some(&home), &node).await.map(Some)
+    Ok(Some(OverlayTarget { node, addresses }))
 }
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
@@ -735,6 +777,11 @@ async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Opti
 /// node that does not prove itself is a refusal: there is no plain HTTP, no `<node>.local` and no pin
 /// taken over the overlay. Run at every start; nothing proven is kept for the next one.
 pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, node: &Node) -> anyhow::Result<String> {
+    overlay_session_under(resolver, home, node, None).await
+}
+
+/// [`overlay_session`]; with `pin`, the node's pin as the caller read it, the file is not read again.
+async fn overlay_session_under(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, node: &Node, pin: Option<&crate::remote_attach::Pin>) -> anyhow::Result<String> {
     crate::proxy::bind_overlay(None);
     let Some(home) = home else {
         bail!("{}", overlay_refusal(node, &crate::auth::OverlayProof::NoPin));
@@ -744,7 +791,11 @@ pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&
     if !identity.remote_management.is_empty() {
         check_network(Some(identity), &locator::netbird_status().unwrap_or_default()).map_err(anyhow::Error::msg)?;
     }
-    match crate::auth::prove_overlay(resolver, &node.remote, node.model_port, home, &node.node).await {
+    let proof = match pin {
+        Some(pin) => crate::auth::prove_overlay_under(resolver, &node.remote, node.model_port, &node.node, pin).await,
+        None => crate::auth::prove_overlay(resolver, &node.remote, node.model_port, home, &node.node).await,
+    };
+    match proof {
         Ok(proven) => {
             crate::proxy::bind_overlay(Some(proven.binding));
             Ok(format!("https://{}:{}", node.remote, node.model_port))
@@ -759,18 +810,18 @@ pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&
 /// is held under, and then only after the proof. Anything else has no id to match to a pin: refused
 /// before any connection.
 pub async fn overlay_host_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, host: &str, remembered: Option<&Node>) -> anyhow::Result<String> {
+    crate::proxy::bind_overlay(None);
+    overlay_session(resolver, home, &overlay_host_node(host, remembered)?).await
+}
+
+/// The node of [`overlay_host_session`]: the remembered one when `host` is its overlay name.
+fn overlay_host_node(host: &str, remembered: Option<&Node>) -> anyhow::Result<Node> {
     let name = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| crate::proxy::host_name(host)).unwrap_or_default();
     let name = name.trim_end_matches('.');
     let port = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.port());
     match remembered.filter(|node| !node.node.is_empty() && node.remote.trim_end_matches('.').eq_ignore_ascii_case(name)) {
-        Some(node) => {
-            let node = Node { model_port: port.unwrap_or(node.model_port), ..node.clone() };
-            overlay_session(resolver, home, &node).await
-        }
-        None => {
-            crate::proxy::bind_overlay(None);
-            bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY)
-        }
+        Some(node) => Ok(Node { model_port: port.unwrap_or(node.model_port), ..node.clone() }),
+        None => bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY),
     }
 }
 
@@ -832,6 +883,48 @@ async fn answers(host: &str) -> bool {
 /// The node this session picked as the least loaded of several, set once by [`resolve_host`]. It
 /// is not remembered in `node.json`; the session's commands learn it from [`with_session_node`].
 static SESSION_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
+
+/// The node this process found by its advertisement, with the release it said it runs.
+static ADVERTISED_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
+
+/// The Ragon release the node behind `host` advertises. A native node (the engine itself on the
+/// model port, on macOS and Windows) has no version route, but its supervisor advertises the
+/// release it runs. Browses only when this process has not already found the node that way, so call
+/// it off the async threads.
+pub fn advertised_version(host: &str) -> Option<String> {
+    if let Some(node) = ADVERTISED_NODE.get().filter(|node| node.model_url() == host.trim_end_matches('/')) {
+        return Some(node.version.clone()).filter(|version| !version.is_empty());
+    }
+    let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok());
+    advertised_by(host, own_id.as_deref(), &MdnsBrowser)
+}
+
+/// [`advertised_version`] from a browse: on loopback the node is this machine, known by its id;
+/// anywhere else it is the one at that name or address. The port must be the advertised one, and
+/// two nodes that both fit are no answer.
+fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Option<String> {
+    let name = crate::proxy::host_name(host)?;
+    let port = reqwest::Url::parse(host).ok()?.port_or_known_default()?;
+    let loopback = name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let wanted = if loopback {
+        Node { node: own_id.map(str::trim).filter(|id| !id.is_empty())?.to_string(), ..Node::default() }
+    } else {
+        named(&name)
+    };
+    let found = browser.browse(Some(&wanted));
+    let mut fits = found.iter().filter(|advert| {
+        advert.node.model_port == port
+            && if loopback {
+                advert.node.node == wanted.node
+            } else {
+                matches(advert, &name) || advert.addresses.contains(&name)
+            }
+    });
+    match (fits.next(), fits.next()) {
+        (Some(advert), None) => Some(advert.node.version.clone()).filter(|version| !version.is_empty()),
+        _ => None,
+    }
+}
 
 /// How long each node took to list its model on `/v1/models`, asked of all at once; `None` for
 /// one that did not answer within two seconds. A node busy with other sessions answers later, so
@@ -1997,6 +2090,29 @@ mod tests {
 
     fn spark2() -> Advert {
         advert("spark-2", "22222222-bbbb", "192.168.50.106")
+    }
+
+    #[test]
+    fn a_native_nodes_release_is_read_from_its_advertisement() {
+        let mut mac = spark1();
+        mac.node.version = "0.9.12".to_string();
+        let browser = Fixed::new(vec![mac.clone(), spark2()]);
+        // The app on the node itself: loopback, known by this machine's id.
+        let own = |id| advertised_by("http://127.0.0.1:8000", id, &browser);
+        assert_eq!(own(Some("11111111-aaaa\n")).as_deref(), Some("0.9.12"));
+        assert_eq!(browser.asked.borrow().last(), Some(&Some("11111111-aaaa".to_string())));
+        assert_eq!(own(Some("33333333-cccc")), None);
+        // A client, by the node's address or name.
+        assert_eq!(advertised_by("http://192.168.50.105:8000", None, &browser).as_deref(), Some("0.9.12"));
+        assert_eq!(advertised_by("http://spark-1.local:8000", None, &browser).as_deref(), Some("0.9.12"));
+        // Another port is another server, and two nodes that fit are no answer.
+        assert_eq!(advertised_by("http://127.0.0.1:8001", Some("11111111-aaaa"), &browser), None);
+        let twice = Fixed::new(vec![mac.clone(), mac]);
+        assert_eq!(advertised_by("http://192.168.50.105:8000", None, &twice), None);
+        // Loopback on a machine that is no node (a tunnel) names nobody: nothing is browsed.
+        let quiet = Fixed::new(vec![spark1()]);
+        assert_eq!(advertised_by("http://localhost:8000", None, &quiet), None);
+        assert!(quiet.asked.borrow().is_empty());
     }
 
     #[test]

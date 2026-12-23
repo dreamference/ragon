@@ -351,7 +351,7 @@ async fn no_route_lets_a_browser_in_without_an_account() {
                     let name = cookie.split('=').next().unwrap_or_default();
                     let emptied = cookie.contains("Max-Age=0");
                     assert!(
-                        emptied || (name != BROWSER_COOKIE && name != auth::SESSION_COOKIE && name != auth::DEVICE_COOKIE),
+                        emptied || (!name.starts_with(BROWSER_COOKIE) && name != auth::SESSION_COOKIE && name != auth::DEVICE_COOKIE),
                         "{what} handed out {name}"
                     );
                 }

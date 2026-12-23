@@ -4,10 +4,12 @@ import io
 import json
 import threading
 from email.message import Message
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
+from dreamference.chat import gmail_search_service as service_module
 from dreamference.chat.gmail_search_service import GMAIL_SCOPE, GmailSearchService
 from dreamference.chat.google_workspace_reader import DRIVE_SCOPE, GoogleWorkspaceReader
 
@@ -69,8 +71,16 @@ def test_a_send_is_refused_without_a_connection_or_with_a_bad_request(monkeypatc
 
 def test_an_upload_goes_to_the_first_drive_account_and_refuses_without_one(monkeypatch):
     sent = connect(monkeypatch, [DRIVE_SCOPE])
+    waits = []
+    opener = GoogleWorkspaceReader.opener
+    monkeypatch.setattr(
+        GoogleWorkspaceReader,
+        "opener",
+        staticmethod(lambda request, timeout: waits.append(timeout) or opener(request, timeout)),
+    )
     got = GmailSearchService.upload_file({"name": "l.pdf", "type": "application/pdf"}, b"%PDF")
     assert got["id"] == "9" and "multipart" in sent[0].full_url
+    assert waits == [120], "a large file needs longer than a read"
     assert "error" in GmailSearchService.upload_file({"name": "../l.pdf"}, b"x")
     connect(monkeypatch, [GMAIL_SCOPE])
     assert "error" in GmailSearchService.upload_file({"name": "l.pdf"}, b"x")
@@ -87,7 +97,9 @@ def test_an_unconfirmed_connector_reply_reports_unknown_delivery(monkeypatch, re
 
 
 @pytest.fixture
-def service(monkeypatch):
+def service(monkeypatch, tmp_path):
+    monkeypatch.setattr(service_module, "CONFIG_DIR", str(tmp_path))
+    (tmp_path / service_module.DESK_WORK_FLAG).write_bytes(b"on\n")
     sent = connect(monkeypatch, [GMAIL_SCOPE, DRIVE_SCOPE])
     with GmailSearchService._http_server(("localhost", 0), "s3") as server:
         server.daemon_threads = False
@@ -148,6 +160,19 @@ def _post(port, path, headers, body=b"%PDF"):
         connection.close()
 
 
+def test_desk_send_routes_are_off_until_the_primary_opts_in(service):
+    server, sent = service
+    flag = Path(service_module.CONFIG_DIR) / service_module.DESK_WORK_FLAG
+    flag.unlink()
+    headers = {"X-Ragon-Meta": json.dumps(MAIL), "X-Ragon-Gmail-Token": "s3"}
+    assert _post(server.server_port, "/gmail/send", headers)[0] == 404
+    assert _post(server.server_port, "/drive/upload", headers)[0] == 404
+    assert not sent
+    flag.write_bytes(b"on\n")
+    assert _post(server.server_port, "/gmail/send", headers)[1]["sent"] is True
+    assert len(sent) == 1
+
+
 def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(service):
     server, sent = service
     port = server.server_port
@@ -170,3 +195,27 @@ def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(ser
     assert not sent
     status, answer = _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3"})
     assert status == 200 and answer["sent"] is True and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "ordinary@site.example\n",
+        "first@second@site.example",
+        "first.last@site.example\r\nBcc: other@site.example",
+        "first..last@site.example",
+        "first\x00name@site.example",
+        "name@-bad.example",
+        "a" * 65 + "@site.example",
+        "name@" + "a" * 64 + ".example",
+        "a@" + ".".join(["b" * 63] * 4),
+    ],
+)
+def test_malformed_mailbox_refuses_the_whole_send_before_construction(monkeypatch, address):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    message = Mock(side_effect=AssertionError("constructed a message for invalid recipients"))
+    monkeypatch.setattr("dreamference.chat.gmail_search_service.EmailMessage", message)
+    result = GmailSearchService.send_file({**MAIL, "to": ["valid@site.example", address]}, b"%PDF")
+    assert "plain email addresses" in result["error"]
+    message.assert_not_called()
+    assert not sent

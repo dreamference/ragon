@@ -100,12 +100,23 @@ fn version_of(bin: &Path) -> String {
 }
 
 fn update(release: &Served, bin: &Path, signer: &SigningKey, offer_prerelease: bool) -> anyhow::Result<()> {
+    update_with(release, bin, signer, offer_prerelease, None)
+}
+
+fn update_with(
+    release: &Served,
+    bin: &Path,
+    signer: &SigningKey,
+    offer_prerelease: bool,
+    record: Option<ragon_update_rollback::Layout>,
+) -> anyhow::Result<()> {
     let source = ReleaseSource {
         api: release.api.clone(),
         install_dir: Some(bin.to_path_buf()),
         extra_keys: parse_keys_for_test(signer),
         offer_prerelease,
         running: Some(OLD),
+        record,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -161,4 +172,33 @@ fn a_release_signed_by_a_key_nobody_trusts_installs_nothing() {
     assert!(format!("{error:#}").contains("does not trust"), "{error:#}");
     assert_eq!(version_of(&bin), OLD);
     assert!(!bin.join(CODE_MODE_HOST).exists());
+}
+
+#[test]
+fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_release() {
+    use ragon_update_rollback::{Folders, Installed, Layout};
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = installed_old();
+    let folders = Folders { generations: root.path().join("generations"), state: root.path().join("state") };
+    let installed = Installed { client: Some(bin.clone()), user: Some("501".into()), ..Installed::default() };
+    let layout = Layout::mac(&folders, &installed);
+    std::fs::create_dir_all(&layout.state).unwrap();
+    // A record that cannot be read counts as unfinished: nobody knows what it would have said.
+    std::fs::write(layout.record(), "{").unwrap();
+    let nobody = Served { api: "http://127.0.0.1:1/".into() };
+    let error = update_with(&nobody, &bin, &key, true, Some(layout.clone())).unwrap_err();
+    assert!(format!("{error:#}").contains("the update record"), "{error:#}");
+    assert_eq!(version_of(&bin), OLD);
+
+    // Another update holds the shared lock.
+    std::fs::remove_file(layout.record()).unwrap();
+    let held = ragon_update_rollback::before_update(&layout).unwrap().expect("the lock is free");
+    let error = update_with(&nobody, &bin, &key, true, Some(layout.clone())).unwrap_err();
+    assert!(format!("{error:#}").contains("another update or rollback is running"), "{error:#}");
+    drop(held);
+
+    // No record and nobody else: the update runs as before.
+    let release = serve(&format!("v{CANDIDATE}"), true, &key, false);
+    update_with(&release, &bin, &key, true, Some(layout)).expect("the candidate installs");
+    assert_eq!(version_of(&bin), CANDIDATE);
 }

@@ -16,7 +16,9 @@ LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
 # D3: the one definition sentence, identical everywhere (site, README, docs, ...).
 DEFINITION: Final[str] = (
-    "An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
+    "A turnkey local AI engine. Fully compatible with Claude and Codex. "
+    "Match Anthropic and OpenAI on hardware you own. "
+    "Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
 )
 
 # aeo-12: page, front matter title and h1, from the table of §5.1.

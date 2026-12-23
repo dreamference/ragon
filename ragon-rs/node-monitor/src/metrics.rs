@@ -11,7 +11,7 @@
 use crate::host::Host;
 use crate::{Config, memory, server};
 use rusqlite::{Connection, params};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::io;
 use std::time::Duration;
 
@@ -73,6 +73,8 @@ impl Sample {
 #[derive(Default)]
 pub struct Collector {
     last_tokens: Option<(i64, f64)>,
+    /// The engine's counters of this sample and of the one before; empty without an answer.
+    counters: [Map<String, Value>; 2],
 }
 
 impl Collector {
@@ -107,7 +109,25 @@ impl Collector {
         s
     }
 
+    /// A figure of the engine's last answer (`crate::instruments`).
+    pub(crate) fn engine_value(&self, name: &str) -> Option<f64> {
+        self.counters[0].get(name)?.as_f64()
+    }
+
+    /// The mean time to the first token since the sample before; none without a new first token.
+    pub(crate) fn first_token_secs(&self) -> Option<f64> {
+        let grown = |name: &str| {
+            let before = self.counters[1].get(name)?.as_f64()?;
+            Some(self.engine_value(name)? - before)
+        };
+        let secs = grown("time_to_first_token_seconds_sum")?;
+        let count = grown("time_to_first_token_seconds_count")?;
+        (secs >= 0.0 && count > 0.0).then(|| secs / count)
+    }
+
     fn engine(&mut self, s: &mut Sample, host: &dyn Host, config: &Config) {
+        self.counters.swap(0, 1);
+        self.counters[0].clear();
         let Ok(r) = host.http_get(config.engine_port, "/metrics", TIMEOUT) else {
             self.last_tokens = None;
             return;
@@ -128,6 +148,7 @@ impl Collector {
             _ => None,
         };
         self.last_tokens = tokens.map(|v| (s.ts, v));
+        self.counters[0] = values;
     }
 }
 

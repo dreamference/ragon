@@ -10,6 +10,7 @@ certificates`, and the timer tries again.
 """
 
 import json
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -33,8 +34,8 @@ from dreamference.node.node_certificate_receiver import (
 )
 from dreamference.node.node_certificate_record import NodeCertificateRecord
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import NODE_ID, NodePairing
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_pairing import FORCED_COMMAND_REFUSAL_EXIT, NODE_ID, NodePairing
+from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 # The name clients find the primary by until the door gives its own (FRONTDOOR R9, #1106).
 DEFAULT_NAMES: Final[tuple[str, ...]] = ("ragon.local",)
@@ -43,6 +44,7 @@ TOKEN_S: Final[int] = 600
 # A renewal that still fails this close to the end is an alert, not only a line in a list.
 ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
+REMOVED: Final[str] = "it is being removed, or is not paired any more"
 PENDING: Final[str] = "sent; the daily run confirms that the node holds it"
 NO_TIMER: Final[str] = (
     "The daily renewal of the certificates is not running; "
@@ -109,10 +111,11 @@ class NodeCertificate:
         try:
             trust = cls.ensure_primary()
             held = cls._read(record)
+            cls._keep_pairing(record, held.get(PAIRING_ID, ""))
             certificate = held["certificate"]
             fresh = "" if cls._fits(certificate, trust, node_id) else held["request"]
             if fresh:
-                certificate = ClusterAuthority.sign_node(node_id, fresh)
+                certificate = cls._sign(node_id, fresh)
             if fresh or held["trust"] != trust:
                 cls._send(record, certificate if fresh else "", trust)
             not_after, number = cls._end(certificate), cls._list_number(trust)
@@ -121,6 +124,40 @@ class NodeCertificate:
             problem = str(error) or type(error).__name__
         cls._note(node_id, not_after, number, problem)
         return problem
+
+    @staticmethod
+    def _sign(node_id: str, request: str) -> str:
+        """Signs a certificate, unless the node is being removed: a removal revokes what exists."""
+        with NodePairing.node_lock(node_id):
+            if not NodePairing.is_member(node_id):
+                raise ClusterTlsError(REMOVED)
+            return ClusterAuthority.sign_node(node_id, request)
+
+    @classmethod
+    def pairing_there(cls, record: dict[str, Any]) -> str:
+        """Asks a node for the id of the pairing it has now; empty when it has none.
+
+        Raises:
+            ClusterTlsError: It did not answer.
+        """
+        return str(cls._read(record).get(PAIRING_ID, ""))
+
+    @staticmethod
+    def _keep_pairing(record: dict[str, Any], pairing: str) -> None:
+        """Notes the pairing's id that the node has, when this machine's record has another.
+
+        So it is after a pairing made while one of the two still had an earlier release.
+        """
+        node_id = str(record["node"])
+        if not isinstance(pairing, str) or pairing == record.get(PAIRING_ID, ""):
+            return
+        with NodePairing.node_lock(node_id):
+            if not NodePairing.is_member(node_id):
+                return
+            stored = json.loads(NodePairing.record_path(node_id).read_text())
+            # Another id than the caller's record: paired again since the node was asked.
+            if stored.get(PAIRING_ID, "") == record.get(PAIRING_ID, ""):
+                NodePairing._save({**stored, PAIRING_ID: pairing})
 
     @classmethod
     def answer_request(cls, node_id: str, request: object) -> dict[str, str]:
@@ -137,7 +174,7 @@ class NodeCertificate:
             return {}
         try:
             trust = cls.ensure_primary()
-            certificate = ClusterAuthority.sign_node(node_id, request)
+            certificate = cls._sign(node_id, request)
             # The answer may be lost, so nothing is claimed until the node itself shows it.
             cls._note(node_id, None, None, PENDING)
         except FAILURES as error:
@@ -157,11 +194,27 @@ class NodeCertificate:
         if not cls.is_primary():
             return True
         try:
-            cls._send(record, "", "")
+            answer = cls._install(record, "", "")
         except FAILURES:
-            noted = cls._noted(str(record["node"]))
-            return noted["not_after"] is None and noted["problem"] != PENDING
-        return True
+            return False
+        # A release that does not know the request has never installed a certificate.
+        return answer.returncode in (0, FORCED_COMMAND_REFUSAL_EXIT)
+
+    @classmethod
+    def revoke(cls, node_id: str) -> None:
+        """Revokes every certificate of a node that is being removed; the caller holds its lock.
+
+        Only the authority knows whether there is one. The note here may be missing.
+
+        Raises:
+            ClusterAuthorityError: The authority did not confirm that none is valid any more.
+        """
+        ClusterAuthority.revoke_node(node_id)
+
+    @classmethod
+    def forget(cls, node_id: str) -> None:
+        """Forgets what was known of a removed node's certificate."""
+        (ClusterTls.directory() / NODES_DIR / f"{node_id}.json").unlink(missing_ok=True)
 
     @staticmethod
     def _read(record: dict[str, Any]) -> dict[str, str]:
@@ -194,24 +247,36 @@ class NodeCertificate:
         return leaf.not_valid_after_utc.timestamp() - time.time() > RENEW_DAYS * DAY_S
 
     @classmethod
-    def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
+    def signed(cls, record: dict[str, Any], purpose: str, digest: str) -> str:
+        """Signs a request to a node, which `NodeCertificateReceiver.check_signed` checks there."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         signer = NodeAdminRuntime.signer()
-        token = signer.sign(
+        token: str = signer.sign(
             {
                 "iss": signer.issuer,
-                "purpose": PURPOSE,
+                "purpose": purpose,
                 "primary": NodeIdentity.read(),
                 "node": record["node"],
-                "digest": NodeCertificateReceiver.digest(certificate, trust),
+                "digest": digest,
                 "exp": int(time.time()) + TOKEN_S,
             }
         )
+        return token
+
+    @classmethod
+    def _install(
+        cls, record: dict[str, Any], certificate: str, trust: str
+    ) -> subprocess.CompletedProcess[str]:
+        token = cls.signed(record, PURPOSE, NodeCertificateReceiver.digest(certificate, trust))
         body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
-        answer = NodePairing.run(
+        return NodePairing.run(
             record, INSTALL_OPERATION, input_text=body + "\n", timeout=NODE_TIMEOUT_S
         )
+
+    @classmethod
+    def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
+        answer = cls._install(record, certificate, trust)
         if answer.returncode != 0:
             raise ClusterTlsError((answer.stderr or "").strip()[-300:] or TOO_OLD)
 
@@ -289,6 +354,8 @@ class NodeCertificate:
             return [f"primary: {error}"]
         alerts = []
         for record in NodePairing.paired():
+            if not NodePairing.is_member(str(record["node"])):
+                continue  # removed since this run began, or its removal was cut off
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record)
             end, number = before["not_after"], before["list_number"]
@@ -328,7 +395,7 @@ class NodeCertificate:
 
     @classmethod
     def _note(cls, node_id: str, not_after: float | None, number: int | None, problem: str) -> None:
-        if not NODE_ID.fullmatch(node_id):
+        if not NODE_ID.fullmatch(node_id) or not NodePairing.is_member(node_id):
             return
         # A failed renewal does not end the certificate the node still holds, or may hold.
         before = cls._noted(node_id)

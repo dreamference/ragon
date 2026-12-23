@@ -112,7 +112,7 @@ class ModelGateAuth:
         """Whether a request with no credential is refused (`[node] auth_enforce`, default false)."""
         try:
             data = json.loads((Path(self.state_dir) / AUTH_FILE).read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("enforce") is True
 
@@ -208,7 +208,7 @@ class ModelGateAuth:
             header = json.loads(cls.b64url_decode(parts[0]))
             claims = json.loads(cls.b64url_decode(parts[1]))
             signature = cls.b64url_decode(parts[2])
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
             return None
@@ -302,7 +302,7 @@ class ModelGateAuth:
         """The `kid` of a JWT's header, or None."""
         try:
             header = json.loads(cls.b64url_decode(token.split(".")[0]))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         kid = header.get("kid") if isinstance(header, dict) else None
         return kid if isinstance(kid, str) and kid.isascii() and len(kid) <= 64 else None  # noqa: PLR2004
@@ -350,13 +350,13 @@ class ModelGateAuth:
         """
         try:
             data = json.loads((Path(self.state_dir) / NODE_FILE).read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("secondary") is True
 
     @classmethod
     def user_of(cls, body: dict[str, Any], claims: dict[str, Any] | None) -> dict[str, Any] | None:
-        """The user a userinfo answer names, with the placement group it was asked for, or None."""
+        """The user a userinfo answer names, with an API key's reference as `key`, or None."""
         subject = body.get("sub")
         if not (isinstance(subject, str) and subject.strip() and subject.isprintable()):
             return None
@@ -365,6 +365,8 @@ class ModelGateAuth:
         group = body.get("placement_group")
         if isinstance(group, str):
             user["placement_group"] = group
+        if body.get("key_ref"):
+            user["key"] = body["key_ref"]
         return user
 
     async def lookup(self, bearer: str, *, placement_group: bool = False) -> dict[str, Any] | None:
@@ -384,7 +386,10 @@ class ModelGateAuth:
             self.cache.clear()
         hit = self.cache.get(digest)
         if not placement_group and hit is not None and now - hit[0] < CACHE_TTL_S:
-            return hit[1]
+            if not self.ended(hit[1]):
+                return hit[1]
+            self.remember(digest, now, None)
+            return None
         claims: dict[str, Any] | None = None
         if not bearer.startswith(KEY_PREFIX):
             jwks, issuer = await self.keys(bearer)
@@ -403,6 +408,12 @@ class ModelGateAuth:
         if keep and not placement_group:
             self.remember(digest, now, user)
         return user
+
+    @classmethod
+    def ended(cls, user: dict[str, Any] | None) -> bool:
+        """Whether a kept user came with a token that has expired since."""
+        claims = user["claims"] if user is not None else None
+        return claims is not None and claims["exp"] <= time.time()
 
     def remember(self, digest: str, now: float, user: dict[str, Any] | None) -> None:
         """Stores one answer, dropping the oldest when the cache is full."""
@@ -425,7 +436,7 @@ class ModelGateAuth:
 
         Returns:
             dict[str, Any]: `verdict` (`serve` or `refuse`), `user` (a name, `-` for none), and
-            `sub` for a validated credential, or `body` and `status` for a refusal.
+            `sub` for a validated credential (with `key`, an API key's reference), or `body` and `status` for a refusal.
         """
         if not self.gated(method, path):
             return {"verdict": SERVE, "user": None, "credentialed": False}
@@ -464,6 +475,8 @@ class ModelGateAuth:
             "credentialed": True,
             "account_id": account_id if account_id == user["sub"] else None,
         }
+        if user.get("key"):
+            answer["key"] = user["key"]
         if placement_group:
             answer["placement_group"] = user.get("placement_group")
         return answer

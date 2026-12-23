@@ -60,16 +60,24 @@ export const watchExternalPower: WatchPower = (changed) => {
 
 /** Holds its own blocker so unplugging only releases the idle hold, even during a turn. */
 export class RemoteAwake {
-  readonly available: boolean;
+  private wanted = false;
   private unwatch: (() => void) | null = null;
   private blocker: number | null = null;
 
-  constructor(enabled: boolean, private readonly watchPower: WatchPower) {
-    this.available = enabled && ["darwin", "win32", "linux"].includes(process.platform);
+  constructor(private readonly enabled: () => boolean, private readonly watchPower: WatchPower) {}
+
+  get available(): boolean {
+    return ["darwin", "win32", "linux"].includes(process.platform) && this.enabled();
   }
 
   setPreference(enabled: boolean): void {
-    if (enabled && this.available) {
+    this.wanted = enabled;
+    this.followSwitch();
+  }
+
+  /** Holds or releases as the release switch and the preference say now. */
+  followSwitch(): void {
+    if (this.wanted && this.available) {
       this.unwatch ??= this.watchPower((external) => this.update(external));
     } else {
       this.unwatch?.();

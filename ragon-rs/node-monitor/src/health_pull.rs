@@ -7,6 +7,7 @@
 
 use crate::fleet::{LookupClock, LookupStamp, WatchedPairings, health_inventory};
 use crate::health::{MAX_SNAPSHOT_BYTES, Snapshot};
+use crate::health_state::Watch;
 use crate::host::{Host, RealHost};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -238,6 +239,11 @@ impl HealthPuller {
             miss: n.miss,
             misses: n.misses,
         })
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = (&str, NodeHealth<'_>)> {
+        let ids = self.nodes.keys().map(String::as_str);
+        ids.filter_map(|id| Some((id, self.node(id)?)))
     }
 
     /// Applies the switch and the pairings as they stand now. None stops everything: the feature is
@@ -616,6 +622,7 @@ pub fn run(host: &RealHost, db: &Path) -> io::Result<()> {
     let mut puller = HealthPuller::default();
     let mut store = None;
     let mut inventory_due = Duration::ZERO;
+    let mut watch: Option<Watch> = None;
     loop {
         let now = start.elapsed();
         if now >= inventory_due {
@@ -623,14 +630,22 @@ pub fn run(host: &RealHost, db: &Path) -> io::Result<()> {
             let inventory = health_inventory(host);
             if inventory.is_none() {
                 store = None;
+                watch = None;
             } else if store.is_none() {
                 store = Store::open(db)
                     .inspect_err(|error| eprintln!("health pull has no store: {error}"))
                     .ok();
             }
             puller.set_inventory(inventory.as_ref(), store.as_ref());
+            if inventory.is_some() {
+                watch.get_or_insert_default();
+            }
         }
         let wake = puller.step(now, &clock.stamp(now), &children, store.as_mut());
+        if let (Some(watch), Some(dir)) = (&mut watch, db.parent()) {
+            let at = i64::try_from(host.now_unix()).unwrap_or(i64::MAX);
+            watch.observe(at, &puller, host, dir, store.as_mut());
+        }
         std::thread::sleep(wake.min(inventory_due).saturating_sub(start.elapsed()));
     }
 }

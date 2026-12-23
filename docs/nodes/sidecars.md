@@ -40,6 +40,6 @@ The messenger bridges, the Google service, the remote-access control plane and t
 
 ## Setup
 
-There is nothing extra to install and no reboot on either platform. Windows has one optional route through WSL2, which needs one reboot; the installer never reboots by itself.
+There is nothing extra to install and no reboot on either platform.
 
 See [Windows sidecars](windows-sidecars.md) and [macOS sidecars](mac-sidecars.md).

@@ -283,7 +283,8 @@ async fn oauth_uses_the_verified_browsers_own_forge_session() {
         .header(header::ACCEPT, "text/html").header(header::COOKIE, pending).body(Body::empty()).unwrap();
     let (status, _, html) = call(&server, anonymous).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(html.contains("#forge-return"));
+    // A new address that differs by a fragment alone sends no second request (the browser stays put).
+    assert!(html.contains("location.replace(location.pathname + location.search)") && !html.contains("'#"));
     assert_eq!(seen.lock().unwrap().requests.len(), 1, "the callback must pass the web guard");
 
     let (status, headers, _) = call(&server, get(callback, &format!("{account}; {pending}; session=unscoped"))).await;

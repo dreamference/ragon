@@ -66,6 +66,8 @@ fn acceptor(ca: &Ca, names: &[&str]) -> TlsAcceptor {
 enum Info {
     Answer,
     Redirect(SocketAddr),
+    /// The right info with a megabyte behind it.
+    Large,
 }
 
 /// What the fake node was sent, request by request (request line and body).
@@ -95,6 +97,9 @@ async fn node(ca: &Ca, names: &[&str], id: &str, info: Info) -> (SocketAddr, Req
                         format!("HTTP/1.1 302 Found\r\nLocation: http://{to}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     }
                     ("/ragon/v1/info", Info::Answer) => json(&format!(r#"{{"node_id":"{id}","node_name":"spark-1","accounts":true}}"#)),
+                    ("/ragon/v1/info", Info::Large) => {
+                        json(&format!(r#"{{"node_id":"{id}","node_name":"spark-1","accounts":true,"pad":"{}"}}"#, "x".repeat(1 << 20)))
+                    }
                     ("/v1/models", _) => json(r#"{"data":[{"id":"m"}]}"#),
                     _ => json(r#"{"ok":true}"#),
                 };
@@ -280,6 +285,30 @@ async fn a_peer_that_answers_plain_http_only_gets_no_plain_request() {
     assert!(count.load(Ordering::SeqCst) >= 1, "the handshake reached it");
     let read = read.lock().unwrap().clone();
     assert!(!read.starts_with(b"GET ") && !read.starts_with(b"POST "), "a plain request was sent");
+}
+
+#[test]
+async fn a_pin_larger_than_the_limit_proves_nothing_and_nothing_is_asked() {
+    // The file holds the CA that signs the node, so only the rule about its size refuses it.
+    let gate = ca("gate");
+    let (addr, seen) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
+    let home = home("large-pin", Some((NODE, &gate)));
+    let file = auth::pin::path(&home, NODE);
+    let pem = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{pem}{}", "\n".repeat(64 << 10))).unwrap();
+    let resolver = |_: &str, _: u16| -> Vec<SocketAddr> { panic!("resolved without a usable pin") };
+    let refused = auth::prove_overlay(&resolver, OVERLAY, addr.port(), &home, NODE).await.unwrap_err();
+    assert_eq!(refused, OverlayProof::NoPin);
+    assert!(seen.lock().unwrap().is_empty(), "the node was asked");
+}
+
+#[test]
+async fn an_info_larger_than_the_limit_proves_nothing() {
+    let gate = ca("gate");
+    let (addr, _) = node(&gate, &[OVERLAY], NODE, Info::Large).await;
+    let home = home("large-info", Some((NODE, &gate)));
+    let refused = auth::prove_overlay(&resolves_to(addr), OVERLAY, addr.port(), &home, NODE).await.unwrap_err();
+    assert!(matches!(&refused, OverlayProof::Failed(why) if why.contains("far more")), "{refused:?}");
 }
 
 #[test]

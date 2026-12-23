@@ -255,6 +255,15 @@ filter = """
 | (binary_id(codex-core-plugins) & test(=manager::tests::featured_plugin_ids_for_config_uses_restriction_product_query_param))
 """
 
+# log-store-text: 3 tests
+[[test]]
+reason = """Patch 0037 keeps the text of a message out of the log store, `logs_2.sqlite` (specs/DREAMFERENCE_OBSERVABILITY.md O4), and these tests wait for or read a message's text there. `ragon-rs/tests/codex_log_store.rs` checks the same store: a row stays with its level, target, thread and size, and holds no text."""
+filter = """
+  (binary_id(codex-app-server) & test(=request_processors::feedback_processor::feedback_log_snapshot_tests::feedback_includes_flush_and_query_failures_in_the_same_submission))
+| (binary_id(codex-app-server::all) & test(=suite::logging::credentials_stay_out_of_persisted_and_feedback_logs))
+| (binary_id(codex-core::all) & test(=suite::sqlite_state::tool_call_logs_include_thread_id))
+"""
+
 # sandbox-read-only-network: 1 test
 [[test]]
 reason = """patch 0031: read-only sandbox has network unless /airgapped on. This case runs a networked command in Codex's read-only sandbox at the default level and expects it to fail. The air-gapped sandbox's lack of network stays covered: codex-tests/patches/0006 runs codex-linux-sandbox's network tests (sandbox_blocks_curl, _nc, _getent, _dev_tcp_redirection, ...) at /airgapped on."""
