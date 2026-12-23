@@ -33,8 +33,8 @@ pub fn path(codex_home: &Path, node_id: &str) -> PathBuf {
 }
 
 /// The bytes of a pin file, `None` when there is none, else why it is not read. The one reader of
-/// pin files: a regular file of at most 64 KiB (a CA is under 4 KiB). A link, a pipe or a file that
-/// grew cannot hold a command up or fill its memory.
+/// the pin store's files: a regular file of at most 64 KiB (a CA is under 4 KiB). A link, a pipe or
+/// a file that grew cannot hold a command up or fill its memory.
 pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
     const MAX_PIN: u64 = 64 << 10;
@@ -194,7 +194,14 @@ fn name_file(codex_home: &Path, host: &str) -> PathBuf {
 
 /// The id last trusted at `host`, if any.
 pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
-    std::fs::read_to_string(name_file(codex_home, host)).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
+    name_record(codex_home, host).ok().flatten()
+}
+
+/// [`trusted_at`], or why the record is not read.
+fn name_record(codex_home: &Path, host: &str) -> std::io::Result<Option<String>> {
+    let file = name_file(codex_home, host);
+    let bytes = read_file(&file).map_err(|why| std::io::Error::other(format!("{}: {why}", file.display())))?;
+    Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok()).map(|id| id.trim().to_string()).filter(|id| !id.is_empty()))
 }
 
 /// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
@@ -209,7 +216,7 @@ pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
 pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
     let record = name_file(codex_home, host);
     let _names = lock_pins(&record)?;
-    let former = trusted_at(codex_home, host).filter(|former| former != node_id);
+    let former = name_record(codex_home, host)?.filter(|former| former != node_id);
     if held_matches(&path(codex_home, node_id), presented)?.is_none()
         && let Some(former) = &former
         && held_matches(&path(codex_home, former), presented)? == Some(false)
@@ -481,6 +488,19 @@ mod bundle_tests {
         let error = check_or_pin(home.path(), "id", "A").unwrap_err().to_string();
         assert!(error.contains("size limit"), "{error}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), large);
+    }
+
+    /// A name record that cannot be read whole is an error too: another primary under the same name
+    /// is never taken for a first contact.
+    #[test]
+    fn a_name_record_larger_than_the_limit_is_no_first_contact() {
+        let home = tempfile::tempdir().unwrap();
+        meet(home.path(), "mill.local", "id", "A").unwrap();
+        assert_eq!(trusted_at(home.path(), "mill.local").as_deref(), Some("id"));
+        std::fs::write(name_file(home.path(), "mill.local"), format!("id{}", " ".repeat(64 << 10))).unwrap();
+        let error = meet(home.path(), "mill.local", "other", "B").unwrap_err().to_string();
+        assert!(error.contains("size limit"), "{error}");
+        assert!(!path(home.path(), "other").exists());
     }
 
     #[cfg(unix)]
