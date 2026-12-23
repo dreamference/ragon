@@ -321,3 +321,23 @@ fn an_unpaired_node_serves_nothing_and_says_how_to_pair_until_it_is_paired() {
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_page_that_already_runs_closes_when_its_machine_starts_to_wait() {
+    let dir = scratch("waits");
+    let mut node = Node::new(&dir, "node", None);
+    node.serve("");
+    node.wait_serving();
+    assert!(node.output().contains("Ragon web server on"), "{}", node.output());
+    assert_eq!(request(node.port, "GET", "/login").status, 200);
+    let settings = node.home.join(".config/dreamference/node-advertise.json");
+    std::fs::write(&settings, r#"{"unpaired": true}"#).unwrap();
+    for (method, path) in [("GET", "/"), ("GET", "/login"), ("GET", "/healthz"), ("GET", "/ws"), ("POST", "/api/auth/login"), ("GET", "/api/automations")] {
+        let answer = request(node.port, method, path);
+        assert!(answer.status == 503 && answer.body.contains("not paired"), "{method} {path}: {} {}", answer.status, answer.body);
+    }
+    std::fs::write(&settings, r#"{"unpaired": true, "auth": "primary"}"#).unwrap();
+    assert_eq!(request(node.port, "GET", "/login").status, 200, "it is a primary now");
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
+}

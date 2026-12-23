@@ -179,6 +179,13 @@ pub fn location(page: &PrimaryPage, path: &str) -> String {
 /// The last browse: when, for which primary, and its page.
 type Browsed = (Instant, String, Option<PrimaryPage>);
 
+/// What a page server that started with its own page answers from the moment this machine waits for
+/// a primary; None on every other machine. `user_config` is the user's `config.toml`.
+pub fn waiting(user_config: Option<&Path>) -> Option<Response> {
+    let home = user_config?.ancestors().nth(3)?;
+    (role(home) == Role::Unpaired).then(|| plain(StatusCode::SERVICE_UNAVAILABLE, &unpaired_line(home)))
+}
+
 /// What answers the port of a node that is not the primary: its home, for the role at each request,
 /// and the last browse.
 struct Redirector {
