@@ -1245,8 +1245,17 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             prepared,
             environment.ragon.clone(),
             model_host,
+            server.clone(),
             runner_gate,
         )
+    };
+    #[cfg(target_os = "linux")]
+    let shutdown = {
+        let stop_scheduler = scheduler.stop_tx.clone();
+        async move {
+            shutdown.await;
+            let _ = stop_scheduler.send(true);
+        }
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
@@ -1382,6 +1391,7 @@ fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
     model_host: Option<String>,
+    server: std::sync::Arc<Server>,
     gate: RunnerGate,
 ) -> GatedScheduler {
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
@@ -1394,7 +1404,26 @@ fn spawn_gated_scheduler(
                 ready = (gate.check)() => ready,
             };
             if ready && let Some(runner) = executable_runner_beside(&ragon) {
-                return Some(prepared.start_with_runner_path(runner, model_host));
+                let socket = server.app_server.socket().to_path_buf();
+                let runtime = tokio::runtime::Handle::current();
+                let connect = Box::new(move || {
+                    let mut stop = stop_rx.clone();
+                    // Admission runs on a blocking worker. Relay and scheduler both use the same
+                    // AppServer, including the lock that serializes starts and its child cleanup.
+                    runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            () = wait_for_stop(&mut stop) => Err("web server is stopping".to_string()),
+                            result = server.app_server.connect() => result.map(|_| ()),
+                        }
+                    })
+                });
+                return Some(prepared.start_with_runner_and_socket(
+                    runner,
+                    model_host,
+                    Some(socket),
+                    Some(connect),
+                ));
             }
             tokio::select! {
                 () = wait_for_stop(&mut stop_rx) => return None,
