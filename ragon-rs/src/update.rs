@@ -678,6 +678,12 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The app that the record beside `install_dir` names, whether or not it is still there.
+pub(crate) fn recorded_app(install_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(install_dir.parent()?.join(APP_RECORD)).ok()?;
+    Some(parse_app_record(&text)?.path)
+}
+
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
@@ -751,16 +757,25 @@ struct ReleaseSource {
     offer_prerelease: bool,
     /// The release this process counts as running; production passes its own build's.
     running: Option<&'static str>,
+    /// Where this installation would keep the record of update rollback (update_rollback.rs).
+    record: Option<ragon_update_rollback::Layout>,
 }
 
 impl ReleaseSource {
-    fn github() -> Self {
-        Self { api: api_base(), install_dir: None, extra_keys: Vec::new(), offer_prerelease: false, running: RAGON_VERSION }
+    fn github() -> anyhow::Result<Self> {
+        Ok(Self {
+            api: api_base(),
+            install_dir: None,
+            extra_keys: Vec::new(),
+            offer_prerelease: false,
+            running: RAGON_VERSION,
+            record: crate::update_rollback::layout()?,
+        })
     }
 }
 
 async fn update_release() -> anyhow::Result<()> {
-    update_release_from(ReleaseSource::github()).await
+    update_release_from(ReleaseSource::github()?).await
 }
 
 async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
@@ -770,6 +785,12 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
             std::env::consts::ARCH,
             std::env::consts::OS
         );
+    };
+    // An unfinished update or rollback stops this one before anything is downloaded, and the shared
+    // lock keeps the next one out until this one is over.
+    let _update_lock = match &source.record {
+        Some(layout) => ragon_update_rollback::before_update(layout).map_err(anyhow::Error::msg)?,
+        None => None,
     };
     let installed_node = || {
         source.install_dir.is_none().then(crate::node_update::installed).flatten()
