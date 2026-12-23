@@ -1710,11 +1710,11 @@ def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_ans
 @pytest.mark.parametrize("models", ["qwen", {"qwen": True}, ["qwen", 7]])
 def test_a_malformed_model_list_serves_no_model(models):
     report = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4, "models": models})
-    assert report is not None and report["models"] == [], "no list means every model"
+    assert report is not None and report["models"] == []
     named = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4, "models": ["qwen"]})
     absent = mgp.GatePlacement.read_report({"sessions": 0, "capacity": 4})
     assert named is not None and named["models"] == ["qwen"]
-    assert absent is not None and absent["models"] is None
+    assert absent is not None and absent["models"] is None, "no list means every model"
 
 
 @pytest.mark.parametrize("field", ["sessions", "capacity"])
