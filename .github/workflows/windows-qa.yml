@@ -521,6 +521,14 @@ jobs:
           assert service().returncode != 0 and not state.exists()
           settings.unlink()
           PY
+      # The service that script makes does its job: what reaches the relay's ports arrives at the node's,
+      # over a real SSH server standing in for the relay. A real service again, so GitHub's runner only.
+      - name: Public web service tunnel
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: bash
+        run: |
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/public-tunnel.txt
+          python tests/windows/public-tunnel-proof.py "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
       - name: Launcher test environment
         run: |
           python -c "import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); open(os.environ['GITHUB_ENV'], 'a').write(''.join(f'{k}={v}\n' for k, v in env.items()))"
