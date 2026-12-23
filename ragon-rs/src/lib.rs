@@ -67,6 +67,7 @@ pub mod desk_path;
 pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
+pub mod exec_server;
 pub mod exec_tool;
 pub mod guard;
 pub mod help;
@@ -824,6 +825,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         let configured = airgapped::resolve(None);
         if let Some(reason) = plugins::install_refusal(&user_args[index + 1..], configured.level, &configured.source.label()) {
+            bail!("{reason}");
+        }
+    }
+    // `ragon exec-server --remote` lets the registry's clients run commands here: at a configured
+    // `on`, a registry on the user's own network only (exec_server.rs).
+    if let Some(index) = subcommand
+        && user_args[index].as_str() == "exec-server"
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+    {
+        let configured = airgapped::resolve(None);
+        if let Some(reason) = exec_server::remote_refusal(&user_args[index + 1..], configured.level, &configured.source.label(), exec_server::addresses) {
             bail!("{reason}");
         }
     }

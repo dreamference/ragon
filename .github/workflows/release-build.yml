@@ -997,6 +997,13 @@ jobs:
           pip install -e ".[dev]" pytest
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest tests/test_loop_guard_binary.py -q -rs
+      # `exec-server --remote` at `/airgapped on`: no request reaches a registry outside the own network.
+      - name: Remote executor at airgapped on against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest tests/test_exec_server_airgap_binary.py -q -rs
       # Workspace-write sandbox enforcement on Linux (#288): writes outside the workspace and reads
       # of protected paths are refused by the built ragon, and danger-full-access fails the check.
       - name: Workspace-write sandbox against the built ragon
