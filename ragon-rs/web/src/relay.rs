@@ -188,9 +188,9 @@ fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
     ragon_automations_sched::turn_owner(&server.config.codex_home, thread, turn)
 }
 
-/// Whether the turn is a heartbeat's, once its run says so. When a run does not say it in time, the
-/// turn is claimed for the person in its record, so the runner cannot answer in it later. Until one of
-/// the two is written the turn counts as the heartbeat's; `wanted` says how long to go on asking.
+/// Whether a turn about to be interrupted is a heartbeat's, once its run says so. When a run does not say
+/// it in time, the turn is claimed for the person in its record, as [`receive`] does. Until one of the
+/// two is written the turn counts as the heartbeat's; `wanted` says how long to go on asking.
 async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str, wanted: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + OWNER_WAIT;
     loop {
@@ -229,12 +229,32 @@ pub fn receive(
     let (server, shared, text) = (server.clone(), shared.clone(), text.to_owned());
     // The tab may close meanwhile; a kept request does not hold its connection open.
     let (out, upstream_tx) = (out.downgrade(), upstream_tx.downgrade());
+    let deadline = tokio::time::Instant::now() + OWNER_WAIT;
+    // One look at the request; true when it needs no other. `held` stays locked from the claim to the
+    // delivery, and a tab that closes empties it: so the turn is claimed only for a tab that then gets
+    // the request, and a tab that is gone leaves the turn to the runner.
+    let settle = move |late: bool| {
+        let mut held = shared.held.lock().unwrap_or_else(|p| p.into_inner());
+        let page = out.upgrade().filter(|page| !page.is_closed());
+        let (true, Some(page), Some(upstream_tx)) = (held.contains_key(&key), page, upstream_tx.upgrade()) else {
+            return true;
+        };
+        let mut owner = turn_owner(&server, &thread, &turn);
+        if owner == TurnOwner::Undecided && late {
+            ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, &thread, &turn);
+            owner = turn_owner(&server, &thread, &turn);
+        }
+        match owner {
+            TurnOwner::Undecided => return false,
+            TurnOwner::Person => deliver(&server, &shared, &page, tab, &text, &upstream_tx),
+            TurnOwner::Heartbeat => {}
+        }
+        held.remove(&key);
+        true
+    };
     tokio::spawn(async move {
-        let wanted = || shared.held.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&key);
-        let heartbeats = is_heartbeat_turn(&server, &thread, &turn, wanted).await;
-        let waiting = shared.held.lock().unwrap_or_else(|p| p.into_inner()).remove(&key).is_some();
-        if let (true, false, Some(out), Some(upstream_tx)) = (waiting, heartbeats, out.upgrade(), upstream_tx.upgrade()) {
-            deliver(&server, &shared, &out, tab, &text, &upstream_tx);
+        while !settle(tokio::time::Instant::now() >= deadline) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
 }
@@ -242,12 +262,12 @@ pub fn receive(
 /// Forgets the kept requests that somebody answered or whose turn ended.
 fn forget_held(shared: &Shared, method: &str, params: Option<&Value>) {
     let Some(params) = params else { return };
-    let mut held = shared.held.lock().unwrap_or_else(|p| p.into_inner());
+    let held = || shared.held.lock().unwrap_or_else(|p| p.into_inner());
     match method {
         "serverRequest/resolved" => {
-            held.remove(&params["requestId"].to_string());
+            held().remove(&params["requestId"].to_string());
         }
-        "turn/completed" => held.retain(|_, turn| params.pointer("/turn/id").and_then(Value::as_str) != Some(turn)),
+        "turn/completed" => held().retain(|_, turn| params.pointer("/turn/id").and_then(Value::as_str) != Some(turn)),
         _ => {}
     }
 }
@@ -780,6 +800,7 @@ impl Tab {
         if let Some(reader) = self.reader.take() {
             reader.abort();
             let _ = reader.await;
+            self.shared.held.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
