@@ -36,14 +36,16 @@ app.whenReady().then(async () => {
   };
   for (const gate of [true, false]) {
     fs.writeFileSync(path.join(home, "config.toml"), `[features]\nremote_sessions = ${gate}\n`);
+    starts.length = 0;
     let external;
     const awake = new RemoteAwake(() => remoteSessionsEnabled(home), (listener) => {
       external = listener;
       listener(true);
       return () => { external = undefined; };
     });
-    starts.length = 0;
     try {
+      awake.setPreference(false);
+      assert.equal(starts.length, 0, "the off preference must acquire no blocker");
       awake.setPreference(true);
       assert.equal(starts.length, gate ? 1 : 0, "blocker acquisition must follow the release gate");
       if (gate) {
