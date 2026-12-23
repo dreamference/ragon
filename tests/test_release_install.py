@@ -1695,6 +1695,7 @@ def test_new_node_with_terminal_input_and_output_to_a_file_takes_the_default(
     tmp_path, release_server
 ):
     """A regular output file with terminal input must not hide an interactive question."""
+    (tmp_path / "upgrades").write_text(UPGRADES, encoding="utf-8")
     result = run_install(
         tmp_path,
         release_server(node_release()),
@@ -1702,14 +1703,37 @@ def test_new_node_with_terminal_input_and_output_to_a_file_takes_the_default(
         "node",
         gpu="NVIDIA GB10",
         env_extra=DOCKER_USER,
-        terminal_input="2\n",
+        terminal_input="y\n2\n",
         output_file=tmp_path / "redirected.log",
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert WORDS["question"] not in result.stdout
+    assert "System updates available:" in result.stdout
+    assert "Install them after Ragon" not in result.stdout
+    assert "System updates skipped because output goes to a file." in result.stdout
+    assert "-y full-upgrade" not in logged(tmp_path, "sudo.log")
     calls = admin_calls(tmp_path)
     assert "node request --installer" not in calls
     assert "node door --install --yes" in calls and "server start" in calls
+
+
+def test_taken_cluster_name_with_output_to_a_file_is_reported_without_prompt(
+    tmp_path, release_server
+):
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_NAME_TAKEN": "1"},
+        terminal_input="office\n",
+        output_file=tmp_path / "redirected.log",
+    )
+    assert "Another name for this cluster" not in result.stdout
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "--name <name>` takes another" in result.stdout
+    doors = [call for call in admin_calls(tmp_path) if call.startswith("node door")]
+    assert doors == ["node door --install --yes"]
+    assert "node request --installer" not in admin_calls(tmp_path)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the question is the Linux installer's")
