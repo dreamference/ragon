@@ -818,8 +818,8 @@ struct ReleaseSource {
     offer_prerelease: bool,
     /// The release this process counts as running; production passes its own build's.
     running: Option<&'static str>,
-    /// Where this installation would keep the record of update rollback (update_rollback.rs).
-    record: Option<ragon_update_rollback::Layout>,
+    /// The installation and its record of update rollback (update_rollback.rs).
+    here: Option<crate::update_rollback::Here>,
 }
 
 impl ReleaseSource {
@@ -830,7 +830,7 @@ impl ReleaseSource {
             extra_keys: Vec::new(),
             offer_prerelease: false,
             running: RAGON_VERSION,
-            record: crate::update_rollback::layout()?,
+            here: Some(crate::update_rollback::here()?),
         })
     }
 }
@@ -839,19 +839,29 @@ async fn update_release() -> anyhow::Result<()> {
     update_release_from(ReleaseSource::github()?).await
 }
 
-async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
+async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
+    let Some(mut here) = source.here.take() else {
+        return install_release(&source, None).await.map(|_| ());
+    };
+    if here.updates_through_the_record()? {
+        let (stage, programs) = here.stage()?;
+        let updated = install_release(&source, Some(&programs)).await;
+        return here.install(stage, updated);
+    }
+    let _update_lock = here.before_update()?;
+    install_release(&source, None).await.map(|_| ())
+}
+
+/// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
+/// `stage` is the folder of the programs in a copy of the installed version: then only that copy changes,
+/// and no link on `PATH`.
+async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow::Result<Option<String>> {
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
             std::env::consts::ARCH,
             std::env::consts::OS
         );
-    };
-    // An unfinished update or rollback stops this one before anything is downloaded, and the shared
-    // lock keeps the next one out until this one is over.
-    let _update_lock = match &source.record {
-        Some(layout) => ragon_update_rollback::before_update(layout).map_err(anyhow::Error::msg)?,
-        None => None,
     };
     let installed_node = || {
         source.install_dir.is_none().then(crate::node_update::installed).flatten()
@@ -922,7 +932,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     }
     let latest = tag.trim_start_matches('v');
 
-    let exe = match &source.install_dir {
+    let exe = match stage.or(source.install_dir.as_deref()) {
         Some(dir) => dir.canonicalize()?.join("ragon"),
         None => std::env::current_exe()?.canonicalize()?,
     };
@@ -961,7 +971,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
         has_node(&node),
     ) {
         say_current(&version_decision, latest);
-        return Ok(());
+        return Ok(None);
     }
     let mut binaries_due = match version_decision {
         Decision::UpToDate if sibling_missing => false,
@@ -1022,7 +1032,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums));
     if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
         say_current(&version_decision, latest);
-        return Ok(());
+        return Ok(None);
     }
     if node.as_ref().is_some_and(|node| !node_older(node, tag)) {
         println!("⬆️  the node is on {latest} without its sidecars; adding the release's sidecar archive");
@@ -1065,7 +1075,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
             binaries_due = true;
         } else if app.is_none() && !has_node(&node) && !mirror_wanted {
             println!("✅ Ragon {latest} is the latest release.");
-            return Ok(());
+            return Ok(None);
         } else if app.is_none() && !has_node(&node) {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
@@ -1079,7 +1089,7 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
     // before anything is replaced. Written here, not by a browser: no quarantine mark, no Mark of
     // the Web.
-    let work = match &source.install_dir {
+    let work = match stage.or(source.install_dir.as_deref()) {
         Some(dir) => dir.join(".update-work"),
         None => std::env::temp_dir().join(format!("ragon-update-{}", std::process::id())),
     };
@@ -1190,10 +1200,10 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
         place_plugin_mirror(staged_mirror);
         let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
         finish_app(staged_app, &work, tag)?;
-        return node_result;
+        return node_result.map(|()| Some(latest.into()));
     }
     if let Err(error) = install_binaries_async(
-        install_dir, &exe_name, latest, source.running, binaries,
+        install_dir, &exe_name, latest, source.running, binaries, stage.is_none(),
     )
     .await
     {
@@ -1207,10 +1217,12 @@ async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
-    println!("✅ Ragon {latest} installed in {}", install_dir.display());
+    if stage.is_none() {
+        println!("✅ Ragon {latest} installed in {}", install_dir.display());
+    }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
     finish_app(staged_app, &work, tag)?;
-    node_result
+    node_result.map(|()| Some(latest.into()))
 }
 
 /// The release asset with the plugin mirror the primary serves (V18, S26).
@@ -1358,7 +1370,7 @@ where
 /// commands onto the PATH.
 fn install_binaries(install_dir: &Path, binaries: Vec<(String, Vec<u8>)>) -> anyhow::Result<()> {
     let _lock = acquire_destination_lock(install_dir)?;
-    install_binaries_locked(install_dir, binaries)
+    install_binaries_locked(install_dir, binaries, true)
 }
 
 async fn install_binaries_async(
@@ -1367,6 +1379,7 @@ async fn install_binaries_async(
     latest: &str,
     running_release: Option<&str>,
     binaries: Vec<(String, Vec<u8>)>,
+    links: bool,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
     let launcher = launcher_name.to_string();
@@ -1390,7 +1403,7 @@ async fn install_binaries_async(
                 );
             }
         }
-        install_binaries_locked(&dir, binaries)
+        install_binaries_locked(&dir, binaries, links)
     })
     .await
 }
@@ -1417,10 +1430,12 @@ fn is_running_executable(_destination: &Path) -> bool {
 fn install_binaries_locked(
     install_dir: &Path,
     binaries: Vec<(String, Vec<u8>)>,
+    links: bool,
 ) -> anyhow::Result<()> {
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
-        if optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
+        if links
+            && optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
             link_onto_path(install_dir, &installed);
         }
     }
@@ -3669,6 +3684,7 @@ mod tests {
                 (CODE_MODE_HOST.to_string(), b"host-0.9.12".to_vec()),
                 (AUTOMATIONS_RUNNER_COMMAND.to_string(), b"runner-0.9.12".to_vec()),
             ],
+            true,
         )
         .await
         .unwrap();
@@ -3729,6 +3745,7 @@ mod tests {
                         ("ragon".into(), b"stale launcher".to_vec()),
                         (AUTOMATIONS_RUNNER_COMMAND.into(), b"stale runner".to_vec()),
                     ],
+                    true,
                 )
                 .await
                 .unwrap_err();
@@ -3759,6 +3776,7 @@ mod tests {
                 ("ragon".into(), b"release launcher".to_vec()),
                 (AUTOMATIONS_RUNNER_COMMAND.into(), b"release runner".to_vec()),
             ],
+            true,
         )
         .await
         .unwrap();

@@ -92,7 +92,7 @@ impl Mac {
     fn layout(&self) -> Layout {
         Layout {
             reserve_bytes: 0,
-            ..Layout::mac(&self.folders, &self.place.installed)
+            ..Layout::unix(&self.folders, &self.place.installed)
         }
     }
 
