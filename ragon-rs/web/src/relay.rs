@@ -716,7 +716,7 @@ impl Tab {
 
     /// Whether the records of the turn `request` starts may leave the machine, asked for each of them:
     /// `None` unless export is on, this tab knows where the thread works and it is not air-gapped.
-    fn may_leave(&self, request: &Value) -> Option<impl Fn() -> bool + Send + use<>> {
+    fn may_leave(&self, request: &Value) -> Option<impl Fn() -> bool + Send + Sync + use<>> {
         let config = self.server.config.codex_home.join("config.toml");
         let export = move || ragon_log::telemetry::export_enabled_in(&config);
         if !export() {
