@@ -66,6 +66,10 @@ TELL_S: Final[float] = 60.0
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
     "node.remove.unknown": "No paired node named {name}.",
+    "node.remove.paired_again": (
+        "{name} was paired again meanwhile. Nothing was removed; to remove the new pairing, run "
+        "this command again."
+    ),
     "node.remove.wipe_failed": (
         "{name} did not confirm the wipe; the local pairing was kept. "
         "Check whether the wipe completed on the secondary before retrying."
@@ -168,19 +172,32 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], ["node-id"], MESSAGES["node.remove.failed"].format(name=label)
             )
-        if (
-            wipe
-            and record.get(WIPE_CONFIRMED) is not True
-            and (failure := cls._confirm_wipe(record, label))
-        ):
-            return failure
-        return cls._take_out(record, store, local_only=local_only)
+        with NodePairing.member_lock(node_id):
+            now = NodePairing.stored(node_id)
+            if now is None or not NodePairing.same_pairing(now, record):
+                gone = "unknown" if now is None else "paired_again"
+                message = MESSAGES[f"node.remove.{gone}"].format(name=label)
+                return cls.answer(False, False, [], [], message)
+            if (
+                wipe
+                and now.get(WIPE_CONFIRMED) is not True
+                and (failure := cls._confirm_wipe(now, label))
+            ):
+                return failure
+            result, removal = cls._take_out(now, store, local_only=local_only)
+        # The node is told and the others get the list without the lock: each takes it itself.
+        return result if removal is None else cls._follow_up(removal, label, result)
 
     @classmethod
     def _take_out(
         cls, record: dict[str, Any], store: "AccountsStore", *, local_only: bool
-    ) -> dict[str, Any]:
-        """Revokes what a node has and ends its pairing; `remove` has wiped it if that was asked."""
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Revokes what a node has and ends its pairing; `remove` has wiped it if that was asked.
+
+        Returns:
+            tuple[dict[str, Any], dict[str, Any] | None]: The answer so far, and the removal that
+            goes on without the lock; None when the answer is final.
+        """
         node_id, label = str(record["node"]), record["name"]
         wiped = record.get(WIPE_CONFIRMED) is True
         removal = None
@@ -191,7 +208,7 @@ class NodeRemove:
             except FAILURES as error:
                 why = str(error) or type(error).__name__
                 message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
-                return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message)
+                return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message), None
         revoked, failed = cls._revoke(node_id, store)
         if not cls._end_approval(record, store):
             failed.append(PAIRING_APPROVAL)
@@ -199,14 +216,29 @@ class NodeRemove:
             revoked.insert(0, CLUSTER_CERTIFICATE)
         if failed:
             message = MESSAGES["node.remove.failed"].format(name=label)
-            return cls.answer(False, wiped, revoked, failed, message)
+            return cls.answer(False, wiped, revoked, failed, message), None
         if removal is not None and told:
-            return cls._leave(removal, label, revoked)
-        result = cls.finish(record, label, wiped, revoked, local_only=local_only)
-        if removal is not None and result["removed"]:
-            unknown = [] if wiped else [MESSAGES["node.remove.secrets_unknown"]]
-            result["message"] = " ".join([result["message"], *unknown, *cls._spread(removal)])
-        return result
+            result = cls._leave(removal, label, revoked)
+        else:
+            result = cls.finish(record, label, wiped, revoked, local_only=local_only)
+        return result, removal if result["removed"] else None
+
+    @classmethod
+    def _follow_up(
+        cls, removal: dict[str, Any], label: str, result: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Does what is left of a removal once the node has no pairing any more."""
+        notes = cls._spread(removal)
+        if NODE not in removal[STEPS]:
+            unknown = [] if result["wiped"] else [MESSAGES["node.remove.secrets_unknown"]]
+            result["message"] = " ".join([result["message"], *unknown, *notes])
+            return result
+        told = cls._tell({**removal, "name": label}, result["revoked"])
+        # What the last sweep of the owner pairings found out, before the lock was given back.
+        told["failed"] += result["failed"]
+        told["unconfirmed"] += result.get("unconfirmed", [])
+        told["message"] = " ".join(filter(None, [told["message"], result["message"], *notes]))
+        return told
 
     @staticmethod
     def _end_approval(record: dict[str, Any], store: "AccountsStore") -> bool:
@@ -268,7 +300,7 @@ class NodeRemove:
 
     @classmethod
     def _leave(cls, removal: dict[str, Any], label: str, revoked: list[str]) -> dict[str, Any]:
-        """Takes a node out of the cluster, whether it answers or not."""
+        """Ends the pairing of a node that is told to leave afterwards, whether it answers or not."""
         node_id = str(removal["node"])
         try:
             # While it is marked as new, a node without a record looks like one being paired.
@@ -277,10 +309,8 @@ class NodeRemove:
         except (OSError, ValueError):
             message = f"Could not finish local cleanup for {label}; retry removal."
             return cls.answer(False, False, revoked, ["pairing"], message)
-        notes = cls._spread(removal)
-        result = cls._tell({**removal, "name": label}, revoked)
+        result = cls.answer(True, False, revoked, [], "")
         cls._sweep_owner_pairings(node_id, result)
-        result["message"] = " ".join([result["message"], *notes])
         return result
 
     @classmethod
@@ -480,7 +510,8 @@ class NodeRemove:
         except OSError:
             result["failed"].append(OWNER_PAIRING)
             result.setdefault("unconfirmed", []).append(OWNER_PAIRING)
-            result["message"] += " " + MESSAGES["node.remove.owner_cleanup_failed"]
+            failure = MESSAGES["node.remove.owner_cleanup_failed"]
+            result["message"] = " ".join(filter(None, [result["message"], failure]))
 
     @classmethod
     def answer(

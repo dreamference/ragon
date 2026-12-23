@@ -12,6 +12,7 @@ removal that is cut off anywhere is known. As long as it exists the node gets no
 (`NodePairing.is_member`); a new pairing ends it (`NodePairing.publish`).
 """
 
+import contextlib
 import json
 import shlex
 import subprocess
@@ -171,6 +172,11 @@ class RemovedNodes:
         return found if found[REMOVAL] == removal[REMOVAL] else None
 
     @classmethod
+    def _ours(cls, removal: dict[str, Any]) -> bool:
+        """Whether this removal is still open and the node has no record; under `member_lock`."""
+        return cls._stored(removal) is not None and not cls._still_paired(removal)
+
+    @classmethod
     def close(cls, removal: dict[str, Any], step: str, remark: str = "") -> None:
         """Strikes out a step that is done; the last one ends the entry.
 
@@ -213,8 +219,9 @@ class RemovedNodes:
 
         Until then the text stays: `node remove` has to say it again, not that all is deleted.
         """
-        with NodePairing.node_lock(removal["node"]):
-            stored = cls._stored(removal)
+        node_id = removal["node"]
+        with NodePairing.member_lock(node_id), NodePairing.node_lock(node_id):
+            stored = cls._stored(removal) if cls._ours(removal) else None
             if stored is not None and NODE not in stored[STEPS]:
                 cls._keep_or_end({**stored, READ: True})
 
@@ -226,8 +233,10 @@ class RemovedNodes:
             OSError: The host pin could not be removed, or a pairing may need it; the entry stays
                 as it is.
         """
-        with NodePairing.node_lock(removal["node"]):
-            if (stored := cls._stored(removal)) is not None:
+        node_id = removal["node"]
+        with NodePairing.member_lock(node_id), NodePairing.node_lock(node_id):
+            stored = cls._stored(removal) if cls._ours(removal) else None
+            if stored is not None:
                 if cls.unfinished_there(stored):
                     cls._drop_pin(stored)
                 cls._keep_or_end({**stored, STEPS: [], REASON: ""})
@@ -273,20 +282,45 @@ class RemovedNodes:
             cls.close(removal, LIST)
         for removal in removals:
             if ROW in removal[STEPS]:
-                cls.close(removal, ROW)
+                cls._take_row(removal)
         return missed
 
     @classmethod
-    def tell(cls, removal: dict[str, Any]) -> tuple[bool, str]:
+    def _take_row(cls, removal: dict[str, Any]) -> None:
+        """Has the gate lose the node; while someone else is at it, that waits for the next check."""
+        with (
+            contextlib.suppress(BlockingIOError),
+            NodePairing.member_lock(removal["node"], wait=False),
+        ):
+            if cls._ours(removal):
+                cls.close(removal, ROW)
+
+    @classmethod
+    def tell(cls, removal: dict[str, Any], *, wait: bool = True) -> tuple[bool, str]:
         """Asks a removed node to delete the cluster's secrets.
+
+        The node's `member_lock` is held here, not by the caller, who may give up on this work:
+        nothing pairs the node before the last request to it has ended.
 
         Args:
             removal: Its removal.
+            wait: Wait for a removal or a pairing of the node that goes on now. The minute check
+                does not; its next run looks again.
 
         Returns:
             tuple[bool, str]: Whether it is done with, and what a person should know: why it is not,
             or what is left to do by hand.
         """
+        try:
+            with NodePairing.member_lock(removal["node"], wait=wait):
+                return cls._tell(removal)
+        except BlockingIOError:
+            return False, NOT_REACHED
+
+    @classmethod
+    def _tell(cls, removal: dict[str, Any]) -> tuple[bool, str]:
+        if cls._still_paired(removal):
+            return True, ""  # Paired again: what it has now is the new pairing's.
         try:
             stored = cls._stored(removal)
             if stored is None:
