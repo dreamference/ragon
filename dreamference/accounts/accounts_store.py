@@ -257,6 +257,7 @@ class AccountsStore:
         self.db.executescript(SCHEMA)
         self._migrate_devices()
         self.db.commit()
+        self._migrate_pairing_audit()
         # Made before the first request, so an unknown name never pays for the generation.
         self._dummy = self._hasher.hash(secrets.token_urlsafe(24))
 
@@ -268,6 +269,18 @@ class AccountsStore:
                 "ALTER TABLE browser_devices ADD COLUMN last_use REAL NOT NULL DEFAULT 0"
             )
             self.db.execute("UPDATE browser_devices SET last_use = ?", (time.time(),))
+
+    def _migrate_pairing_audit(self) -> None:
+        """Marks pending approvals in the older queue as possible redeliveries."""
+        query = "SELECT 1 FROM pragma_table_info('pairing_audit_due') WHERE name = 'tried'"
+        if self.db.execute(query).fetchone() is not None:
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute(query).fetchone() is None:
+                self.db.execute(
+                    "ALTER TABLE pairing_audit_due ADD COLUMN tried INTEGER NOT NULL DEFAULT 1"
+                )
 
     @staticmethod
     def _refuse_while_aside() -> None:
