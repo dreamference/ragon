@@ -368,6 +368,32 @@ def test_rust_cli_rejects_bad_reports_without_partial_output(tmp_path, replaceme
     assert message in result.stderr
 
 
+def test_rust_shared_test_code_outside_src_is_not_counted(tmp_path):
+    """`#[path = "../test_home.rs"]` is recorded as `src/../test_home.rs`, outside `src/`."""
+    write_rust_reports(tmp_path, "ragon-rs")
+    (tmp_path / "ragon-airgapped.json").write_text(
+        llvm_report("ragon-rs/airgapped/src/lib.rs", "ragon-rs/airgapped/src/../test_home.rs")
+    )
+    output = subprocess.check_output([*TABLE, "--rust-json", tmp_path], text=True).splitlines()
+    assert "rust:ragon-airgapped\t1\t6/10 (60.0%)\t5/8 (62.5%)\tunknown" in output
+
+
+def test_the_recorded_rust_run_shows_every_crate():
+    """`tests/coverage/rust/`: a `cargo llvm-cov` run of every crate's own tests."""
+    recorded = ROOT / "tests/coverage/rust"
+    output = subprocess.check_output([*TABLE, "--rust-json", recorded], text=True).splitlines()
+    rows = {line.split("\t")[0]: line.split("\t")[1:4] for line in output}
+    manifests = (ROOT / "ragon-rs/Cargo.toml", *(ROOT / "ragon-rs").glob("*/Cargo.toml"))
+    for manifest in manifests:
+        name = tomllib.loads(manifest.read_text())["package"]["name"]
+        files, lines, regions = rows[f"rust:{name}"]
+        if name == "ragon-test-home-macros":
+            assert (lines, regions) == ("excluded", "excluded")
+            continue
+        assert int(files) > 0
+        assert "%" in lines and "%" in regions, name
+
+
 def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
     source_root = r"C:\work\ragon-rs"
     measured = write_rust_reports(tmp_path, source_root)

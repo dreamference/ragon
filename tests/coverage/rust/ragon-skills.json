@@ -1,0 +1,15 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/skills/src/budget.rs", "summary": {"lines": {"count": 55, "covered": 55}, "regions": {"count": 133, "covered": 133}}},
+    {"filename": "ragon-rs/skills/src/builtin.rs", "summary": {"lines": {"count": 70, "covered": 69}, "regions": {"count": 172, "covered": 170}}},
+    {"filename": "ragon-rs/skills/src/catalog.rs", "summary": {"lines": {"count": 786, "covered": 781}, "regions": {"count": 2077, "covered": 2053}}},
+    {"filename": "ragon-rs/skills/src/config_entries.rs", "summary": {"lines": {"count": 167, "covered": 164}, "regions": {"count": 366, "covered": 363}}},
+    {"filename": "ragon-rs/skills/src/frontmatter.rs", "summary": {"lines": {"count": 176, "covered": 173}, "regions": {"count": 383, "covered": 375}}},
+    {"filename": "ragon-rs/skills/src/glossary.rs", "summary": {"lines": {"count": 14, "covered": 14}, "regions": {"count": 26, "covered": 24}}},
+    {"filename": "ragon-rs/skills/src/install.rs", "summary": {"lines": {"count": 893, "covered": 829}, "regions": {"count": 2106, "covered": 1943}}},
+    {"filename": "ragon-rs/skills/src/lib.rs", "summary": {"lines": {"count": 487, "covered": 450}, "regions": {"count": 1254, "covered": 1185}}},
+    {"filename": "ragon-rs/skills/src/links.rs", "summary": {"lines": {"count": 373, "covered": 364}, "regions": {"count": 1008, "covered": 970}}},
+    {"filename": "ragon-rs/skills/src/preflight.rs", "summary": {"lines": {"count": 108, "covered": 95}, "regions": {"count": 206, "covered": 186}}},
+    {"filename": "ragon-rs/skills/src/report.rs", "summary": {"lines": {"count": 469, "covered": 423}, "regions": {"count": 1118, "covered": 1002}}},
+    {"filename": "ragon-rs/skills/src/settings.rs", "summary": {"lines": {"count": 119, "covered": 119}, "regions": {"count": 237, "covered": 235}}},
+    {"filename": "ragon-rs/skills/src/testing.rs", "summary": {"lines": {"count": 99, "covered": 99}, "regions": {"count": 222, "covered": 219}}}
+]}]}

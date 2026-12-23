@@ -1,0 +1,20 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/remote-node/src/box_deploy.rs", "summary": {"lines": {"count": 336, "covered": 307}, "regions": {"count": 748, "covered": 673}}},
+    {"filename": "ragon-rs/remote-node/src/ca.rs", "summary": {"lines": {"count": 404, "covered": 370}, "regions": {"count": 806, "covered": 693}}},
+    {"filename": "ragon-rs/remote-node/src/confine.rs", "summary": {"lines": {"count": 58, "covered": 52}, "regions": {"count": 141, "covered": 119}}},
+    {"filename": "ragon-rs/remote-node/src/control_plane.rs", "summary": {"lines": {"count": 178, "covered": 178}, "regions": {"count": 395, "covered": 387}}},
+    {"filename": "ragon-rs/remote-node/src/inventory.rs", "summary": {"lines": {"count": 263, "covered": 252}, "regions": {"count": 626, "covered": 598}}},
+    {"filename": "ragon-rs/remote-node/src/management.rs", "summary": {"lines": {"count": 279, "covered": 277}, "regions": {"count": 770, "covered": 763}}},
+    {"filename": "ragon-rs/remote-node/src/paths.rs", "summary": {"lines": {"count": 79, "covered": 74}, "regions": {"count": 168, "covered": 161}}},
+    {"filename": "ragon-rs/remote-node/src/peer.rs", "summary": {"lines": {"count": 123, "covered": 123}, "regions": {"count": 298, "covered": 298}}},
+    {"filename": "ragon-rs/remote-node/src/public_cert.rs", "summary": {"lines": {"count": 445, "covered": 416}, "regions": {"count": 1014, "covered": 933}}},
+    {"filename": "ragon-rs/remote-node/src/public_cert_task.rs", "summary": {"lines": {"count": 117, "covered": 117}, "regions": {"count": 253, "covered": 253}}},
+    {"filename": "ragon-rs/remote-node/src/setup.rs", "summary": {"lines": {"count": 191, "covered": 169}, "regions": {"count": 438, "covered": 365}}},
+    {"filename": "ragon-rs/remote-node/src/setup_run.rs", "summary": {"lines": {"count": 224, "covered": 218}, "regions": {"count": 465, "covered": 448}}},
+    {"filename": "ragon-rs/remote-node/src/status.rs", "summary": {"lines": {"count": 247, "covered": 216}, "regions": {"count": 458, "covered": 412}}},
+    {"filename": "ragon-rs/remote-node/src/switch.rs", "summary": {"lines": {"count": 282, "covered": 275}, "regions": {"count": 696, "covered": 678}}},
+    {"filename": "ragon-rs/remote-node/src/tunnel.rs", "summary": {"lines": {"count": 124, "covered": 123}, "regions": {"count": 291, "covered": 288}}},
+    {"filename": "ragon-rs/remote-node/src/tunnel_key.rs", "summary": {"lines": {"count": 182, "covered": 174}, "regions": {"count": 453, "covered": 428}}},
+    {"filename": "ragon-rs/remote-node/src/tunnel_run.rs", "summary": {"lines": {"count": 175, "covered": 170}, "regions": {"count": 438, "covered": 427}}},
+    {"filename": "ragon-rs/remote-node/src/watch.rs", "summary": {"lines": {"count": 235, "covered": 214}, "regions": {"count": 485, "covered": 442}}}
+]}]}

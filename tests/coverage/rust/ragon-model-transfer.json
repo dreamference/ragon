@@ -1,0 +1,11 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/model-transfer/src/hub.rs", "summary": {"lines": {"count": 163, "covered": 158}, "regions": {"count": 379, "covered": 339}}},
+    {"filename": "ragon-rs/model-transfer/src/lib.rs", "summary": {"lines": {"count": 445, "covered": 425}, "regions": {"count": 833, "covered": 762}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_commit.rs", "summary": {"lines": {"count": 85, "covered": 84}, "regions": {"count": 243, "covered": 217}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_errors.rs", "summary": {"lines": {"count": 230, "covered": 224}, "regions": {"count": 519, "covered": 458}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_hub.rs", "summary": {"lines": {"count": 137, "covered": 135}, "regions": {"count": 350, "covered": 297}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_hub_cache.rs", "summary": {"lines": {"count": 114, "covered": 113}, "regions": {"count": 308, "covered": 261}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_hub_edge.rs", "summary": {"lines": {"count": 113, "covered": 112}, "regions": {"count": 323, "covered": 278}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_hub_install.rs", "summary": {"lines": {"count": 135, "covered": 133}, "regions": {"count": 336, "covered": 282}}},
+    {"filename": "ragon-rs/model-transfer/src/tests_stream.rs", "summary": {"lines": {"count": 68, "covered": 66}, "regions": {"count": 198, "covered": 180}}}
+]}]}

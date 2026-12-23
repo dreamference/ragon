@@ -1,0 +1,8 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/sync/src/agent.rs", "summary": {"lines": {"count": 475, "covered": 456}, "regions": {"count": 1252, "covered": 1184}}},
+    {"filename": "ragon-rs/sync/src/cli.rs", "summary": {"lines": {"count": 502, "covered": 172}, "regions": {"count": 982, "covered": 376}}},
+    {"filename": "ragon-rs/sync/src/client.rs", "summary": {"lines": {"count": 299, "covered": 287}, "regions": {"count": 784, "covered": 757}}},
+    {"filename": "ragon-rs/sync/src/config.rs", "summary": {"lines": {"count": 239, "covered": 228}, "regions": {"count": 648, "covered": 618}}},
+    {"filename": "ragon-rs/sync/src/live.rs", "summary": {"lines": {"count": 570, "covered": 476}, "regions": {"count": 1658, "covered": 1447}}},
+    {"filename": "ragon-rs/sync/src/scan.rs", "summary": {"lines": {"count": 179, "covered": 179}, "regions": {"count": 462, "covered": 440}}}
+]}]}

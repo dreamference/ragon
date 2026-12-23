@@ -1,0 +1,13 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/image-search/src/config.rs", "summary": {"lines": {"count": 281, "covered": 266}, "regions": {"count": 655, "covered": 618}}},
+    {"filename": "ragon-rs/image-search/src/fetch.rs", "summary": {"lines": {"count": 333, "covered": 326}, "regions": {"count": 714, "covered": 694}}},
+    {"filename": "ragon-rs/image-search/src/funnel.rs", "summary": {"lines": {"count": 265, "covered": 229}, "regions": {"count": 663, "covered": 569}}},
+    {"filename": "ragon-rs/image-search/src/http.rs", "summary": {"lines": {"count": 111, "covered": 106}, "regions": {"count": 228, "covered": 213}}},
+    {"filename": "ragon-rs/image-search/src/lib.rs", "summary": {"lines": {"count": 30, "covered": 30}, "regions": {"count": 78, "covered": 78}}},
+    {"filename": "ragon-rs/image-search/src/main.rs", "summary": {"lines": {"count": 81, "covered": 0}, "regions": {"count": 167, "covered": 0}}},
+    {"filename": "ragon-rs/image-search/src/mcp.rs", "summary": {"lines": {"count": 336, "covered": 287}, "regions": {"count": 841, "covered": 721}}},
+    {"filename": "ragon-rs/image-search/src/phash.rs", "summary": {"lines": {"count": 77, "covered": 77}, "regions": {"count": 171, "covered": 171}}},
+    {"filename": "ragon-rs/image-search/src/service.rs", "summary": {"lines": {"count": 208, "covered": 203}, "regions": {"count": 505, "covered": 492}}},
+    {"filename": "ragon-rs/image-search/src/store.rs", "summary": {"lines": {"count": 156, "covered": 154}, "regions": {"count": 389, "covered": 373}}},
+    {"filename": "ragon-rs/image-search/src/upstream.rs", "summary": {"lines": {"count": 268, "covered": 225}, "regions": {"count": 727, "covered": 610}}}
+]}]}

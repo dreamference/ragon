@@ -1,0 +1,11 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/automations-runner/src/appserver.rs", "summary": {"lines": {"count": 176, "covered": 101}, "regions": {"count": 330, "covered": 183}}},
+    {"filename": "ragon-rs/automations-runner/src/browser_report.rs", "summary": {"lines": {"count": 116, "covered": 104}, "regions": {"count": 221, "covered": 208}}},
+    {"filename": "ragon-rs/automations-runner/src/cli.rs", "summary": {"lines": {"count": 169, "covered": 82}, "regions": {"count": 324, "covered": 161}}},
+    {"filename": "ragon-rs/automations-runner/src/env.rs", "summary": {"lines": {"count": 33, "covered": 33}, "regions": {"count": 55, "covered": 55}}},
+    {"filename": "ragon-rs/automations-runner/src/limits.rs", "summary": {"lines": {"count": 55, "covered": 52}, "regions": {"count": 90, "covered": 87}}},
+    {"filename": "ragon-rs/automations-runner/src/main.rs", "summary": {"lines": {"count": 9, "covered": 7}, "regions": {"count": 13, "covered": 11}}},
+    {"filename": "ragon-rs/automations-runner/src/permissions.rs", "summary": {"lines": {"count": 67, "covered": 64}, "regions": {"count": 101, "covered": 97}}},
+    {"filename": "ragon-rs/automations-runner/src/run.rs", "summary": {"lines": {"count": 391, "covered": 324}, "regions": {"count": 778, "covered": 610}}},
+    {"filename": "ragon-rs/automations-runner/src/worktree.rs", "summary": {"lines": {"count": 90, "covered": 79}, "regions": {"count": 184, "covered": 160}}}
+]}]}

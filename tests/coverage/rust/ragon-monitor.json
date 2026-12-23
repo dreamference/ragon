@@ -1,0 +1,12 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/monitor/src/agents.rs", "summary": {"lines": {"count": 707, "covered": 667}, "regions": {"count": 1510, "covered": 1422}}},
+    {"filename": "ragon-rs/monitor/src/alerts.rs", "summary": {"lines": {"count": 145, "covered": 141}, "regions": {"count": 302, "covered": 297}}},
+    {"filename": "ragon-rs/monitor/src/checks.rs", "summary": {"lines": {"count": 731, "covered": 692}, "regions": {"count": 1601, "covered": 1545}}},
+    {"filename": "ragon-rs/monitor/src/cli.rs", "summary": {"lines": {"count": 610, "covered": 367}, "regions": {"count": 1504, "covered": 974}}},
+    {"filename": "ragon-rs/monitor/src/config.rs", "summary": {"lines": {"count": 134, "covered": 120}, "regions": {"count": 251, "covered": 221}}},
+    {"filename": "ragon-rs/monitor/src/limits.rs", "summary": {"lines": {"count": 138, "covered": 105}, "regions": {"count": 347, "covered": 274}}},
+    {"filename": "ragon-rs/monitor/src/main.rs", "summary": {"lines": {"count": 6, "covered": 0}, "regions": {"count": 18, "covered": 0}}},
+    {"filename": "ragon-rs/monitor/src/summary.rs", "summary": {"lines": {"count": 229, "covered": 221}, "regions": {"count": 476, "covered": 459}}},
+    {"filename": "ragon-rs/monitor/src/transcript.rs", "summary": {"lines": {"count": 194, "covered": 179}, "regions": {"count": 399, "covered": 371}}},
+    {"filename": "ragon-rs/monitor/src/units.rs", "summary": {"lines": {"count": 78, "covered": 78}, "regions": {"count": 157, "covered": 154}}}
+]}]}
