@@ -27,7 +27,10 @@ PROGRAMS: Final = f"{HOME}/.local/share/dreamference/ragon/bin"
 UNITS: Final = f"{HOME}/.config/systemd/user"
 CACHE: Final = f"{HOME}/.cache/dreamference/tmp"
 STATE: Final = "/var/lib/ragon-primary-watchdog"
+UNIT: Final = "ragon-primary-watchdog.service"
 WATCHDOG: Final = "/usr/local/lib/ragon/ragon-primary-watchdog"
+# As the release brings it.
+BROUGHT: Final = f"{PROGRAMS}/ragon-primary-watchdog"
 SIGNAL: Final = "/usr/local/lib/ragon/ragon-signal"
 CONTAINERFILE: Final = f"""FROM docker.io/library/ubuntu:24.04
 RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq \\
@@ -85,8 +88,8 @@ class Computer:
         self.run(["chown", f"{USER}:{USER}", HOME])
         for folder in (PROGRAMS, UNITS, f"{HOME}/.config/dreamference"):
             self.run(["setpriv", *self.rights(), "mkdir", "-p", folder])
-        self.run(["install", "-m755", "/programs/ragon-node-monitor", PROGRAMS])
-        self.run(["install", "-D", "-m755", "/programs/ragon-primary-watchdog", WATCHDOG])
+        for name in ("ragon-node-monitor", "ragon-primary-watchdog"):
+            self.run(["install", "-m755", f"/programs/{name}", PROGRAMS])
         self.write(f"{PROGRAMS}/ragon", STAND_IN, mode="755")
         self.write(SIGNAL, STAND_IN, mode="755")
         return self
@@ -152,23 +155,32 @@ class Computer:
         """Run `systemctl` on the system's manager."""
         return self.run(["systemctl", *arguments], check=False)
 
-    def start_watchdog(self) -> None:
-        """Set the program up and run it as root within the limits of its service."""
+    def set_up(self) -> None:
+        """Write the watchdog's key and recipients, as the owner does."""
         later = int(time.time()) + 7200
         sender = {"id": "one", "homeserver": "http://127.0.0.1:9", "access_token": "t"}
         people = {"issued_at": int(time.time()), "expires_at": later, "recipients": []}
         given = {"sender": {**sender, "expires_at": later}, "recipients": people}
-        self.run([WATCHDOG, "setup", "--home", HOME], given=json.dumps(given))
-        limits = ("MemoryMax=16M", "MemorySwapMax=0", "LimitMEMLOCK=16M", "OOMScoreAdjust=-1000")
-        properties = [word for limit in limits for word in ("-p", limit)]
-        self.run(["systemd-run", "-q", "--unit=watchdog", *properties, WATCHDOG, "run"])
+        self.run([BROUGHT, "setup", "--home", HOME], given=json.dumps(given))
+
+    def refuses(self, reason: str) -> None:
+        """The install changes nothing and says why."""
+        before = self.installed()
+        said = self.run(["sh", "-c", f"{BROUGHT} install 2>&1; echo $?"])
+        assert reason in said and said.endswith("\n1"), said
+        assert self.installed() == before
+
+    def installed(self) -> str:
+        """All files where the watchdog and its service could be."""
+        folders = ["/etc/systemd/system", "/usr/local/lib", STATE]
+        return self.run(["find", *folders, "-printf", "%p %m %U %l\\n"], check=False)
 
     def wait(self, what: str, seconds: float, seen: Callable[[], bool]) -> None:
         """Wait for something that has to happen."""
         end = time.monotonic() + seconds
         while not seen():
             if time.monotonic() > end:
-                log = self.run(["journalctl", "-u", "watchdog", "--no-pager"], check=False)
+                log = self.run(["journalctl", "-u", UNIT, "--no-pager"], check=False)
                 raise AssertionError(f"no {what} after {seconds} s\n{self.page()}\n{log}")
             time.sleep(1)
 
@@ -178,12 +190,12 @@ class Computer:
 
     def within_its_memory(self) -> None:
         """The program and what it starts share 16 MB, and none of them was killed for memory."""
-        folder = "/sys/fs/cgroup" + self.system("show", "-P", "ControlGroup", "watchdog")
+        folder = "/sys/fs/cgroup" + self.system("show", "-P", "ControlGroup", UNIT)
         events = dict(
             line.split() for line in self.run(["cat", f"{folder}/memory.events"]).splitlines()
         )
         assert events["oom_kill"] == "0" and events["max"] == "0", events
-        assert self.system("show", "-P", "NRestarts", "watchdog") == "0"
+        assert self.system("show", "-P", "NRestarts", UNIT) == "0"
 
 
 def killed_and_hung(programs: Path) -> str:
@@ -213,8 +225,9 @@ def killed_and_hung(programs: Path) -> str:
         still = [
             node.user(*left_alone, unit) for unit in ("ragon-node-monitor", "ragon-code-index")
         ]
+        node.set_up()
         node.switch(True)
-        node.start_watchdog()
+        node.run([BROUGHT, "install"])
 
         node.wait(
             "answer of the web server that hung",
@@ -238,6 +251,12 @@ def killed_and_hung(programs: Path) -> str:
 def off_then_on(programs: Path) -> str:
     """Switch off: nothing is asked, started or deleted. On, in the same process: both repairs."""
     with Computer(programs, "--tmpfs", f"{HOME}:size=64m,mode=755") as node:
+        node.set_up()
+        node.switch(True)
+        node.run([BROUGHT, "install"])
+        node.wait("page", 20, lambda: node.page() != "")
+        node.switch(False)
+        node.wait("end of the page", 20, lambda: node.page() == "")
         node.unit(UNITS, "ragon-web.service", f"{PROGRAMS}/ragon web serve", "default.target")
         node.unit(UNITS, "ragon-chat.service", f"{PROGRAMS}/ragon chat serve", "default.target")
         node.user("daemon-reload")
@@ -255,8 +274,6 @@ def off_then_on(programs: Path) -> str:
         node.run(["setpriv", *node.rights(), "sh", "-c", fill])
         # Room for the small files of the repair itself, and still a full disk.
         node.run(["truncate", "-s", "-2M", f"{CACHE}/deep/fill"])
-        node.switch(False)
-        node.start_watchdog()
 
         def everything() -> str:
             """The files, the services and the watchdog's own folder."""
@@ -267,7 +284,6 @@ def off_then_on(programs: Path) -> str:
             ]
             return "\n".join([files, *shown])
 
-        time.sleep(2)
         still = everything()
         # The repair below is done within this time.
         time.sleep(40)
@@ -285,7 +301,49 @@ def off_then_on(programs: Path) -> str:
     return "switch off: nothing touched; on: chat came back and only the listed cache was emptied"
 
 
-CASES: Final = (killed_and_hung, off_then_on)
+def installed_and_removed(programs: Path) -> str:
+    """Only the primary with the switch on gets the service, and the removal leaves nothing."""
+    with Computer(programs) as node:
+        before = node.installed()
+        node.set_up()
+        node.switch(False)
+        node.refuses("the switch primary_watchdog is off")
+        node.switch(True)
+        advertise = f"{HOME}/.config/dreamference/node-advertise.json"
+        node.write(advertise, '{"primary": "another"}')
+        node.refuses("this node is not the primary")
+        node.run(["rm", advertise])
+        node.run(["chmod", "o+w", "/usr/local/lib"])
+        node.refuses("another account can change /usr/local/lib")
+        node.run(["chmod", "o-w", "/usr/local/lib"])
+
+        # What an install that was cut off can leave.
+        node.write("/etc/systemd/system/ragonwatchdog.slice", "[Slice]\n")
+        node.run([BROUGHT, "install"])
+        first = node.system("show", "-P", "MainPID", UNIT)
+        assert node.system("is-enabled", UNIT) == "enabled"
+        assert node.run(["readlink", f"/proc/{first}/exe"]) == WATCHDOG
+        assert node.run(["stat", "-c", "%U %a", WATCHDOG]) == "root 755"
+        node.wait("page", 20, lambda: node.page() != "")
+        # After an update of Ragon: the new program runs.
+        node.run(["sh", "-c", f"echo >> {BROUGHT}"])
+        node.run([BROUGHT, "install"])
+        node.run(["cmp", BROUGHT, WATCHDOG])
+        assert node.system("show", "-P", "MainPID", UNIT) not in {first, "0"}
+
+        said = node.run([WATCHDOG, "uninstall"])
+        assert STATE in said, said
+        assert node.system("is-active", UNIT) == "inactive"
+        left = node.run(["find", STATE, "-type", "f", "-printf", "%f\\n"]).split()
+        assert {"sender.json", "recipients.json", "ledger", "install.json"} <= set(left), left
+        node.run([BROUGHT, "install"])
+        node.run([WATCHDOG, "uninstall", "--purge"])
+        assert node.installed() == before
+        node.run([BROUGHT, "uninstall", "--purge"])
+    return "refused while off and on a secondary; installed, renewed, and removed without a trace"
+
+
+CASES: Final = (killed_and_hung, off_then_on, installed_and_removed)
 
 
 def main() -> int:

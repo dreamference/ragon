@@ -130,6 +130,7 @@ def _extras(monkeypatch, *, signal, delegate, windows, target, **more):
     monkeypatch.setattr(cbb, "IS_WINDOWS", windows)
     monkeypatch.setattr(cbb, "BUILDS_MONITOR", more.get("monitor", False))
     monkeypatch.setattr(cbb, "BUILDS_RESCUE", more.get("rescue", False))
+    monkeypatch.setattr(cbb, "BUILDS_WATCHDOG", more.get("watchdog", False))
     monkeypatch.setattr(Builder, "host_target", classmethod(lambda cls: target))
     command: list[str] = []
     names: list[tuple[str, str]] = []
@@ -230,6 +231,14 @@ def test_extra_binaries_rescue(monkeypatch):
     )
     assert command == ["-p", cbb.RESCUE_PACKAGE, "--bin", cbb.RESCUE_BIN_NAME]
     assert names == [(cbb.RESCUE_BIN_NAME, cbb.RESCUE_BIN_NAME)]
+
+
+def test_extra_binaries_watchdog(monkeypatch):
+    command, names, _ = _extras(
+        monkeypatch, signal=False, delegate=False, windows=False, target="x", watchdog=True
+    )
+    assert command == ["-p", cbb.WATCHDOG_PACKAGE, "--bin", cbb.WATCHDOG_BIN_NAME]
+    assert names == [(cbb.WATCHDOG_BIN_NAME, cbb.WATCHDOG_BIN_NAME)]
 
 
 def test_extra_binaries_node_monitor_on_linux_only(monkeypatch):

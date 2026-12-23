@@ -127,9 +127,13 @@ pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 /// copies it to its fixed path.
 pub const RESCUE_COMMAND: &str = "ragon-rescue";
 
+/// The primary's watchdog (`ragon-rs/watchdog/`, Linux only). Its own `install`, run as root, copies it
+/// for its service; run again after an update, it copies the new one. Never linked onto PATH.
+pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 9] {
+pub fn optional_commands() -> [&'static str; 10] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -140,6 +144,7 @@ pub fn optional_commands() -> [&'static str; 9] {
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
         RESCUE_COMMAND,
+        WATCHDOG_COMMAND,
     ]
 }
 
@@ -147,7 +152,11 @@ pub fn optional_commands() -> [&'static str; 9] {
 pub fn linked_onto_path(name: &str) -> bool {
     !matches!(
         name,
-        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | RESCUE_COMMAND
+        SIGNAL_COMMAND
+            | AUTOMATIONS_RUNNER_COMMAND
+            | AUTOMATIONS_CLI_COMMAND
+            | RESCUE_COMMAND
+            | WATCHDOG_COMMAND
     )
 }
 
@@ -437,7 +446,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 9] {
+pub fn optional_asset_names(target: &str) -> [String; 10] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -1368,6 +1377,7 @@ where
                 | MONITOR_COMMAND
                 | AUTOMATIONS_RUNNER_COMMAND
                 | AUTOMATIONS_CLI_COMMAND
+                | WATCHDOG_COMMAND
         ) && !cfg!(target_os = "linux")
         {
             continue;
@@ -2875,7 +2885,8 @@ mod tests {
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2886,6 +2897,7 @@ mod tests {
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
         assert!(!linked_onto_path("ragon-rescue"));
+        assert!(!linked_onto_path("ragon-primary-watchdog"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));
