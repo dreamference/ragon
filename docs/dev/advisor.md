@@ -55,7 +55,9 @@ A box can hold a stage that this account's setup did not make, so ownership is p
 
 A wipe deletes the record and the model, so it stops this profile's stage whichever paired node asks for it.
 
-While a Windows stage is registered, every command that compares or changes it holds one lock for the whole box, in a folder that only administrators can write (`RagonAdvisor` in the Windows folder). So these commands need an administrator then, and so does removing a pairing. A command that cannot take the lock, or waited 60 seconds for another one, changes nothing and says why. The lock is not held while the other box is asked. Without a registered stage no lock and no administrator is needed.
+While a Windows stage is registered, every command that compares or changes it holds one lock for the whole box, in a folder that only administrators can write (`RagonAdvisor` in the Windows folder). So these commands need an administrator then, and so does removing a pairing. A command that cannot take the lock, or waited 60 seconds for another one, changes nothing and says why. Without a registered stage no lock of the box and no administrator is needed, except for the setup.
+
+The lock is held from the check that allows a change to the last local write, and never while the other box is asked or a model is downloaded. So setup checks its right to the lock, the registration and the pairing before it asks anything, lets go of the lock while it asks and downloads, and checks them again before it registers the stage. A removal, an unpairing and a wipe stop the stage and delete what they take away here under the same lock: no other setup can register or start a stage in between.
 
 The same rule holds when a primary removes a node from its cluster, and on the node that leaves. The stop comes first on both: while the stage does not stop, or nothing proves whose it is, the primary revokes nothing, and the leaving node keeps its pairing and the cluster's files; when the proof is missing, `ragon-admin advisor remove` has to run there first. The primary asks that node again every minute.
 
