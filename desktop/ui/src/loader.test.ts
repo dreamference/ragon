@@ -41,6 +41,13 @@ describe("the thread loader", () => {
     expect(loader.before("thread/backgroundTerminals/clean", params)).toBeUndefined();
   });
 
+  it("loads a thread before the user's `!` command runs in it", async () => {
+    const resumed: string[] = [];
+    const loader = new ThreadLoader(async (threadId) => { resumed.push(threadId); });
+    await loader.before("thread/shellCommand", { threadId: "t1", command: "git status" });
+    expect(resumed).toEqual(["t1"]);
+  });
+
   it("lets a failed resume fail the request, and tries again next time", async () => {
     let fail = true;
     const loader = new ThreadLoader(async () => {
