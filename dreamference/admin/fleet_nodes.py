@@ -130,7 +130,7 @@ class FleetNodes:
             "summary": TEXT["nodes"].format(count=len(rows)),
             "fields": {
                 "userCap": cls._user_cap(saved["user_cap"], saved, listed),
-                "userCapDefault": DEFAULT_USER_SESSIONS,
+                "userCapDefault": cls._user_cap(None, saved, listed),
                 "nodes": rows,
             },
         }

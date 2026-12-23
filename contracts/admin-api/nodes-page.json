@@ -1,5 +1,5 @@
 {
- "comment": "What Admin's Nodes page reads and sends (spec FrontDoor R42, R54, R55, R57; tracker #1119). `answer` is a whole answer of the read `fleet.nodes`: one row for each state the page shows. The server's test compares its keys and words with this file, the page's test draws it.",
+ "comment": "What Admin's Nodes page reads and sends (spec FrontDoor R42, R54, R55, R57; tracker #1119). `answer` is a whole answer of the read `fleet.nodes`: one row for each state the page shows. The server's test compares its keys and words with this file, the page's test draws it. `userCap` is the cap on each user's sessions that counts now: the saved one, else the default; null on a primary without nodes and without any saved cap, where sessions are not counted. `userCapDefault` is what counts once the saved cap is cleared, null in the same case.",
  "actions": {
   "fleet.nodes": {"risk": "read", "inputs": {}},
   "fleet.cap.set": {"risk": "change", "inputs": {"node": "node id", "cap": "whole number from 1 to `seats`; left out: the measured cap again"}},

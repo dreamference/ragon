@@ -226,14 +226,20 @@ def test_a_primary_without_nodes_shows_no_default_cap_on_a_users_sessions(
     def cap() -> int | None:
         return primary.run("fleet.nodes")["fields"]["userCap"]
 
+    def cleared_cap() -> int | None:
+        return primary.run("fleet.nodes")["fields"]["userCapDefault"]
+
     monkeypatch.setattr(NodePairing, "paired", classmethod(lambda _cls: []))
     (primary.gate / NODES_FILE).unlink()
-    assert cap() is None
+    assert cap() is cleared_cap() is None
     assert primary.run("fleet.user-cap.set", cap=2)["fields"]["userCap"] == cap() == 2
+    assert cleared_cap() is None, "an empty field would end the cap, not set the default one"
     cleared = primary.run("fleet.user-cap.set")
     assert cleared["fields"]["userCap"] is cap() is None and "no cap" in cleared["summary"]
     assert primary.run("fleet.cap.set", node=OWN, cap=3)["ok"]
-    assert cap() == 4, "with a cap of its own model the primary schedules, and so it counts"
+    assert cap() == cleared_cap() == 4, (
+        "with a cap of its own model the primary schedules, and so it counts"
+    )
 
 
 @pytest.mark.parametrize(
