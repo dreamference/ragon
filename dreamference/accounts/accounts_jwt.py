@@ -42,7 +42,7 @@ class AccountsJwt:
         node_id: str = "",
         primary_name: str = "",
         clock: Callable[[], float] = time.time,
-        journal: Callable[[str], None] | None = None,
+        journal: Callable[[str], object] | None = None,
     ) -> None:
         """Loads the key set, creating the first key (mode 0600) when there is none yet.
 

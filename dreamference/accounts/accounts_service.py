@@ -91,13 +91,16 @@ class AccountsService:
         AccountsKeySet.ensure_envelope(signer.key_path)  # before any rollover can change the key
         signer.keyset.journal = store.audit_sink
         signer.keyset.members = AccountsKeyAdmin.paired_members
-        return AccountsOauth(
+        service = AccountsOauth(
             store,
             signer,
             log=cls.log,
             on_first=lambda: cls.first_account(store),
             shared_throttle=cls.shared_throttle_enabled(),
         )
+        # An approval that a stop cut off from its audit line still gets it.
+        service.pairing.record_approvals()
+        return service
 
     @classmethod
     def first_account(cls, store: AccountsStore) -> None:
