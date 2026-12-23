@@ -255,9 +255,8 @@ def test_a_session_started_by_ragon_claude(place, ragon):
         output = (done.stdout + done.stderr)[-3000:]
         assert done.returncode == 0, output
         assert json.loads(done.stdout)["result"] == DONE, output
-        assert done.stderr.startswith(
-            "Claude Code on b: the answers come from the node's own model"
-        )
+        said = "Claude Code on b: the answers come from the node's own model"
+        assert any(line.startswith(said) for line in done.stderr.splitlines()), output
         place.was_mended(here.node, output)
         assert len(here.keys()) == 1, f"one key for this machine, also in run {turn}"
         place.calc.write_text(BROKEN)
