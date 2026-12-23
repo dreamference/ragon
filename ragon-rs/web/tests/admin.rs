@@ -5022,6 +5022,52 @@ fn chats(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
 const TYPED_ON: &str = "[features]\nask_typed_reply = true\n";
 
 #[tokio::test]
+async fn typed_page_links_retry_an_unknown_destination_and_keep_the_legacy_reply_with_the_switch_off() {
+    const BAD: &str = r#"{"kind":"open","answer":"See billing.","page":"billing"}"#;
+    const GOOD: &str = r#"{"kind":"open","answer":"See Audit.","page":"audit"}"#;
+    const LEGACY: &str = r#"{"answer":"See billing.","go":"billing"}"#;
+    for (index, words) in [
+        "Show me the audit log.",
+        "Where do I find the audit logs?",
+        "Take me to the audit log.",
+        "Open Audit.",
+        "I want to see the audit log.",
+    ].into_iter().enumerate() {
+        // The first reply can be repaired once, or the second unknown page can fail closed.
+        let second = if index % 2 == 0 { GOOD } else { BAD };
+        let (model, seen) = model_script(vec![("200 OK", BAD), ("200 OK", second)], None).await;
+        let env = env_with_config(&format!("typed-page-link-{index}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{words}: {body}");
+        assert!(sent[1].contains("CHECK FAILED") && sent[1].contains("Only link to an Admin page"), "{words}");
+        if second == GOOD {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let reply = json_of(&body);
+            assert_eq!(reply["summary"], "See Audit.");
+            assert_eq!(reply["destination"], json!({ "node": N1, "page": "audit", "control": "audit" }));
+        } else {
+            assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        }
+    }
+
+    for (tag, config) in [("default", ""), ("off", "[features]\nask_typed_reply = false\n")] {
+        let (model, seen) = model_script(vec![("200 OK", LEGACY)], None).await;
+        let env = env_with_config(&format!("typed-page-link-{tag}"), true, &[], Some(model), config).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("Could you point me in the right direction?"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], "See billing.");
+        assert_eq!(reply["destination"], Value::Null);
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(!sent[0].contains("response_format"));
+    }
+}
+
+#[tokio::test]
 async fn a_typed_reply_is_asked_with_its_schema_and_a_wrong_kind_once_more_with_the_reason() {
     let wrong = r#"{"kind": "change", "answer": "", "action": "node.user.invite"}"#;
     let right = r#"{"kind": "answer", "answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#;

@@ -175,7 +175,7 @@ impl Broken {
             Broken::Kind => "The request is a plain question: use kind \"answer\" and answer it from FACTS and the REFERENCE.",
             Broken::Empty => "\"answer\" is empty: write the text the administrator reads.",
             Broken::Fact => "\"cite\" names a fact that is not in FACTS: copy each id as it is written there.",
-            Broken::Place => "\"page\" and \"control\" must be a page, or a control on that page, that the REFERENCE lists; for a whole page leave \"control\" empty.",
+            Broken::Place => "Only link to an Admin page the REFERENCE lists. Use its id in \"page\" and leave \"control\" empty for a whole page, or name a control on that page. If no page applies, answer without a link.",
             Broken::Action => "Name only actions the REFERENCE lists; kind \"change\" needs one of them in \"action\".",
             Broken::Node => "\"node\" must be a node id from FLEET, or empty for the TARGET NODE.",
             Broken::Offer => "Your answer offers a change to confirm, and this box makes none: use kind \"change\" with its \"action\", or do not speak of a proposal.",
@@ -413,9 +413,19 @@ fn attempt(reference: &Reference, catalogue: &AdminCatalogue, question: &Questio
             Fault::UnknownAction => Some(Broken::Action),
             _ => None,
         }));
-        faults.sort();
-        faults.dedup();
     }
+    // The box can also derive a destination from a control or an action. Check the page the UI
+    // would receive, even when the model did not set the page field.
+    let linked_page = if let Some(proposed) = &reply.proposal {
+        action_place(reference, &proposed.action).map(|(page, _)| page)
+    } else {
+        reply.body.pointer("/destination/page").and_then(Value::as_str)
+    };
+    if linked_page.is_some_and(|page| !reference.pages.contains(page)) {
+        faults.push(Broken::Place);
+    }
+    faults.sort();
+    faults.dedup();
     Attempt { typed: Some(typed), reply: Some(reply), faults }
 }
 
@@ -681,6 +691,25 @@ mod tests {
         // The next question shows the model this turn in the typed shape.
         let turn: Value = serde_json::from_str(&typed_turn(&kept.unwrap())).unwrap();
         assert_eq!((&turn["kind"], &turn["action"]), (&json!("change"), &json!("node.user.invite")));
+    }
+
+    #[test]
+    fn a_typed_action_that_would_link_to_a_removed_page_is_asked_again() {
+        let mut reference = Reference::parse(REFERENCE_JSON).unwrap();
+        let control = reference.controls.iter_mut().find(|control| control.id == "node.user.invite" && control.kind == "action").unwrap();
+        control.page = "removed-page".into();
+        let model = Script::new(&[
+            json!({ "kind": "change", "answer": "", "action": "node.user.invite" }),
+            json!({ "kind": "open", "answer": "Use Accounts.", "page": "accounts" }),
+        ]);
+        let catalogue = crate::policy::Policy::parse(crate::policy::POLICY_JSON).unwrap().admin_actions;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (reply, _) = runtime.block_on(check::answer(&model, &reference, &catalogue, &question("accounts", "Invite someone."), &[], on()));
+
+        assert_eq!(model.calls(), 2, "{}", reply.body);
+        let sent = model.sent.lock().unwrap();
+        assert!(field(sent[1].0.last().unwrap(), "content").contains(Broken::Place.rule()));
+        assert_eq!(reply.body["destination"], json!({ "node": "node-a", "page": "accounts", "control": "accounts" }));
     }
 
     #[test]
