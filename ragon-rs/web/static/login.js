@@ -100,6 +100,7 @@
   })();
   var tc = function (key) { return TEXT[LANG][key]; };
 
+  var tabs = window.ragonDeviceSession;
   // The stored text names one sign-in at one refresh: `store` never writes the same text twice.
   function stored() {
     try { return localStorage.getItem(KEY); } catch (e) { return null; }
@@ -132,47 +133,79 @@
     if ($("new-password")) $("new-password").value = "";
     if ($("new-password-row")) $("new-password-row").hidden = true;
   }
-  function store(set, browserGrant) {
+  // The sign-in this browser holds now, whatever its tokens are after a renewal; null when signed out.
+  function holds() {
+    return tabs.signin(saved()) || localStorage.getItem("ragon.account.token");
+  }
+  // Stores a new sign-in, or with `renewed` (the stored text it was asked for) that session's next tokens.
+  function store(set, browserGrant, renewed) {
     forgetPasswords();
     var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now(), id: Math.random() };
-    // A browser grant is stored only once the node has taken it: until then the text there now must stay.
-    if (!browserGrant) localStorage.setItem(KEY, JSON.stringify(session));
-    var ours = stored();
-    if (!useAppSession) {
-      return Promise.resolve({ ok: true, session: session, body: {} });
-    }
-    return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token).then(function (r) {
-      // Signed out, or signed in anew, meanwhile: this answer says nothing about the session stored now.
-      if (stored() !== ours) return { ok: true, session: saved(), body: {} };
-      if (!r.ok) {
-        if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
-          return { ok: true, session: session, body: {} };
-        }
-        if (!browserGrant && (r.status === 401 || r.status === 403)) {
-          localStorage.removeItem(KEY);
-        }
-        return { ok: false, session: null, body: r.body || {} };
+    var ours, replaced;
+    return tabs.exclusive(function () {
+      if (renewed) {
+        if (stored() !== renewed) return false;
+        session.id = tabs.signin(saved());
       }
-      if (browserGrant) {
-        window.ragonDeviceSession.remember(set, browserGrant === "device");
-      }
-      return { ok: true, session: session, body: r.body || {} };
+      replaced = holds();
+      ours = JSON.stringify(session);
+      // A browser grant is stored only once the node has taken it: until then the session there now stays.
+      if (!browserGrant) localStorage.setItem(KEY, ours);
+      return true;
+    }).then(function (written) {
+      // Signed out, signed in anew or renewed by another tab meanwhile: this answer is for a session that is no more.
+      if (!written) return { ok: true, session: saved(), body: {} };
+      if (!useAppSession) return { ok: true, session: session, body: {} };
+      return handOver(set).then(function (r) {
+        return tabs.exclusive(function () {
+          // A renewal by another tab does not overtake a new sign-in: it renewed the one replaced here.
+          if (browserGrant ? holds() !== replaced : stored() !== ours) return null;
+          if (!r.ok) {
+            if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
+              return { ok: true, session: session, body: {} };
+            }
+            // Only a refusal of the token ends the session; one that could not be checked is kept.
+            if (!browserGrant && (r.status === 401 || r.status === 403)) {
+              localStorage.removeItem(KEY);
+            }
+            return { ok: false, session: null, body: r.body || {} };
+          }
+          if (browserGrant) tabs.remember(set, browserGrant === "device");
+          return { ok: true, session: session, body: r.body || {} };
+        }).then(function (res) {
+          if (res) return res;
+          if (r.ok) realign(set);
+          var now = saved();
+          return now || renewed ? { ok: true, session: now, body: {} } : { ok: false, session: null, body: { error_description: UI.signedOut } };
+        });
+      });
     });
+  }
+  function handOver(set) {
+    return post(BASE + "/session", { refresh_token: set.refresh_token }, set.access_token);
+  }
+  // The node took `set` after another tab had signed out or in: it gets what this browser holds now.
+  function realign(set) {
+    var text = stored(), now = saved();
+    if (!now) return post(BASE + "/session", null, set.access_token, "DELETE");
+    return handOver(now).then(function (r) { if (r.ok && stored() !== text) return realign(now); });
   }
   function fresh() {
     var started = stored(), s = saved();
     if (!s || !s.refresh_token) return Promise.resolve(null);
     return post(BASE + "/refresh", { refresh_token: s.refresh_token }).then(function (r) {
-      // Signed out, or signed in anew, meanwhile: this answer is for a session that is no more.
-      if (stored() !== started) return saved();
       if (!r.ok) {
-        // Only a refusal of the session ends it. The server keeps it through an outage: ask again later.
-        if (r.status === 400 || r.status === 401) localStorage.removeItem(KEY);
-        return null;
+        return tabs.exclusive(function () {
+          // Signed out, or signed in anew, meanwhile: this answer is for a session that is no more.
+          if (stored() !== started) return saved();
+          // Only a refusal of the session ends it. The server keeps it through an outage: ask again later.
+          if (r.status === 400 || r.status === 401) localStorage.removeItem(KEY);
+          return null;
+        });
       }
-      return store(r.body).then(function (res) {
+      return store(r.body, undefined, started).then(function (res) {
         if (!res.ok) {
-          say(res.body.error_description || (res.body.error && res.body.error.message) || UI.wrongAccount, true);
+          say(refusal(res.body, why(res.body, UI.wrongAccount)), true);
           return null;
         }
         return res.session;
@@ -269,13 +302,15 @@
     if (s && s.device) {
       post(BASE + "/session", null, s.access_token, "DELETE").then(function (r) {
         if (!r.ok) { say(t("access.js.requestFailedPlain", "Request failed."), true); return; }
-        window.ragonDeviceSession.clear();
-        location.replace("/");
+        tabs.exclusive(tabs.clear).then(function () { location.replace("/"); });
       });
       return;
     }
-    if (s && s.access_token === localStorage.getItem("ragon.account.token")) window.ragonDeviceSession.clear();
-    else localStorage.removeItem(KEY);
+    tabs.exclusive(function () {
+      var now = saved();
+      if (now && now.access_token === localStorage.getItem("ragon.account.token")) tabs.clear();
+      else localStorage.removeItem(KEY);
+    });
     forgetPasswords();
     if (s && s.access_token) post(BASE + "/session", null, s.access_token, "DELETE");
     say(UI.signedOut, false);
