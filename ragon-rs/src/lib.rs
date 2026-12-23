@@ -2608,6 +2608,7 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
             .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
     };
     let gate = reachable_gate(host.trim_end_matches('/'));
+    ragon_queue::set_gate(&gate);
     let quoted = |text: String| serde_json::Value::String(text).to_string();
     let mut injected: Vec<OsString> = Vec::new();
     let base_key = format!("model_providers.{PROVIDER}.base_url");
