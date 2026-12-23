@@ -4803,10 +4803,8 @@
      "nodes/node.undrain"
     ]
    },
-   "proposable": false,
-   "helpKey": "node.drain",
-   "planned": "SINGLE_ENDPOINT",
-   "notProposable": "planned: SINGLE_ENDPOINT"
+   "proposable": true,
+   "helpKey": "node.drain"
   },
   {
    "id": "node.undrain",
@@ -4858,10 +4856,8 @@
      "nodes/node.drain"
     ]
    },
-   "proposable": false,
-   "helpKey": "node.undrain",
-   "planned": "SINGLE_ENDPOINT",
-   "notProposable": "planned: SINGLE_ENDPOINT"
+   "proposable": true,
+   "helpKey": "node.undrain"
   },
   {
    "id": "node.service-key.rotate",
@@ -13320,6 +13316,128 @@
     ]
    ],
    "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "fleet.nodes",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.nodes",
+    "method": "GET",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet/nodes",
+    "scope": "read",
+    "authority": "Admin"
+   },
+   "risk": "read",
+   "when": [],
+   "inputs": {},
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "none"
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "fleet.nodes",
+   "notProposable": "read-only: the box explains or links, there is nothing to confirm"
+  },
+  {
+   "id": "fleet.cap.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.cap.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet-caps:set",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "node": {
+     "kind": "pick:node.list",
+     "optional": false,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.cap.set.node"
+    },
+    "cap": {
+     "kind": "int:1..1024",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.cap.set.cap"
+    }
+   },
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "fleet.cap.set",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+  },
+  {
+   "id": "fleet.user-cap.set",
+   "cli": null,
+   "help": "",
+   "route": {
+    "operationId": "fleet.user-cap.set",
+    "method": "POST",
+    "path": "/api/admin/v1/nodes/{nodeId}/fleet-user-cap:set",
+    "scope": "operate",
+    "authority": "Admin"
+   },
+   "risk": "change",
+   "when": [],
+   "inputs": {
+    "cap": {
+     "kind": "int:1..1024",
+     "optional": true,
+     "pageOnly": false,
+     "help": "",
+     "helpKey": "fleet.user-cap.set.cap"
+    }
+   },
+   "scope": "fleet",
+   "flags": {
+    "long": false,
+    "cuts": false,
+    "network": false,
+    "root": "none"
+   },
+   "pages": [],
+   "controls": [],
+   "confirm": {
+    "kind": "click",
+    "effect": "page",
+    "cancel": true,
+    "destructive": false
+   },
+   "undo": null,
+   "proposable": false,
+   "helpKey": "fleet.user-cap.set",
+   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
   },
   {
    "id": "placement.show",
