@@ -53,6 +53,17 @@ pub fn accounts_on(config: Option<&Path>) -> bool {
     accounts_mode(std::env::var(ACCOUNTS_VARIABLE).ok().as_deref(), text.as_deref())
 }
 
+/// `[features] scheduled_view` in `<codex_home>/config.toml`, read now: the runs in the desktop
+/// app's Scheduled, off unless it says `true` (desktop/electron/src/automations.ts
+/// `scheduledViewEnabled` reads the same file). Not `Config::user_config`, which is the node's.
+pub(crate) fn scheduled_view_on(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|table| table.get("features")?.get("scheduled_view")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// Whose session it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Holder {
