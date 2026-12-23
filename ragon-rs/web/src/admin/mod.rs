@@ -1486,6 +1486,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
             op,
             params,
             key_record.as_ref(),
+            body,
         )
         .await;
     }
