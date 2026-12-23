@@ -166,16 +166,25 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], ["node-id"], MESSAGES["node.remove.failed"].format(name=label)
             )
-        try:
-            doubt = NodePairing.stage_doubt(record)
+        try:  # before a wipe or a revocation: neither can be taken back
+            stopped = NodePairing.stop_stage(record)
         except OSError as error:
-            doubt = str(error)
-        if doubt:  # before a wipe or a revocation: neither can be taken back
-            return cls.answer(False, record.get(WIPE_CONFIRMED) is True, [], ["pairing"], doubt)
+            wiped = record.get(WIPE_CONFIRMED) is True
+            return cls.answer(False, wiped, [], ["pairing"], str(error))
+        result = cls._stage_is_stopped(record, store, wipe=wipe, local_only=local_only)
+        if not result["removed"]:
+            result["message"] += stopped
+        return result
+
+    @classmethod
+    def _stage_is_stopped(
+        cls, record: dict[str, Any], store: "AccountsStore", *, wipe: bool, local_only: bool
+    ) -> dict[str, Any]:
+        """The rest of `remove`, once no advisor stage uses the pairing any more."""
         if (
             wipe
             and record.get(WIPE_CONFIRMED) is not True
-            and (failure := cls._confirm_wipe(record, label))
+            and (failure := cls._confirm_wipe(record, record["name"]))
         ):
             return failure
         return cls._take_out(record, store, local_only=local_only)

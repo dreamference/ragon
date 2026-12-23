@@ -27,7 +27,8 @@ class AdvisorState:
     `files` (name to bytes), `build`, `manifest` and `split` are what setup verified: the model files,
     the engine program's SHA-256, the pinned manifest's digest and the layers of each half.
 
-    `program` is the stage program that a Windows setup registers with the service manager.
+    `program` is the stage program that a Windows setup registers with the service manager, and
+    `setup_id` the id it registers it under: the proof that the service is this setup's.
     """
 
     installed: bool = False
@@ -43,10 +44,11 @@ class AdvisorState:
     manifest: str = ""
     split: str = ""
     program: str = ""
+    setup_id: str = ""
 
     def forget_setup(self) -> None:
         """Clears what a setup recorded about the half that ran here."""
-        self.installed, self.half, self.program = False, None, ""
+        self.installed, self.half, self.program, self.setup_id = False, None, "", ""
         self.url = self.ca_file = ""
         self.files, self.build, self.manifest, self.split = {}, "", "", ""
 
@@ -93,7 +95,7 @@ class AdvisorState:
             and isinstance(known.get("ca_file", ""), str)
             and all(
                 isinstance(known.get(name, ""), str)
-                for name in ("build", "manifest", "split", "program")
+                for name in ("build", "manifest", "split", "program", "setup_id")
             )
             and isinstance(files, dict)
             and all(type(size) is int for size in files.values())

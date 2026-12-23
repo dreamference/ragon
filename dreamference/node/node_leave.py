@@ -54,7 +54,7 @@ class NodeLeave:
 
     @classmethod
     def leave(cls, pin: Path, key_tag: str) -> None:
-        """Deletes the cluster's secrets and stops following its primary.
+        """Stops the advisor stage, deletes the cluster's secrets and stops following its primary.
 
         The pin and then the primary's SSH key go last: until then the primary can ask again.
 
@@ -63,16 +63,23 @@ class NodeLeave:
             key_tag: The tag of the primary's pairing key.
 
         Raises:
-            StageUnprovenError: An advisor stage runs here and nothing tells whether it was set up
-                with that primary; nothing was deleted.
-            OSError: Something could not be deleted, or the stage does not stop.
+            StageStopError: The stage does not stop, or nothing proves whether it was set up with
+                that primary (`StageUnprovenError`); nothing was deleted.
+            OSError: Something could not be deleted.
         """
+        from dreamference.node.node_serve import NodeServe
+
+        with NodeServe.stage_ended(key_tag):
+            cls._forget_cluster(pin)
+            NodeSettings.set_pairing("")
+            NodeServe.drop_push(key_tag)
+
+    @classmethod
+    def _forget_cluster(cls, pin: Path) -> None:
         from dreamference.accounts.accounts_migrate import AccountsMigrate
         from dreamference.node.move_primary import STATE_DIR
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
-        from dreamference.node.node_serve import NodeServe
 
-        NodeServe.check_stage(key_tag)
         if pin.is_file():
             primary = NodeSettings.pinned_primary() or NodeAdminRuntime.read_pin(pin)[0]
             for path in cls.files(primary):
@@ -86,8 +93,6 @@ class NodeLeave:
             AccountsMigrate.advertise()
             AccountsMigrate.follow_role()
             pin.unlink()
-        NodeSettings.set_pairing("")
-        NodeServe.drop_push(key_tag)
 
     @classmethod
     def _check(cls, sent: object, pin: Path) -> None:

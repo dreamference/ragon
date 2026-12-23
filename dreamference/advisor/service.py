@@ -1,6 +1,7 @@
 """Advisor setup, status, remove and the text-only switch."""
 
 import subprocess
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -10,8 +11,9 @@ from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LinkAuthorization
 from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
-from dreamference.advisor.local_stage import LocalStage
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
@@ -23,6 +25,10 @@ WITHOUT_ADVICE: Final = "Sessions can continue without advice."
 
 OFF_HINT = "ragon-admin advisor text-only off"
 REMOVE_HINT = "ragon-admin advisor remove"
+REMOVE_FIRST: Final = (
+    "Remove the current Advisor stage before changing its half, peer, or model directory."
+)
+READINGS: Final = 2  # a service that was replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
 
@@ -260,13 +266,13 @@ class AdvisorService:
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
-        with LinkAuthorization.lock(self.env.root):
-            return self._remove(purge)
+        with LinkAuthorization.lock(self.env.root) as box_held:
+            return self._remove(purge, box_held=box_held)
 
-    def _remove(self, purge: bool) -> int:
+    def _remove(self, purge: bool, *, box_held: bool) -> int:
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
-            return self._windows_remove(state, purge)
+            return self._windows_remove(state, purge, box_held=box_held)
         self.env.engine.unload()
         if state.previous_target:
             self._text_only(state, on=False)
@@ -296,7 +302,7 @@ class AdvisorService:
         if prepared is None:
             return 1
         link, fetched = prepared
-        with LinkAuthorization.lock(self.env.root):
+        with LinkAuthorization.lock(self.env.root, installing=True):
             if not self._unchanged():
                 return 1
             self._say_model(half, fetched)
@@ -317,12 +323,13 @@ class AdvisorService:
             raise ValueError(WINDOWS_DISABLED)
         if not PEER_RE.fullmatch(peer):
             raise ValueError("Invalid Advisor peer name.")
-        if manager.exists():
-            found = manager.configuration()
-            if (found.half, found.peer, found.model) != (half, peer, self.store.dir.resolve()):
-                raise ValueError(
-                    "Remove the current Advisor stage before changing its half, peer, or model directory."
-                )
+        stage = OwnStage(self.env.root, manager)
+        if stage.registered:
+            if not stage.ours():
+                raise ValueError(self._not_ours(stage))
+            changed = stage.registered.model != stage.model  # ours, but it reads another folder
+            if changed or (stage.state.half, stage.state.peer) != (half, peer):
+                raise ValueError(REMOVE_FIRST)
             return None
         if executable is None:
             raise ValueError("Supply the provisioned Advisor stage host with --service-executable.")
@@ -337,10 +344,11 @@ class AdvisorService:
         try:
             # Fetching can take a while. Check the registration again before changing it.
             install = self._windows_setup_executable(half, peer, executable)
-            state.program = str(install or manager.configuration().program)
-            self._record_windows_peer(state, peer)
             if install is not None:
-                manager.install(install, self.store.dir, half, peer)
+                state.program, state.setup_id = str(install), uuid.uuid4().hex
+            self._record_windows_peer(state, peer, new=install is not None)
+            if install is not None:
+                manager.install(install, self.store.dir, half, peer, state.setup_id)
             manager.grant_model_access(self.store.dir.resolve())
             state.build = InstalledStage(self.env.root, state.program).build()
             if not state.build:
@@ -352,9 +360,16 @@ class AdvisorService:
             return 1
         return self.windows_control("start")
 
-    def _record_windows_peer(self, state: AdvisorState, peer: str) -> None:
-        """Records, before the service exists, how an unpairing finds it: the peer's id and its key."""
-        state.peer_node = self.env.peer_id(peer) if self.env.peer_id else ""
+    def _record_windows_peer(self, state: AdvisorState, peer: str, *, new: bool) -> None:
+        """Records, before the service exists, how a removal finds it: its id, the peer's id and key.
+
+        Raises:
+            ValueError: The stage is registered already, and the peer's name is another node's now.
+        """
+        node = self.env.peer_id(peer) if self.env.peer_id else ""
+        if not new and node != state.peer_node:
+            raise ValueError(REMOVE_FIRST)
+        state.peer_node = node
         peer_key = self.env.keys.peer_public(state.peer_node or peer)
         self.env.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         SetupSnapshot.write_private(self.env.root / PEERS_NAME, f"{peer_key}\n".encode())
@@ -368,46 +383,59 @@ class AdvisorService:
             return 1
         actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
-            stage = LocalStage(self.env.root, manager)
-            if not stage.registered or (operation != _STOP and not stage.state.installed):
-                self.say(f"Set up the Windows Advisor stage first. {WITHOUT_ADVICE}")
-                return 1
-            if self._another_setup(stage):
-                return 1
-            actions[operation]()
+            with LinkAuthorization.lock(self.env.root):
+                stage = OwnStage(self.env.root, manager)
+                refusal = self._not_ours(stage) if stage.registered and not stage.ours() else ""
+                if not stage.registered or (
+                    operation != _STOP and not refusal and not stage.state.installed
+                ):
+                    refusal = "Set up the Windows Advisor stage first."
+                if refusal:
+                    self.say(f"{refusal} {WITHOUT_ADVICE}")
+                    return 1
+                actions[operation]()
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
         self.say(f"Windows Advisor stage: {operation} complete.")
         return 0
 
-    def _another_setup(self, stage: LocalStage) -> bool:
-        """Says so when the registered service is not the stage that this profile recorded."""
-        if not (stage.elsewhere() or stage.contradicts()):
-            return False
-        self.say(
-            f"The registered Windows Advisor stage ({stage.registered}) is not the one that was set "
-            f"up from this profile. To replace it, run {REMOVE_HINT} and then the setup again. "
-            f"{WITHOUT_ADVICE}"
+    @staticmethod
+    def _not_ours(stage: OwnStage) -> str:
+        """Why the registered service is left alone, and what replaces it."""
+        why = (
+            "was set up from another profile"
+            if stage.anothers()
+            else "has no matching record in this profile"
         )
-        return True
+        return (
+            f"The registered Windows Advisor stage {why}, so it was left as it is. To replace it, run "
+            f"{REMOVE_HINT} and then the setup again."
+        )
 
     def _windows_status(self) -> int:
         manager = self.env.windows_service
         assert manager is not None
         try:
-            stage = LocalStage(self.env.root, manager)
-            if not stage.registered:
-                return self._not_set_up()
-            if self._another_setup(stage):
-                return 1
-            running = manager.healthy()
-            program = str(stage.registered.program)
-            whole = InstalledStage(self.env.root, program).record() is not None
+            for _ in range(READINGS):
+                stage = OwnStage(self.env.root, manager)
+                if not stage.registered:
+                    return self._not_set_up()
+                if not stage.ours():
+                    self.say(f"{self._not_ours(stage)} {WITHOUT_ADVICE}")
+                    return 1
+                running = manager.healthy()
+                whole = InstalledStage(self.env.root, str(stage.registered.program)).record()
+                if OwnStage(self.env.root, manager).registered == stage.registered:
+                    return self._say_windows(stage.state, running=running, whole=whole is not None)
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
-        state = stage.state
+        self.say(f"The Windows Advisor stage was replaced meanwhile. Ask again. {WITHOUT_ADVICE}")
+        return 1
+
+    def _say_windows(self, state: AdvisorState, *, running: bool, whole: bool) -> int:
+        """Says how this profile's own stage is; 0 when it runs and is whole."""
         if state.installed:
             self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"Windows service: {'running' if running else 'unavailable'}.")
@@ -420,8 +448,11 @@ class AdvisorService:
         self.say(WITHOUT_ADVICE)
         return 1
 
-    def _windows_remove(self, state: AdvisorState, purge: bool) -> int:
+    def _windows_remove(self, state: AdvisorState, purge: bool, *, box_held: bool) -> int:
         manager = self.env.windows_service
         assert manager is not None
-        manager.uninstall(self.store.dir.resolve())
+        # The one command that needs no proof: a person asked for the stage of this box to go. Without
+        # the lock of the box none was registered, so one that is by now is another setup's.
+        ending = None if box_held else state.setup_id
+        manager.uninstall(RegisteredStage(ending, self.store.dir.resolve(), Path(state.program)))
         return self._forget(state, purge)

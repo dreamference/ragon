@@ -637,19 +637,26 @@ def _does_not_stop(engine: ProcessAdvisorEngine) -> None:
 
 
 def _unpair_with_retries(monkeypatch, root: Path, spawn: Spawner, record: Path, answer) -> None:
-    """Unpair `peer`: not confirmed, then with a stage that does not stop, then for real."""
+    """Unpair `peer`: a stage that does not stop, a node that does not confirm, then for real."""
     from dreamference.node.node_pairing import NodePairing
 
-    answer[0] = 255  # not confirmed: the pairing is kept, and so is its stage
-    assert not NodePairing.remove("peer")
-    assert spawn.procs[0].poll() is None and (root / "link.key").is_file()
-    answer[0] = 0
+    def kept() -> bool:
+        files = (record, root / "link.key", root / "link.peers")
+        return all(path.is_file() for path in files) and AdvisorState.read(root).installed
+
     unload = ProcessAdvisorEngine.unload
     monkeypatch.setattr(ProcessAdvisorEngine, "unload", _does_not_stop)
     assert not NodePairing.remove("peer")
-    assert record.exists() and (root / "link.key").is_file() and (root / "link.peers").is_file()
-    assert AdvisorState.read(root).installed
-    assert spawn.procs[0].poll() is None
+    assert kept() and spawn.procs[0].poll() is None
+    monkeypatch.setattr(ProcessAdvisorEngine, "unload", unload)
+    answer[0] = 255  # not confirmed: the stage has stopped, and its setup is kept
+    assert not NodePairing.remove("peer")
+    assert kept() and spawn.procs[0].wait(timeout=5) is not None
+    answer[0] = 0
+    stops = iter((unload, _does_not_stop))
+    monkeypatch.setattr(ProcessAdvisorEngine, "unload", lambda engine: next(stops)(engine))
+    assert not NodePairing.remove("peer")
+    assert kept()
     monkeypatch.setattr(ProcessAdvisorEngine, "unload", unload)
     answer[0] = 255  # it confirmed before; the retry does not ask again
     assert NodePairing.remove("peer")
@@ -680,6 +687,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
         Probe(),
         Keys(tmp_path),
         ModelStore.manifest_digest(source.manifest()),
+        peer_id=lambda peer: "a" * 32,
     )
     ids = ("a" * 32, "b" * 32)
     records = [
@@ -812,7 +820,7 @@ def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
     assert not NodePairing.record_path(record["node"]).exists()
     assert NodePairing.record_path(other["node"]).is_file()
     assert AdvisorState.read(root).installed == (not target_matches)
-    assert calls == ([root] if target_matches else [])
+    assert set(calls) == ({root} if target_matches else set())
 
 
 @pytest.mark.parametrize("request_line", ["unpair", "wipe"])
@@ -854,9 +862,14 @@ def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
     from dreamference.advisor.link_authorization import LinkAuthorization
 
     AdvisorState(
-        installed=True, half=0, peer="b", url="http://127.0.0.1:8730", ca_file="/ca.pem"
+        installed=True,
+        half=0,
+        peer="b",
+        peer_node="b" * 32,
+        url="http://127.0.0.1:8730",
+        ca_file="/ca.pem",
     ).write(tmp_path)
-    LinkAuthorization.revoke(tmp_path)
+    LinkAuthorization.end(tmp_path, "b" * 32, lambda stage: stage.state.peer_node)
     state = AdvisorState.read(tmp_path)
     assert (state.installed, state.url, state.ca_file) == (False, "", "")
 
@@ -1168,7 +1181,7 @@ def test_an_answer_being_computed_is_stopped_before_the_command_returns(
     front = one.engine._pid()
     assert front and one.engine._pid_alive(stage)
     if way == "unpair":
-        LinkAuthorization.revoke(one.root)
+        LinkAuthorization.end(one.root, "", lambda stage: stage.state.peer_node, wipe=True)
     elif way == "replace":
         assert one.service.setup(0, "peer") == 0, one.lines
     else:

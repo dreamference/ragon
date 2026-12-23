@@ -1,17 +1,15 @@
-"""What the command line of the registered Windows stage says it runs."""
+"""One registration of the Windows stage with the service manager."""
 
 from pathlib import Path
 from typing import NamedTuple
 
 
 class RegisteredStage(NamedTuple):
-    """The half, the peer's name as setup was given it, the model folder and the stage program."""
+    """What identifies a registration: the id of the setup that made it, and what it runs.
 
-    half: int
-    peer: str
+    `setup_id` is "" for one that has no valid id, and None where any registration is meant.
+    """
+
+    setup_id: str | None
     model: Path
     program: Path
-
-    def __str__(self) -> str:
-        """The half and the peer, for a message."""
-        return f"half {self.half}, peer {self.peer}"

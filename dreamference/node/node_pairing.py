@@ -31,6 +31,7 @@ from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_settings import PAIRING_ID
 
 if TYPE_CHECKING:
+    from dreamference.advisor.own_stage import OwnStage
     from dreamference.node.fleet_session import FleetSession
 
 INFO_OPERATION: Final[str] = "info"
@@ -1608,42 +1609,48 @@ class NodePairing:
         return f"It said: {said[:MAX_REASON]} " if said else ""
 
     @classmethod
-    def stage_doubt(cls, record: dict[str, Any]) -> str:
-        """Why a pairing cannot end now: nothing tells whose advisor stage runs here; "" if it can.
+    def stop_stage(cls, record: dict[str, Any]) -> str:
+        """Stops the advisor stage that was set up with a node, before its pairing ends.
 
-        Asked before anything is revoked or the node is told, so that a refusal leaves both sides
-        paired.
+        Before anything is revoked or the node is told, so that a refusal leaves both sides paired.
+        The setup is kept until the removal is certain.
+
+        Returns:
+            str: How to start the stage again, if it ran; for a removal that does not finish.
 
         Raises:
-            OSError: The service manager did not answer.
+            StageStopError: The stage does not stop, or nothing proves whose it is
+                (`StageUnprovenError`).
         """
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-        from dreamference.advisor.stage_unproven_error import StageUnprovenError
 
-        try:
-            LinkAuthorization.owns_stage(
-                Path.home() / STATE_REL, record["node"], [record, *cls.paired()]
-            )
-        except StageUnprovenError as error:
-            return f"⚠️  {error}"
-        return ""
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):
+            stopped = LinkAuthorization.stop(root, record["node"], cls._stage_peer)
+        if stopped is None or not stopped[1]:
+            return ""
+        how = "`ragon-admin advisor start`" if stopped[0].service else "the Advisor setup"
+        return f" The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
 
     @classmethod
     def end_stage(cls, record: dict[str, Any]) -> None:
-        """Stops the advisor stage that was set up with a node whose pairing ends.
+        """Ends the advisor setup that was made with a node whose pairing ends.
 
         The caller holds the advisor lock (`LinkAuthorization.lock`), and takes it before a
         `node_lock`, as an advisor setup does.
 
         Raises:
-            OSError: The stage does not stop, or nothing tells whose it is (`StageUnprovenError`).
+            StageStopError: The stage does not stop, or nothing proves whose it is.
         """
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
         root = Path.home() / STATE_REL
-        own = LinkAuthorization.owns_stage(root, record["node"], [record, *cls.paired()])
-        if own and (left := LinkAuthorization.revoke(root)):
+        if left := LinkAuthorization.end(root, record["node"], cls._stage_peer):
             sys.stderr.write(f"⚠️  {left}\n")
+
+    @staticmethod
+    def _stage_peer(stage: "OwnStage") -> str:
+        return stage.state.peer_node
 
     @classmethod
     def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
@@ -1655,19 +1662,21 @@ class NodePairing:
                 wipe or when the operator explicitly requests local-only cleanup.
 
         Returns:
-            str: A warning if the record was retained: revocation is unconfirmed, or an advisor
-                stage runs here and nothing tells whether it was set up with this node.
+            str: A warning if the record was retained: revocation is unconfirmed, or the advisor
+                stage here does not stop or is not proved to be of a known pairing.
 
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-        from dreamference.advisor.stage_unproven_error import StageUnprovenError
+        from dreamference.advisor.stage_stop_error import StageStopError
         from dreamference.node.node_certificate import NodeCertificate
 
         node_id = record["node"]
-        if doubt := cls.stage_doubt(record):
-            return doubt
+        try:
+            stopped = cls.stop_stage(record)
+        except StageStopError as error:
+            return f"⚠️  {error}"
         if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
             # Before `unpair`: afterwards the node takes no request from here.
             withdrawn = NodeCertificate.withdraw(record)
@@ -1677,7 +1686,7 @@ class NodePairing:
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
                     f"{cls._node_reason(answer.stderr)}"
                     "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
-                    f"{cls.local_only_guidance(record['name'])}"
+                    f"{cls.local_only_guidance(record['name'])}{stopped}"
                 )
             if not withdrawn:
                 sys.stderr.write(
@@ -1690,7 +1699,7 @@ class NodePairing:
         with LinkAuthorization.lock(Path.home() / STATE_REL):
             try:
                 cls.end_stage(record)
-            except StageUnprovenError as error:
+            except StageStopError as error:
                 return f"⚠️  {error}"
             (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             known_hosts = cls.known_hosts()

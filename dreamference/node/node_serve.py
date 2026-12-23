@@ -7,6 +7,7 @@ operation is carried out by this node's own `ragon-admin`, with its own host-saf
 Nothing sent from outside can skip them.
 """
 
+import contextlib
 import getpass
 import hashlib
 import hmac
@@ -18,8 +19,9 @@ import shlex
 import socket
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
@@ -33,6 +35,9 @@ from dreamference.node.node_pairing import (
     NodePairing,
 )
 from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+
+if TYPE_CHECKING:
+    from dreamference.advisor.own_stage import OwnStage
 
 WINDOWS: Final[str] = "win32"
 WINDOWS_OS: Final[str] = "nt"
@@ -398,15 +403,51 @@ class NodeServe:
         return True
 
     @classmethod
-    def check_stage(cls, tag: str) -> None:
-        """Checks that it is known whether an advisor stage here was set up with a paired key.
+    def _peer_tag(cls, stage: "OwnStage") -> str:
+        """The tag of the key of the node that an advisor setup was made with; "" when not kept."""
+        key = stage.peer_key()
+        return cls.key_tag(key) if key else ""
+
+    @classmethod
+    @contextlib.contextmanager
+    def stage_stopped(cls, tag: str) -> Iterator[None]:
+        """Runs its body with the advisor stage set up with a paired key stopped, its setup kept.
 
         Raises:
-            StageStopError: It is not (`StageUnprovenError`), or the service manager did not answer.
+            StageStopError: It does not stop, or nothing proves whose it is; the body did not run.
         """
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
-        LinkAuthorization.owns_key_stage(Path.home() / STATE_REL, tag, cls.key_tag)
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):
+            LinkAuthorization.stop(root, tag, cls._peer_tag)
+            yield
+
+    @classmethod
+    @contextlib.contextmanager
+    def stage_ended(cls, tag: str, *, wipe: bool = False) -> Iterator[None]:
+        """Runs its body once the advisor setup made with a paired key is gone.
+
+        The body deletes what the removal takes away. After a refusal all of it is still here, so
+        that the same request can be sent again.
+
+        Args:
+            tag: The key's tag. A probe key pairs nothing yet, so no stage is set up with it.
+            wipe: This node's data goes next, so its stage stops whichever key it was set up with.
+
+        Raises:
+            StageStopError: The stage does not stop, or nothing proves whose it is; the body did not
+                run.
+        """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):
+            if not tag.startswith(PAIRING_PROBE_PREFIX) and (
+                left := LinkAuthorization.end(root, tag, cls._peer_tag, wipe=wipe)
+            ):
+                _say(left, stream=sys.stderr)
+            yield
 
     @classmethod
     def unauthorize(cls, tag: str, *, wipe: bool = False) -> bool:
@@ -421,19 +462,12 @@ class NodeServe:
             bool: True if a line was removed.
 
         Raises:
-            OSError: The stage does not stop, nothing tells whether it belongs to this key, or the
+            OSError: The stage does not stop, nothing proves whether it belongs to this key, or the
                 file cannot be written. The key stays, so that the same request can be sent again.
         """
         if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
-        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-
-        root = Path.home() / STATE_REL
-        with LinkAuthorization.lock(root):
-            if not tag.startswith(PAIRING_PROBE_PREFIX):
-                own = LinkAuthorization.owns_key_stage(root, tag, cls.key_tag, wipe=wipe)
-                if own and (left := LinkAuthorization.revoke(root)):
-                    _say(left, stream=sys.stderr)
+        with cls.stage_ended(tag, wipe=wipe):
             return cls._drop_authorized_key(tag)
 
     @classmethod
@@ -471,26 +505,31 @@ class NodeServe:
     def drop_push(cls, tag: str) -> bool:
         """Removes the provisional push key and its wipe token, including on retry.
 
-        The key goes last: over it a removal that was cut off is asked for again.
+        The stage stops first and the key goes last: over it a removal that was cut off is asked for
+        again.
 
         Raises:
-            OSError: As `unauthorize`; the key stays. While nothing tells whose stage is here
-                (`StageUnprovenError`), the wipe token stays too.
+            OSError: As `unauthorize`; the wipe token and the key stay.
         """
         if not re.fullmatch(r"[0-9a-f]{16}", tag):
             return False
-        cls.check_stage(tag)
-        path = cls.wipe_tokens()
-        if path.is_file():
-            lines = path.read_text().splitlines(keepends=True)
-            kept = [line for line in lines if not line.startswith(f"{tag} ")]
-            if kept != lines:
-                staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-                staging.write_text("".join(kept))
-                staging.chmod(0o600)
-                staging.replace(path)
-        cls.unauthorize(tag)
+        with cls.stage_ended(tag):
+            cls._drop_wipe_token(tag)
+            cls._drop_authorized_key(tag)
         return True
+
+    @classmethod
+    def _drop_wipe_token(cls, tag: str) -> None:
+        path = cls.wipe_tokens()
+        if not path.is_file():
+            return
+        lines = path.read_text().splitlines(keepends=True)
+        kept = [line for line in lines if not line.startswith(f"{tag} ")]
+        if kept != lines:
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("".join(kept))
+            staging.chmod(0o600)
+            staging.replace(path)
 
     @classmethod
     def serve(cls, request: str | None, key_tag: str | None = None) -> int:
@@ -562,27 +601,32 @@ class NodeServe:
             return cls.set_model(arguments[0])
         if operation in (WIPE_OPERATION, LEAVE_OPERATION) and not arguments:
             return cls.removal(operation, key_tag or "")
-        if operation == UNPAIR_OPERATION and not arguments:
-            from dreamference.advisor.stage_stop_error import StageStopError
-            from dreamference.advisor.stage_unproven_error import StageUnprovenError
-
-            try:
-                removed = cls.unauthorize(key_tag or "")
-            except StageUnprovenError as error:
-                _say(str(error), stream=sys.stderr)
-                removed = False
-            except StageStopError as error:
-                _say(
-                    f"{str(error).rstrip('.')}. The key was kept; retry unpair.", stream=sys.stderr
-                )
-                removed = False
-            except (OSError, UnicodeError):
-                _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
-                removed = False
-            else:
-                _say("unpaired" if removed else "no such key")
-            return 0 if removed else 1
+        if operation in (UNPAIR_OPERATION, *CERTIFICATE_OPERATIONS) and not arguments:
+            return cls._pairing_operation(operation, key_tag or "")
         return None
+
+    @classmethod
+    def _pairing_operation(cls, operation: str, key_tag: str) -> int:
+        """Answers `unpair` and the certificate's requests; why it refuses is on standard error."""
+        if operation in CERTIFICATE_OPERATIONS:
+            from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+
+            return NodeCertificateReceiver.serve(operation, sys.stdin, key_tag)
+        from dreamference.advisor.stage_stop_error import StageStopError
+        from dreamference.advisor.stage_unproven_error import StageUnprovenError
+
+        try:
+            removed = cls.unauthorize(key_tag)
+        except StageUnprovenError as error:
+            _say(str(error), stream=sys.stderr)
+        except StageStopError as error:
+            _say(f"{str(error).rstrip('.')}. The key was kept; retry unpair.", stream=sys.stderr)
+        except (OSError, UnicodeError):
+            _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
+        else:
+            _say("unpaired" if removed else "no such key")
+            return 0 if removed else 1
+        return 1
 
     @staticmethod
     def advisor_operation(
@@ -620,13 +664,8 @@ class NodeServe:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):
             return cls.job_operation(operation, arguments)
-        if (
-            operation.startswith(("night-", "forge-", "power-", "admin-"))
-            or (operation in CERTIFICATE_OPERATIONS and not arguments)
-            or (
-                operation == MONITOR_STATUS_OPERATION
-                and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
-            )
+        if operation.startswith(("night-", "forge-", "power-", "admin-")) or (
+            operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
         ):
             return cls.subsystem_operation(operation, arguments)
         return None
@@ -663,10 +702,6 @@ class NodeServe:
         Returns:
             int: The subsystem's exit code.
         """
-        if operation in CERTIFICATE_OPERATIONS:
-            from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
-
-            return NodeCertificateReceiver.serve(operation, sys.stdin)
         if operation == MONITOR_STATUS_OPERATION:
             from dreamference.node.node_monitor_status import NodeMonitorStatus
 

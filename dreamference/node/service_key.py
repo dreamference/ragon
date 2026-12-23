@@ -221,13 +221,14 @@ def is_private_path(path: Path) -> bool:
     return not (info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)) and info.st_uid == os.getuid()
 
 
-def set_windows_acl(path: Path, *, private: bool = True) -> None:
+def set_windows_acl(path: Path, *, private: bool = True, administrators_only: bool = False) -> None:
     r"""Sets an explicit protected NTFS DACL on Windows; no-op on POSIX.
 
     Args:
         path: The file or directory whose DACL to update.
         private: True to restrict to SYSTEM, Administrators, and current user; False to also
             grant read access to `BUILTIN\Users`.
+        administrators_only: The current user gets no access of their own either.
     """
     if os.name != WINDOWS_OS_NAME:
         return
@@ -237,7 +238,8 @@ def set_windows_acl(path: Path, *, private: bool = True) -> None:
     user_sid = _current_user_sid(k32, adv)
     inh = "OICI" if path.is_dir() else ""
     extra = "" if private else f"(A;{inh};FR;;;BU)"
-    sddl = f"D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA)(A;{inh};FA;;;{user_sid}){extra}"
+    owner = "" if administrators_only else f"(A;{inh};FA;;;{user_sid})"
+    sddl = f"D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA){owner}{extra}"
     sd = ctypes.c_void_p()
     if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
         sddl, SDDL_REVISION_1, ctypes.byref(sd), None
