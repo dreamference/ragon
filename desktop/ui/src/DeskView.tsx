@@ -40,12 +40,12 @@ export function DeskHeaderSwitch(props: { mode: FolderViewMode; onToggle: () => 
   return (
     <button
       type="button"
-      className={`bar-switch desk-view-switch${props.mode === "files" ? " active" : ""}`}
+      className={`icon bar-action desk-view-switch${props.mode === "files" ? " active" : ""}`}
       onClick={props.onToggle}
+      aria-label={label}
       title={props.mode === "files" ? "Show code tools, diffs and tabs for this folder" : "Show the plain files, preview and steps view for this folder"}
     >
-      <Icon name={props.mode === "files" ? "code" : "file"} size={14} />
-      <span>{label}</span>
+      <Icon name={props.mode === "files" ? "code" : "file"} size={16} />
     </button>
   );
 }

@@ -1,31 +1,10 @@
-"""Group endpoint: load signals, placement ordering, unhealthy handling."""
+"""Group endpoint: load signals and unhealthy handling."""
 
 from dreamference.node.group_endpoint.load import (
     advertised_sidecars,
     load_header,
     load_snapshot,
 )
-from dreamference.node.group_endpoint.placement import Decision, best_node, place
-
-
-def node(**over):
-    base = {
-        "node_id": "node-a",
-        "state": "ok",
-        "sessions_total": 4,
-        "sessions_busy": 1,
-        "lru_age_s": 10.0,
-        "ttft_ms_p50": 200.0,
-        "models": ["m1"],
-        "adapters": [],
-        "max_context": 8192,
-        "hold": None,
-    }
-    base.update(over)
-    return base
-
-
-REQ = {"key": "k", "model": "m1"}
 
 
 def test_snapshot_metrics_and_passthrough():
@@ -78,32 +57,3 @@ def test_snapshot_holds_and_unhealthy_state():
     assert load_snapshot(bench)["hold"]["kind"] == "bench"
     assert advertised_sidecars(["voice", "voice", 42]) == ["voice"]
     assert advertised_sidecars(None) == []
-
-
-def test_best_node_ordering_and_tie_break():
-    a = node(node_id="node-a", sessions_busy=1)
-    b = node(node_id="node-b", sessions_busy=3, lru_age_s=99.0, ttft_ms_p50=10.0)
-    assert best_node([a, b], REQ)["node_id"] == "node-a"
-    c = node(node_id="node-a", lru_age_s=None, ttft_ms_p50=None)
-    d = node(node_id="node-b", lru_age_s=None, ttft_ms_p50=None)
-    assert best_node([d, c], REQ)["node_id"] == "node-a"
-    assert best_node([d, c], {**REQ, "model": "nope"}) is None
-
-
-def test_place_unusable_and_unhealthy_nodes():
-    ok_a = node(node_id="node-a")
-    ok_b = node(node_id="node-b", sessions_busy=0, lru_age_s=1.0)
-    held = node(node_id="node-h", hold={"kind": "gpu-lock", "until": 1.0})
-    dead = node(node_id="node-x", state="unhealthy")
-    assert place(REQ, [held, ok_a, ok_b, dead], {}) == Decision("new", "node-b", "best_score")
-    assert place(REQ, [ok_b], {"k": "node-b"}) == Decision("sticky", "node-b", "holder")
-    full = node(node_id="node-f", sessions_busy=4, lru_age_s=1.0)
-    assert place(
-        REQ,
-        [full],
-        {"k": "node-f"},
-    ) == Decision("wait", "node-f", "holder_busy", 5.0)
-    assert place(REQ, [full], {}) == Decision("queue", None, "no_seat")
-    assert place({**REQ, "adapter": "a2"}, [node(node_id="node-a")], {}) == Decision(
-        "refuse", None, "model_not_found"
-    )

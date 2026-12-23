@@ -593,6 +593,49 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     let _ = client.call("browser_close", json!({}));
     drop(client);
     let _ = server.join();
+
+    // 8. The launcher with `features.browser_airgap_layers` on: real Chromium takes every switch
+    //    and reports translation off, on a new profile and on one with those settings turned on.
+    #[cfg(target_os = "linux")]
+    {
+        use ragon_browser::clean::{CleanBrowser, Mode};
+        let layers_home = root.path().join("layers-home");
+        std::fs::create_dir(&layers_home).unwrap();
+        std::fs::set_permissions(&layers_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            layers_home.join("config.toml"),
+            "[features]\nbrowser_airgap_layers = true\n",
+        )
+        .unwrap();
+        let wrapper = root.path().join("chrome-wrapper.sh");
+        let profile = layers_home.join("browser/profile-background-off");
+        for launch in ["new", "reused"] {
+            CleanBrowser::launch(&wrapper, &layers_home, Mode::Headless)
+                .unwrap_or_else(|error| panic!("{launch} profile: {error}"))
+                .close()
+                .unwrap();
+            for (file, settings) in [
+                (
+                    "Default/Preferences",
+                    json!({
+                        "translate": {"enabled": true},
+                        "session": {"restore_on_startup": 1},
+                    }),
+                ),
+                (
+                    "Local State",
+                    json!({
+                        "was": {"restarted": true},
+                        "user_experience_metrics": {"reporting_enabled": true},
+                    }),
+                ),
+            ] {
+                assert!(profile.join(file).is_file(), "{file} missing");
+                std::fs::write(profile.join(file), settings.to_string()).unwrap();
+            }
+            eprintln!("background suppression on, {launch} profile: launched and closed");
+        }
+    }
 }
 
 fn channel_pair() -> (Sender<String>, Receiver<String>) {

@@ -32,6 +32,6 @@
 .sidebar-header { display: flex; align-items: center; gap: 2px; margin: 0 2px 8px; }
 .sidebar-header .spacer { flex: 1; }
 .mode-switch .menu { left: 0; right: auto; }
-.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 5px 8px; border-radius: var(--radius-sm); font-weight: 600; font-size: 14px; }
+.mode-button { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 5px 8px; border-radius: var(--radius-sm); font-weight: 400; font-size: 14px; }
 .mode-button:hover { background: var(--hover); }
 .tip-button { position: relative; color: var(--muted); }

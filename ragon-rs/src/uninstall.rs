@@ -1152,4 +1152,66 @@ mod tests {
         assert!(!home.join("admin.log").exists(), "no service was touched");
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// A client as install.sh leaves it (tracker #700): the binary, `VERSION`, its link and
+    /// `~/.ragon` with a session in it.
+    #[cfg(unix)]
+    fn client_home(name: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::symlink;
+        let home = std::env::temp_dir().join(format!("ragon-uninstall-client-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let bin = home.join(".local/share/dreamference/ragon/bin");
+        for dir in [&bin, &home.join(".local/bin"), &home.join(".ragon/sessions")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(bin.join("ragon"), "client").unwrap();
+        std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.12\n").unwrap();
+        symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
+        std::fs::write(home.join(".ragon/config.toml"), "c").unwrap();
+        std::fs::write(home.join(".ragon/sessions/one.jsonl"), "{}").unwrap();
+        (home, bin)
+    }
+
+    /// Uninstall also takes a primary's CA out of the real system store, with sudo: a test must
+    /// not reach that on a machine that has one.
+    #[cfg(unix)]
+    fn this_machine_trusts_a_primary() -> bool {
+        crate::remote_join::system_store().as_ref().and_then(crate::remote_join::untrust_lines).is_some()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_removes_the_ragon_home_and_without_it_the_home_stays() {
+        if this_machine_trusts_a_primary() {
+            return;
+        }
+        for purge in [false, true] {
+            let (home, bin) = client_home(&format!("purge-{purge}"));
+            let options = Options { purge, yes: true, ..Options::default() };
+            assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+            assert!(!bin.join("ragon").exists(), "the client goes either way");
+            assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_err(), "so does its link");
+            let kept: &[&str] = if purge { &[] } else { &[".ragon/config.toml", ".ragon/sessions/one.jsonl"] };
+            assert_eq!(tree(&home), kept, "purge: {purge}");
+            assert_eq!(home.join(".ragon").exists(), !purge);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_nobody_to_ask_and_no_yes_nothing_is_removed() {
+        use std::io::IsTerminal;
+        // Run by hand in a terminal this would prompt; CI and the build queue give it none.
+        if std::io::stdin().is_terminal() || this_machine_trusts_a_primary() {
+            return;
+        }
+        let (home, bin) = client_home("unasked");
+        let before = tree(&home);
+        let options = Options { purge: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 1);
+        assert_eq!(tree(&home), before);
+        assert!(std::fs::symlink_metadata(home.join(".local/bin/ragon")).is_ok(), "the link stays");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

@@ -1031,6 +1031,10 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
     let port = if dry_run {
         flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(3100)
     } else {
+        if let Err(err) = setup::require_account(Path::new("ragon")) {
+            eprintln!("❌ {err}");
+            return 1;
+        }
         match own_web_port(args) {
             Ok(port) => port,
             Err(err) => {
@@ -1093,7 +1097,7 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
     println!("\nIt pairs the bridge with your `ragon web` and starts `{}`. The bridge connects to Signal's", instance.unit_name());
     println!("servers only, and acts only while the air gap is off.");
     if dry_run {
-        println!("\n(A real run first checks that your `ragon web` answers, and that no other bridge here holds the account.)");
+        println!("\n(A real run checks your Ragon account, that `ragon web` answers, and that no other bridge here holds the Signal account.)");
         return 0;
     }
     if prompt("\nGo ahead? [y/N]").to_ascii_lowercase() != "y" {
@@ -1174,32 +1178,12 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
         set_note_to_self_timer(instance, arch, &account);
     }
 
-    // With accounts on, the bridge is bound to the signed-in account (AUTH §14.1): the password
-    // again, then a key of its own for that binding. A node without accounts pairs it with the
-    // user's own `ragon web` as a device, as before.
     let binding = match account_binding(&account) {
         Ok(binding) => binding,
         Err(()) => return Err(Abandon { linked_device: linked }),
     };
     let bridge_bin = unit::BRIDGE_PATH.to_string();
     let state_dir = instance.state_dir();
-    if binding.is_none() {
-        let pairing = match run_command(&["ragon".to_string(), "web".to_string(), "pair".to_string()], None) {
-            Ok(output) => setup::pairing_code_in(&output),
-            Err(output) => {
-                eprintln!("❌ `ragon web pair` failed (is `ragon web start` running?):\n{output}");
-                return Err(Abandon { linked_device: linked });
-            }
-        };
-        let Some(pairing) = pairing else {
-            eprintln!("❌ `ragon web pair` printed no code.");
-            return Err(Abandon { linked_device: linked });
-        };
-        if let Err(output) = run_command(&setup::pair_command(instance, port), Some(&format!("{pairing}\n"))) {
-            eprintln!("❌ {output}");
-            return Err(Abandon { linked_device: linked });
-        }
-    }
     let mut init = vec![
         bridge_bin.clone(),
         "init".into(),
@@ -1232,12 +1216,10 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
         eprintln!("❌ {output}");
         return Err(Abandon { linked_device: linked });
     }
-    if let Some(binding) = &binding {
-        let bind = [bridge_bin.clone(), "account-bind".into(), "--state".into(), state_dir.clone()];
-        if let Err(output) = run_command(&setup::as_bridge(instance, &bind), Some(&format!("{binding}\n"))) {
-            eprintln!("❌ {output}");
-            return Err(Abandon { linked_device: linked });
-        }
+    let bind = [bridge_bin.clone(), "account-bind".into(), "--state".into(), state_dir.clone()];
+    if let Err(output) = run_command(&setup::as_bridge(instance, &bind), Some(&format!("{binding}\n"))) {
+        eprintln!("❌ {output}");
+        return Err(Abandon { linked_device: linked });
     }
     let unit_name = instance.unit_name();
     if linked {
@@ -1275,15 +1257,13 @@ fn finish_setup(instance: &Instance, host: &Host, args: &[String], number: Optio
     Ok(())
 }
 
-/// `ragon pair signal` for the Signal number: the binding when the node has accounts (`Ok(Some)`),
-/// `Ok(None)` when it has none (the device cookie then), `Err` when the binding failed (the reason is
-/// on the terminal). It runs on the terminal, so the password prompt is the user's; the binding comes
-/// back through a 0600 file in a 0700 folder of this user, removed at once.
-fn account_binding(number: &str) -> Result<Option<String>, ()> {
+/// `ragon pair signal` runs on the terminal to ask for the user's password. The account binding
+/// comes back through a private file in this user's scratch directory, removed at once.
+fn account_binding(number: &str) -> Result<String, ()> {
     account_binding_with(Path::new("ragon"), number, &std::env::temp_dir())
 }
 
-pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) -> Result<Option<String>, ()> {
+pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) -> Result<String, ()> {
     let dir = setup::work_dir(parent, "ragon-signal-bind");
     if let Err(err) = setup::make_work_dir(&dir) {
         eprintln!("❌ {}: {err}", dir.display());
@@ -1293,7 +1273,11 @@ pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) 
     let status = Command::new(program).args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
     let text = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_dir_all(&dir);
-    setup::binding_outcome(status.ok().and_then(|s| s.code()), text)
+    let code = status.ok().and_then(|s| s.code());
+    if code == Some(setup::PAIR_NO_ACCOUNTS) {
+        eprintln!("❌ {}", setup::ACCOUNT_REQUIRED);
+    }
+    setup::binding_outcome(code, text)
 }
 
 /// Dedicated mode: registers the number (a CAPTCHA if Signal wants one, then the SMS or voice

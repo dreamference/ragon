@@ -294,8 +294,13 @@ export function effortWord(effort: string): string {
  * the model's own default), as "model · Medium".
  */
 export function modelChipLabel(model: Model | null, fallbackName: string | null, effort: string | null): string {
+  return modelChipParts(model, fallbackName, effort).filter(Boolean).join(" · ");
+}
+
+/** The chip's two words apart, so the effort can be drawn quieter than the model: the model, then the effort or null. */
+export function modelChipParts(model: Model | null, fallbackName: string | null, effort: string | null): [string, string | null] {
   const used = hasEffortLevels(model) ? effort ?? effortChoices(model).preferred : null;
-  return `${model?.displayName || fallbackName || "model"}${used ? ` · ${effortWord(used)}` : ""}`;
+  return [model?.displayName || fallbackName || "model", used ? effortWord(used) : null];
 }
 
 /** What the picker says about a third-party adapter: the line `/adapter` prints (ragon-rs/src/adapter.rs). */

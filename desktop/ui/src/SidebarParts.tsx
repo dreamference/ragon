@@ -88,8 +88,10 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
 
 export function AvatarMenu(props: {
   initial: string;
-  /** The account line: who is signed in, on which node. */
-  line: string;
+  /** Who is signed in, or that nobody is. */
+  name: string;
+  /** The quieter second line: how they are signed in; null when there is nothing to add. */
+  line: string | null;
   settingsKey: string;
   shortcutsKey: string;
   onSettings: () => void;
@@ -116,7 +118,11 @@ export function AvatarMenu(props: {
       </button>
       {open ? (
         <span className="menu avatar-menu" role="menu" aria-label={props.label}>
-          <span className="menu-line account-line" role="presentation">{props.line}</span>
+          <span className="menu-line account-head" role="presentation">
+            <span className="avatar" aria-hidden="true">{props.initial}</span>
+            <span className="account-name">{props.name}</span>
+            {props.line ? <span className="account-detail">{props.line}</span> : null}
+          </span>
           <button role="menuitem" onClick={done(props.onSettings)}>{shared("admin.shell.areas.settings")}<span className="menu-key">{props.settingsKey}</span></button>
           <span className="menu-anchor" role="presentation">
             <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}>Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>

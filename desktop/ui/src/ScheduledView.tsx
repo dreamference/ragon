@@ -18,6 +18,7 @@ import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import { NightArchive } from "./NightArchive";
 import { INBOX_STATUSES, isUnread, unreadRuns } from "./nightinbox";
 import { NightRunDetails } from "./NightRunDetails";
+import { PageSide, PageSideEntry } from "./PageSide";
 import { withThreadContext } from "./tonight";
 
 /** Statuses of a task that has run (the runner's words, ragon-rs/src/night.rs), as the inbox lists them (nightinbox.ts). */
@@ -52,6 +53,8 @@ export function ScheduledView(props: {
   openRun?: string | null;
   /** DESKTOP §16 B40: a task queued for tonight with the thread's context, and what `ragon night add` said: the thread keeps it as a card. */
   onQueued?: (said: string) => void;
+  /** The app's place for this page's own sidebar (PageSide.tsx). */
+  sidebar?: HTMLElement | null;
 }) {
   const { notice } = props;
   const [data, setData] = useState<{ tasks: bridge.NightTask[]; reports: { name: string; modified: number }[] } | null>(null);
@@ -188,8 +191,23 @@ export function ScheduledView(props: {
     </div>
   );
 
+  /** What is still to run, as the sidebar lists it: tonight's queue, then what repeats. */
+  const upcoming = [
+    ...waiting.map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${entry.on ? `on ${entry.on}` : entry.status}`, repeats: false })),
+    ...(repeating ?? []).map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${cadenceWords(entry)}`, repeats: true })),
+  ];
+
   return (
     <>
+      <PageSide host={props.sidebar} title="Scheduled">
+        <button className="nav-row" onClick={() => compose()}><Icon name="plus" />New task</button>
+        <h3 className="section-label">Upcoming</h3>
+        {data !== null && upcoming.length === 0 ? <p className="empty no-projects">Nothing is queued</p> : null}
+        {upcoming.map((entry) => (
+          <PageSideEntry key={`${entry.repeats}-${entry.id}`} icon={entry.repeats ? "refresh" : "clock"} name={entry.task.split("\n")[0]} line={entry.line}
+            onClick={() => document.getElementById(`night-row-${entry.id}`)?.scrollIntoView({ block: "center" })} />
+        ))}
+      </PageSide>
       <section className="page scheduled-page" aria-label="Scheduled">
         <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <div className="page-hero">
@@ -245,7 +263,7 @@ export function ScheduledView(props: {
           <table className="shortcut-table">
             <tbody>
               {repeating.map((entry) => (
-                <tr key={entry.id}>
+                <tr key={entry.id} id={`night-row-${entry.id}`}>
                   <td>{entry.task.split("\n")[0]}{entry.test ? <span className="planned-note"> · test: {entry.test}</span> : null}</td>
                   <td className="planned-note">{name(entry.repo)} · {cadenceWords(entry)}{entry.lastQueued ? ` · last queued ${entry.lastQueued}` : ""}{entry.lastError ? ` · not queued: ${entry.lastError}` : ""}</td>
                   <td className="shortcut-actions"><button className="link-button" onClick={() => bridge.night.dropRepeating(entry.id).then(load).catch(notice)}>Stop</button></td>
@@ -259,7 +277,7 @@ export function ScheduledView(props: {
           <table className="shortcut-table">
             <tbody>
               {waiting.map((entry) => (
-                <tr key={entry.id}>
+                <tr key={entry.id} id={`night-row-${entry.id}`}>
                   <td>{entry.task}{entry.test ? <span className="planned-note"> · test: {entry.test}</span> : null}</td>
                   <td className="planned-note">{name(entry.repo)}{entry.on ? ` · on ${entry.on}` : ""}</td>
                   <td><span className={`night-status ${entry.status}`}>{entry.status}</span></td>

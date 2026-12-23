@@ -344,6 +344,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/release_asset_check.py
+            scripts/publish_homebrew.sh
             scripts/scoop_manifest.py
             ragon-rs/release-signing.pub
             ragon-rs/release-key-transition.pub
@@ -633,6 +634,13 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+      - name: Publish Homebrew formula
+        if: ${{ github.repository == 'dreamference/ragon' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_READ_TOKEN: ${{ github.token }}
+        # SHA256SUMS was signed and verified above, then uploaded with the release assets.
+        run: bash source/scripts/publish_homebrew.sh "$VERSION" SHA256SUMS
       - name: Publish Scoop manifest
         env:
           GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}

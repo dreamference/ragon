@@ -46,10 +46,13 @@ jobs:
         run: mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
       - name: Build the fixture server
         run: cargo build --locked --manifest-path ragon-rs/search-service/Cargo.toml --example conformance_server
+      - name: Build the ragon-search command
+        run: cargo build --locked --manifest-path ragon-web-rs/Cargo.toml --bin ragon-search
       - name: Conformance cases against the built service
         run: |
           pip install -e ".[dev]" pytest
           RAGON_SEARCH_SERVICE_FIXTURE_BIN="$PWD/ragon-rs/search-service/target/debug/examples/conformance_server" \
+          RAGON_SEARCH_CLI_BIN="$PWD/ragon-web-rs/target/debug/ragon-search" \
             python -m pytest tests/test_sidecar_search_conformance.py -q --junitxml="$RUNNER_TEMP/search.xml"
           python - <<'PYTHON'
           import json
@@ -64,6 +67,9 @@ jobs:
           passed = {case.attrib["name"] for case in report.iter("testcase")
                     if case.attrib["name"].startswith(prefix) and not any(
                         case.find(status) is not None for status in ("skipped", "failure", "error"))}
+          command = [case for case in report.iter("testcase") if case.attrib["name"].startswith("test_the_built_command_")]
+          if not command or any(case.find("skipped") is not None for case in command):
+              raise SystemExit("The ragon-search command did not run against the built service")
           if not expected or passed != expected:
               raise SystemExit(f"Built-service case mismatch: missing {expected - passed}, extra {passed - expected}")
           print(f"Built-service fixture cases passed: {len(passed)}/{len(expected)}")
