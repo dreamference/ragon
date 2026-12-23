@@ -62,21 +62,21 @@
       : "";
   }
 
-  // Writes the stored account as one step with the other tabs' writes (device-session.js).
+  var tabs = window.ragonDeviceSession;
+  // Changes the stored account as one step with the other tabs' writes (device-session.js).
   function exclusive(run) {
-    return window.ragonDeviceSession ? window.ragonDeviceSession.exclusive(run) : Promise.resolve(run());
+    return tabs.exclusive(run).catch(function (error) {
+      console.warn("sign-in:", error && error.message);
+      throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+    });
+  }
+  // Ends the sign-ins `ids`, which this browser held when the person asked, and no newer one.
+  function forget(ids) {
+    return exclusive(function () { tabs.end(ids); });
   }
 
-  function forgetAccount() {
-    localStorage.removeItem(TOKEN);
-    localStorage.removeItem(REFRESH);
-  }
-
-  // The token the last request went out with: a refusal of it ends no newer sign-in of another tab.
-  var sentToken = null;
-  function authHeaders() {
-    sentToken = localStorage.getItem(TOKEN);
-    return { Authorization: "Bearer " + (sentToken || "") };
+  function bearer(token) {
+    return { Authorization: "Bearer " + (token || "") };
   }
 
   function parseJson(text) {
@@ -94,8 +94,8 @@
   }
 
   async function api(method, path, body, extraHeaders) {
-    if (window.ragonDeviceSession) await window.ragonDeviceSession.access();
-    var headers = authHeaders();
+    await tabs.access();
+    var token = localStorage.getItem(TOKEN), headers = bearer(token);
     if (extraHeaders) {
       Object.keys(extraHeaders).forEach(function (k) { headers[k] = extraHeaders[k]; });
     }
@@ -125,6 +125,7 @@
           var err = new Error(text);
           err.status = r.status;
           err.code = data && data.error && data.error.code;
+          err.token = token;
           throw err;
         }
         return data;
@@ -133,14 +134,15 @@
   }
 
   async function probeMe() {
-    if (window.ragonDeviceSession) await window.ragonDeviceSession.access();
+    await tabs.access();
+    var token = localStorage.getItem(TOKEN);
     // No stored token means signed out: do not ask the server (a 401 would be logged as a failed request).
-    if (!localStorage.getItem(TOKEN)) return Promise.resolve({ signedIn: false, profile: null });
-    return fetch(V1 + "/account", { method: "GET", headers: authHeaders() }).then(function (r) {
+    if (!token) return Promise.resolve({ signedIn: false, profile: null });
+    return fetch(V1 + "/account", { method: "GET", headers: bearer(token) }).then(function (r) {
       return r.text().then(function (raw) {
         var data = parseJson(raw);
         if (r.status === 401) {
-          return { signedIn: false, profile: null };
+          return { signedIn: false, profile: null, token: token };
         }
         if (!r.ok) {
           var error = data && data.error;
@@ -337,11 +339,13 @@
     });
   }
 
-  function showSignedOut() {
+  // `token` is the one that was refused: a sign-in another tab made since stays.
+  function showSignedOut(token) {
     me = null;
     currentSessions = [];
     closeRevokeAllDialog();
-    exclusive(function () { if (localStorage.getItem(TOKEN) === sentToken) localStorage.removeItem(TOKEN); });
+    exclusive(function () { if (localStorage.getItem(TOKEN) === token) localStorage.removeItem(TOKEN); })
+      .catch(function (error) { say(error.message, true); });
     $("signed-in").hidden = true;
     $("signin").hidden = false;
     say(TEXT.signInPrompt, false);
@@ -350,7 +354,7 @@
   function refresh() {
     return probeMe().then(function (probe) {
       if (!probe.signedIn) {
-        showSignedOut();
+        showSignedOut(probe.token);
         return null;
       }
       var profile = probe.profile;
@@ -377,7 +381,7 @@
       return Promise.all(jobs);
     }).catch(function (e) {
       if (e && e.status === 401) {
-        showSignedOut();
+        showSignedOut(e.token);
       } else {
         say(e ? e.message : t("access.js.requestFailedPlain", "Request failed."), true);
       }
@@ -426,23 +430,26 @@
       return exclusive(function () {
         localStorage.setItem(TOKEN, r.data.access_token);
         if (r.data.refresh_token) localStorage.setItem(REFRESH, r.data.refresh_token);
+        else localStorage.removeItem(REFRESH);
       }).then(refresh);
     }).catch(function (e) { say(e.message, true); });
   });
 
   $("signout").addEventListener("click", function () {
-    if (window.ragonDeviceSession && window.ragonDeviceSession.active()) {
-      fetch(V1 + "/access/session", { method: "DELETE", headers: authHeaders() }).then(function (response) {
-        if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
-        return exclusive(window.ragonDeviceSession.clear).then(function () { location.replace("/"); });
+    var was = tabs.held();
+    if (tabs.active()) {
+      fetch(V1 + "/access/session", { method: "DELETE", headers: bearer(localStorage.getItem(TOKEN)) }).then(function (response) {
+        // 401: an earlier try ended it at the service already.
+        if (!response.ok && response.status !== 401) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
+        return forget([was.session, was.account]).then(function () { location.replace("/"); });
       }).catch(function (error) { say(error.message, true); });
       return;
     }
     var refresh_token = localStorage.getItem(REFRESH);
     var done = function () {
-      return exclusive(forgetAccount).then(function () { location.reload(); });
+      return forget([was.account]).then(function () { location.reload(); });
     };
-    if (!refresh_token) return done();
+    if (!refresh_token) return done().catch(function (error) { say(error.message, true); });
     fetch(V1 + "/account:sign-out", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -450,7 +457,7 @@
     }).then(function (response) {
       // A refusal or an unreachable service did not end the session: say so, keep the page signed in.
       if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
-      done();
+      return done();
     }).catch(function (error) { say(error.message, true); });
   });
 
@@ -524,11 +531,12 @@
       say(TEXT.confirmUsername, true);
       return;
     }
+    var was = tabs.held();
     api("DELETE", V1 + "/account", undefined, {
       "Admin-Confirm-Target": me.username
     }).then(function () {
-      return exclusive(forgetAccount).then(function () { location.reload(); });
-    }, function (e) { say(e.message, true); });
+      return forget([was.account]).then(function () { location.reload(); });
+    }).catch(function (e) { say(e.message, true); });
   });
 
   refresh();
