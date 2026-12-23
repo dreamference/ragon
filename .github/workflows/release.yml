@@ -309,6 +309,9 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/release-build.yml
+    secrets:
+      WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
     with:
       version: ${{ inputs.version }}
       skip_release_notes: ${{ needs.validate.outputs.skip_release_notes == 'true' }}
