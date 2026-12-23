@@ -620,11 +620,7 @@ class ModelGateClaude:
                 calls = []
                 continue
             if role == ROLE_SYSTEM:
-                for block in blocks:
-                    if block["type"] in TOOL_CHANGES:
-                        notes.ignore(block["type"])
-                texts = [block for block in blocks if block["type"] not in TOOL_CHANGES]
-                out += cls.system(texts, notes)
+                out += cls.system(cls.without_tool_changes(blocks, notes), notes)
                 continue
             cls.check_answered(calls, [], where)
             turn = cls.assistant_turn(blocks, where, version, notes)
@@ -650,12 +646,7 @@ class ModelGateClaude:
         A system message that counts until the user speaks again is left out once the user has.
         """
         out: list[tuple[str, list[dict[str, Any]], str]] = []
-        users = [
-            index
-            for index, message in enumerate(messages)
-            if isinstance(message, dict) and message.get("role") == ROLE_USER
-        ]
-        spoken = users[-1] if users else -1
+        spoken = cls.last_user(messages)
         for index, message in enumerate(messages):
             where = f"messages.{index}"
             if not isinstance(message, dict):
@@ -676,6 +667,22 @@ class ModelGateClaude:
             else:
                 out.append((str(role), list(blocks), where))
         return out
+
+    @classmethod
+    def without_tool_changes(
+        cls, blocks: list[dict[str, Any]], notes: ClaudeNotes
+    ) -> list[dict[str, Any]]:
+        """A system message's other blocks; each change of the tools is named."""
+        for block in blocks:
+            if block["type"] in TOOL_CHANGES:
+                notes.ignore(block["type"])
+        return [block for block in blocks if block["type"] not in TOOL_CHANGES]
+
+    @classmethod
+    def last_user(cls, messages: list[Any]) -> int:
+        """The place of the last user message; -1 without one."""
+        roles = [message.get("role") if isinstance(message, dict) else None for message in messages]
+        return max((index for index, role in enumerate(roles) if role == ROLE_USER), default=-1)
 
     @classmethod
     def clear_at(cls, message: dict[str, Any], where: str) -> str:
