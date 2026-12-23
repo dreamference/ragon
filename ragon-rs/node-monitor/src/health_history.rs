@@ -143,6 +143,8 @@ impl History {
 
     /// Adds the rows of one save. `free` is what the disk has left, when that can be read.
     pub fn record(&mut self, now: i64, rows: &[Row], free: Option<u64>) -> io::Result<()> {
+        // Dropping rows writes to the log as well.
+        self.hold_log()?;
         self.conn
             .execute("DELETE FROM rounds WHERE ts < ?1", [now - KEEP_SECS])
             .map_err(err)?;

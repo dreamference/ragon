@@ -62,10 +62,11 @@ impl Node {
         if let Some(product) = self.product {
             health["product"] = json!(product);
         }
-        let item = |name: &str, state: &str, detail: &str| {
-            json!({"name": name, "state": state, "detail": detail})
-        };
-        let items = self.items.iter().map(|(name, state, detail)| item(name, state, detail));
+        let item = |name: &str, state: &str, detail: &str| json!({"name": name, "state": state, "detail": detail});
+        let items = self
+            .items
+            .iter()
+            .map(|(name, state, detail)| item(name, state, detail));
         let repairs = self.repairs.iter();
         let repairs = repairs.map(|i| item(&i.name, i.state.as_str(), &i.detail));
         let items: Vec<Value> = items.chain(repairs).collect();
@@ -543,7 +544,43 @@ fn an_incident_is_told_once_at_its_start_when_it_gets_urgent_and_at_its_end() {
 }
 
 #[test]
-fn quiet_hours_hold_all_but_a_dead_node_and_a_failed_repair_and_end_in_one_summary() {
+fn a_node_that_is_lost_in_the_quiet_hours_is_told_at_once_and_its_return_afterwards() {
+    let mut primary = Primary::new();
+    let mut node = Node::healthy();
+    node.items.push(("disk:/", "degraded", "filling"));
+    node.report();
+    assert!(primary.tell(true, &[("a", &node)]).is_empty());
+    node.miss(Miss::Connection);
+    assert!(primary.tell(true, &[("a", &node)]).is_empty(), "one miss");
+    node.miss(Miss::Connection);
+    let told = primary.tell(true, &[("a", &node)]);
+    assert_eq!(told.len(), 1);
+    assert_eq!(
+        (told[0][0].component.as_str(), told[0][0].reason.as_str()),
+        ("reach", "the node does not answer")
+    );
+    node.miss(Miss::TimedOut);
+    assert!(primary.tell(true, &[("a", &node)]).is_empty());
+    node.items.pop();
+    for _ in 0..40 {
+        node.report();
+        assert!(primary.tell(true, &[("a", &node)]).is_empty());
+    }
+    let told = primary.tell(false, &[("a", &node)]);
+    assert_eq!((told.len(), told[0][0].kind), (1, Kind::Green));
+
+    // A node that is switched off or too old for a report is no fault.
+    for miss in [Miss::NoReport, Miss::Unsupported] {
+        let mut node = Node::healthy();
+        node.miss(miss);
+        node.miss(miss);
+        assert!(primary.tell(true, &[("b", &node)]).is_empty());
+    }
+}
+
+#[test]
+fn quiet_hours_hold_all_but_a_dead_or_unreachable_node_and_a_failed_repair_and_end_in_one_summary()
+{
     let mut primary = Primary::new();
     let ill = |items: &[(&'static str, &'static str, &'static str)]| {
         let mut node = Node::healthy();
@@ -576,7 +613,10 @@ fn quiet_hours_hold_all_but_a_dead_node_and_a_failed_repair_and_end_in_one_summa
         let names = |events: Vec<Event>| events.into_iter().map(|e| e.node).collect();
         told.into_iter().map(names).collect()
     };
-    assert_eq!(names(primary.tell(true, &nodes)), [["dead"], ["failed"]]);
+    assert_eq!(
+        names(primary.tell(true, &nodes)),
+        [["dead"], ["failed"], ["gone"]]
+    );
     assert!(primary.tell(true, &nodes).is_empty());
 
     mended.items.pop();
@@ -591,10 +631,7 @@ fn quiet_hours_hold_all_but_a_dead_node_and_a_failed_repair_and_end_in_one_summa
         ("mended", &mended),
         ("restarting", &restarting),
     ];
-    assert_eq!(
-        names(primary.tell(false, &nodes)),
-        [["disk", "gone", "restarting"]]
-    );
+    assert_eq!(names(primary.tell(false, &nodes)), [["disk", "restarting"]]);
     assert!(primary.tell(false, &nodes).is_empty());
     for _ in 0..40 {
         mended.report();
