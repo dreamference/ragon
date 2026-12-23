@@ -1143,28 +1143,43 @@ class EgressAudit:
 
     @staticmethod
     def _public_web_exceptions() -> list[str]:
-        """The public page's ACME exchange (PUBLIC_WEB PW-27): declared while the page is on.
+        """The public page's ACME exchange (PUBLIC_WEB PW-27) and its route's tunnel (PW-8).
 
         Returns:
-            List[str]: One line when `web-public.toml` says the page is on, none otherwise (also when
-            the file cannot be read: nothing is claimed that cannot be checked).
+            List[str]: The exchange while `web-public.toml` says the page is on (not when the file cannot
+            be read: nothing is claimed that cannot be checked), and the tunnel whenever its unit is
+            installed, also when a page that is off left it behind.
         """
         from dreamference.remote.remote_public_route_error import PublicRouteError
         from dreamference.remote.remote_public_web_settings import PublicWebSettings
+        from dreamference.remote.remote_public_web_tunnel import (
+            PUBLIC_TUNNEL_UNIT,
+            PublicWebTunnel,
+        )
 
         try:
             current = PublicWebSettings().read()
         except PublicRouteError:
-            return []
+            current = None
+        tunnel: list[str] = []
+        if PublicWebTunnel.enabled():
+            left = (
+                "" if current else "; the page is off, `ragon-admin web public disable` removes it"
+            )
+            tunnel = [
+                f"Public page's route: {PUBLIC_TUNNEL_UNIT} keeps one ssh connection to your box, "
+                f"outside this trace; closed and removed at `/airgapped on`{left}."
+            ]
         if current is None:
-            return []
+            return tunnel
         name, staging = current
         authority = "Let's Encrypt's staging service" if staging else "Let's Encrypt"
         return [
             f"Public page enabled ({name}): `ragon-admin web public enable` and the renewal timer "
             f"(ragon-web-public-renew.timer) reach {authority} to obtain and renew its certificate, "
             "one declared outbound connection, outside this trace; refused at `/airgapped on`. "
-            "`ragon-admin web public status` shows it."
+            "`ragon-admin web public status` shows it.",
+            *tunnel,
         ]
 
     @classmethod

@@ -256,6 +256,16 @@ impl Running {
         Ok(())
     }
 
+    /// Resolves to whether it was the air-gap level that closed the page, once it is closed (false:
+    /// a stop was asked for). Not tied to `self`: the caller may wait in a task of its own.
+    pub fn airgap_closed(&self) -> impl std::future::Future<Output = bool> + Send + 'static {
+        let (mut rx, tripped) = (self.stop.subscribe(), self.tripped.clone());
+        async move {
+            let _ = rx.wait_for(|stopped| *stopped).await;
+            tripped.load(Ordering::Acquire)
+        }
+    }
+
     /// Resolves when a stop was asked for or the air-gap level closed the page.
     pub async fn closed(&self) {
         let mut rx = self.stop.subscribe();

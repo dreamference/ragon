@@ -63,8 +63,12 @@ test("R30: Appearance has Mode, Theme, Accent, Background, Foreground, Font in t
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
     const settings = page.getByRole("region", { name: "Settings" });
     await expect(settings.getByRole("radiogroup", { name: "Mode", exact: true }).getByRole("radio")).toHaveText([/System/, /Light/, /Dark/]);
-    const legends = await settings.locator("legend").allTextContents();
-    expect(legends.slice(0, 6)).toEqual(["Mode", "Theme", "Accent", "Background", "Foreground", "Font"]);
+    expect(await settings.locator("legend").allTextContents()).toEqual(["Mode", "Theme"]);
+    const rows = await settings.getByRole("group", { name: "Theme" }).locator(".setting-title").allTextContents();
+    expect(rows).toEqual(["Theme file", "Accent", "Background", "Foreground", "Interface font", "Code font"]);
+    // Mode's tiles are small windows, and the rest waits behind Advanced (tracker #968).
+    expect(await settings.locator(".theme-tile").first().boundingBox()).toMatchObject({ width: 80, height: 60 });
+    await expect(settings.getByLabel(/A font made for reading/)).toBeHidden();
     await expect(settings.getByLabel("Text colour")).toHaveCount(0);
   } finally {
     await close();

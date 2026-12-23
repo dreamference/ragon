@@ -1,0 +1,96 @@
+//! Where a Mac and a Windows installation keep their parts (§3 of the spec).
+
+use crate::{Layout, Old, RESERVE_BYTES};
+use std::path::{Path, PathBuf};
+
+/// The two folders that no version before this one knows.
+pub struct Folders {
+    pub generations: PathBuf,
+    pub state: PathBuf,
+}
+
+impl Folders {
+    pub fn mac() -> Self {
+        Self {
+            generations: "/usr/local/lib/ragon-generations".into(),
+            state: "/Library/Application Support/Ragon Update".into(),
+        }
+    }
+
+    /// From the values of `%ProgramFiles%` and `%ProgramData%`.
+    pub fn windows(program_files: &Path, program_data: &Path) -> Self {
+        Self {
+            generations: program_files.join("Ragon-Generations"),
+            state: program_data.join("Ragon-Update"),
+        }
+    }
+}
+
+/// What the installers put on this machine.
+#[derive(Clone, Debug, Default)]
+pub struct Installed {
+    /// The folder of the client's programs.
+    pub client: Option<PathBuf>,
+    /// `Ragon.app`, or the folder of the Windows app.
+    pub app: Option<PathBuf>,
+    /// `/usr/local/lib/ragon`, or `%ProgramFiles%\Ragon`.
+    pub node: Option<PathBuf>,
+    /// The id of the user a client-only install belongs to.
+    pub user: Option<String>,
+}
+
+const MIRROR: &str = "plugins-mirror.tar.zst";
+
+impl Layout {
+    pub fn mac(folders: &Folders, installed: &Installed) -> Self {
+        let node = |root: &Path| {
+            // `engine` is a link to the folder of the installed engine.
+            vec![
+                Old::new(root.join("bin"), "node"),
+                Old::new(root.join("engine"), "engine"),
+            ]
+        };
+        Self::of(folders, installed, node)
+    }
+
+    pub fn windows(folders: &Folders, installed: &Installed) -> Self {
+        let node = |root: &Path| {
+            vec![
+                Old::new(root.join("current"), "node"),
+                Old::new(root.join(MIRROR), "node-plugins-mirror.tar.zst"),
+            ]
+        };
+        Self::of(folders, installed, node)
+    }
+
+    fn of(folders: &Folders, installed: &Installed, node: impl FnOnce(&Path) -> Vec<Old>) -> Self {
+        let own = |folder: &Path| match (&installed.node, &installed.user) {
+            (None, Some(user)) => folder.join(user),
+            _ => folder.to_path_buf(),
+        };
+        let state = own(&folders.state);
+        let mut old = Vec::new();
+        if let Some(client) = &installed.client {
+            old.push(Old::new(client.clone(), "client"));
+            // The updater puts the plugin mirror beside its folder.
+            old.extend(
+                client
+                    .parent()
+                    .map(|parent| Old::new(parent.join(MIRROR), MIRROR)),
+            );
+        }
+        old.extend(installed.app.clone().map(|app| Old::new(app, "app")));
+        old.extend(installed.node.as_deref().map(node).into_iter().flatten());
+        old.retain(|old| old.path.exists());
+        Self {
+            generations: own(&folders.generations),
+            install_lock: installed.client.as_ref().map_or_else(
+                || state.join("install.lock"),
+                |client| client.join(".install.lock"),
+            ),
+            state,
+            reserve_bytes: RESERVE_BYTES,
+            old,
+        }
+    }
+}

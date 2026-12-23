@@ -121,7 +121,7 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
         let mut threads = 0;
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let result = match method.as_str() {
                         "thread/start" | "thread/resume" if params["cwd"].as_str().is_some_and(|cwd| cwd.ends_with("gone")) => {

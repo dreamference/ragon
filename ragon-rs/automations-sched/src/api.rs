@@ -898,14 +898,8 @@ impl Api {
                         return refuse("worktree");
                     }
                     if linked_only {
-                        let linked = ragon_safegit::output(wt, &["worktree", "list", "--porcelain", "-z"]).ok().is_some_and(|out| {
-                            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-                            let paths: Vec<PathBuf> = text
-                                .split('\0')
-                                .filter_map(|f| f.strip_prefix("worktree "))
-                                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)))
-                                .collect();
-                            paths.iter().skip(1).any(|p| *p == expected)
+                        let linked = git_worktrees(wt).is_some_and(|paths| {
+                            paths.into_iter().skip(1).any(|p| std::fs::canonicalize(p).ok().as_ref() == Some(&expected))
                         });
                         if !linked {
                             return refuse("worktree");
@@ -1669,17 +1663,30 @@ fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     (!top.is_empty()).then(|| PathBuf::from(top))
 }
 
-fn main_worktree_of(wt: &Path) -> Option<PathBuf> {
+fn git_worktrees(wt: &Path) -> Option<Vec<PathBuf>> {
     let out = ragon_safegit::output(wt, &["worktree", "list", "--porcelain", "-z"]).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let first_record = text.split("\0\0").next()?;
-    let path_str = first_record
-        .split('\0')
-        .find_map(|field| field.strip_prefix("worktree "))?;
-    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+    let (out, record_separator, field_separator) = if out.status.success() {
+        (out, "\0\0", '\0')
+    } else {
+        // Git before 2.36 only supports newline-delimited porcelain.
+        let out = ragon_safegit::output(wt, &["worktree", "list", "--porcelain"]).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        (out, "\n\n", '\n')
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .split_terminator(record_separator)
+        .map(|record| {
+            let (header, _) = record.split_once(field_separator)?;
+            let path = PathBuf::from(header.strip_prefix("worktree ")?);
+            path.is_absolute().then_some(path)
+        })
+        .collect()
+}
+
+fn main_worktree_of(wt: &Path) -> Option<PathBuf> {
+    git_worktrees(wt)?.into_iter().next()
 }
 
 fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {

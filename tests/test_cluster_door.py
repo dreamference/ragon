@@ -922,6 +922,11 @@ def test_the_name_follows_the_role_in_one_running_door(
     monkeypatch.setattr(
         NodeCertificate, "ensure_primary", classmethod(lambda cls, names: asked.append(names))
     )
+    seen = []
+    really = ClusterDoor.open_here
+    monkeypatch.setattr(
+        ClusterDoor, "open_here", staticmethod(lambda: seen.append(really()) or seen[-1])
+    )
     other = "99999999-2222-4333-8444-555555555555"
     here = [(HOST, {"192.168.1.2": 2})]
     if starts_as_node:
@@ -934,6 +939,8 @@ def test_the_name_follows_the_role_in_one_running_door(
             assert until(lambda node=node: network.published == ([] if node else here)), node
             if node:
                 assert until(lambda: ClusterNamePublisher.read_state().get("state") == "waiting")
+                seen.clear()
+                assert until(lambda: False in seen)  # The door looks at the role on its own clock.
                 asked.clear()
             else:
                 # It may have had a node's certificate meanwhile.

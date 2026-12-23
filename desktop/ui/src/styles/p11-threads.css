@@ -28,7 +28,7 @@
 .ask-empty { max-width: 520px; margin: 14vh auto 0; text-align: center; }
 .ask-empty .mark { display: block; margin: 0 auto 24px; }
 .ask-empty h1 { color: var(--text); font-size: 28px; font-weight: 400; line-height: 33.6px; letter-spacing: normal; margin: 0 0 10px; }
-.ask-empty p { line-height: 1.6; }
+.ask-empty p { line-height: 1.54; }
 
 .startup { max-width: var(--column); margin: 60px auto; padding: 0 24px; }
 .startup h1 { font-size: 24px; font-weight: 600; }

@@ -124,8 +124,18 @@ def test_the_spec_keeps_the_required_acceptance_clauses(
                 "only the target started by a live `ragon-rescue` holding the transaction lock",
             ),
         ),
+        (
+            7,
+            (
+                "writes, moves or restores a file at an old path",
+                "write ADOPTING. It comes first",
+                "A fence does not stop a writer that already runs",
+                "that the old paths still hold exactly the files of G",
+                "deletes G and deletes the record last",
+            ),
+        ),
     ],
-    ids=("admin-migration-and-fleet", "boot-recovery"),
+    ids=("admin-migration-and-fleet", "boot-recovery", "set-up"),
 )
 def test_the_spec_keeps_the_review_safeguards(section: int, required: tuple[str, ...]) -> None:
     text = _section(section)

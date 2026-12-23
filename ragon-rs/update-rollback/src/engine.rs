@@ -40,6 +40,10 @@ pub struct Plan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// Rollback is prepared; the restart of the machine is missing.
+    Restart,
+    /// Rollback is set up.
+    Adopted,
     /// Nothing was unfinished.
     Nothing,
     /// The target is installed.
@@ -177,6 +181,11 @@ impl<H: Host> Engine<'_, H> {
                 self.host.open();
                 self.clean_up(&mut record);
                 Ok(Outcome::Nothing)
+            }
+            State::Adopting => self.finish_adoption(record),
+            State::Leaving => {
+                let why = record.result.clone();
+                self.leave(record, &why)
             }
             State::Repair => Err(format!("the installation needs repair: {}", record.result)),
             State::Claimed => {
@@ -406,7 +415,7 @@ impl<H: Host> Engine<'_, H> {
         self.write(record)
     }
 
-    fn write(&mut self, record: &Record) -> Result<()> {
+    pub(crate) fn write(&mut self, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
         let path = self.layout.record();
         files::with_room(&self.layout.reserve(), || {
@@ -421,7 +430,7 @@ impl<H: Host> Engine<'_, H> {
     }
 
     /// Best effort: what cannot be deleted stays listed and is tried again by the next operation.
-    fn clean_up(&mut self, record: &mut Record) {
+    pub(crate) fn clean_up(&mut self, record: &mut Record) {
         let _ = std::fs::remove_file(self.layout.reserve());
         let kept = |id: &str| {
             record.installed.id == id || record.previous.as_ref().is_some_and(|old| old.id == id)
@@ -454,6 +463,10 @@ impl<H: Host> Engine<'_, H> {
         if Record::read(self.layout).is_ok_and(|record| record.is_none()) {
             return Err(if self.enabled { NOT_SET_UP } else { OFF }.into());
         }
+        self.locks()
+    }
+
+    pub(crate) fn locks(&self) -> Result<[files::Lock; 2]> {
         Ok([
             files::lock(&self.layout.lock())?,
             files::lock(&self.layout.install_lock)?,
@@ -465,6 +478,9 @@ impl<H: Host> Engine<'_, H> {
         match record.state {
             State::Stable => Ok(record),
             State::Repair => Err(format!("the installation needs repair: {}", record.result)),
+            State::Adopting | State::Leaving => {
+                Err("update rollback is being set up; restart this machine to finish that".into())
+            }
             _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
         }
     }
@@ -513,7 +529,12 @@ impl<H: Host> Engine<'_, H> {
 
     /// §4: every volume the operation writes to has room for the new generation, the saved copies
     /// and the preallocated part.
-    fn guard_space(&self, generation: u64, changed: &[PathBuf], builds: bool) -> Result<()> {
+    pub(crate) fn guard_space(
+        &self,
+        generation: u64,
+        changed: &[PathBuf],
+        builds: bool,
+    ) -> Result<()> {
         let copies: u64 = changed
             .iter()
             .filter_map(|path| std::fs::metadata(path).ok())
@@ -560,7 +581,7 @@ fn settle(record: &mut Record) {
     record.returning = false;
 }
 
-fn seconds() -> u64 {
+pub(crate) fn seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
