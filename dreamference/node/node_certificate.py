@@ -46,6 +46,7 @@ ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
 REMOVED: Final[str] = "it is being removed, or is not paired any more"
 PENDING: Final[str] = "sent; the daily run confirms that the node holds it"
+NODE_SAYS: Final[tuple[str, ...]] = ("🔒", "🔓", "⚠️")  # how a line for the person begins
 NO_TIMER: Final[str] = (
     "The daily renewal of the certificates is not running; "
     "start it with: ragon-admin node certificates --renew"
@@ -272,9 +273,15 @@ class NodeCertificate:
     ) -> subprocess.CompletedProcess[str]:
         token = cls.signed(record, PURPOSE, NodeCertificateReceiver.digest(certificate, trust))
         body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
-        return NodePairing.run(
+        answer = NodePairing.run(
             record, INSTALL_OPERATION, input_text=body + "\n", timeout=NODE_TIMEOUT_S
         )
+        if answer.returncode == 0:
+            # What changed there (R58) is said here too, where the person is.
+            for line in (answer.stderr or "").splitlines():
+                if line.startswith(NODE_SAYS) and line.isprintable():
+                    sys.stderr.write(f"{record['name']}: {line}\n")
+        return answer
 
     @classmethod
     def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
