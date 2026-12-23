@@ -140,6 +140,7 @@ def test_only_the_switched_pairing_route_starts_the_bridge():
             for path in (REPO / "ragon-rs").rglob("*.rs")
             if path.is_file()
             and "target" not in path.parts
+            and path.name != "ext_bridge.rs"  # its own tests
             and text in path.read_text(encoding="utf-8")
         )
 
