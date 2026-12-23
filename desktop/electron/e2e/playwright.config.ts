@@ -21,6 +21,8 @@ export default defineConfig({
     ...(process.env.RAGON_REVIEW_E2E_APP ? [] : [/real-command-review\.e2e\.ts$/]),
     ...(process.env.RAGON_E2E_REAL_NODE === "1" ? [] : [/real-node\.e2e\.ts$/]),
     ...(process.env.RAGON_E2E_DEB ? [] : [/os-menu\.e2e\.ts$/]),
+    // Pictures for the documentation, taken by hand.
+    ...(process.env.RAGON_DOCS_PICTURES ? [] : [/docs-pictures\.e2e\.ts$/]),
     // Admin entry has its own step with a disposable primary.
     ...(process.env.RAGON_GATE_ADMIN_CASE ? [] : [/admin-entry\.e2e\.ts$/]),
   ],

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import struct
 from pathlib import Path
 from typing import Final
 
@@ -25,6 +27,9 @@ SWITCHES: Final[tuple[tuple[str, str, str], ...]] = (
     ("apps/desktop/automations.md", "scheduled_view", "desktop/ui/src/automations.ts"),
     ("apps/desktop/desk.md", "desk_work", "desktop/ui/src/desk-approvals.ts"),
 )
+# A page about a view of the desktop app shows that view. `desktop/electron/e2e/docs-pictures.e2e.ts`
+# takes the pictures from the packaged app.
+PICTURES: Final[tuple[str, ...]] = ("automations", "browser", "desk", "review")
 
 
 @pytest.mark.parametrize("page", PAGES)
@@ -44,6 +49,26 @@ def test_page_about_a_switched_feature_says_so(page: str, switch: str, source: s
     assert "switched off by default" in text
     assert f"[features]\n{switch} = true\n" in text.replace("    ", "")
     assert f"{switch} === true" in (REPO / source).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", PICTURES)
+def test_desktop_page_shows_the_app(name: str) -> None:
+    """The page has the picture of its view, described in words, at the size the file really has."""
+    text = (REPO / "docs" / "apps" / "desktop" / f"{name}.md").read_text(encoding="utf-8")
+    shown = re.search(
+        rf"^!\[([^\]]+)\]\(\.\./\.\./assets/desktop/{name}\.png\)"
+        r'\{ width="(\d+)" height="(\d+)" loading="lazy" \}$',
+        text,
+        re.MULTILINE,
+    )
+
+    assert shown is not None
+    assert len(shown[1].split()) >= 8
+    head = (REPO / "docs" / "assets" / "desktop" / f"{name}.png").read_bytes()[:24]
+    assert head[:8] == b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II", head[16:24]) == (int(shown[2]), int(shown[3]))
+    source = REPO / "desktop" / "electron" / "e2e" / "docs-pictures.e2e.ts"
+    assert f'"{name}"' in source.read_text(encoding="utf-8")
 
 
 def test_jetbrains_page_names_what_the_plugin_reads_and_shows() -> None:
