@@ -3,8 +3,9 @@
 The app-server runs under `strace -f` while the T4, T6 and T9 scenarios go through the gate. Every
 `connect` it makes must be a Unix socket or loopback (the gate's host stands for the primary here; the
 box run sets RAGON_CONFORM_PRIMARY_NETS for the primary's own address). A connect anywhere else, a
-DNS question included, fails the test and names the address. The mock model's port must appear, so a
-trace that saw nothing cannot pass.
+DNS question included, fails the test and names the address. The mock model must have recorded a turn
+(a POST on the Responses route; the launcher's probes are none) and the trace must hold every
+connection the mock got, so a trace that missed the turn cannot pass.
 The app-server under audit is the `ragon` build (`RAGON_CONFORM_RAGON`): an unmodified Codex does reach
 its vendor, which is what the patches close. On a development machine `ragon` also discovers the
 fleet's nodes and probes them on port 8000, so this test runs only where `RAGON_CONFORM_HERMETIC_PRIMARY=1`
@@ -56,7 +57,6 @@ def connects(trace: str):
 async def one_session(attach, home, model):
     rpc = await attach()
     await session_script(rpc, str(home))
-    return model.port
 
 
 def audit(tmp_path, scenario, name, **kwargs):
@@ -74,10 +74,10 @@ def audit(tmp_path, scenario, name, **kwargs):
 
     async def ported(attach, home, model):
         await scenario(attach, home, model)
-        return model.port
+        return model.port, len(model.requests), model.connections
 
-    port = asyncio.run(gated(binary("ragon"), tmp_path / name, ported, prefix=prefix, **kwargs))
-    return connects(trace.read_text(errors="replace")), port
+    model = asyncio.run(gated(binary("ragon"), tmp_path / name, ported, prefix=prefix, **kwargs))
+    return connects(trace.read_text(errors="replace")), *model
 
 
 @pytest.mark.skipif(not shutil.which("strace"), reason="strace is not installed")
@@ -95,11 +95,13 @@ def test_t12_the_app_server_connects_only_to_the_primary(tmp_path, quiet, signed
     else:
         kwargs = {}
         scenario = one_session if name == "t4" else files_and_exec
-    seen, model_port = audit(tmp_path, scenario, name, **kwargs)
+    seen, model_port, turns, connections = audit(tmp_path, scenario, name, **kwargs)
     outside = [c for c in seen if c[0] != "AF_UNIX" and c[2] not in allowed_nets()]
     assert not outside, f"connects beyond the primary: {outside}"
     if name != "t9":
-        assert any(c[1] == model_port for c in seen), "the trace saw no model call"
+        assert turns, "the mock model recorded no turn"
+        traced = sum(c[1] == model_port for c in seen)
+        assert traced >= connections, f"the trace holds {traced} of {connections} model connections"
 
 
 def test_t12_the_mock_model_answers_the_launchers_model_listing_and_is_named_by_env(tmp_path):
@@ -130,5 +132,22 @@ def test_t12_the_mock_model_answers_the_launchers_model_listing_and_is_named_by_
     assert all(p.startswith(b"HTTP/1.1 404") for p in probes), probes
     assert before == [], "a listing or a probe is not a turn"
     assert b'"id": "scripted"' in turn, "the first turn gets the first scripted item"
+
+    async def strays(*heads):
+        model = await MockModel().start()
+        for head in heads:
+            await ask(model, head, b"{}")
+        turns = len(model.requests)
+        try:
+            await model.stop()
+        except AssertionError as refused:
+            return turns, str(refused)
+        return turns, ""
+
+    good = b"POST /v1/responses"
+    assert asyncio.run(strays(b"GET /model_info", good)) == (1, "")
+    for stray in (b"DELETE /v1/responses", b"GET /v1/responses/r1", b"PUT /x", b"POST /v1/other"):
+        turns, refused = asyncio.run(strays(good, stray))
+        assert turns == 1 and stray.decode() in refused, (stray, turns, refused)
     assert "DREAMFERENCE_VLLM_HOST" not in environment(tmp_path)
     assert environment(tmp_path, 4242)["DREAMFERENCE_VLLM_HOST"] == "127.0.0.1:4242"

@@ -11,7 +11,8 @@ without a model turn. For every row:
 
 Codex starts most plugin-catalogue requests in the background: their order, their number and
 whether they still name the program instead of the client as `originator` differ between two runs of
-the same binary. Those rows (`background`) compare the distinct requests once the primary is quiet.
+the same binary. Those rows (`background`) compare the distinct requests once the primary is quiet,
+and bound how often `ragon` sends one of them (`MOST_SEEN`), so a burst fails.
 
 A row Ragon does not re-point yet carries `gap` and is a strict `xfail`: the release check does not
 accept an expected failure, and a gap that closed fails until its mark is removed. Needs `RAGON_CONFORM_CODEX` and
@@ -19,6 +20,7 @@ accept an expected failure, and a gap that closed fails until its mark is remove
 """
 
 import base64
+import collections
 import contextlib
 import dataclasses
 import http.server
@@ -283,14 +285,37 @@ def normalized(requests):
     ]
 
 
+# The most often each request came in one of 64 measured runs, 32 of unmodified Codex and 32 of ragon.
+# ragon's numbers were these in all 32, Codex's these or lower. A burst can end before the primary is
+# quiet and is then lost among the distinct requests, so each request may come once more than this (a
+# refresh that falls into the run) and no more.
+MOST_SEEN = {
+    "/plugins/featured?platform=codex": 1,
+    "/ps/plugins/installed?scope=GLOBAL": 1,
+    "/ps/plugins/installed?limit=200": 4,
+    "/ps/plugins/installed?limit=200&includeDownloadUrls=true": 2,
+    "/ps/plugins/list?scope=GLOBAL&limit=200": 2,
+    "/ps/plugins/suggested/codex?scope=GLOBAL": 2,
+}
+REPEAT_MARGIN = 1
+
+# The program's own name, sent until the client's `initialize` is through, and the client's name after.
+# Which of the two a background request carries depends on that race: two runs of unmodified Codex
+# differ, so the rows do not compare it. Any other value, or none, is a fault.
+ORIGINATORS = ("codex_cli_rs", "conform")
+
+
+def one_name(requests):
+    """The requests with either of the two `originator` names made equal; any other one fails."""
+    strange = [(r[1], r[2].get("originator")) for r in requests]
+    strange = [s for s in strange if s[1] not in ORIGINATORS]
+    assert not strange, f"originator is none of {ORIGINATORS}: {strange}"
+    return [(m, p, {**h, "originator": "<either name>"}, b) for m, p, h, b in requests]
+
+
 def distinct(requests):
-    """Each different request once, whichever of its two names (program or client) the sender gave."""
-    found = []
-    for method, path, headers, body in requests:
-        if headers.get("originator") in ("codex_cli_rs", "conform"):
-            headers = {**headers, "originator": "<codex_cli_rs or conform>"}
-        if (method, path, headers, body) not in found:
-            found.append((method, path, headers, body))
+    """Each different request once, in a fixed order."""
+    found = [r for i, r in enumerate(requests) if r not in requests[:i]]
     return sorted(found, key=lambda r: r[:2])
 
 
@@ -338,6 +363,10 @@ def test_t11_the_primary_gets_the_request_codex_would_send_the_vendor(tmp_path, 
     have = [r for r in got if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)]
     assert want, (row.what, "codex sent no such request", [r[:2] for r in expected])
     if row.background:
+        have, want = one_name(have), one_name(want)
+        sent = collections.Counter(r[1].removeprefix("/backend-api") for r in have)
+        burst = {r: n for r, n in sent.items() if n > MOST_SEEN.get(r, 1) + REPEAT_MARGIN}
+        assert not burst, (row.what, "sent more often than measured", burst)
         have, want = distinct(have), distinct(want)
     assert have == want, (row.what, [r[:2] for r in got])
 
