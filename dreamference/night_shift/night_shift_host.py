@@ -52,6 +52,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "a",
         "completion",
         "debug",
+        "content-debug",
         "features",
         "doctor",
         "night",
