@@ -179,6 +179,19 @@ def test_a_hand_run_counts_only_for_a_draft_of_the_tested_product(tmp_path: Path
         assert code == 1 and name in out
         _git(tmp_path, "reset", "-q", "--hard", head)
 
+    # A directory in the place of an allowed file is not the allowed file.
+    (tmp_path / "tests" / "test_release_dry_run.py").unlink()
+    below = _commit(tmp_path, "tests/test_release_dry_run.py/product.py", "4")
+    code, out = _hand_run(tmp_path, tested, below)
+    assert code == 1 and "test_release_dry_run.py/product.py" in out
+    _git(tmp_path, "reset", "-q", "--hard", head)
+
+    # An annotated tag resolves to the commit, but its id is not a commit's; nor is an unknown id.
+    _git(tmp_path, "tag", "-a", "-m", "t", "marked", tested)
+    for other in (_git(tmp_path, "rev-parse", "marked"), "0" * 40):
+        code, out = _hand_run(tmp_path, other, head)
+        assert code == 1 and "names no commit" in out
+
     _git(tmp_path, "checkout", "-q", "--orphan", "other")
     stranger = _commit(tmp_path, "product.py", "1")
     code, out = _hand_run(tmp_path, stranger, head)

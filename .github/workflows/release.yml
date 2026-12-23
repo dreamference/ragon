@@ -40,10 +40,12 @@ on:
         type: boolean
         default: true
       suites_hand_run:
-        # For a draft only, while no node is armed for release-check-suites.yml: the job is then left out
-        # because the same suites ran by hand. `validate` refuses it for a published release, and when
-        # anything but this file and its two tests changed since the commit that was tested.
-        description: "Draft only: full commit on which scripts/release_check_suites.py passed by hand on a node; empty: the job runs and must pass"
+        # For a draft only: release-check-suites.yml is then left out because all of it (the script's
+        # suites and the four packaged Admin entry cases) passed by hand, on binaries built from this
+        # commit. `validate` refuses it for a published release, and when anything but this file and
+        # its two tests changed since. It cannot see the hand run itself, and publishing the draft
+        # later checks nothing again: whoever does either answers for the hand run.
+        description: "Draft only: full commit on whose binaries all of release-check-suites.yml passed by hand (suites and packaged Admin entry); empty: the job runs and must pass"
         type: string
         default: ""
       build_desktop:
@@ -189,15 +191,27 @@ jobs:
             echo "::error::suites_hand_run is not a full commit id"
             exit 1
           fi
+          if [[ "$(git cat-file -t "$TESTED" 2>/dev/null)" != "commit" ]]; then
+            echo "::error::suites_hand_run names no commit of this repository"
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"; then
             echo "::error::$TESTED, where the suites ran by hand, is not part of $GITHUB_SHA"
             exit 1
           fi
-          changed="$(git diff --name-only --no-renames "$TESTED" "$GITHUB_SHA" -- . \
-            ':(exclude).github/workflows/release.yml' ':(exclude)tests/test_release_check_suites.py' \
-            ':(exclude)tests/test_release_dry_run.py')"
+          # Whole paths, compared exactly: a pathspec would also let through files below a directory of that name.
+          list="$(mktemp)"
+          git diff --name-only --no-renames --ignore-submodules=none -z "$TESTED" "$GITHUB_SHA" > "$list"
+          mapfile -d '' -t paths < "$list"
+          changed=""
+          for path in "${paths[@]}"; do
+            case "$path" in
+              .github/workflows/release.yml | tests/test_release_check_suites.py | tests/test_release_dry_run.py) ;;
+              *) changed+=" ${path//[^[:print:]]/?}" ;;
+            esac
+          done
           if [[ -n "$changed" ]]; then
-            echo "::error::Changed since the suites ran by hand on $TESTED: ${changed//$'\n'/ }"
+            echo "::error::Changed since the suites ran by hand on $TESTED:$changed"
             exit 1
           fi
           echo "::warning::The release check suites are left out of this run: they ran by hand on $TESTED"
