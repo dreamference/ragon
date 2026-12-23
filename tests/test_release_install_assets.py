@@ -269,6 +269,12 @@ PRODUCERS = {
         "scripts/package_ragon.sh",
         "names+=(ragon-rescue)",
     ),
+    "ragon-rescue-${machine}-unknown-linux-gnu.gz": (
+        "release-build.yml",
+        "ragon-binaries",
+        ".github/workflows/release-build.yml",
+        'gzip -9 -c "$bin/ragon-rescue" > "dist/ragon-rescue-$target.gz"',
+    ),
     "ragon_${VERSION}_${arch}.deb": (
         "release-build.yml",
         "desktop-bundles-${{ matrix.arch }}",
