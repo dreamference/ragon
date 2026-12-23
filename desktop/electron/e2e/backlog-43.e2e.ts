@@ -38,10 +38,13 @@ test("B43: a chat idle for a day gets a two-line summary from the served model, 
     expect(summaryTurns(home)).toHaveLength(1);
     expect(Object.keys(summaries(home))).toEqual(["w5"]);
 
-    // Under its title on hover (the row's tooltip), in Work's list.
+    // Under its title in the card the row opens on hover, in Work's list.
     await mode(page, "Work");
     const row = page.locator(".thread", { hasText: "Speed up the CSV import" });
-    await expect(row).toHaveAttribute("title", `Speed up the CSV import\n${SUMMARY}`);
+    const preview = page.locator(".row-preview");
+    await row.hover();
+    await expect(preview).toContainText("Speed up the CSV import");
+    await expect(preview.locator("p")).toHaveText(SUMMARY);
 
     // In Search chats: found by a word only its summary has, the summary under its title.
     await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -60,7 +63,11 @@ test("B43: a chat idle for a day gets a two-line summary from the served model, 
     await switchOff.uncheck();
     await expect.poll(() => readPrefs(home).summarizeThreads).toBe(false);
     await page.keyboard.press("Escape");
-    await expect(row).toHaveAttribute("title", "Speed up the CSV import");
+    await page.getByRole("button", { name: "Search", exact: true }).hover();
+    await expect(preview).toHaveCount(0);
+    await row.hover();
+    await expect(preview).toContainText("Speed up the CSV import");
+    await expect(preview.locator("p")).toHaveCount(0);
   } finally {
     await close();
   }
