@@ -195,6 +195,10 @@ mod tests {
         assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(listen(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         drop(first);
-        listen(&path).unwrap();
+        // A process another test starts holds a copy of the socket until it runs its program.
+        let again = (0..100).find_map(|_| {
+            listen(&path).inspect_err(|_| std::thread::sleep(Duration::from_millis(50))).ok()
+        });
+        assert!(again.is_some(), "a socket nothing serves any more is replaced");
     }
 }
