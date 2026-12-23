@@ -445,7 +445,7 @@ jobs:
           python - <<'PY'
           import os, shutil, subprocess, tempfile
           from pathlib import Path
-          from dreamference.remote.remote_windows_service import STATE_DIR_DEFAULT, RemoteWindowsService as S
+          from dreamference.remote.remote_windows_service import STATE_DIR_DEFAULT, RemoteWindowsService as S, WindowsServiceError
           from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B
           program = Path("C:/Program Files/Ragon/ragon.exe")
           program.parent.mkdir(parents=True, exist_ok=True)
@@ -466,6 +466,17 @@ jobs:
           def service():
               return run("sc.exe", "query", "ragon-public-web")
 
+          # Off by default: no install script until the node's own settings turn the service on.
+          try:
+              S.install_script("relay.example.org", "tunnel")
+          except WindowsServiceError as error:
+              assert "public_web = true" in str(error)
+          else:
+              raise SystemExit("the install script was made with the switch off")
+          settings = Path.home() / ".config" / "dreamference" / "config.toml"
+          assert not settings.exists()
+          settings.parent.mkdir(parents=True, exist_ok=True)
+          settings.write_text("[features]\npublic_web = true\n")
           install = S.install_script("relay.example.org", "tunnel")
           # A directory every user can read: refused before a key or a service is made.
           state.mkdir(parents=True)
@@ -489,6 +500,22 @@ jobs:
               assert script(S.uninstall_script()).returncode == 0
               assert service().returncode != 0
           assert len(public) == 1, "the second install made another key"
+          # The purge refuses a directory that is not the service's, then removes the service and its files.
+          assert script(install).returncode == 0
+          purge = S.uninstall_script(purge_key=True)
+          config = state / "service.json"
+          written = config.read_bytes()
+          config.write_text("{}")
+          assert script(purge).returncode != 0 and key.exists() and "RUNNING" in service().stdout
+          config.write_bytes(written)
+          done = script(purge)
+          assert done.returncode == 0 and "ragon-public-web-purged" in done.stdout
+          assert service().returncode != 0 and not state.exists()
+          # An install that fails at the last step (the service's program is missing) leaves nothing behind.
+          program.unlink()
+          assert script(install).returncode != 0
+          assert service().returncode != 0 and not state.exists()
+          settings.unlink()
           PY
       - name: Launcher test environment
         run: |
