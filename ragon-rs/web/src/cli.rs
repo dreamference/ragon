@@ -1269,7 +1269,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             Ok(running) => running,
             Err(reason) => {
                 eprintln!("The public page is not served: {reason}");
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if server::public_airgap_on() {
                     let home = environment.home.clone();
                     tokio::spawn(async move { close_public_route(&home).await });
@@ -1279,7 +1279,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
     };
     if let Some(running) = &public {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let home = environment.home.clone();
             let airgap_closed = running.airgap_closed();
@@ -1361,7 +1361,7 @@ async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
 }
 
 /// `ragon-admin web public <command>`; true when it ran and succeeded.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn public_admin(home: &std::path::Path, command: &str) -> bool {
     let mut cmd = tokio::process::Command::new(home.join(".local/bin/ragon-admin"));
     cmd.args(["web", "public", command]).kill_on_drop(true);
@@ -1370,7 +1370,7 @@ async fn public_admin(home: &std::path::Path, command: &str) -> bool {
 
 /// `/airgapped on` closed the page's listeners; `renew` then stops the route's tunnel at once instead
 /// of at the renewal timer's next run (PW-55).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn close_public_route(home: &std::path::Path) {
     if !public_admin(home, "renew").await {
         eprintln!("The public page's route could not be closed: run `ragon-admin web public disable`");

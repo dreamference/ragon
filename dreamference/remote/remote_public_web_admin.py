@@ -4,6 +4,7 @@ from typing import Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
+from dreamference.remote.remote_public_web_launchd import SLEEP_NOTE, PublicWebLaunchd
 from dreamference.remote.remote_public_web_notice import PublicWebNotice
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_store import PublicWebStore
@@ -58,6 +59,8 @@ class PublicWebAdmin:
         print(f"public page: on, name {name}, authority {'staging' if staging else 'production'}")
         print(f"renewal timer: {self.timer.state()}")
         print(f"route tunnel: {self.switch.tunnel.state()}")
+        if PublicWebLaunchd.here():
+            print(f"note: {SLEEP_NOTE}")
         return EXIT_OK
 
     def deny(self, user: str, store: PublicWebStore | None = None) -> int:

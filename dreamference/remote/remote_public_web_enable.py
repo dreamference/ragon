@@ -18,6 +18,7 @@ from dreamference.remote.remote_public_setup import SWITCH_OFF
 from dreamference.remote.remote_public_web_accounts import PublicWebAccounts
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_first_notice import PublicWebFirstNotice
+from dreamference.remote.remote_public_web_launchd import SLEEP_NOTE, PublicWebLaunchd
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
 
@@ -53,8 +54,8 @@ class PublicWebEnable:
         """Why this node may not open the page; None when it may."""
         if not NodeSettings.public_web():
             return SWITCH_OFF
-        if not sys.platform.startswith("linux"):
-            return "in this release only a node that runs Linux can open it."
+        if not (sys.platform.startswith("linux") or PublicWebLaunchd.here()):
+            return "in this release only a node that runs Linux or macOS can open it."
         if NodeSettings.role() == ROLE_SECONDARY:
             return "only the primary node serves it."
         return self._route_refusal(name) if self.switch.airgap_is_off() else AIRGAP_SENTENCE
@@ -100,6 +101,8 @@ class PublicWebEnable:
             print(f"The public page is not enabled: {failure}")
             return EXIT_FAILED
         print(f"The public page is on: https://{route.public_name}")
+        if PublicWebLaunchd.here():
+            print(f"Note: {SLEEP_NOTE}.")
         if staging:
             print("Its certificate is from the staging service: every browser warns about it.")
         return EXIT_OK

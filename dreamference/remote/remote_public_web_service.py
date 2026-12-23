@@ -2,7 +2,8 @@
 
 Both listeners want the route's secret in a PROXY header before anything else. A port may be held by
 any local program, so a probe first asks the kernel whether the other end of its connection belongs to
-the web unit's main process, and sends the secret on that connection only.
+the web unit's main process, and sends the secret on that connection only. On macOS launchd names the
+process and `lsof` its connections.
 """
 
 import os
@@ -23,6 +24,7 @@ from dreamference.remote.remote_public_route import (
     RemotePublicRoute,
 )
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_launchd import WEB_LABEL, PublicWebLaunchd
 from dreamference.remote.remote_public_web_store import PublicWebStore
 
 LOOPBACK: Final[str] = "127.0.0.1"
@@ -62,6 +64,8 @@ class PublicWebService:
         `ragon web start` would write the unit again with the defaults and drop a LAN listener or a
         port of the user's, so it runs only when there is no unit yet.
         """
+        if PublicWebLaunchd.here() and PublicWebLaunchd.path(WEB_LABEL).is_file():
+            return PublicWebLaunchd.reload(WEB_LABEL)
         if (Path.home() / ".config" / "systemd" / "user" / WEB_UNIT).is_file():
             argv = ["systemctl", "--user", "restart", WEB_UNIT]
         else:
@@ -163,6 +167,8 @@ class PublicWebService:
     @classmethod
     def main_pid(cls) -> int:
         """The web unit's main process; 0 when it does not run."""
+        if PublicWebLaunchd.here():
+            return PublicWebLaunchd.web_pid()
         argv = ["systemctl", "--user", "show", WEB_UNIT, "--property=MainPID", "--value"]
         text = (cls._run(argv, QUERY_TIMEOUT_S) or "").strip()
         return int(text) if text.isdigit() else 0
@@ -170,9 +176,12 @@ class PublicWebService:
     @classmethod
     def owns_peer(cls, connection: socket.socket) -> bool:
         """Whether the other end of this connection is a socket of the web unit's main process."""
-        pid = cls.main_pid() if sys.platform.startswith("linux") else 0
+        known = PublicWebLaunchd.here() or sys.platform.startswith("linux")
+        pid = cls.main_pid() if known else 0
         if pid <= 0:
             return False
+        if PublicWebLaunchd.here():
+            return cls._agent_holds(pid, connection) and cls.main_pid() == pid
         try:
             # connect() may return before accept(): a connection still in the queue has no inode.
             deadline = time.monotonic() + ACCEPT_WAIT_S
@@ -189,6 +198,16 @@ class PublicWebService:
         except OSError:
             return False
         return held and cls.main_pid() == pid
+
+    @staticmethod
+    def _agent_holds(pid: int, connection: socket.socket) -> bool:
+        near, far = connection.getpeername(), connection.getsockname()
+        deadline = time.monotonic() + EXCHANGE_TIMEOUT_S
+        while not PublicWebLaunchd.holds(pid, near, far):  # not accepted yet, or not its own
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(ACCEPT_WAIT_S)
+        return True
 
     @staticmethod
     def _endpoint(address: tuple[str, int]) -> str:
