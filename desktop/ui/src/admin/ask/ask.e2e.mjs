@@ -462,12 +462,13 @@ test("phone sheet: full screen, Back returns focus, large targets, no sideways s
     const sheet = page.getByRole("dialog", { name: "Ask Ragon" });
     await sheet.waitFor();
     const box = await sheet.boundingBox();
-    assert.equal(box.width, 390);
-    assert.equal(box.height, 844);
+    // Chromium may answer a hair off the whole pixel (843.9999952).
+    assert.equal(Math.round(box.width), 390);
+    assert.equal(Math.round(box.height), 844);
     await focused(page, "ask-input");
     for (const testId of ["ask-close", "ask-send"]) {
       const target = await sheet.getByTestId(testId).boundingBox();
-      assert.ok(target.height >= 44, `${testId} is at least 44 px tall`);
+      assert.ok(Math.round(target.height) >= 44, `${testId} is at least 44 px tall`);
     }
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
     const answer = await ask(page, "Why is the second node red?");
