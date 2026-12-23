@@ -397,7 +397,7 @@ pub(crate) mod tests {
         let names = |found: &Plugins| found.plugins[0].commands.iter().map(|command| command.name.clone()).collect::<Vec<_>>();
 
         // `skills` adds to the default folder; `commands` takes its place.
-        manifest(json!({"name": "tools", "skills": ["./extra", "./one"], "commands": ["./other", "./solo.md", "../../../../../../project/outside.md"]}));
+        manifest(json!({"name": "tools", "skills": ["./extra", "./one"], "commands": ["./other", "./solo.md", "../../../../../../../project/outside.md"]}));
         let found = fixture.find(true);
         assert_eq!(found.plugins[0].skills, vec![root.join("skills/lint"), root.join("extra/more"), root.join("one")]);
         assert_eq!(names(&found), vec!["deep:run", "solo"]);
