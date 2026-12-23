@@ -124,6 +124,7 @@ pub mod summary_cap;
 pub mod sync;
 
 pub mod turn_trace;
+mod turn_trace_hooks;
 pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
@@ -1171,6 +1172,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     } else {
         loop_guard::Process::Tui
     };
+    match process {
+        loop_guard::Process::AppServer => {}
+        loop_guard::Process::Exec => turn_trace::configure("cli.exec"),
+        loop_guard::Process::Tui => turn_trace::configure("cli.turn"),
+    }
     loop_guard::configure(process, &codex_home, model.reads_workload_hint());
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).

@@ -12,9 +12,9 @@ diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/code
 +++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
 @@ -650,2 +650,5 @@ impl TurnRequestProcessor {
  
-+        // Ragon: the span of a turn whose client named a trace; nothing while telemetry is off.
++        // Ragon: the span of a turn that is traced; nothing while telemetry is off.
 +        let trace = self.request_trace_context(&request_id).await;
-+        let traced = ragon_launcher::turn_trace::received(trace.as_ref().and_then(|t| t.traceparent.as_deref()));
++        let traced = ragon_launcher::turn_trace::received(&thread_id.to_string(), trace.as_ref().and_then(|t| t.traceparent.as_deref()));
          let submission = thread
 @@ -685,2 +688,3 @@ impl TurnRequestProcessor {
  
