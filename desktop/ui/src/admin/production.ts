@@ -11,6 +11,7 @@ import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
+import { tableText } from "./pages/nodes/table/text";
 import { pairingApi } from "./pages/nodes/pairing/api";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
@@ -513,6 +514,11 @@ const settingsActions: Action[] = [
 
 const nodePages: Action[] = [
   { id: "node.primary", area: "nodes", label: moveText.title, risk: "danger", inputs: {}, cuts: true, effect: () => moveText.title, command: () => "" },
+  { id: "fleet.nodes", area: "nodes", label: tableText.title, risk: "read", inputs: {}, effect: () => tableText.title, command: () => "" },
+  { id: "fleet.cap.set", area: "nodes", label: tableText.cap, risk: "change", inputs: { node: { label: en.node, kind: "pick:node.list" }, cap: { label: tableText.cap, kind: "int:1..100000?" } },
+    effect: (node, inputs) => tableText.capNode(String(inputs.node ?? node)), command: () => "" },
+  { id: "fleet.user-cap.set", area: "nodes", label: tableText.userCap, risk: "change", inputs: { cap: { label: tableText.userCap, kind: "int:1..100000?" } },
+    effect: () => tableText.userCap, command: () => "" },
   { id: "placement.show", area: "nodes", label: placementText["admin.placement.nodes"], risk: "read", inputs: {},
     effect: () => placementText["admin.placement.title"], command: () => "" },
   { id: "placement.set", area: "nodes", label: placementText["admin.placement.save"], risk: "change", inputs: {},
@@ -1206,7 +1212,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
+    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
       && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
