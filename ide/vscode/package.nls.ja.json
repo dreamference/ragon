@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: エディタータブで開く",
   "ragon.description": "エディターでローカルのペアプログラミングパートナー Ragon とコードを書くことができます。",
-  "ragon.executableSetting": "`ragon` 実行ファイルの絶対パスです（`~` は展開されません）。空にすると PATH またはインストーラーのフォルダーから検索します。マシンスコープ: ワークスペースからは設定できません。"
+  "ragon.executableSetting": "`ragon` 実行ファイルの絶対パスです（`~` は展開されません）。空にすると PATH またはインストーラーのフォルダーから検索します。マシンスコープ: ワークスペースからは設定できません。",
+  "ragon.openNativeDiff": "Ragon: ネイティブ差分を開く",
+  "ragon.undoTurnChanges": "Ragon: このやり取りの変更を元に戻す",
+  "ragon.acceptDiff": "承諾",
+  "ragon.declineDiff": "拒否"
 }

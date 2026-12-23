@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: fungua kwenye kichupo cha kihariri",
   "ragon.description": "Andika msimbo katika kihariri chako pamoja na Ragon, mshirika wa programu anayeendesha kazi kwenye kifaa chako.",
-  "ragon.executableSetting": "Njia kamili ya programu ya `ragon` (`~` haipanuliwi). Acha wazi ili itafutwe kwenye PATH au katika folda za kisakinishi. Upeo wa mashine: eneo la kazi haliwezi kuiweka."
+  "ragon.executableSetting": "Njia kamili ya programu ya `ragon` (`~` haipanuliwi). Acha wazi ili itafutwe kwenye PATH au katika folda za kisakinishi. Upeo wa mashine: eneo la kazi haliwezi kuiweka.",
+  "ragon.openNativeDiff": "Ragon: Fungua diff ya kihariri",
+  "ragon.undoTurnChanges": "Ragon: Tendua mabadiliko ya zamu",
+  "ragon.acceptDiff": "Kubali",
+  "ragon.declineDiff": "Kataa"
 }

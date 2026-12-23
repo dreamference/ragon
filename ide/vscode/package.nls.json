@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: Open in editor tab",
   "ragon.description": "Ragon, the local pair programmer, in the editor.",
-  "ragon.executableSetting": "Absolute path to the `ragon` executable (`~` is not expanded). Leave empty to find it on PATH or in the installer's folders. Machine scope: a workspace cannot set it."
+  "ragon.executableSetting": "Absolute path to the `ragon` executable (`~` is not expanded). Leave empty to find it on PATH or in the installer's folders. Machine scope: a workspace cannot set it.",
+  "ragon.openNativeDiff": "Ragon: Open native diff",
+  "ragon.undoTurnChanges": "Ragon: Undo turn’s changes",
+  "ragon.acceptDiff": "Accept",
+  "ragon.declineDiff": "Decline"
 }

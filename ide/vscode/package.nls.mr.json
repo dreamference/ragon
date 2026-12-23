@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: संपादक टॅबमध्ये उघडा",
   "ragon.description": "तुमच्या संपादकात स्थानिक प्रोग्रामिंग सोबती Ragon सोबत कोड लिहा.",
-  "ragon.executableSetting": "`ragon` एक्झिक्युटेबलचा पूर्ण पथ (`~` विस्तारित होत नाही). PATH किंवा इंस्टॉलरच्या फोल्डरमध्ये शोधण्यासाठी रिकामे ठेवा. मशीन स्कोप: वर्कस्पेस हे सेट करू शकत नाही."
+  "ragon.executableSetting": "`ragon` एक्झिक्युटेबलचा पूर्ण पथ (`~` विस्तारित होत नाही). PATH किंवा इंस्टॉलरच्या फोल्डरमध्ये शोधण्यासाठी रिकामे ठेवा. मशीन स्कोप: वर्कस्पेस हे सेट करू शकत नाही.",
+  "ragon.openNativeDiff": "Ragon: नेटिव्ह डिफ उघडा",
+  "ragon.undoTurnChanges": "Ragon: फेरीतील बदल पूर्ववत करा",
+  "ragon.acceptDiff": "स्वीकारा",
+  "ragon.declineDiff": "नाकारा"
 }

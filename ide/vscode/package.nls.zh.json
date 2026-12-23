@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon：在编辑器标签页中打开",
   "ragon.description": "在编辑器中与本地编程助手 Ragon 一起编程。",
-  "ragon.executableSetting": "`ragon` 可执行文件的绝对路径（不会展开 `~`）。留空则在 PATH 或安装程序的文件夹中查找。仅限计算机范围：工作区无法设置。"
+  "ragon.executableSetting": "`ragon` 可执行文件的绝对路径（不会展开 `~`）。留空则在 PATH 或安装程序的文件夹中查找。仅限计算机范围：工作区无法设置。",
+  "ragon.openNativeDiff": "Ragon：打开内置差异视图",
+  "ragon.undoTurnChanges": "Ragon：撤销本轮更改",
+  "ragon.acceptDiff": "接受",
+  "ragon.declineDiff": "拒绝"
 }
