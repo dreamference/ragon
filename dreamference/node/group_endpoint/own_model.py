@@ -17,15 +17,17 @@ import logging
 import sys
 import time
 from collections.abc import Callable
-from typing import Final
+from typing import Any, Final
 
 from dreamference.node.group_endpoint.node_report import READY, NodeReport
-from dreamference.node.group_endpoint.node_report_error import NodeReportError
-from dreamference.node.group_endpoint.node_state import MISSES_TO_DOWN, NodeState
+from dreamference.node.group_endpoint.node_report_error import UNREACHABLE, NodeReportError
+from dreamference.node.group_endpoint.node_state import DOWN, DRAINING, MISSES_TO_DOWN, NodeState
+from dreamference.node.group_endpoint.node_state import READY as READY_STATE
 from dreamference.node.group_endpoint.node_states import EVERY_S, GONE, LIMIT_S
 from dreamference.node.group_endpoint.own_reader import Ask, OwnReader
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
+from dreamference.node.group_endpoint.pool_state import error_row
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ class OwnModel:
     Attributes:
         lost: As `WatchedNode.lost`: take it anew for each request.
         hung: As `WatchedNode.hung`.
+        error: As `WatchedNode.error`.
         held: As it was given.
     """
 
@@ -67,6 +70,11 @@ class OwnModel:
         self._state = NodeState(tested=True)
         self.lost = asyncio.Event()
         self.hung = asyncio.Event()
+        self.error: tuple[str, float] | None = None
+        # What the engine offers: the room before Admin's cap.
+        self._offered: tuple[int, int] | None = None
+        self._cap: int | None = None
+        self._version: str | None = None
 
     async def watch(self) -> None:
         """Check it until cancelled."""
@@ -93,6 +101,7 @@ class OwnModel:
         self._tell(report, serves=room is not None, silent=silent)
         self._misses = 0 if room is not None else self._misses + 1
         if self.held():  # also when the policy took it out itself: look at who waits
+            self._offered = None
             self._on_step(self._placement.node_out(self._primary))
         elif room is not None or self._misses >= MISSES_TO_DOWN:
             self._enter(room)
@@ -108,14 +117,20 @@ class OwnModel:
 
     def _tell(self, report: NodeReport | None, *, serves: bool, silent: bool) -> None:
         """Bring `lost` and `hung` in line with a check."""
-        now = time.monotonic()
+        now, before = time.monotonic(), self._state.failure
+        if report is not None:
+            self._version = report.version
         hold = str(report.hold.get("kind")) if report is not None and report.hold else ""
         if serves:
             self._state.good(hold)
             if self.lost.is_set():
                 self.lost = asyncio.Event()
         else:
-            self._state.missed("", now, hold, silent=silent)
+            why = UNREACHABLE if report is None else report.state
+            self._state.missed(why, now, hold, silent=silent)
+        failure = self._state.failure
+        if failure and (self.error is None or failure != before):
+            self.error = (failure, time.time())
         if self._state.dead:
             self.lost.set()
         if self._state.hung(now):
@@ -125,6 +140,7 @@ class OwnModel:
 
     def failed(self, kind: str) -> None:
         """A request failed on it; `kind` is `NodeFailedError.kind`."""
+        self.error = (kind, time.time())
         if kind in GONE:
             self._enter(None)
         self._wake.set()
@@ -141,7 +157,32 @@ class OwnModel:
         seats = sys.maxsize if report.cap is None else report.cap
         return seats, sys.maxsize if report.max_length is None else report.max_length
 
+    def row(self) -> dict[str, Any]:
+        """Return what `PoolState` writes of it, without the sessions."""
+        word, reason = self._state.word, self._state.reason
+        if self._offered is not None:  # its rules are simpler than a node's
+            word, reason = READY_STATE, ""
+        elif word == READY_STATE:
+            word = DRAINING if self.held() else DOWN
+        seats = None if self._offered is None else self._offered[0]
+        return {
+            "state": word,
+            "reason": reason,
+            "version": self._version,
+            "seats": None if seats == sys.maxsize else seats,
+            "error": error_row(self.error),
+        }
+
+    def lower(self, cap: int | None) -> None:
+        """Take over the cap Admin saved (R55); None takes it away."""
+        if cap != self._cap:
+            self._cap = cap
+            self._enter(self._offered)
+
     def _enter(self, room: tuple[int, int] | None) -> None:
+        self._offered = room
+        if room is not None and self._cap is not None:
+            room = (min(room[0], self._cap), room[1])
         if room == self._placement.room(self._primary):
             return
         if room is None:

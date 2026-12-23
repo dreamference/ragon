@@ -36,6 +36,8 @@ BACKEND_PATHS: Final[str] = "/backend-api/"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
+# How often a gate without nodes looks whether there are some now.
+FOLLOW_S: Final[float] = 5.0
 SCOPE_HEADER: Final[bytes] = b"x-ragon-share-scope"
 # The id of a primary whose own is not known; it is written nowhere.
 PRIMARY: Final[str] = "primary"
@@ -68,6 +70,11 @@ class ModelGateNodes:
         if self.front is not None:
             self.front.close()
 
+    async def watch(self) -> None:
+        """Find the nodes without waiting for a request, so Admin sees their states (R54)."""
+        while not self.active():
+            await asyncio.sleep(FOLLOW_S)
+
     def takes(self, method: str, path: str, framing: tuple[str, int]) -> bool:
         """Whether the gate must read this request's body, because a node may answer it.
 
@@ -82,11 +89,14 @@ class ModelGateNodes:
         return self.active() and path in self.module("forward_request").PATHS
 
     def active(self) -> bool:
-        """Whether the cluster has nodes; the first time it has, the FrontDoor starts."""
+        """Whether the FrontDoor places the requests; it starts the first time there is a reason.
+
+        That is a node, or a cap Admin saved (R55), which counts on a primary without nodes too.
+        """
         if self.front is None:
             listed = self.gate.read_json(self.state_dir / NODES_FILE)
             rows = None if listed is None else listed.get("nodes")
-            if not rows or not isinstance(rows, dict):
+            if not (rows and isinstance(rows, dict)) and not self.capped():
                 return False
             try:
                 self.front = self.load()
@@ -99,13 +109,22 @@ class ModelGateNodes:
             self.front.follow()
         return bool(self.front.active)
 
+    def capped(self) -> bool:
+        """Whether Admin saved a cap."""
+        saved = self.gate.placement.node_settings() or {"user_cap": None, "nodes": {}}
+        return bool(saved["user_cap"] or any(row.get("cap") for row in saved["nodes"].values()))
+
+    def has_nodes(self) -> bool:
+        """Whether the cluster has nodes."""
+        return self.active() and bool(self.front.has_nodes)
+
     def open_while_held(self, method: str, path: str, framing: tuple[str, int]) -> bool:
         """Whether a request is served although a run holds this machine; arguments as `takes`.
 
         That is what a node may answer and what the gate answers itself, not the own engine.
         """
-        return self.takes(method, path, framing) or (
-            path.startswith(BACKEND_PATHS) and self.active()
+        return self.has_nodes() and (
+            self.takes(method, path, framing) or path.startswith(BACKEND_PATHS)
         )
 
     def held(self) -> str:
@@ -113,6 +132,8 @@ class ModelGateNodes:
         state = self.gate.state(str(self.state_dir))
         if state["state"] == CLOSED:
             return str(self.gate.refusal(state)["error"]["message"])
+        if self.front is not None and not self.front.has_nodes:
+            return ""  # maintenance stops no model request then
         maintenance = self.gate.placement.check_maintenance()
         return "" if maintenance is None else str(maintenance.message)
 
