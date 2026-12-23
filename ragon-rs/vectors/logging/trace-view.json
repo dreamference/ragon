@@ -1,0 +1,258 @@
+{
+ "about": "A trace whose terminal turn and gate request (spans 03.. and 04..) were never stored: the records, the answer of telemetry/view.rs and the list with one minute since. The Admin page's test renders the same answers.",
+ "records": [
+  {
+   "schema_version": 1,
+   "ts": 1800000000010000000,
+   "component": "web",
+   "operation": "web.turn",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0202020202020202",
+   "parent_span_id": "0101010101010101",
+   "outcome": "ok",
+   "duration_ns": 40000000
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000001900000000,
+   "component": "web",
+   "operation": "web.submit",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0101010101010101",
+   "duration_ns": 1900000000,
+   "severity": "info"
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000000310000000,
+   "component": "gate",
+   "operation": "gate.route",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0505050505050505",
+   "parent_span_id": "0404040404040404",
+   "outcome": "ok",
+   "duration_ns": 250000000
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000000560000000,
+   "component": "gate",
+   "operation": "gate.forward",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0606060606060606",
+   "parent_span_id": "0404040404040404",
+   "outcome": "error",
+   "error_kind": "upstream_error",
+   "duration_ns": 2400000000
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000003000000000,
+   "component": "launcher",
+   "operation": "provider.retry",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0707070707070707",
+   "parent_span_id": "0303030303030303",
+   "outcome": "ok",
+   "duration_ns": 1000000000,
+   "attempt": 2
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000000800000000,
+   "component": "engine",
+   "operation": "engine.request",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0808080808080808",
+   "duration_ns": 180000000,
+   "severity": "info"
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000000620000000,
+   "component": "engine",
+   "operation": "engine.request",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0808080808080808",
+   "parent_span_id": "0606060606060606",
+   "outcome": "ok",
+   "duration_ns": 2300000000
+  },
+  {
+   "schema_version": 1,
+   "ts": 1800000000000000000,
+   "component": "web",
+   "operation": "web.submit",
+   "trace_id": "0af7651916cd43dd8448eb211c80319c",
+   "span_id": "0101010101010101",
+   "outcome": "ok",
+   "duration_ns": 4200000000,
+   "bytes": 57,
+   "count": 1
+  }
+ ],
+ "now_ms": 1800000060000,
+ "trace": {
+  "id": "0af7651916cd43dd8448eb211c80319c",
+  "start_ms": 1800000000000,
+  "spans": [
+   {
+    "depth": 0,
+    "span_id": "0101010101010101",
+    "component": "web",
+    "operation": "web.submit",
+    "offset_ns": 0,
+    "duration_ns": 4200000000,
+    "outcome": "ok",
+    "error_kind": null,
+    "attempt": null,
+    "bytes": 57,
+    "count": 1
+   },
+   {
+    "depth": 1,
+    "span_id": "0202020202020202",
+    "component": "web",
+    "operation": "web.turn",
+    "offset_ns": 10000000,
+    "duration_ns": 40000000,
+    "outcome": "ok",
+    "error_kind": null,
+    "attempt": null,
+    "bytes": null,
+    "count": null
+   },
+   {
+    "missing": true,
+    "depth": 0,
+    "span_id": "0404040404040404"
+   },
+   {
+    "depth": 1,
+    "span_id": "0505050505050505",
+    "component": "gate",
+    "operation": "gate.route",
+    "offset_ns": 310000000,
+    "duration_ns": 250000000,
+    "outcome": "ok",
+    "error_kind": null,
+    "attempt": null,
+    "bytes": null,
+    "count": null
+   },
+   {
+    "depth": 1,
+    "span_id": "0606060606060606",
+    "component": "gate",
+    "operation": "gate.forward",
+    "offset_ns": 560000000,
+    "duration_ns": 2400000000,
+    "outcome": "error",
+    "error_kind": "upstream_error",
+    "attempt": null,
+    "bytes": null,
+    "count": null
+   },
+   {
+    "depth": 2,
+    "span_id": "0808080808080808",
+    "component": "engine",
+    "operation": "engine.request",
+    "offset_ns": 620000000,
+    "duration_ns": 2300000000,
+    "outcome": "ok",
+    "error_kind": null,
+    "attempt": null,
+    "bytes": null,
+    "count": null
+   },
+   {
+    "missing": true,
+    "depth": 0,
+    "span_id": "0303030303030303"
+   },
+   {
+    "depth": 1,
+    "span_id": "0707070707070707",
+    "component": "launcher",
+    "operation": "provider.retry",
+    "offset_ns": 3000000000,
+    "duration_ns": 1000000000,
+    "outcome": "ok",
+    "error_kind": null,
+    "attempt": 2,
+    "bytes": null,
+    "count": null
+   }
+  ],
+  "total": 6,
+  "first_word_ns": 1900000000,
+  "engine_first_token_ns": 180000000,
+  "queue_wait_ns": 250000000
+ },
+ "overview": {
+  "traces": [
+   {
+    "id": "0af7651916cd43dd8448eb211c80319c",
+    "start_ms": 1800000000000,
+    "root": {
+     "component": "web",
+     "operation": "web.submit",
+     "duration_ns": 4200000000,
+     "outcome": "ok",
+     "error_kind": null
+    },
+    "spans": 6,
+    "errors": 1,
+    "retries": 1,
+    "first_word_ns": 1900000000
+   }
+  ],
+  "total": 1,
+  "charts": {
+   "ragon.queue.wait": {
+    "unit": "s",
+    "kind": "histogram",
+    "points": [
+     [
+      1800000000000,
+      0.25
+     ]
+    ]
+   },
+   "ragon.client.first_word": {
+    "unit": "s",
+    "kind": "histogram",
+    "points": [
+     [
+      1800000000000,
+      1.9
+     ]
+    ]
+   },
+   "ragon.operation.errors": {
+    "unit": "{error}",
+    "kind": "counter",
+    "points": [
+     [
+      1800000000000,
+      1
+     ]
+    ]
+   }
+  },
+  "errors": [
+   {
+    "component": "gate",
+    "outcome": "error",
+    "error_kind": "upstream_error",
+    "count": 1
+   }
+  ],
+  "written": 8,
+  "dropped": {
+   "expired": 3,
+   "queue_full": 2
+  }
+ }
+}
