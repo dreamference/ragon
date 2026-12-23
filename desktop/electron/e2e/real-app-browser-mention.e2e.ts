@@ -29,7 +29,7 @@ const browserMention = (enabled: boolean) => async () => {
       await page.keyboard.press("Enter");
       await expect.poll(() => sent() !== undefined, { timeout: 60_000 }).toBe(true);
       await expect(page.getByText("pong", { exact: true })).toBeVisible({ timeout: 60_000 });
-      return JSON.stringify(sent()!.tools).includes("ragon_browser");
+      return (sent()!.tools as { name?: string }[]).some((tool) => tool.name === "browser_open");
     };
     const willTurnOn = page.getByText("Sending this message turns it on for this chat only", { exact: false });
     const tooLate = page.getByText("Start a new chat with @Browser to turn it on there.", { exact: false });
