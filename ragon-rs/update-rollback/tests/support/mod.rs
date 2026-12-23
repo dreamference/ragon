@@ -580,6 +580,11 @@ impl Host for Machine {
     fn can_set_up(&self) -> Result<()> {
         self.can_set_up.clone()
     }
+    /// `ragon-rescue` is the fixture under examples/ here; tests/rescue.rs has the real one.
+    fn prepare_rescue(&mut self, _layout: &Layout) -> Result<()> {
+        self.effect("rescue");
+        Ok(())
+    }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         self.effect("guard");
         self.mark("guarded", on);

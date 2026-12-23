@@ -9,6 +9,20 @@ pub(crate) use unix::*;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
+/// Nobody but an administrator can change `path` or put another folder in its place.
+pub(crate) fn only_administrators_write(itself: &Path) -> crate::Result<()> {
+    for path in itself.ancestors() {
+        let data = fs::symlink_metadata(path).map_err(|error| crate::files::at(path, error))?;
+        if data.is_symlink() || !administrators_own(path, &data, path != itself).unwrap_or(false) {
+            return Err(format!(
+                "{} can be changed without administrator rights, so ragon-rescue does not use it",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Replace `path` with `new`. Returns only when the new name survives loss of power.
 pub(crate) fn replace(new: &Path, path: &Path) -> io::Result<()> {
     rename(new, path)?;
@@ -20,6 +34,7 @@ mod unix {
     use super::*;
     use std::fs::{OpenOptions, Permissions};
     use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
     pub(crate) fn rename(new: &Path, path: &Path) -> io::Result<()> {
@@ -43,6 +58,19 @@ mod unix {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+    }
+
+    /// As [`open_not_followed`], for a path whose folders belong to a user: on a Mac no link in it is
+    /// followed, and a pipe does not wait for its other end.
+    pub(crate) fn open_foreign(path: &Path) -> io::Result<File> {
+        #[cfg(target_os = "macos")]
+        let links = libc::O_NOFOLLOW_ANY;
+        #[cfg(not(target_os = "macos"))]
+        let links = libc::O_NOFOLLOW;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(links | libc::O_NONBLOCK)
             .open(path)
     }
 
@@ -73,6 +101,39 @@ mod unix {
     /// Readable by everybody, for a file that is new.
     pub(crate) fn publish(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, Permissions::from_mode(0o644))
+    }
+
+    /// Readable and executable by everybody, for a file that is new.
+    pub(crate) fn publish_program(path: &Path) -> io::Result<()> {
+        fs::set_permissions(path, Permissions::from_mode(0o755))
+    }
+
+    /// Close a folder that the set-up has made: everybody reads, only its owner writes.
+    pub(crate) fn close_folder(path: &Path) -> io::Result<()> {
+        fs::set_permissions(path, Permissions::from_mode(0o755))
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "the Windows version can fail")]
+    pub(crate) fn administrators_own(
+        _path: &Path,
+        data: &Metadata,
+        _above: bool,
+    ) -> io::Result<bool> {
+        Ok(data.uid() == 0 && data.mode() & 0o022 == 0)
+    }
+
+    /// What a user without special rights can still write on the volume of `path`.
+    pub(crate) fn free_bytes(path: &Path) -> io::Result<u64> {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: a zeroed `statvfs` is valid, and the call fills it.
+        let mut data: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` ends with a zero and both live through the call.
+        if unsafe { libc::statvfs(path.as_ptr(), &raw mut data) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The field types differ between Linux and macOS.
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        Ok(u64::from(data.f_bavail) * data.f_frsize as u64)
     }
 
     /// A sealed copy has the mode of its source, without write access for others.
@@ -125,6 +186,7 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use crate::sddl;
     use std::fs::OpenOptions;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::OpenOptionsExt;
@@ -139,8 +201,8 @@ mod windows {
         OWNER_SECURITY_INFORMATION, SetFileSecurityW,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        MoveFileExW,
+        FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
 
     const RIGHTS: u32 =
@@ -195,6 +257,8 @@ mod windows {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     }
+
+    pub(crate) use open_not_followed as open_foreign;
 
     /// Owner, group and access list as text (SDDL).
     pub(crate) fn access(path: &Path, _data: &Metadata) -> io::Result<String> {
@@ -256,6 +320,39 @@ mod windows {
     #[expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")]
     pub(crate) fn publish(_path: &Path) -> io::Result<()> {
         Ok(())
+    }
+
+    pub(crate) fn publish_program(path: &Path) -> io::Result<()> {
+        publish(path)
+    }
+
+    /// Owned by the administrators, the system or its installer, and no other account may write.
+    pub(crate) fn administrators_own(
+        path: &Path,
+        data: &Metadata,
+        above: bool,
+    ) -> io::Result<bool> {
+        Ok(sddl::administrators_alone_write(
+            &access(path, data)?,
+            above,
+        ))
+    }
+
+    /// Close a folder that the set-up has made: users read, administrators and the system write.
+    pub(crate) fn close_folder(path: &Path) -> io::Result<()> {
+        set_access(
+            path,
+            "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
+        )
+    }
+
+    /// What this user can still write on the volume of `path`.
+    pub(crate) fn free_bytes(path: &Path) -> io::Result<u64> {
+        let path = wide(path.as_os_str());
+        let mut free = 0;
+        // SAFETY: `path` ends with a zero; the call fills `free` and accepts no place for the rest.
+        done(unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &raw mut free, null_mut(), null_mut()) })?;
+        Ok(free)
     }
 
     /// A sealed copy has the rights of the generations folder, which is closed to users.

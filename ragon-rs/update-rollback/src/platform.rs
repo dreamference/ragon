@@ -1,6 +1,7 @@
 //! Where a Mac and a Windows installation keep their parts (§3 of the spec).
 
-use crate::{Layout, Old, RESERVE_BYTES};
+use crate::{Layout, Old, RESERVE_BYTES, Result};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The two folders that no version before this one knows.
@@ -24,10 +25,36 @@ impl Folders {
             state: program_data.join("Ragon-Update"),
         }
     }
+
+    /// The folders of the machine this runs on.
+    pub fn here() -> Result<Self> {
+        if cfg!(target_os = "macos") {
+            return Ok(Self::mac());
+        }
+        if !cfg!(windows) {
+            return Err("Update rollback works only on a Mac and on Windows.".into());
+        }
+        let folder = |name: &str| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("%{name}% is not set"))
+        };
+        Ok(Self::windows(
+            &folder("ProgramFiles")?,
+            &folder("ProgramData")?,
+        ))
+    }
+
+    /// The fixed path of `ragon-rescue`: one for the machine, beside the generations and in none of
+    /// them, so no update moves it.
+    pub fn rescue(&self) -> PathBuf {
+        self.generations
+            .join(format!("ragon-rescue{}", std::env::consts::EXE_SUFFIX))
+    }
 }
 
 /// What the installers put on this machine.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installed {
     /// The folder of the client's programs.
     pub client: Option<PathBuf>,

@@ -6,7 +6,7 @@
 //! writer that already runs; the restart does. So the first generation becomes the installed one only
 //! after a restart, and only if the old paths still hold what was copied.
 
-use crate::cli::{Io, agreed, say};
+use crate::cli::{self, Io, agreed, say};
 use crate::engine::{Engine, OFF, Outcome};
 use crate::files;
 use crate::record::{FORMAT, Generation, Record, State, check_id};
@@ -29,10 +29,7 @@ pub struct Adopt<'a> {
 pub fn set_up<H: Host>(engine: &mut Engine<H>, adopt: &Adopt, io: &mut Io) -> i32 {
     let (line, code) = match ask_and_adopt(engine, adopt, io) {
         // The other outcomes belong to the boot job.
-        Ok(_) => (
-            "Update rollback is prepared. Restart this machine to finish.".into(),
-            0,
-        ),
+        Ok(_) => (cli::PREPARED.into(), 0),
         Err(why) => (why, 1),
     };
     say(io, &line);
@@ -99,6 +96,7 @@ impl<H: Host> Engine<'_, H> {
             boot: None,
             watchdog: None,
         };
+        self.host.prepare_rescue(self.layout)?;
         // Before the first guard: a guard that finds no record starts nothing.
         self.write(&record)?;
         match self.prepare_adoption(&mut record, adopt) {

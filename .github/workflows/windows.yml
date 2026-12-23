@@ -231,6 +231,8 @@ jobs:
           "$bin/ragon.exe" --help > /dev/null
           "$bin/ragon-search.exe" --help > /dev/null
           "$bin/ragon-code.exe" --help > /dev/null
+          # It has no installation to act on here, and says so.
+          { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
