@@ -12,6 +12,7 @@ from dreamference.advisor.registered_stage import RegisteredStage
 SERVICE_NAME: Final = "RagonAdvisor"
 DISPLAY_NAME: Final = "Ragon Advisor stage"
 SETUP_ID: Final = re.compile(r"[0-9a-f]{32}")
+_OWN_NAME: Final = re.compile(rf"{DISPLAY_NAME} ({SETUP_ID.pattern})")
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
 _EXE_SUFFIX: Final = ".exe"
@@ -79,12 +80,15 @@ class WindowsServiceManager:
         if not model.is_absolute():
             raise OSError("The Windows Advisor service has a relative model path.")
         program = Path(match["program"] or match["bare"])
-        prefix, _, setup_id = name.rpartition(" ")
-        known = prefix == DISPLAY_NAME and SETUP_ID.fullmatch(setup_id)
-        return RegisteredStage(setup_id if known else "", model, program)
+        own = _OWN_NAME.fullmatch(name)
+        return RegisteredStage(own[1] if own else "", model, program)
 
     def _registration(self) -> tuple[str, str]:
-        """The command line and the display name; a missing display name is "", as none proves."""
+        """The command line and the display name, as they are stored.
+
+        A missing display name is "", as none proves. Only the end of each output line goes: a name
+        with a space or a line too many is not the one that setup wrote.
+        """
         result = self._powershell(
             "read configuration of",
             "$ErrorActionPreference = 'Stop'; "
@@ -93,8 +97,8 @@ class WindowsServiceManager:
             "-Name ImagePath)); "
             f"[Console]::WriteLine((Get-ItemProperty -LiteralPath '{_IMAGE_PATH}').DisplayName)",
         )
-        image, _, name = result.stdout.strip().partition("\n")
-        return image.strip(), name.strip()
+        image, _, name = result.stdout.replace("\r\n", "\n").partition("\n")
+        return image, name.removesuffix("\n")
 
     @staticmethod
     def check_program(executable: Path) -> None:

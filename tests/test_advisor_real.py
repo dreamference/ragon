@@ -869,7 +869,10 @@ def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
         url="http://127.0.0.1:8730",
         ca_file="/ca.pem",
     ).write(tmp_path)
-    LinkAuthorization.end(tmp_path, "b" * 32, lambda stage: stage.state.peer_node)
+    with LinkAuthorization.interval(
+        tmp_path, "b" * 32, lambda stage: stage.state.peer_node, end=True
+    ):
+        pass
     state = AdvisorState.read(tmp_path)
     assert (state.installed, state.url, state.ca_file) == (False, "", "")
 
@@ -1181,7 +1184,10 @@ def test_an_answer_being_computed_is_stopped_before_the_command_returns(
     front = one.engine._pid()
     assert front and one.engine._pid_alive(stage)
     if way == "unpair":
-        LinkAuthorization.end(one.root, "", lambda stage: stage.state.peer_node, wipe=True)
+        with LinkAuthorization.interval(
+            one.root, "", lambda stage: stage.state.peer_node, end=True, wipe=True
+        ):
+            pass
     elif way == "replace":
         assert one.service.setup(0, "peer") == 0, one.lines
     else:

@@ -19,7 +19,6 @@ import shlex
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -39,6 +38,7 @@ from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 if TYPE_CHECKING:
     from dreamference.advisor.own_stage import OwnStage
 
+WIPED: Final[str] = "wiped"
 WINDOWS: Final[str] = "win32"
 WINDOWS_OS: Final[str] = "nt"
 
@@ -331,27 +331,34 @@ class NodeServe:
             int: 0 once wiped, else 1.
         """
         from dreamference.advisor.stage_stop_error import StageStopError
-        from dreamference.node.node_remove import NodeRemove
 
         if not cls.consume_wipe_token(key_tag, token, spend=False):
             _say("not wiped: this key holds no valid wipe token")
             return 1
         try:
-            cls.unauthorize(key_tag, wipe=True)
+            with cls.stage_ended(key_tag, wipe=True):
+                said = cls._wipe_here(token, key_tag)
         except StageStopError as error:
-            _say(f"not wiped: {str(error).rstrip('.')}; retry wipe")
-            return 1
-        except OSError:
-            _say("not wiped: could not update authorized_keys; retry wipe")
-            return 1
+            said = f"not wiped: {str(error).rstrip('.')}; retry wipe"
+        _say(said)
+        return 0 if said == WIPED else 1
+
+    @classmethod
+    def _wipe_here(cls, token: str, key_tag: str) -> str:
+        """Deletes the key, the data and the token, once no stage can use them; says how it went."""
+        from dreamference.node.node_remove import NodeRemove
+
         try:
-            wiped = NodeRemove.wipe_here()
-            if wiped:
-                cls.consume_wipe_token(key_tag, token)
+            cls._drop_authorized_key(key_tag)
         except OSError:
-            wiped = False
-        _say("wiped" if wiped else "not wiped")
-        return 0 if wiped else 1
+            return "not wiped: could not update authorized_keys; retry wipe"
+        try:
+            if NodeRemove.wipe_here():
+                cls.consume_wipe_token(key_tag, token)
+                return WIPED
+        except OSError:
+            pass
+        return "not wiped"
 
     @classmethod
     def issue_wipe_token(cls, tag: str) -> str:
@@ -409,54 +416,49 @@ class NodeServe:
         return cls.key_tag(key) if key else ""
 
     @classmethod
-    @contextlib.contextmanager
-    def stage_stopped(cls, tag: str) -> Iterator[None]:
+    def _stage_interval(
+        cls, tag: str, *, end: bool, wipe: bool = False
+    ) -> contextlib.AbstractContextManager[str]:
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+
+        # A probe key pairs nothing yet, so no stage is set up with it.
+        removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else tag
+        root = Path.home() / STATE_REL
+        return LinkAuthorization.interval(root, removed, cls._peer_tag, end=end, wipe=wipe)
+
+    @classmethod
+    def stage_stopped(cls, tag: str) -> contextlib.AbstractContextManager[str]:
         """Runs its body with the advisor stage set up with a paired key stopped, its setup kept.
 
         Raises:
             StageStopError: It does not stop, or nothing proves whose it is; the body did not run.
         """
-        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-
-        root = Path.home() / STATE_REL
-        with LinkAuthorization.lock(root):
-            LinkAuthorization.stop(root, tag, cls._peer_tag)
-            yield
+        return cls._stage_interval(tag, end=False)
 
     @classmethod
-    @contextlib.contextmanager
-    def stage_ended(cls, tag: str, *, wipe: bool = False) -> Iterator[None]:
+    def stage_ended(cls, tag: str, *, wipe: bool = False) -> contextlib.AbstractContextManager[str]:
         """Runs its body once the advisor setup made with a paired key is gone.
 
         The body deletes what the removal takes away. After a refusal all of it is still here, so
         that the same request can be sent again.
 
         Args:
-            tag: The key's tag. A probe key pairs nothing yet, so no stage is set up with it.
-            wipe: This node's data goes next, so its stage stops whichever key it was set up with.
+            tag: The key's tag.
+            wipe: The body deletes this node's data too, so its stage stops whichever key it was
+                set up with.
 
         Raises:
             StageStopError: The stage does not stop, or nothing proves whose it is; the body did not
                 run.
         """
-        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-
-        root = Path.home() / STATE_REL
-        with LinkAuthorization.lock(root):
-            if not tag.startswith(PAIRING_PROBE_PREFIX) and (
-                left := LinkAuthorization.end(root, tag, cls._peer_tag, wipe=wipe)
-            ):
-                _say(left, stream=sys.stderr)
-            yield
+        return cls._stage_interval(tag, end=True, wipe=wipe)
 
     @classmethod
-    def unauthorize(cls, tag: str, *, wipe: bool = False) -> bool:
+    def unauthorize(cls, tag: str) -> bool:
         """Removes one paired key's line, once the advisor stage set up with that key has stopped.
 
         Args:
-            tag: The key's tag, as `authorize` wrote it. A probe key pairs nothing yet, so no stage
-                is set up with it.
-            wipe: This node's data goes next, so its stage stops whichever key it was set up with.
+            tag: The key's tag, as `authorize` wrote it.
 
         Returns:
             bool: True if a line was removed.
@@ -467,7 +469,7 @@ class NodeServe:
         """
         if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
-        with cls.stage_ended(tag, wipe=wipe):
+        with cls.stage_ended(tag):
             return cls._drop_authorized_key(tag)
 
     @classmethod

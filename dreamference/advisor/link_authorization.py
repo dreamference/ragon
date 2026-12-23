@@ -1,10 +1,11 @@
-"""Ends the advisor stage of a pairing that is removed, and guards every change of the stage."""
+"""Guards every change of the advisor stage, and ends the stage of a pairing that is removed."""
 
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import IO, Final
 
@@ -22,7 +23,7 @@ BOX_LOCK_NAME: Final[str] = "stage.lock"
 BOX_WAIT_S: Final[float] = 60.0
 POLL_S: Final[float] = 0.1
 NOT_ALLOWED: Final[str] = (
-    "An Advisor stage is registered on this node, and only an administrator may check or change it. "
+    "Only an administrator may set up, check or change the Advisor stage of this node. "
     "Nothing was changed. Run the same command again as an administrator."
 )
 BUSY: Final[str] = (
@@ -36,13 +37,18 @@ ANOTHERS_MODEL: Final[str] = (
 LEFT: Final[str] = (
     "The Advisor stage registered on this node is another profile's and was left as it is."
 )
+STOPPED: Final[str] = (
+    " The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
+)
+START: Final[str] = "`ragon-admin advisor start`"
+SETUP: Final[str] = "the Advisor setup"
 
 
 class LinkAuthorization:
-    """One operation for every removal: lock, prove whose stage it is, stop it, then clear.
+    """The lock of the stage, and the one operation of every removal of a pairing: `interval`.
 
-    Callers delete keys, tokens, pins and certificates only after it returned, so that after a stop
-    that failed the same request can be repeated.
+    A local change lies in one interval, from the check that allows it to its last write. Nothing
+    asks another box or downloads inside; what was checked before that is checked again after it.
     """
 
     _held = threading.local()
@@ -63,14 +69,67 @@ class LinkAuthorization:
             StageStopError: The lock of the box cannot be taken, or the service manager did not
                 answer.
         """
+        with ExitStack() as profile, cls._locks(root, profile, installing=installing) as box_held:
+            yield box_held
+
+    @classmethod
+    @contextmanager
+    def interval(
+        cls,
+        root: Path,
+        removed: str,
+        recorded: Callable[[OwnStage], str],
+        *,
+        end: bool,
+        wipe: bool = False,
+        check: Callable[[], None] = lambda: None,
+    ) -> Iterator[str]:
+        """Runs its body with the stage of a removed pairing stopped and every other change held off.
+
+        The body deletes what the removal takes away here. After a refusal it did not run and all of
+        it is still here, so that the same request can be sent again.
+
+        Args:
+            root: The advisor directory.
+            removed: The id, or the key's tag, of the node whose pairing ends; "" when no stage can
+                be set up with it.
+            recorded: Gives the same of the node that the setup recorded; "" when it kept none.
+            end: Clear the setup too. Else it is kept and can be started again.
+            wipe: This profile's data goes too, so its stage stops whichever node is the peer.
+            check: Raises when the pairing is not the one to remove; asked before the stage stops.
+
+        Yields:
+            str: How to start a stage that was stopped and kept, for a removal that does not finish.
+
+        Raises:
+            StageUnprovenError: Nothing proves whose the stage is, or with which node it was set up.
+            StageStopError: The stage does not stop, or the lock cannot be taken.
+        """
+        with ExitStack() as profile, cls._locks(root, profile):
+            check()
+            how = ""
+            if end and (removed or wipe):
+                cls._end(root, removed, recorded, wipe=wipe)
+            elif removed and not end:
+                how = cls._stop(root, removed, recorded)
+            if wipe and WindowsServiceManager.here():
+                # The wipe deletes the folder of this lock's file, and Windows deletes no open file.
+                # The lock of the box stays: it keeps out every setup and start.
+                profile.close()
+            yield how
+
+    @classmethod
+    @contextmanager
+    def _locks(cls, root: Path, profile: ExitStack, *, installing: bool = False) -> Iterator[bool]:
+        """Takes the lock of the profile, which `profile` releases, and then the lock of the box."""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with cls._hold((root / LOCK_NAME).open("a+b")):
-            box = cls._box(installing=installing) if WindowsServiceManager.here() else None
-            if box is None:
-                yield False
-                return
-            with cls._hold(box, BOX_WAIT_S):
-                yield True
+        profile.enter_context(cls._hold((root / LOCK_NAME).open("a+b")))
+        box = cls._box(installing=installing) if WindowsServiceManager.here() else None
+        if box is None:
+            yield False
+            return
+        with cls._hold(box, BOX_WAIT_S):
+            yield True
 
     @staticmethod
     def _box(*, installing: bool) -> IO[bytes] | None:
@@ -115,75 +174,70 @@ class LinkAuthorization:
             time.sleep(POLL_S)
 
     @staticmethod
-    def stop(
+    def _proved(
         root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool = False
-    ) -> tuple[OwnStage, bool] | None:
-        """Stops this profile's stage if the removed pairing is the one it was set up with.
-
-        The setup is kept: it can be started again. The caller holds the lock.
-
-        Args:
-            root: The advisor directory.
-            removed: The id, or the key's tag, of the node whose pairing ends.
-            recorded: Gives the same of the node that the setup recorded; "" when it kept none.
-            wipe: This profile's data goes too, so its stage stops whichever node is the peer.
-
-        Returns:
-            tuple[OwnStage, bool] | None: The setup and whether its stage ran; None when the setup is
-                not of that pairing.
-
-        Raises:
-            StageUnprovenError: Nothing proves whose the stage is, or with which node it was set up.
-            StageStopError: The stage does not stop, or the service manager did not answer.
-        """
+    ) -> tuple[OwnStage, bool]:
+        """The setup and the stage here, and whether the removal takes them away."""
         try:
             stage = OwnStage(root)
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
-        ours, peer = stage.ours(), recorded(stage)
+        peer = recorded(stage)
         if stage.anothers():
             if wipe:
                 raise StageStopError(ANOTHERS_MODEL)
-        elif stage.here and not (ours and (peer or wipe)):
+        elif stage.here and not (stage.ours() and (peer or wipe)):
             raise StageUnprovenError
-        if not wipe and (not peer or peer != removed):
-            return None
-        try:
-            return stage, (ours or stage.service is None) and stage.stop()
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            raise StageStopError(f"Could not stop the advisor stage: {error}") from error
+        return stage, wipe or bool(peer and peer == removed)
 
     @classmethod
-    def end(
-        cls, root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool = False
-    ) -> str:
-        """Stops the stage as `stop` does, then clears its credentials and its record.
-
-        The Windows service manager deregisters the stage first. The record of the peer goes last:
-        an end that was cut off is found by it and finished.
+    def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], str]) -> str:
+        """Stops the stage if it is of the removed pairing, and keeps its setup.
 
         Returns:
-            str: What to tell when the registered stage is another profile's: it keeps running, and
-                only this profile's outdated record goes.
-
-        Raises:
-            StageStopError: As `stop`; nothing was cleared.
+            str: How to start it again, if it ran.
         """
-        stopped = cls.stop(root, removed, recorded, wipe=wipe)
-        if stopped is None:
+        stage, its = cls._proved(root, removed, recorded)
+        if not its or (stage.service and not stage.ours()):
             return ""
-        stage, _ = stopped
-        left = LEFT if stage.anothers() else ""
-        if stage.service and not left:
-            try:
-                stage.service.uninstall(stage.recorded())
-            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-                raise StageStopError(f"Could not stop the advisor stage: {error}") from error
+        with cls._told():
+            ran = stage.stop()
+        return STOPPED.format(how=START if stage.service else SETUP) if ran else ""
+
+    @classmethod
+    def _end(
+        cls, root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool
+    ) -> None:
+        """Stops the stage as `_stop` does, then clears its credentials and its record.
+
+        The Windows service manager deregisters the stage first. The record of the peer goes last:
+        an end that was cut off is found by it, or by a record without a half, and finished.
+        """
+        stage, its = cls._proved(root, removed, recorded, wipe=wipe)
         state = stage.state
+        if stage.anothers():
+            sys.stderr.write(f"⚠️  {LEFT}\n")
+        elif its:
+            with cls._told():
+                if stage.here or not stage.service:
+                    stage.stop()
+                if stage.service:
+                    stage.service.uninstall(stage.recorded())
+        cut_off = not stage.ours() and state.half is None and bool(state.peer)
+        if not (its or cut_off):
+            return
         state.forget_setup()
         state.write(root)
         for name in (KEY_NAME, BIND_NAME, PEERS_NAME):
             (root / name).unlink(missing_ok=True)
         state.peer, state.peer_node, state.link = "", "", ""
         state.write(root)
-        return left
+
+    @staticmethod
+    @contextmanager
+    def _told() -> Iterator[None]:
+        """Says of every failure of a stop that the stage did not stop."""
+        try:
+            yield
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            raise StageStopError(f"Could not stop the advisor stage: {error}") from error

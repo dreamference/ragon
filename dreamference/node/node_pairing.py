@@ -55,6 +55,8 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 # The marker that tells Ragon's lines in `authorized_keys` from the user's own.
 KEY_COMMENT: Final[str] = "ragon-node"
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
+WIPE_TOKEN: Final[str] = "wipe_token"
+PAIRED_AGAIN: Final[str] = "{name} was paired again meanwhile, and the new pairing was kept."
 LOCAL_ONLY_GUIDANCE: Final[str] = (
     " If it will not answer again, finish on this primary with "
     '`ragon-admin node remove {name} --local-only`, or with "Clean up on the primary only" in '
@@ -1558,7 +1560,7 @@ class NodePairing:
         shown = []
         for line in output.splitlines(keepends=True):
             if line.startswith(WIPE_TOKEN_PREFIX):
-                record["wipe_token"] = line[len(WIPE_TOKEN_PREFIX) :].strip()
+                record[WIPE_TOKEN] = line[len(WIPE_TOKEN_PREFIX) :].strip()
             elif line.startswith(PAIRING_PREFIX):
                 record[PAIRING_ID] = line[len(PAIRING_PREFIX) :].strip()
             else:
@@ -1609,44 +1611,100 @@ class NodePairing:
         return f"It said: {said[:MAX_REASON]} " if said else ""
 
     @classmethod
-    def stop_stage(cls, record: dict[str, Any]) -> str:
-        """Stops the advisor stage that was set up with a node, before its pairing ends.
+    def stage_stopped(cls, record: dict[str, Any]) -> contextlib.AbstractContextManager[str]:
+        """Runs its body with the advisor stage that was set up with a node stopped, its setup kept.
 
-        Before anything is revoked or the node is told, so that a refusal leaves both sides paired.
-        The setup is kept until the removal is certain.
+        Nothing in the body asks another node.
 
         Returns:
-            str: How to start the stage again, if it ran; for a removal that does not finish.
+            contextlib.AbstractContextManager[str]: Gives how to start the stage again, if it ran,
+                for a removal that does not finish.
 
         Raises:
-            StageStopError: The stage does not stop, or nothing proves whose it is
-                (`StageUnprovenError`).
+            StageStopError: The stage does not stop, nothing proves whose it is
+                (`StageUnprovenError`), or the node was paired again; the body did not run.
         """
-        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-
-        root = Path.home() / STATE_REL
-        with LinkAuthorization.lock(root):
-            stopped = LinkAuthorization.stop(root, record["node"], cls._stage_peer)
-        if stopped is None or not stopped[1]:
-            return ""
-        how = "`ragon-admin advisor start`" if stopped[0].service else "the Advisor setup"
-        return f" The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
+        return cls._stage_interval(record, end=False, check=lambda: cls._check_same(record))
 
     @classmethod
-    def end_stage(cls, record: dict[str, Any]) -> None:
-        """Ends the advisor setup that was made with a node whose pairing ends.
+    def stop_stage(cls, record: dict[str, Any]) -> str:
+        """Stops that stage before anything is revoked or the node is told.
 
-        The caller holds the advisor lock (`LinkAuthorization.lock`), and takes it before a
-        `node_lock`, as an advisor setup does.
+        So a refusal leaves both sides paired. The lock is free again afterwards.
+
+        Returns:
+            str: As `stage_stopped` gives.
 
         Raises:
-            StageStopError: The stage does not stop, or nothing proves whose it is.
+            StageStopError: As `stage_stopped`.
         """
+        with cls.stage_stopped(record) as how:
+            return how
+
+    @classmethod
+    def stage_ended(
+        cls, record: dict[str, Any], check: Callable[[], None]
+    ) -> contextlib.AbstractContextManager[str]:
+        """Runs its body once the advisor setup that was made with a node is gone.
+
+        A `node_lock` is taken inside it, never around it.
+
+        Args:
+            record: The node's record.
+            check: Raises when the node was paired again.
+
+        Raises:
+            StageStopError: As `stage_stopped`.
+        """
+        return cls._stage_interval(record, end=True, check=check)
+
+    @classmethod
+    def _stage_interval(
+        cls, record: dict[str, Any], *, end: bool, check: Callable[[], None]
+    ) -> contextlib.AbstractContextManager[str]:
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
         root = Path.home() / STATE_REL
-        if left := LinkAuthorization.end(root, record["node"], cls._stage_peer):
-            sys.stderr.write(f"⚠️  {left}\n")
+        return LinkAuthorization.interval(
+            root, record["node"], cls._stage_peer, end=end, check=check
+        )
+
+    @classmethod
+    def _stored(cls, record: dict[str, Any]) -> dict[str, Any] | None:
+        """The pairing's record as it is now; None when it is gone or cannot be read."""
+        try:
+            stored = json.loads(cls.record_path(record["node"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return stored if isinstance(stored, dict) else None
+
+    @classmethod
+    def _check_same(cls, record: dict[str, Any]) -> None:
+        """Checks that the node was not paired again since `record` was read.
+
+        Raises:
+            StageStopError: It was; what is here belongs to the new pairing.
+        """
+        from dreamference.advisor.stage_stop_error import StageStopError
+
+        stored = cls._stored(record)
+        if stored is not None and any(
+            stored.get(name, "") != record.get(name, "") for name in (PAIRING_ID, WIPE_TOKEN)
+        ):
+            raise StageStopError(PAIRED_AGAIN.format(name=record["name"]))
+
+    @classmethod
+    def note_confirmed(cls, record: dict[str, Any], what: str) -> None:
+        """Notes at once what a node confirmed: its key is gone, so it cannot be asked again.
+
+        Raises:
+            StageStopError: The node was paired again meanwhile; nothing was noted.
+            OSError: The record could not be written.
+        """
+        record[what] = True
+        with cls.node_lock(record["node"]):
+            cls._check_same(record)
+            cls._save({**(cls._stored(record) or record), what: True})
 
     @staticmethod
     def _stage_peer(stage: "OwnStage") -> str:
@@ -1668,15 +1726,19 @@ class NodePairing:
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
-        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
         from dreamference.advisor.stage_stop_error import StageStopError
+
+        try:
+            return cls._forget(record, ask_node)
+        except StageStopError as error:
+            return f"⚠️  {error}"
+
+    @classmethod
+    def _forget(cls, record: dict[str, Any], ask_node: bool) -> str:
         from dreamference.node.node_certificate import NodeCertificate
 
         node_id = record["node"]
-        try:
-            stopped = cls.stop_stage(record)
-        except StageStopError as error:
-            return f"⚠️  {error}"
+        stopped = cls.stop_stage(record)
         if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
             # Before `unpair`: afterwards the node takes no request from here.
             withdrawn = NodeCertificate.withdraw(record)
@@ -1693,14 +1755,14 @@ class NodePairing:
                     f"⚠️  {record['name']} may still keep its report port open for this machine; to "
                     "close it, delete ~/.local/share/dreamference/cluster-tls/node.pem there.\n"
                 )
-            # Once revoked, the key cannot authenticate another cleanup request.
-            cls._save({**record, UNPAIR_CONFIRMED: True})
-        # An advisor setup trusts the record under this lock.
-        with LinkAuthorization.lock(Path.home() / STATE_REL):
-            try:
-                cls.end_stage(record)
-            except StageStopError as error:
-                return f"⚠️  {error}"
+            cls.note_confirmed(record, UNPAIR_CONFIRMED)
+
+        def same() -> None:
+            cls._check_same(record)
+
+        # An advisor setup trusts the record under the first lock.
+        with cls.stage_ended(record, same), cls.node_lock(node_id):
+            same()
             (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             known_hosts = cls.known_hosts()
             if known_hosts.exists():

@@ -150,14 +150,15 @@ class RemovedNodes:
             OSError: The stage does not stop, the record could not be removed, or it is of a new
                 pairing.
         """
-        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
-
         node_id = str(removal["node"])
-        # An advisor setup trusts the record under the first lock.
-        with LinkAuthorization.lock(Path.home() / STATE_REL), NodePairing.node_lock(node_id):
+
+        def still() -> None:
             if cls._stored(removal) is None:
                 raise OSError("the node was paired again meanwhile")
-            NodePairing.end_stage(removal)
+
+        # An advisor setup trusts the record under the first lock.
+        with NodePairing.stage_ended(removal, still), NodePairing.node_lock(node_id):
+            still()
             (NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
             NodePairing.record_path(node_id).unlink(missing_ok=True)
 
