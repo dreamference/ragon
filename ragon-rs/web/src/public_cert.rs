@@ -132,10 +132,14 @@ impl InputDirectory {
         #[cfg(windows)]
         let file = {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-            let _ = (&self.dir, private);
+            let _ = &self.dir;
             let file = std::fs::OpenOptions::new().read(true).custom_flags(0x0020_0000).open(self.path.join(name))?;
             if file.metadata()?.file_attributes() & 0x400 != 0 {
                 return Err(io::Error::other("reparse point refused"));
+            }
+            if private {
+                // As `private` on unix; the administrators can take any file (PW-65).
+                crate::windows_access::check(&file, crate::windows_access::Readers::OwnAndMachine)?;
             }
             file
         };
