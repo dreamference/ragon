@@ -45,7 +45,7 @@ With the program installed, half 1 listens for the link and half 0 answers `/v1/
 - Half 0 asks half 1 over the stage link itself (mutual TLS with the pairing's keys; an open port alone does not count). The question does not disturb an answer that is being computed.
 - Half 0 then asks the other box over ssh which half its running engine process is, and with which program, model and layer split. Another program build, another model, another split or the same half on both boxes is not healthy.
 
-An engine program that was replaced or updated after setup is not healthy either, until setup has run again on both boxes. `status` says what to do when files are missing. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
+An engine program that was replaced or updated after setup is not healthy either, until setup has run again on both boxes. `status` says what to do when files are missing. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys, once the node has confirmed the removal or you chose local-only cleanup; until then the pairing and the Advisor stay as they are.
 
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
