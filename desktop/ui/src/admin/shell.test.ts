@@ -1,7 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
+import { AdminConnecting, AdminConnection, AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
@@ -509,6 +509,18 @@ it("shows messenger group controls on the primary and refuses a stale member sel
 
 it("gives a primary connection failure its own page heading", () => {
   expect(render(h(AdminConnection, { failed: true }))).toContain("<h1>Primary unreachable</h1>");
+});
+
+it("asks for the account's password in place of a retry when Admin only lacks its grant", () => {
+  const signIn = async () => ({ ok: true as const });
+  const asked = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, wants: "password", signIn }));
+  expect(asked).toContain('type="password"');
+  expect(asked).toContain("Your account password");
+  expect(asked).not.toContain("Primary unreachable");
+  expect(render(h(AdminConnecting, { failed: true, modes: null, retry: noop, wants: null, signIn }))).toContain("Primary unreachable");
+  const company = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, wants: "company", signIn }));
+  expect(company).toContain("Admin does not open in the app for company accounts yet.");
+  expect(company).not.toContain('type="password"');
 });
 
 it("renders each offered catalogue family and retains conditional risk and target", async () => {

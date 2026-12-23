@@ -4,6 +4,7 @@
 
 import type { Requester, SignInMode, SignInResult } from "../../shared/login";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
+import type { AdminSignInResult, AdminWants } from "./admin-connection";
 import { accountState, signOut, type AccountState } from "./account";
 import type { CompanyLogin, CompanyStart } from "./company-login";
 
@@ -12,13 +13,13 @@ export interface AccountIpc {
   /** The bundled or installed ragon, or null. */
   ragon: () => string | null;
   locale: () => string;
-  session: { signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult>; clear(): void };
+  session: { signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult>; wants(): Promise<AdminWants>; adminSignIn(password: string): Promise<AdminSignInResult>; clear(): void };
   companyLogin: CompanyLogin;
 }
 
 export type AccountMessage = { type: string; [field: string]: unknown };
 
-export async function accountMessage(message: AccountMessage, ipc: AccountIpc): Promise<AccountState | SignInResult | CompanyStart | { ok: boolean; message?: string | null }> {
+export async function accountMessage(message: AccountMessage, ipc: AccountIpc): Promise<AccountState | SignInResult | CompanyStart | AdminSignInResult | { wants: AdminWants } | { ok: boolean; message?: string | null }> {
   // The account messages carry a password: the shared policy names their every field (desktopAccount).
   if (POLICY.desktopAccount.has(message.type)) vetDesktopAccount(message);
   switch (message.type) {
@@ -29,6 +30,11 @@ export async function accountMessage(message: AccountMessage, ipc: AccountIpc): 
     }
     case "account/signIn":
       return ipc.session.signIn(ipc.server, message.mode as SignInMode, message.username as string, message.password as string);
+    // Admin's own grant after a restart or a sign-in in the terminal: what it wants, and the password.
+    case "account/adminState":
+      return { wants: await ipc.session.wants() };
+    case "account/adminSignIn":
+      return ipc.session.adminSignIn(message.password as string);
     case "account/companyStart":
       return ipc.companyLogin.start(ipc.server);
     case "account/companyCancel":

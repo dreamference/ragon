@@ -501,6 +501,120 @@ describe("the session and the trust root", () => {
     }
   });
 
+  it("asks for the password once when the app holds the account but no Admin grant, and keeps the grant in memory only", async () => {
+    const { home, auth } = accountFixture();
+    try {
+      const seen: AdminRequest[] = [];
+      const token = jwt("ragon-web");
+      const files = () => fs.readdirSync(home, { recursive: true }).sort();
+      const before = files();
+      const session = new AdminSession(() => home, home, async (request) => {
+        if (request.method === "GET") return { status: 404, body: "" };
+        seen.push(request);
+        return { status: 200, body: JSON.stringify({ access_token: token }) };
+      });
+      expect(await session.wants()).toBe("password");
+      expect(await session.adminSignIn("fixture-password")).toEqual({ ok: true });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        method: "POST", url: "https://primary.example:3100/api/auth/login", ca: CA,
+        headers: { Origin: "https://primary.example:3100" }, body: JSON.stringify({ username, password: "fixture-password" }),
+      });
+      expect(await session.target()).toEqual({ ...TARGET, token });
+      expect(await session.wants()).toBeNull();
+      expect(files()).toEqual(before);
+      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
+      session.clear();
+      expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [{ status: 400, body: '{"error":"invalid_grant"}' }, { ok: false, reason: "password" }],
+    [{ status: 400, body: "{}", headers: { "retry-after": "900" } }, { ok: false, reason: "limited", seconds: 900 }],
+    [{ status: 429, body: "{}", headers: { "retry-after": "42" } }, { ok: false, reason: "limited", seconds: 42 }],
+    [{ status: 502, body: "" }, { ok: false, reason: "unreachable" }],
+    [{ status: 200, body: JSON.stringify({ access_token: jwt("ragon") }) }, { ok: false, reason: "unreachable" }],
+  ])("says why Admin got no grant: %j", async (reply, answer) => {
+    const { home } = accountFixture();
+    try {
+      const session = new AdminSession(() => home, home, async () => reply);
+      expect(await session.adminSignIn("fixture-password")).toEqual(answer);
+      expect(await session.target()).toBeNull();
+      expect(await session.wants()).toBe("password");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for no password, and sends none, without an administrator on a pinned primary", async () => {
+    const { home, auth } = accountFixture();
+    try {
+      const transport = vi.fn<AdminTransport>();
+      transport.mockRejectedValue(new Error("no answer"));
+      const session = new AdminSession(() => home, home, transport);
+      const member = jwt("ragon").split(".")[1];
+      const claims = JSON.parse(Buffer.from(member, "base64url").toString("utf8"));
+      claims["https://api.openai.com/auth"].chatgpt_plan_type = "user";
+      auth.entries[NODE].tokens.access_token = `fixture.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.fixture`;
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+      expect(await session.wants()).toBeNull();
+      expect(await session.adminSignIn("fixture-password")).toEqual({ ok: false, reason: "unreachable" });
+      auth.entries[NODE].tokens.access_token = jwt("ragon");
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+      expect(await session.wants()).toBe("password");
+      fs.rmSync(pinnedCaPath(home, NODE));
+      expect(await session.wants()).toBeNull();
+      expect(await session.adminSignIn("fixture-password")).toEqual({ ok: false, reason: "unreachable" });
+      expect(transport.mock.calls.filter(([request]) => request.body !== null)).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [200, { password: false, company: { issuer: "https://idp.test" }, available: true }, "company"],
+    [200, { password: true, company: { issuer: "https://idp.test" }, available: true }, "password"],
+    [200, { password: false, company: null, available: true }, "password"],
+    [404, {}, "password"],
+  ])("asks a company account without a password for none: %i %j", async (status, methods, wants) => {
+    const { home } = accountFixture();
+    try {
+      const seen: AdminRequest[] = [];
+      const session = new AdminSession(() => home, home, async (request) => {
+        seen.push(request);
+        return { status, body: JSON.stringify(methods) };
+      });
+      expect(await session.wants()).toBe(wants);
+      expect(seen).toEqual([expect.objectContaining({
+        method: "GET", url: "https://primary.example:8000/ragon/v1/users/me/sign-in-methods", ca: CA, body: null,
+        headers: { Authorization: `Bearer ${jwt("ragon")}`, Accept: "application/json" },
+      })]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("drops a grant that ran out, so the page asks for the password again", async () => {
+    const { home } = accountFixture();
+    try {
+      const ending = JSON.parse(Buffer.from(jwt("ragon-web").split(".")[1], "base64url").toString("utf8"));
+      const token = (exp: number) => `fixture.${Buffer.from(JSON.stringify({ ...ending, exp })).toString("base64url")}.fixture`;
+      let next = token(Date.now() / 1000 + 600);
+      const session = new AdminSession(() => home, home, async () => ({ status: 200, body: JSON.stringify({ access_token: next }) }));
+      await session.adminSignIn("fixture-password");
+      expect(await session.target()).not.toBeNull();
+      next = token(Date.now() / 1000 - 1);
+      await session.adminSignIn("fixture-password");
+      expect(await session.target()).toBeNull();
+      expect(await session.wants()).toBe("password");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("takes the CA from the node's entry in the pin store, by the launcher's folder name", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-ca-"));
     try {
