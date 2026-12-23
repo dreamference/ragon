@@ -41,6 +41,7 @@ from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 from dreamference.night_shift.refine_prompt import NIGHT_WRITES, RefinePrompt
 from dreamference.night_shift.strategy_hints import StrategyHints
+from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.service_key import ServiceKey
 from dreamference.runner.codex_installer import ADAPTER_ENV
 from dreamference.runner.safe_git import SafeGit
@@ -85,6 +86,9 @@ REFINE_ENV: Final[str] = "DREAMFERENCE_RAGON_REFINE"
 # What kind of work these requests are, for an engine that picks a drafter by it; no output changes
 # (docs/dev/loop-guard.md).
 WORKLOAD_ENV: Final[str] = "DREAMFERENCE_RAGON_WORKLOAD"
+# Nobody waits for a night's answers: at the primary its requests go after those of people
+# (ragon-rs/src/request_class.rs, specs/DREAMFERENCE_FRONTDOOR.md §2.4).
+CLASS_ENV: Final[str] = "DREAMFERENCE_RAGON_CLASS"
 NIGHT_WORKLOAD: Final[str] = "night"
 TEST_TAIL_LINES: Final[int] = 200
 # The commit's own budget, its hooks included: it may start after the task's deadline has passed.
@@ -979,6 +983,7 @@ class NightShiftTaskRun:
         env["GIT_TERMINAL_PROMPT"] = "0"
         env[REFINE_ENV] = "off"
         env[WORKLOAD_ENV] = NIGHT_WORKLOAD
+        env[CLASS_ENV] = BACKGROUND
         if self.airgapped:
             env[AIRGAPPED_ENV] = self.airgapped
         prompt = getattr(self.settings, "prompt", None)
@@ -1065,6 +1070,7 @@ class NightShiftTaskRun:
             "GIT_TERMINAL_PROMPT": "0",
             REFINE_ENV: "off",
             WORKLOAD_ENV: NIGHT_WORKLOAD,
+            CLASS_ENV: BACKGROUND,
             # Gmail is this node's owner's; a task from another machine is never told about it.
             "DREAMFERENCE_RAGON_GMAIL": "false",
             # The task's own CODEX_HOME is not the owner's: its `ragon` starts no file index over
