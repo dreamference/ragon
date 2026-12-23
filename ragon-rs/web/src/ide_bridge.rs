@@ -524,6 +524,7 @@ mod tests {
         repo_threads: BTreeMap<String, String>,
         repo_full_access: HashSet<String>,
         bridge: bool,
+        browser_switchable: bool,
         workspace: WorkspaceSandbox,
         made: Arc<Mutex<u32>>,
     }
@@ -565,6 +566,9 @@ mod tests {
         }
         fn is_bridge(&self) -> bool {
             self.0.bridge
+        }
+        fn browser_switchable(&self) -> bool {
+            self.0.browser_switchable
         }
         fn work_folder(&self, cwd: &str) -> bool {
             cwd.starts_with("WORK/")
@@ -638,6 +642,7 @@ mod tests {
                 repo_threads: pairs(case, "repoThreads", |v| v.as_str().unwrap().to_string()),
                 repo_full_access: strings(case, "repoFullAccess"),
                 bridge: case.get("bridge").and_then(Value::as_bool).unwrap_or(false),
+                browser_switchable: case.get("browserSwitchable").and_then(Value::as_bool).unwrap_or(false),
                 workspace: WorkspaceSandbox {
                     network_access: flag("networkAccess"),
                     writable_roots: case
