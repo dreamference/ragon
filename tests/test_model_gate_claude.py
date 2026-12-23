@@ -350,6 +350,27 @@ def test_the_conversation_reaches_the_engine_in_its_own_shape(gate):
     assert compat == "ignored=thinking"
 
 
+def test_a_system_message_for_one_turn_is_gone_once_the_user_speaks_again(gate):
+    note = {"role": "system", "content": "Be brief.", "clear_at": "next_user_message"}
+    kept, one = {"role": "system", "content": "Be brief."}, {"role": "user", "content": "one"}
+    said = {"role": "assistant", "content": "Yes."}
+    beta = OLD | {"anthropic-beta": "mid-conversation-system-clear-at-2026-08-21"}
+    for before, engine in (
+        ([one, note], [one, kept]),
+        ([one, note, said, one], [one, said, one]),
+        ([one, note, one], [{"role": "user", "content": "one\n\none"}]),
+        ([one, note | {"clear_at": "never"}, said, one], [one, kept, said, one]),
+        ([one, note | {"clear_at": None}, said, one], [one, kept, said, one]),
+        ([one, said, one, note], [one, said, one, kept]),
+    ):
+        asked, compat = gate.sent(beta, messages=before)
+        assert (asked["messages"], compat) == (engine, "")
+    # A turn that only answers a tool call is a user message too.
+    answer = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a"}]}
+    asked, _ = gate.sent(messages=[one, note, CALL, answer])
+    assert [message["role"] for message in asked["messages"]] == ["user", "assistant", "tool"]
+
+
 def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
     gate.engine.server.owner = "sglang"
     turns = [*ASK["messages"], {"role": "assistant", "content": "The answer is"}]
@@ -508,6 +529,8 @@ BAD = [
     ({"messages": [{"role": "user", "content": [{"type": "document"}]}]}, "document.source"),
     ({"system": 4}, "system"),
     ({"system": [{"type": "image"}]}, "system"),
+    ({"messages": [USER, {"role": "system", "content": "a", "clear_at": "now"}]}, "1.clear_at"),
+    ({"messages": [USER | {"clear_at": "never"}]}, "messages.0.clear_at"),
     ({"stop_sequences": "x"}, "stop_sequences"),
     ({"stop_sequences": [" "]}, "stop_sequences"),
     ({"temperature": 1.5}, "temperature"),

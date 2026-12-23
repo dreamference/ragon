@@ -125,7 +125,11 @@ IDLE_TOOL_FIELDS: Final[tuple[str, ...]] = (
 # Fields without effect of a tool call, of its result and of a system message in the conversation.
 IDLE_CALL_FIELDS: Final[tuple[str, ...]] = (CACHE_CONTROL, "caller", "toolset_name")
 IDLE_RESULT_FIELDS: Final[tuple[str, ...]] = (CACHE_CONTROL, "status", "toolset_name")
-IDLE_SYSTEM_FIELDS: Final[tuple[str, ...]] = ("clear_at", "output_config")
+IDLE_SYSTEM_FIELDS: Final[tuple[str, ...]] = ("output_config",)
+# How long a system message in the conversation counts: always, or until the user speaks again.
+CLEAR_AT: Final[str] = "clear_at"
+NEXT_USER_MESSAGE: Final[str] = "next_user_message"
+CLEAR_TIMES: Final[tuple[str, ...]] = ("never", NEXT_USER_MESSAGE)
 INPUT_EXAMPLES: Final[str] = "input_examples"
 CUSTOM_TOOL: Final[str] = "custom"
 BASE64: Final[str] = "base64"
@@ -635,8 +639,17 @@ class ModelGateClaude:
     def merged(
         cls, messages: list[Any], notes: ClaudeNotes
     ) -> list[tuple[str, list[dict[str, Any]], str]]:
-        """Each turn's role, blocks and place, neighbouring turns of one role joined as the API does."""
+        """Each turn's role, blocks and place, neighbouring turns of one role joined as the API does.
+
+        A system message that counts until the user speaks again is left out once the user has.
+        """
         out: list[tuple[str, list[dict[str, Any]], str]] = []
+        users = [
+            index
+            for index, message in enumerate(messages)
+            if isinstance(message, dict) and message.get("role") == ROLE_USER
+        ]
+        spoken = users[-1] if users else -1
         for index, message in enumerate(messages):
             where = f"messages.{index}"
             if not isinstance(message, dict):
@@ -650,11 +663,25 @@ class ModelGateClaude:
             blocks = cls.blocks(message.get("content"), f"{where}.content")
             if not blocks and index < len(messages) - 1:
                 raise ClaudeError(INVALID, f"{where}: all messages must have non-empty content")
+            if cls.clear_at(message, where) == NEXT_USER_MESSAGE and index < spoken:
+                continue
             if out and out[-1][0] == role:
                 out[-1][1].extend(blocks)
             else:
                 out.append((str(role), list(blocks), where))
         return out
+
+    @classmethod
+    def clear_at(cls, message: dict[str, Any], where: str) -> str:
+        """When a message stops to count; only a system message may say so."""
+        value = message.get(CLEAR_AT)
+        if value is None:
+            return CLEAR_TIMES[0]
+        if message["role"] != ROLE_SYSTEM:
+            raise ClaudeError(INVALID, f"{where}.{CLEAR_AT}: only allowed on a system message")
+        if value not in CLEAR_TIMES:
+            raise ClaudeError(INVALID, f"{where}.{CLEAR_AT}: expected {' or '.join(CLEAR_TIMES)}")
+        return str(value)
 
     @classmethod
     def check_user(cls, blocks: list[dict[str, Any]], where: str, version: str) -> None:

@@ -450,6 +450,7 @@ def claude_beta_state(beta):
         "web-search-",
         "output-300k-",
         "effort-",
+        "mid-conversation-system-clear-at-",
     )
     return PARTLY if beta.startswith(mapped) else UNSUPPORTED
 
