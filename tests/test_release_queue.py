@@ -212,6 +212,18 @@ class ReleaseQueueAuditTests(unittest.TestCase):
             check=False,
         )
 
+    def commit_register(self, text, message):
+        (self.repo / "tests/known_bugs.txt").write_text(text, encoding="utf-8")
+        self.git("add", "tests")
+        self.git("commit", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def branch_with(self, name, start, *picks):
+        self.git("switch", "-c", name, start)
+        self.git("commit", "--allow-empty", "-m", f"Work on {name}")
+        for pick in picks:
+            self.git("cherry-pick", "--allow-empty", "--keep-redundant-commits", pick)
+
     def test_known_bug_check_refuses_an_entry_restored_by_union(self):
         register = self.repo / "tests/known_bugs.txt"
         register.parent.mkdir()
@@ -313,18 +325,7 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         keep = "8 tests/sample.py::test_keep\n"
         more = "9 tests/sample.py::test_more\n"
 
-        def commit(text, message):
-            register.write_text(text, encoding="utf-8")
-            self.git("add", "tests")
-            self.git("commit", "--allow-empty", "-m", message)
-            return self.git("rev-parse", "HEAD")
-
-        def branch(name, start, *picks):
-            self.git("switch", "-c", name, start)
-            self.git("commit", "--allow-empty", "-m", f"Work on {name}")
-            for pick in picks:
-                self.git("cherry-pick", "--allow-empty", "--keep-redundant-commits", pick)
-
+        commit, branch = self.commit_register, self.branch_with
         base = commit(row + keep, "Register the marked tests")
         branch("released", base)
         first = commit(keep, "Drop the row")
@@ -361,18 +362,65 @@ class ReleaseQueueAuditTests(unittest.TestCase):
         self.git("merge", "--no-ff", "--no-commit", "-s", "ours", "aside")
         dropped = commit(keep, "Merge and drop the row")
 
+        # The same fix again, after a merge commit revived the row, is still one fix.
+        branch("revived", first)
+        self.git("merge", "--no-ff", "--no-commit", "-s", "ours", "aside")
+        commit(row + keep, "Merge and revive the row")
+        self.git("cherry-pick", first)
+        reapplied = self.git("rev-parse", "HEAD")
+
         cases = (
             ("an older renewal comes in", released, obsolete, 1),
             ("an older renewal is on the target", obsolete, released, 1),
             ("a renewal after a fix of its own", first, own, 1),
             ("a renewal that knows both fixes", released, informed, 0),
             ("one fix on two ways", both_ways, renewed, 0),
+            ("one fix twice in a row", reapplied, renewed, 0),
             ("dropped by a merge", dropped, renewed, 1),
         )
         for name, target, incoming, code in cases:
             with self.subTest(name):
                 got = self.check_known_bugs(base, target, incoming, "replayed")
                 self.assertEqual(got.returncode, code, got.stderr)
+                self.assertEqual("restored a removed" in got.stderr, bool(code), got.stderr)
+
+    def test_known_bug_check_counts_a_fix_series_on_parallel_paths_once(self):
+        """Copies of a whole fix series on two merge paths are one series (#1499)."""
+        (self.repo / "tests").mkdir()
+        row, keep = "7 tests/sample.py::test_old\n", "8 tests/sample.py::test_keep\n"
+        base = self.commit_register(row + keep, "Register the marked tests")
+        drop, mark = (keep, "Drop the row"), (row + keep, "Mark the test again")
+        cases = (
+            ("two-titles", (drop, mark, (keep, "Drop the row again")), ()),
+            ("one-title", (drop, mark, drop), ()),
+            ("more-after-the-merge", (drop, mark, drop), (mark, drop)),
+        )
+        for case, before, after in cases:
+            with self.subTest(case):
+                self.check_parallel_series(case, base, before, after)
+
+    def check_parallel_series(self, case, base, before, after):
+        """Merge a copy of the series, then replay a branch that knows all of it and one that does not."""
+        more = "9 tests/sample.py::test_more\n"
+        self.branch_with(case, base)
+        series = [self.commit_register(*edit) for edit in before]
+        self.branch_with(f"{case}-copy", base, *series)
+        self.git("switch", case)
+        self.git("merge", "--no-ff", "-m", "Merge the copy", f"{case}-copy")
+        series += [self.commit_register(*edit) for edit in after]
+        released = self.git("rev-parse", "HEAD")
+
+        for name, picks, code in (("informed", series, 0), ("obsolete", series[:-1], 1)):
+            self.branch_with(f"{case}-{name}", base, *picks)
+            row = self.git("show", f"{base}:tests/known_bugs.txt") + "\n"
+            incoming = self.commit_register(row + more, "Mark the test for one more fault")
+            self.git("switch", "-c", f"{case}-{name}-replayed", incoming)
+            self.git("rebase", "--onto", released, base)
+            self.git("merge-base", "--is-ancestor", released, "HEAD")
+            self.assertIn(row.splitlines()[0], self.git("show", "HEAD:tests/known_bugs.txt"))
+            for sides in ((released, incoming), (incoming, released)):
+                got = self.check_known_bugs(base, *sides, "HEAD")
+                self.assertEqual(got.returncode, code, f"{name}: {got.stderr}")
                 self.assertEqual("restored a removed" in got.stderr, bool(code), got.stderr)
 
     def test_known_bug_check_refuses_an_unreadable_result(self):
