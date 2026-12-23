@@ -104,6 +104,7 @@ jobs:
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_night_slash.py -q -rs
       # Trackers #878, #879 and #895: the client's own `cloud diff` and `cloud apply` take the chosen one of two attempts, or the first.
       - name: Cloud attempts through the built client (trackers 878, 879, 895)
+        id: cloud-attempts
         continue-on-error: true
         run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_cloud_attempts.py -q -rs
       # b-desk-03, tracker #45: desk check renders real office files with LibreOffice.
