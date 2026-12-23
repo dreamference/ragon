@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -93,8 +94,8 @@ def test_curl(primary):
         (
             "openai",
             "openai",
-            "import httpx, openai; openai.OpenAI(api_key='x', base_url='{base}', max_retries=0)"
-            ".get('/ragon/v1/info', cast_to=httpx.Response).raise_for_status()",
+            "import openai; openai.OpenAI(api_key='x', base_url='{base}', max_retries=0)"
+            ".get('/ragon/v1/info', cast_to=str)",
         ),
     ],
 )
@@ -118,6 +119,15 @@ def test_git(primary):
     address, folder = primary
     program = f"git ls-remote {address}/repository.git"
     check(LINES["git"].replace("{web}", address), program, folder)
+
+
+def test_the_authority_passes_the_strict_checks_of_newer_pythons(primary):
+    """Python 3.13 sets `VERIFY_X509_STRICT` by default; requests and the OpenAI client inherit it."""
+    address, folder = primary
+    context = ssl.create_default_context(cafile=folder / "ragon-ca.pem")
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
+    with urllib.request.urlopen(f"{address}/ragon/v1/info", context=context, timeout=30) as reply:
+        assert reply.read() == b"ready"
 
 
 def test_the_system_store_lines_name_the_download():
