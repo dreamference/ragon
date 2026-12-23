@@ -509,16 +509,25 @@ mod tests {
         };
         let line = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload}).to_string();
         let rollout = home.path().join("rollout.jsonl");
-        let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": home.path()}).to_string();
+        let after = |id: &str, lines: &[String]| {
+            std::fs::write(&rollout, lines.join("\n")).unwrap();
+            let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": home.path(), "tool_use_id": id}).to_string();
+            assert_eq!(answer_hook(ragon_advise::Event::PostToolUse, &input, &env, None, &discover), None);
+            browses.get()
+        };
         let mut lines = Vec::new();
         for (run, expected) in [(1, 0), (2, 0), (3, 1)] {
             let id = format!("c{run}");
             lines.push(line(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"})));
+            // At a command's own hook only this record says how it ended.
+            let ended = serde_json::json!({"type": "CommandExecution", "id": id, "exit_code": 1, "aggregated_output": "FAILED"});
+            lines.push(serde_json::json!({"type": "event_msg", "payload": {"type": "item_completed", "item": ended}}).to_string());
+            assert_eq!(after(&id, &lines), expected, "after failure {run}");
             lines.push(line(serde_json::json!({"type": "function_call_output", "call_id": id, "output": "Process exited with code 1\nOutput:\nFAILED"})));
-            std::fs::write(&rollout, lines.join("\n")).unwrap();
-            assert_eq!(answer_hook(ragon_advise::Event::PostToolUse, &input, &env, None, &discover), None);
-            assert_eq!(browses.get(), expected, "after failure {run}");
         }
+        // A tool that succeeds afterwards is no reason to look again.
+        lines.push(line(serde_json::json!({"type": "function_call", "name": "read_page", "call_id": "m0", "arguments": "{\"page\":1}"})));
+        assert_eq!(after("m0", &lines), 1);
     }
 
     #[test]

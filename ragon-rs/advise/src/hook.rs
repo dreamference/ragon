@@ -452,10 +452,14 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         state.commands.remove(&key);
     }
 
+    // Codex runs this hook after every tool. Only the event of the failed command itself is about the
+    // failure: a tool that succeeds after it neither searches for the node nor asks.
+    let own_command = matches!(items.last(), Some(Item::Command { id, .. }) if data["tool_use_id"].as_str() == Some(id.as_str()));
+
     let captured_diff = std::cell::OnceCell::new();
     let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
     let (kind, consult_kind, round, question, event_name) = match event {
-        Event::PostToolUse => match gate::stuck(&items, &state) {
+        Event::PostToolUse => match gate::stuck(&items, &state).filter(|_| own_command) {
             Some(Consult::Stuck { key, round, prior }) => {
                 let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
@@ -496,20 +500,10 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
 
     let mut found = env.clone();
     if let Some(find) = find {
-        // One failure, one search. Codex runs this hook for every tool, and writes a command's output to
-        // the transcript only after the command's own hook: the failure is first seen at a later call,
-        // and stays the last item through every call that is not a command (an MCP read). Those calls
-        // must not each pay for a search; the next command that fails is a new item.
-        let searched = event == Event::PostToolUse && state.searched_at == items.len();
-        if !searched {
-            find(&mut found);
-        }
+        find(&mut found);
         // As in `run_hook`: with no switch and no node nothing was asked, so no consult is recorded and
         // the next failure asks again (ADV-N2). A retry seen above is kept, or it would count twice.
-        if searched || (found.deadline.is_none() && found.url.is_none()) {
-            if event == Event::PostToolUse {
-                state.searched_at = items.len();
-            }
+        if found.deadline.is_none() && found.url.is_none() {
             if state != initial {
                 store.save(&session, &state);
             }

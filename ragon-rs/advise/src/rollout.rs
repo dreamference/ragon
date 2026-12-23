@@ -82,10 +82,15 @@ pub fn parse(rollout: &str) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for line in rollout.lines() {
         let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
-        if record["type"].as_str() != Some("response_item") {
-            continue;
-        }
         let payload = &record["payload"];
+        match record["type"].as_str() {
+            Some("response_item") => {}
+            Some("event_msg") => {
+                end_command(&mut items, payload);
+                continue;
+            }
+            _ => continue,
+        }
         let id = payload["call_id"].as_str().unwrap_or_default().to_string();
         match payload["type"].as_str() {
             Some("message") => {
@@ -134,6 +139,24 @@ pub fn parse(rollout: &str) -> Vec<Item> {
         }
     }
     items
+}
+
+/// Gives a command its result from the record Codex writes as the command ends (`item_completed`). The
+/// output for the model is written only after the command's own PostToolUse hook, so during that hook
+/// this record alone says how the command ended.
+fn end_command(items: &mut [Item], payload: &Value) {
+    let done = &payload["item"];
+    let (Some("item_completed"), Some("CommandExecution")) = (payload["type"].as_str(), done["type"].as_str()) else { return };
+    let (Some(id), Some(code)) = (done["id"].as_str(), done["exit_code"].as_i64()) else { return };
+    for item in items.iter_mut().rev() {
+        if let Item::Command { id: call, output, .. } = item
+            && *call == id
+        {
+            let text = done["aggregated_output"].as_str().unwrap_or_default();
+            output.get_or_insert_with(|| format!("Process exited with code {code}\nOutput:\n{text}"));
+            break;
+        }
+    }
 }
 
 /// Index of the turn's first item: the last user message (0 when there is none).

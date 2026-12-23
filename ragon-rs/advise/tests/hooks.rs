@@ -41,6 +41,12 @@ fn output(id: &str, code: i64, text: &str) -> String {
         "output": format!("Process exited with code {code}\nOutput:\n{text}")}})
     .to_string()
 }
+/// What Codex records as a command ends, before the command's hook runs.
+fn ended(id: &str, code: i64, text: &str) -> String {
+    json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "id": id,
+        "command": ["bash", "-lc", "x"], "status": if code == 0 { "completed" } else { "failed" }, "aggregated_output": text, "exit_code": code}}})
+    .to_string()
+}
 fn patch(file: &str) -> String {
     json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "p",
         "input": format!("*** Begin Patch\n*** Update File: {file}\n@@\n-a\n+b\n*** End Patch")}})
@@ -60,10 +66,17 @@ fn failing_rollout(fails: usize) -> Vec<String> {
     lines
 }
 
+/// The call that ran last: the one Codex runs the hook for.
+fn last_call(lines: &[String]) -> Value {
+    let records = lines.iter().rev().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let calls = records.filter(|record| record["payload"]["type"] == "function_call");
+    calls.map(|record| record["payload"]["call_id"].clone()).next().unwrap_or(Value::Null)
+}
+
 fn hook(b: &Box_, event: Event, lines: &[String], active: bool) -> Option<String> {
     let path = b.dir.join("rollout.jsonl");
     std::fs::write(&path, lines.join("\n")).unwrap();
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "stop_hook_active": active});
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "stop_hook_active": active, "tool_use_id": last_call(lines)});
     run_hook(event, &input.to_string(), &b.env, &|_, _| "ledger: src/parser.py changed".to_string())
 }
 
@@ -90,7 +103,7 @@ fn oversized_rollout_skips_even_when_the_prefix_would_trigger_a_consult() {
     writeln!(file, "{}", failing_rollout(3).join("\n")).unwrap();
     file.set_len(16 * 1024 * 1024 + 1).unwrap();
     drop(file);
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir});
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"});
 
     for event in [Event::PostToolUse, Event::PostToolUse, Event::Stop] {
         assert_eq!(run_hook(event, &input.to_string(), &b.env, &|_, _| String::new()), None);
@@ -584,15 +597,15 @@ fn the_node_is_looked_for_only_when_a_consult_is_due_and_then_asked() {
         env.url = Some(stub.url());
     };
     let path = b.dir.join("rollout.jsonl");
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let input = |failures: usize| json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": format!("c{}", failures - 1)}).to_string();
     for (failures, expected) in [(1, 0), (2, 0), (3, 1)] {
         std::fs::write(&path, failing_rollout(failures).join("\n")).unwrap();
-        run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new());
+        run_hook_finding(Event::PostToolUse, &input(failures), &unknown, &find, &|_, _| String::new());
         assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (expected, expected), "after {failures} failures");
     }
     unknown.level = ragon_advise::hook::Level::Off;
     std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
-    assert_eq!(run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new()), None);
+    assert_eq!(run_hook_finding(Event::PostToolUse, &input(4), &unknown, &find, &|_, _| String::new()), None);
     assert_eq!(searches.load(Ordering::SeqCst), 1);
 }
 
@@ -606,23 +619,22 @@ fn a_search_that_finds_no_node_records_no_consult_and_the_next_failure_asks() {
     unknown.url = None;
     let path = b.dir.join("rollout.jsonl");
     std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let input = |failures: usize| json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": format!("c{}", failures - 1)}).to_string();
     let none = |_: &mut Env| {};
-    assert_eq!(run_hook_finding(Event::PostToolUse, &input, &unknown, &none, &|_, _| String::new()), None);
-    let state = ragon_advise::store::Store::new(&b.dir.join("advisor")).load("s1").unwrap();
-    assert_eq!((state.consult_at, state.commands.len(), state.pending), (0, 0, None));
-    assert!(!b.dir.join("advisor/calls.jsonl").exists());
+    assert_eq!(run_hook_finding(Event::PostToolUse, &input(3), &unknown, &none, &|_, _| String::new()), None);
+    assert!(!b.dir.join("advisor").exists());
     std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
     let find = |env: &mut Env| env.url = Some(stub.url());
-    assert!(run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new()).is_some());
+    assert!(run_hook_finding(Event::PostToolUse, &input(4), &unknown, &find, &|_, _| String::new()).is_some());
     assert_eq!(stub.completions(), 1);
 }
 
-/// Codex runs the hook after every tool. The transcript then holds the call that just ran without its
-/// output, and an MCP call is no item at all, so an old failure stays the last one. With the node
-/// offline it is searched for once, however many other tools follow, and each new failure once.
+/// Codex runs the hook after every tool, and a command's result for the model is written after its own
+/// hook: until then only the `item_completed` record says how it ended. With the node offline each
+/// failure is searched for once, at its own event; a tool that succeeds after it searches for nothing,
+/// and asks nothing once the node is back.
 #[test]
-fn a_failure_is_searched_for_once_whatever_tools_run_after_it() {
+fn a_tool_that_succeeds_starts_no_search_for_an_older_failure() {
     let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
     let b = session_box(&stub);
     let mut unknown = b.env.clone();
@@ -644,27 +656,38 @@ fn a_failure_is_searched_for_once_whatever_tools_run_after_it() {
         "namespace": "mcp__docs", "call_id": id, "arguments": "{\"page\":1}"}}).to_string();
     let answer = |id: &str| json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": id, "output": "text"}}).to_string();
 
-    // The third failing run's own event: its output is not in the transcript yet.
+    // A failing run whose end is not recorded yet: nothing says that it failed.
     let mut lines = failing_rollout(3);
     let result = lines.pop().unwrap();
     assert_eq!(after("c2", "Bash", json!("FAILED"), &lines), None);
     assert_eq!(searches.load(Ordering::SeqCst), 0);
+    // Reads that succeed after three failures: no search, whether the node is offline or back.
     lines.push(result);
-    // Three reads that succeed: the failure is looked up at the first and not again.
-    for id in ["m0", "m1", "m2"] {
+    for (id, back) in [("m0", false), ("m1", false), ("m2", true)] {
+        online.set(back);
         lines.push(read(id));
         assert_eq!(after(id, "mcp__docs__read_page", json!({"isError": false}), &lines), None);
         lines.push(answer(id));
-        assert_eq!(searches.load(Ordering::SeqCst), 1, "after {id}");
+        assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (0, 0), "after {id}");
     }
-    // The node is back. Another read still does not search; the next failing run does, and it is asked.
-    online.set(true);
-    lines.push(read("m3"));
+    // A command that succeeds is no reason either.
+    lines.extend([call("ls", "ls"), ended("ls", 0, "src")]);
+    assert_eq!(after("ls", "Bash", json!("src"), &lines), None);
+    lines.push(output("ls", 0, "src"));
+    assert_eq!(searches.load(Ordering::SeqCst), 0);
+    // The next failing run is searched for at its own event, and not again at a read after it.
+    online.set(false);
+    lines.extend([call("c3", "pytest tests/test_parser.py"), ended("c3", 1, "FAILED")]);
+    assert_eq!(after("c3", "Bash", json!("FAILED"), &lines), None);
+    lines.extend([output("c3", 1, "FAILED"), read("m3")]);
     assert_eq!(after("m3", "mcp__docs__read_page", json!({"isError": false}), &lines), None);
     assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (1, 0));
-    lines.extend([answer("m3"), call("c3", "pytest tests/test_parser.py"), output("c3", 1, "FAILED"), read("m4")]);
-    assert!(after("m4", "mcp__docs__read_page", json!({"isError": false}), &lines).is_some());
+    // The node is back: the next failure is asked about, with the output it has so far only in the record.
+    online.set(true);
+    lines.extend([answer("m3"), call("c4", "pytest tests/test_parser.py"), ended("c4", 1, "FAILED on line 7")]);
+    assert!(after("c4", "Bash", json!("FAILED on line 7"), &lines).is_some());
     assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (2, 1));
+    assert!(stub.requests().iter().any(|request| request.body.contains("FAILED on line 7")));
 }
 
 /// With the time limit on, the user is told that the advisor did not answer, node or no node.
@@ -677,7 +700,7 @@ fn a_search_that_finds_no_node_is_still_reported_with_the_time_limit_on() {
     unknown.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), Instant::now());
     let path = b.dir.join("rollout.jsonl");
     std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"}).to_string();
     let told = run_hook_finding(Event::PostToolUse, &input, &unknown, &|_| {}, &|_, _| String::new()).unwrap();
     assert!(told.contains("The advisor did not answer"), "{told}");
 }
@@ -692,7 +715,7 @@ fn nothing_goes_wrong_when_the_advisor_is_absent_off_or_the_input_is_bad() {
     none.url = None;
     let path = b.dir.join("r.jsonl");
     std::fs::write(&path, lines.join("\n")).unwrap();
-    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": "c2"}).to_string();
     let started = Instant::now();
     assert_eq!(run_hook(Event::PostToolUse, &input, &none, &|_, _| String::new()), None);
     assert!(started.elapsed() < Duration::from_millis(500));
