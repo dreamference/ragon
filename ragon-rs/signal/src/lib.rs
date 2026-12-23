@@ -27,6 +27,7 @@ mod sidecar;
 mod native_link;
 pub mod setup;
 pub mod state;
+pub mod strangers;
 pub mod timing;
 pub mod unit;
 
