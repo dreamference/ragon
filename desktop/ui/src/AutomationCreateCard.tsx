@@ -1,9 +1,9 @@
 // Confirmation card shown before `codex_app.automation_update` writes a new automation in a
 // desktop or web thread (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5): shows the name, schedule,
 // projects, prompt and resolved unattended permissions with upstream's `workspace-write` + `rules/`
-// advice before any file is written.
+// advice before any file is written. Where nothing would run it, the card says so and offers no save.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import * as bridge from "./bridge";
 import { mutationRequest, parseAutomationCall, resolvedAutomationPermissions, toolReply } from "./automationtool";
@@ -21,6 +21,12 @@ export function AutomationCreateCard(props: AutomationCreateCardProps) {
   const { params, defaultCwd, airgappedOn, userConfig, requirements, onAnswer } = props;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notRun, setNotRun] = useState<string | null>(null);
+  useEffect(() => {
+    let shown = true;
+    void bridge.automations.notRunHere().then((why) => { if (shown) setNotRun(why); });
+    return () => { shown = false; };
+  }, []);
 
   const threadId = typeof params.threadId === "string" ? params.threadId : null;
   const parsed = parseAutomationCall(params.arguments, threadId, defaultCwd, null);
@@ -70,18 +76,23 @@ export function AutomationCreateCard(props: AutomationCreateCardProps) {
         Permissions: <code>{permissions.sandbox}</code> · approval <code>{permissions.approval}</code>. {permissions.advice}
         {permissions.skippedAirgapped ? " Airgapped is on: full-access runs are skipped while /airgapped is on." : ""}
       </p>
+      {notRun ? <p className="warn" role="alert">This automation cannot be created here. {notRun}</p> : null}
       {error ? (
         <p className="warn" role="alert">
           {error}
         </p>
       ) : null}
       <div className="buttons">
-        <button className="primary" disabled={busy} onClick={() => void confirm()}>
-          {busy ? "Creating…" : "Create automation"}
-        </button>
-        <button disabled={busy} onClick={() => onAnswer(toolReply(false, "The user declined to create the scheduled automation."))}>
-          Decline
-        </button>
+        {notRun ? <button onClick={() => onAnswer(toolReply(false, `The automation was not saved. ${notRun}`))}>Dismiss</button> : (
+          <>
+            <button className="primary" disabled={busy} onClick={() => void confirm()}>
+              {busy ? "Creating…" : "Create automation"}
+            </button>
+            <button disabled={busy} onClick={() => onAnswer(toolReply(false, "The user declined to create the scheduled automation."))}>
+              Decline
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

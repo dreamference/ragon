@@ -164,6 +164,45 @@ impl Outcome {
     }
 }
 
+/// The model a node serves its Claude clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeModel {
+    pub id: String,
+    /// Its context in tokens, when the node says it.
+    pub window: Option<u64>,
+}
+
+/// What a node says when a Claude client asks for its model ([`Primary::claude_model`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    Model(ClaudeModel),
+    /// The key is not accepted.
+    Refused,
+    /// The node answers, but not as Claude's API: its switch is off, or it is older.
+    NotServed,
+    Failed(String),
+}
+
+/// Reads the answer to `GET /v1/models` with Claude's version header; the first entry is the
+/// node's default model.
+pub fn probe_answer(status: u16, body: &str) -> Probe {
+    let json: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    match status {
+        200 => {}
+        401 => return Probe::Refused,
+        404 => return Probe::NotServed,
+        _ => {
+            let said = json.pointer("/error/message").and_then(Value::as_str).map(|text| format!(": {text}")).unwrap_or_default();
+            return Probe::Failed(format!("it answered {status}{said}"));
+        }
+    }
+    let first = json.pointer("/data/0").unwrap_or(&Value::Null);
+    match first["id"].as_str() {
+        Some(id) if first["type"] == "model" => Probe::Model(ClaudeModel { id: id.to_string(), window: first["max_input_tokens"].as_u64() }),
+        _ => Probe::NotServed,
+    }
+}
+
 /// A connection to the node's gate: where to ask, whom to trust and which entry is ours.
 pub struct Primary {
     /// The gate's base URL, without a trailing slash.
@@ -422,6 +461,67 @@ impl Primary {
             .or_else(|| super::api_key(std::env::var("RAGON_API_KEY").ok().as_deref(), std::env::var("OPENAI_API_KEY").ok().as_deref()))
     }
 
+    /// The key stored for this primary by `ragon login --with-api-key`, when there is no session.
+    pub fn stored_key(&self) -> Option<String> {
+        let entry = self.entry()?;
+        let text = |pointer: &str| entry.pointer(pointer).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        if text("/tokens/access_token").is_some() { None } else { text("/OPENAI_API_KEY") }
+    }
+
+    /// The signed-in user's access token, renewed when the gate no longer takes it.
+    pub async fn session_token(&self) -> Option<String> {
+        let response = self.authed(reqwest::Method::GET, "/ragon/v1/users/me").await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        self.entry()?.pointer("/tokens/access_token")?.as_str().filter(|v| !v.is_empty()).map(str::to_string)
+    }
+
+    /// Makes a key of the signed-in user's; `None` when a live key has that name already.
+    ///
+    /// # Errors
+    /// The gate cannot be reached or refuses.
+    pub async fn new_key(&self, name: &str) -> anyhow::Result<Option<String>> {
+        let response = self.authed_json(reqwest::Method::POST, "/ragon/v1/users/me/keys", Some(json!({ "name": name }))).await?;
+        let status = response.status().as_u16();
+        let json: Value = response.json().await.unwrap_or(Value::Null);
+        if status == 409 {
+            return Ok(None);
+        }
+        match json.get("key").and_then(Value::as_str) {
+            Some(key) if status == 200 => Ok(Some(key.to_string())),
+            _ => bail!("{} did not make a key: it answered {status}.", self.primary_name()),
+        }
+    }
+
+    /// Asks the node for its model with KEY, as a Claude client does. The node lists its model for
+    /// any key, so an empty message, which it checks the key of and then turns down, asks about KEY.
+    ///
+    /// # Errors
+    /// The gate cannot be reached.
+    pub async fn claude_model(&self, key: &str) -> anyhow::Result<Probe> {
+        let ask = |request: reqwest::RequestBuilder| request.bearer_auth(key).header("anthropic-version", "2023-06-01").send();
+        let response = ask(self.client.get(format!("{}/v1/models", self.gate))).await.map_err(http_error)?;
+        let status = response.status().as_u16();
+        let found = probe_answer(status, &response.text().await.unwrap_or_default());
+        if !matches!(found, Probe::Model(_)) {
+            return Ok(found);
+        }
+        let empty = self.client.post(format!("{}/v1/messages", self.gate)).json(&json!({}));
+        let refused = ask(empty).await.map_err(http_error)?.status() == reqwest::StatusCode::UNAUTHORIZED;
+        Ok(if refused { Probe::Refused } else { found })
+    }
+
+    /// The file with the CA this connection trusts, for a client that needs it too.
+    pub fn ca_file(&self) -> Option<PathBuf> {
+        if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(&self.gate)) {
+            return Some(bound.ca_path);
+        }
+        self.ca_pem.as_ref()?;
+        let path = pin::path(&self.home, self.verified_node_id.as_deref()?);
+        path.is_file().then_some(path)
+    }
+
     async fn refresh(&self) -> bool {
         let Some(mut entry) = self.entry() else { return false };
         let Some(refresh) = entry.pointer("/tokens/refresh_token").and_then(Value::as_str).map(str::to_string) else { return false };
@@ -592,7 +692,7 @@ enum Me {
     Unreachable,
 }
 
-fn machine_name() -> String {
+pub(crate) fn machine_name() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())

@@ -194,7 +194,7 @@ choose(r):
 - **R26 (user cap).** No request is sent that would give its user more than `K` running sessions. [A19]
 - **R27 (repeatable).** The same events in the same order, with the same clock, give the same decisions. (Needed for A79, a policy precise enough for a paper.)
 
-In the MVP all nodes count as equal in speed if speed weighting slips. [A65] The full behaviour is in §3.
+Rule 3 weights the load with the speed reading of the self-test: the smallest `(L(n) + 1) / v(n)`. [A8, OP42] A node without a reading counts as fast as the slowest one that has one; nodes of equal speed, and nodes that all have no reading, are placed by `L(n)` as in §2.4.2.
 
 #### 2.4.6 The queue as users see it
 

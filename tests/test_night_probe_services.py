@@ -38,10 +38,12 @@ def unit_command_lines() -> list[list[str]]:
     return lines
 
 
-def test_every_launcher_subcommand_is_no_session():
+def test_every_launcher_subcommand_but_the_terminal_client_is_no_session():
     found = launcher_subcommands()
     assert {"app", "apps", "automations", "chat", "signal", "web", "node", "night"} <= found
-    assert sorted(found - NON_INTERACTIVE) == []
+    # `ragon claude` opens the user's terminal client: a person's session, which a night run waits for.
+    assert sorted(found - NON_INTERACTIVE) == ["claude"]
+    assert NightShiftHost.is_interactive(["claude"])
 
 
 def test_the_units_command_lines_are_found():

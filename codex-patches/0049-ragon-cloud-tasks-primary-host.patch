@@ -16,6 +16,13 @@ diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
 diff --git a/codex-rs/cloud-tasks/src/util.rs b/codex-rs/cloud-tasks/src/util.rs
 --- a/codex-rs/cloud-tasks/src/util.rs
 +++ b/codex-rs/cloud-tasks/src/util.rs
+@@ -21,5 +21,5 @@ pub fn append_error_log(message: impl AsRef<str>) {
+         .create(true)
+         .append(true)
+-        .open("error.log")
++        .open(std::env::var("CODEX_HOME").unwrap_or_default() + "/cloud-tasks.log")
+     {
+         use std::io::Write as _;
 @@ -33,48 +33,7 @@ pub fn append_error_log(message: impl AsRef<str>) {
  pub fn normalize_base_url(input: &str) -> String {
 -    let mut base_url = input.to_string();
@@ -73,3 +80,13 @@ diff --git a/codex-rs/cloud-tasks/src/util.rs b/codex-rs/cloud-tasks/src/util.rs
 +    let base = std::env::var("CODEX_CLOUD_TASKS_BASE_URL").ok().and_then(|u| validate_chatgpt_base_url(&u).ok());
 +    if let Some(am) = load_auth_manager(base).await.0
          && let Some(auth) = am.auth().await
+diff --git a/codex-rs/cloud-tasks-client/src/http.rs b/codex-rs/cloud-tasks-client/src/http.rs
+--- a/codex-rs/cloud-tasks-client/src/http.rs
++++ b/codex-rs/cloud-tasks-client/src/http.rs
+@@ -914,5 +914,5 @@ fn append_error_log(message: &str) {
+         .create(true)
+         .append(true)
+-        .open("error.log")
++        .open(std::env::var("CODEX_HOME").unwrap_or_default() + "/cloud-tasks.log")
+     {
+         use std::io::Write as _;

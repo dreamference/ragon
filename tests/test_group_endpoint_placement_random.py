@@ -578,3 +578,12 @@ def test_a_backlog_leaves_in_the_order_of_the_positions(limits: PlacementLimits)
     while len(left) < len(ids):
         left.append(driver.policy.end(left[-1]).sent[0].request_id)
     assert left == [places[n] for n in range(1, 41)]
+
+
+def test_op42_equal_speeds_change_no_decision() -> None:
+    for run in runs():
+        plain, equal = Driver(run.k, run.limits), Driver(run.k, run.limits)
+        for event, step, _ in run.log:
+            for node in ("p", "n0", "n1", "n2"):
+                equal.policy.set_speed(node, 33.3)
+            assert plain.apply(event) == equal.apply(event) == step, f"seed={run.seed} {event}"

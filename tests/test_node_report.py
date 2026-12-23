@@ -129,10 +129,21 @@ class Engine:
         return None
 
 
+# Keeps each port of `_free_port` from the tests that run beside this one.
+RESERVED = []
+
+
 def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port that nobody listens on. On Linux no other test gets it before its server starts."""
+    kept = socket.socket()
+    if sys.platform == "linux":  # a server that sets SO_REUSEADDR too may still listen there
+        kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        RESERVED.append(kept)
+    kept.bind(("127.0.0.1", 0))
+    port = kept.getsockname()[1]
+    if sys.platform != "linux":
+        kept.close()
+    return port
 
 
 class Rig:

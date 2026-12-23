@@ -1,0 +1,98 @@
+diff --git a/codex-rs/app-server-daemon/src/managed_install.rs b/codex-rs/app-server-daemon/src/managed_install.rs
+--- a/codex-rs/app-server-daemon/src/managed_install.rs
++++ b/codex-rs/app-server-daemon/src/managed_install.rs
+@@ -60,6 +60,14 @@ pub(crate) fn managed_codex_bin(codex_home: &Path) -> PathBuf {
+     let root = package_root(codex_home);
+     let current = root.join("current");
+     let packaged = current.join("bin").join(managed_codex_file_name());
++    // Ragon releases install one flat binary with its helpers, not a daemon package.
++    if root.ends_with("app-server-daemon")
++        && matches!(current.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
++        && let Ok(exe) = std::env::current_exe()
++        && exe.file_stem() == Some("ragon".as_ref())
++    {
++        return exe;
++    }
+     let legacy = current.join(managed_codex_file_name());
+     if packaged.is_file()
+         || !legacy.is_file() && (cfg!(windows) || root.ends_with("app-server-daemon"))
+diff --git a/codex-rs/app-server-daemon/src/prepare_install.rs b/codex-rs/app-server-daemon/src/prepare_install.rs
+--- a/codex-rs/app-server-daemon/src/prepare_install.rs
++++ b/codex-rs/app-server-daemon/src/prepare_install.rs
+@@ -26,6 +26,9 @@ pub struct InstallRequest {
+ 
+ /// Prepare a missing package while the caller holds the daemon operation lock.
+ pub(super) async fn prepare(daemon: &Daemon, settings: &DaemonSettings) -> Result<()> {
++    if daemon.managed_codex_bin.file_stem() == Some("ragon".as_ref()) {
++        return daemon.ensure_managed_codex_bin();
++    }
+     let source = InstallContext::current().package_layout.as_ref();
+     // Keep package replacement state out of the CLI dispatcher's async stack frame.
+     Box::pin(prepare_from_package(
+diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
+--- a/codex-rs/tui/src/app_server_session.rs
++++ b/codex-rs/tui/src/app_server_session.rs
+@@ -1816,7 +1816,19 @@ fn config_request_overrides_from_config(
+                     | "sandbox_workspace_write"
+                     | "shell_environment_policy"
+                     | "suppress_unstable_features_warning"
+-            )
++            ) || ragon_launcher::implicit_daemon_allowed()
++                && matches!(
++                    key.as_str(),
++                    "hooks"
++                        | "mcp_servers"
++                        | "model_providers"
++                        | "memories"
++                        | "model_auto_compact_token_limit"
++                        | "model_catalog_json"
++                        | "model_context_window"
++                        | "model_post_turn_compact_threshold_percent"
++                        | "experimental_compact_prompt_file"
++                )
+         })
+         .filter_map(|(key, value)| {
+             serde_json::to_value(value)
+diff --git a/codex-rs/tui/src/daemon_startup.rs b/codex-rs/tui/src/daemon_startup.rs
+--- a/codex-rs/tui/src/daemon_startup.rs
++++ b/codex-rs/tui/src/daemon_startup.rs
+@@ -138,6 +138,24 @@ pub(super) async fn compatibility_warning(
+         let client = app_server_connection::connect(target)
+             .await
+             .map_err(|_| "could not connect to check daemon feature settings".to_string())?;
++        if ragon_launcher::implicit_daemon_allowed() {
++            use codex_app_server_protocol::{ClientRequest, ConfigReadParams, ConfigReadResponse, RequestId};
++
++            let handle = client.request_handle();
++            let read = handle.request_typed::<ConfigReadResponse>(ClientRequest::ConfigRead {
++                request_id: RequestId::String("ragon-daemon-config".into()),
++                params: ConfigReadParams { include_layers: false, cwd: None },
++            });
++            let matches_gate = tokio::time::timeout(std::time::Duration::from_secs(5), read)
++                .await
++                .is_ok_and(|result| result.is_ok_and(|reply| {
++                    ragon_launcher::daemon_env::is_this_sessions(reply.config.additional.get("chatgpt_base_url"), &config.chatgpt_base_url)
++                }));
++            if !matches_gate {
++                let _ = client.shutdown().await;
++                return Err("could not verify the background server has this session's node and environment".to_string());
++            }
++        }
+         let (tx, rx) = tokio::sync::oneshot::channel();
+         crate::experimental_features::fetch(
+             client.request_handle(),
+diff --git a/codex-rs/tui/src/startup_orchestration.rs b/codex-rs/tui/src/startup_orchestration.rs
+--- a/codex-rs/tui/src/startup_orchestration.rs
++++ b/codex-rs/tui/src/startup_orchestration.rs
+@@ -173,9 +173,10 @@ pub(super) async fn run_main_inner(
+         .await;
+     }
+ 
++    let ragon_daemon = explicit_remote_endpoint.is_none() && ragon_launcher::implicit_daemon_allowed();
+     let mut daemon_exclusion = daemon_startup::exclusion(
+         &cli,
+-        &cli_kv_overrides,
++        if ragon_daemon { &[] } else { &cli_kv_overrides },
+         &launch_loader_overrides,
+         workload_identity_selected,
+         std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),

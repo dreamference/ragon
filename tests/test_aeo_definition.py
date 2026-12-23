@@ -4,14 +4,17 @@ import json
 from pathlib import Path
 from typing import Final
 
-from test_aeo import REPO
+from test_aeo import DEFINITION, REPO
 
 WEBSITE_SOURCE: Final[Path] = REPO / "website" / "src"
-# The website still carries the sentence that the approved one replaced in the README and the docs.
-# The site job moves it and this constant goes: then the website is checked against DEFINITION.
-WEBSITE_DEFINITION: Final[str] = (
-    "An open-source Codex fork that runs entirely on your DGX Spark, "
-    "Apple silicon Mac or AMD Ryzen AI Max PC."
+PRODUCT_NAMES: Final[tuple[str, ...]] = (
+    "Claude",
+    "Codex",
+    "Anthropic",
+    "OpenAI",
+    "DGX Spark",
+    "Mac",
+    "AMD Ryzen AI Max",
 )
 
 
@@ -26,9 +29,9 @@ def test_definition_languages_match_supported_languages() -> None:
 
     assert len(entries) == len(definitions) == len(languages) == 20
     assert definitions.keys() == {language["code"] for language in languages}
-    assert definitions["en"] == WEBSITE_DEFINITION
+    assert definitions["en"] == DEFINITION
     for code, sentence in definitions.items():
         assert isinstance(sentence, str) and sentence.strip(), code
-        assert "DGX Spark" in sentence, code
+        assert all(name in sentence for name in PRODUCT_NAMES), code
         if code != "en":
             assert "Ragon" in sentence, code

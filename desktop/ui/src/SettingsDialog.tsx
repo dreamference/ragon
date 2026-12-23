@@ -454,19 +454,30 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
   );
 }
 
+/** A path as text with a Change button, which opens the field: Enter or leaving it saves, Escape does not. */
+function PathControl({ value, unset, placeholder, label, change, onSave }: { value: string | null; unset: string; placeholder: string; label: string; change: string; onSave: (path: string | null) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = () => {
+    if (draft !== null && draft.trim() !== (value ?? "")) onSave(draft.trim() || null);
+    setDraft(null);
+  };
+  if (draft === null) return <><code className="setting-path">{value || unset}</code><button aria-label={change} onClick={() => setDraft(value ?? "")}>Change</button></>;
+  return (
+    <input autoFocus value={draft} placeholder={placeholder} aria-label={label} onChange={(event) => setDraft(event.target.value)} onBlur={save}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") save();
+        if (event.key === "Escape") { event.preventDefault(); setDraft(null); }
+      }} />
+  );
+}
+
 function Worktrees(props: SettingsProps) {
-  const [root, setRoot] = useState(props.worktrees.root ?? "");
-  const [changing, setChanging] = useState(false);
   return (
     <>
       <h3>Worktrees</h3>
       <SettingCard title="General">
         <SettingRow title="Worktree root" note="Where new worktrees go; kept in config.toml, shared with ragon's /worktree.">
-          {changing
-            ? <input autoFocus value={root} placeholder="~/.ragon/worktrees" aria-label="Worktree root" onChange={(event) => setRoot(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-              onBlur={() => { setChanging(false); if (root.trim() !== (props.worktrees.root ?? "")) props.onWorktree("git-worktree-root", root.trim() || null); }} />
-            : <><code className="setting-path">{root.trim() || "~/.ragon/worktrees"}</code><button aria-label="Change the worktree root" onClick={() => setChanging(true)}>Change</button></>}
+          <PathControl value={props.worktrees.root} unset="~/.ragon/worktrees" placeholder="~/.ragon/worktrees" label="Worktree root" change="Change the worktree root" onSave={(path) => props.onWorktree("git-worktree-root", path)} />
         </SettingRow>
         <SwitchRow title="Automatically delete old worktrees" note="Never a pinned, running or permanent one; a snapshot is kept."
           checked={props.worktrees.autoCleanup} onChange={(value) => props.onWorktree("worktree-auto-cleanup-enabled", value)} />
@@ -802,8 +813,15 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
   const leave = () => { if (text === value || window.confirm("Close without saving what you wrote?")) onClose(); };
   return (
     <dialog ref={dialog} className="dialog ssh-add-dialog text-dialog" aria-label={title}
-      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
-      onCancel={(event) => { event.preventDefault(); leave(); }}>
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        // Chromium can make consecutive native cancel events non-cancelable.
+        event.preventDefault();
+        event.stopPropagation();
+        leave();
+      }}
+      onCancel={(event) => { event.preventDefault(); leave(); }}
+      onClose={onClose}>
       <h2>{title}</h2>
       <p className="dialog-note">{note}</p>
       <textarea rows={12} aria-label={title} value={text} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
@@ -1158,7 +1176,7 @@ function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChan
         </select>
       </SettingRow>
       <SettingRow title="Terminal shell" note="Empty for your login shell ($SHELL).">
-        <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
+        <PathControl value={prefs.terminalShell} unset="$SHELL" placeholder="/bin/bash" label="Terminal shell" change="Change the terminal shell" onSave={(path) => onChange({ terminalShell: path })} />
       </SettingRow>
       <SwitchRow title="Let the agent read terminal tabs" note="The latest lines of the chat's terminals and the preview's console, passwords and tokens masked; nothing leaves this machine."
         checked={prefs.agentReadsWindow} onChange={(value) => onChange({ agentReadsWindow: value })} />

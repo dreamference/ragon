@@ -151,7 +151,7 @@ describe("the look", () => {
     expect(rules).toMatch(/--chrome: #f6f6f6;/);
     expect(rules).toMatch(/--text: #1a1c1f;/);
     expect(rules).toMatch(/\.sidebar-body \{[^}]*background: light-dark\(#fcfcfc, var\(--panel\)\);/);
-    expect(rules).toMatch(/\.title-row \+ \.work \.sidebar-body \{ margin-right: 4px; border: 1px solid var\(--line\); border-radius: 10px; \}/);
+    expect(rules).toMatch(/\.title-row \+ \.work \.sidebar-body \{ margin-right: 4px; border: 1px solid light-dark\(var\(--line\), #1d1d1d\); border-radius: 10px; \}/);
     expect(rules).toMatch(/\.composer-card \{[^}]*box-shadow: 0 0 0 1px [^;]*, 0 4px 80px 8px rgb\(0 0 0 \/ 2\.4%\); \}/);
     expect(rules).not.toMatch(/\.efforts/);
     expect(rules).toMatch(/\.permission-menu \{ width: 390px; \}/);
@@ -211,14 +211,14 @@ describe("the look", () => {
   it("centres a Settings page's 727px column, with white cards and filled keys (tracker #963)", () => {
     expect(rules).toMatch(/\.settings-view \.settings-page \{(?![^}]*max-width)[^}]*calc\(126px - var\(--title-row, 0px\)\)\) max\(32px, calc\(\(100% - 727px\) \/ 2\)\) 48px;/);
     expect(rules).toMatch(/\.settings-page h3:first-child \{[^}]*font-weight: 500; line-height: 33\.6px; \}/);
-    expect(rules).toMatch(/\.key-chip kbd \{ border-radius: 8px; box-shadow: none; \}/);
+    expect(rules).toMatch(/\.key-chip kbd \{ border-radius: 10px; box-shadow: none; \}/);
   });
 
   it("fuses the start row to the box as one tray, and draws the home titles large and regular (tracker #972)", () => {
     expect(rules).toMatch(/\.start-row \{[^}]*min-height: 38px; max-width: calc\(var\(--column\) - 28px\); width: calc\(100% - 60px\);[^}]*border-radius: var\(--radius-lg\) var\(--radius-lg\) 0 0;/);
     expect(rules).toMatch(/\.start-row:has\(\+ \.composer\) \{ padding-bottom: 21px; margin-bottom: -16px; \}/);
     expect(rules).toMatch(/\.start-row \.chip \{[^}]*height: 28px; padding: 0 8px; background: none; color: var\(--faint\); font-size: 13px;/);
-    expect(rules).toMatch(/\.permission-chip \{[^}]*background: none; font-size: 14px;/);
+    expect(rules).toMatch(/\.permission-chip \{[^}]*background: none; font-size: 13px;/);
     expect(rules).toMatch(/\.ask-empty h1 \{[^}]*font-size: 28px; font-weight: 400; line-height: 33\.6px; letter-spacing: normal;/);
     expect(rules).not.toMatch(/\.bar \.title \{[^}]*max-width: 40%/);
   });
@@ -245,8 +245,8 @@ describe("the look", () => {
     expect(rules).toMatch(/\.mode-button \{[^}]*min-width: 84px; height: 32px; padding: 0 6px;[^}]*font-weight: 600; font-size: 18px;/);
     expect(rules).toMatch(/\.menu \.menu-anchor > button \{ border: none; background: none;[^}]*padding: 5px 8px;/);
     expect(rules).toMatch(/\.model-menu \{ width: 255px; \}/);
-    expect(rules).toMatch(/\.palette-backdrop \{[^}]*background: none;/);
-    expect(rules).toMatch(/\.palette-group \{[^}]*font-size: 13px; font-weight: 400; color: var\(--faint\);/);
+    expect(rules).not.toMatch(/\.palette-backdrop \{[^}]*background/);
+    expect(rules).toMatch(/\.palette \.palette-group \{[^}]*font-size: 13px; font-weight: 400; color: var\(--faint\);/);
     expect(rules).not.toMatch(/\.palette-field \{[^}]*border-bottom/);
     expect(rules).toMatch(/\.project-instructions \{[^}]*border-radius: var\(--radius-sm\); background: none;[^}]*resize: none;/);
     expect(rules).toMatch(/\.dialog > header \{[^}]*margin-bottom: 16px;/);
@@ -269,7 +269,7 @@ describe("the look", () => {
     expect(rules).toMatch(/\.row-actions \.icon \{ width: 20px; height: 20px;[^}]*border-radius: 50%;/);
     expect(rules).not.toMatch(/\.thread-row:hover \{/);
     expect(rules).not.toMatch(/\.age \{/);
-    expect(rules).toMatch(/\.tip \{[^}]*padding: 5px 12px; border-radius: var\(--radius-pill\); background: var\(--text\);[^}]*color: var\(--canvas\); font-size: 13px;/);
+    expect(rules).toMatch(/\.tip \{[^}]*padding: 5px 12px; border-radius: var\(--radius-pill\); border: 1px solid rgb\(255 255 255 \/ 5%\); background: var\(--text\);[^}]*color: var\(--canvas\); font-size: 13px;/);
     expect(rules).toMatch(/@keyframes shimmer/);
     expect(rules).toMatch(/\[dir="rtl"\] \.rail-button \.tip \{ left: auto; right: calc\(100% \+ 8px\); \}/);
   });
@@ -278,14 +278,14 @@ describe("the look", () => {
     expect(rules).toMatch(/\.page-title h2 \{ margin: 0; font-size: 24px; font-weight: 500; line-height: 28\.8px; \}/);
     expect(rules).toMatch(/\.page-hero \{[^}]*margin: clamp\(0px, 14vh, 162px\) auto 24px;/);
     expect(rules).toMatch(/\n\.card \{(?![^}]*border:)[^}]*min-height: 60px;[^}]*border-radius: 20px; \}/);
-    expect(rules).toMatch(/\.card-badge \{[^}]*width: 36px; height: 36px; border-radius: 10px;/);
+    expect(rules).toMatch(/\.card-badge \{[^}]*width: 35px; height: 35px; border-radius: 10px;/);
     expect(rules).toMatch(/\.extensions-page h3 \{[^}]*font-size: 16px; font-weight: 400;/);
     expect(rules).toMatch(/\.scheduled-page \.night-archive h3 \{ font-size: 16px;/);
     expect(rules).toMatch(/\.markdown code\.file-chip \{[^}]*background: none; padding: 0; font: 500 14px var\(--font-ui\);/);
     // After ".rail .menu", which is as specific, so that it wins; logical sides, so right to left stays inside the window.
     expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 8px auto; \}/);
     expect(rules).toMatch(/\.mode-switch \.menu \{ top: calc\(100% \+ 8px\);/);
-    expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: light-dark\(#2261bd, #80b0ff\);/);
+    expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: var\(--focus-ring\);/);
   });
 
   it("keeps a way out of Scheduled where no rail is shown (tracker #974)", () => {
@@ -350,6 +350,13 @@ describe("the look", () => {
     expect(rules).toMatch(/\.segmented \.mode-thumbnail\.selected \{ background: none; box-shadow: none; \}/);
     expect(rules).toMatch(/\.theme-tile \{[^}]*width: 80px; height: 60px;/);
     expect(rules).toMatch(/\.pet-look:has\(input:checked\) \{[^}]*box-shadow: 0 0 0 2px #3a83f7;/);
+  });
+  it("starts Settings beside the rail, whose menus open over it (tracker #967, #968)", () => {
+    expect(rules).toMatch(/\.settings-view \{ position: fixed; inset: 0; inset-inline-start: var\(--rail, 0px\);/);
+    expect(rules).toMatch(/\.work\.popout, html\[data-host="ide"\] \.work \{ --rail: 0px; \}/);
+    expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.work \{ --rail: 0px; \} \}/);
+    expect(rules).toMatch(/\.work:has\(> \.settings-view\) > \.sidebar \{[^}]*z-index: 26; overflow: visible;/);
+    expect(rules).not.toContain("--rail-width");
   });
   it("sizes the Settings heading, search pill and one-line rows, and scrolls the list in a low window (tracker #967)", () => {
     expect(rules).toMatch(/\.settings-page h3:first-child \{[^}]*font-size: 28px;/);

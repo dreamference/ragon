@@ -633,6 +633,31 @@ jobs:
           if ($failures.Count -gt 0) { throw ($failures -join "; ") }
           # The refusals left a non-zero $LASTEXITCODE, which the runner would take as the step's result.
           exit 0
+      - name: Launcher hooks complete on Windows
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          $workspace = Join-Path $env:RUNNER_TEMP "launcher-hook-work"
+          New-Item -ItemType Directory -Force $workspace | Out-Null
+          $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:8796"
+          $stub = Join-Path $env:GITHUB_WORKSPACE ".github\scripts\stub_model_server.py"
+          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList "`"$stub`"", "8796", "--shell-call", '"Set-Content -LiteralPath hook-probe.txt -Value tool-ran"'
+          try {
+            Start-Sleep -Seconds 3
+            Set-Location $workspace
+            $out = & $ragon -c windows.sandbox=elevated -s workspace-write exec --skip-git-repo-check "Run the shell probe" 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $out
+            if ($code -ne 0) { throw "the shell probe session exited $code" }
+            if ($out -match 'hook:[^\r\n]*\bFailed\b') { throw "a launcher hook failed" }
+            foreach ($event in @("PreToolUse", "PostToolUse", "Stop")) {
+              if ($out -notmatch "hook: $event Completed") { throw "$event did not complete" }
+            }
+            if ((Get-Content hook-probe.txt -ErrorAction Stop) -ne "tool-ran") { throw "the shell call did not write the probe" }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
       # `ragon uninstall` (WINDOWS_ARM section 16.4) on what install.ps1 installed: the folder (the
       # running ragon.exe by a detached step once it exits), the user's Path entry and the mDNS rule.
       # The runner is an administrator, so the firewall step runs without a prompt.
@@ -1085,3 +1110,8 @@ jobs:
       - name: A damaged desktop app installer is refused under Windows PowerShell 5.1
         shell: powershell
         run: .\tests\windows\install-setup-checksum.tests.ps1
+      # The same stand-in release: unsigned or swapped it is refused, -Source installs it offline,
+      # -NoPath and -NoApp leave PATH and the app alone, and wrong arguments change nothing.
+      - name: install.ps1's refusals and parameters under Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\install-refusals.tests.ps1

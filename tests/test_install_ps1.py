@@ -332,13 +332,14 @@ def test_the_desktop_app_is_checked_against_the_signed_sha256sums():
     assert refusal < app.index("Unblock-File -Path $AppSetup")
 
 
-def test_windows_ci_runs_the_damaged_setup_test_under_powershell_5_1():
+@pytest.mark.parametrize("test", ["install-setup-checksum.tests.ps1", "install-refusals.tests.ps1"])
+def test_windows_ci_runs_the_signed_stand_in_tests_under_powershell_5_1(test):
     jobs = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]
-    test = "install-setup-checksum.tests.ps1"
     steps = [s for s in jobs["fit-check"]["steps"] if test in s.get("run", "")]
     assert [s["shell"] for s in steps] == ["powershell"]
     assert not any("if" in s or "continue-on-error" in s for s in [jobs["fit-check"], *steps])
-    (ROOT / "tests" / "windows" / test).read_text(encoding="utf-8").encode("ascii")
+    for name in (test, "signed-release.ps1"):
+        (ROOT / "tests" / "windows" / name).read_text(encoding="utf-8").encode("ascii")
 
 
 def ps_function(name: str) -> str:

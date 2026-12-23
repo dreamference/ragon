@@ -5,6 +5,7 @@ a real key of one user. The engine's part is recorded (what it answers after eac
 client's part is its own: prompts, tools, permissions and files. Every session runs under `strace`,
 and its processes may connect to the node only (CL-44). Installed by
 `tests/claude_sessions/install.sh DIR`; without `RAGON_CLAUDE_SESSIONS=DIR` the sessions skip.
+The sessions `ragon claude` starts need a built `ragon` too, named by `RAGON_E2E_RAGON`.
 `tests/claude_sessions/sessions.toml` lists them, and the sessions with a real model not yet run.
 """
 
@@ -21,8 +22,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+import recorded_engine
 from recorded_engine import MODEL, chunks, completion
-from smoke_node import BROKEN, CHECK, DONE, FIXED, GREEN, TASK, Node, run
+from smoke_node import BROKEN, CHECK, DONE, FIXED, GREEN, PASSWORD, TASK, USER, Node, run
 
 from dreamference.audit.egress_audit import EgressAudit
 from dreamference.audit.strace_parser import StraceParser
@@ -36,6 +38,7 @@ ALLOWED = f"Bash({RUN_TEST})"
 ASIDE = "Say what the function in calc.py returns."  # the subagent's prompt
 SEEN = "It returns the sum."
 AGAIN = "Run the test once more."
+SETTINGS = {"node_id": "node-b", "name": "b", "accounts": True}
 PAGE_S = 20
 AGAIN_S = 3
 
@@ -44,7 +47,7 @@ class ClaudeNode(Node):
     """The front with the Messages API on, and an engine that follows one script a prompt."""
 
     def __init__(self, folder, script, on=True):
-        super().__init__(folder, [], {"claude_api": on})
+        super().__init__(folder, [], {**SETTINGS, "claude_api": on})
         self.address = self.url.removeprefix("http://").removesuffix("/v1")
         self.script = script  # prompt -> (the calls to make, what to say then)
         self.answers = {prompt: [] for prompt in script}  # what the client sent back for them
@@ -76,7 +79,7 @@ class ClaudeNode(Node):
         return answer({"tool_calls": [call]}, finish="tool_calls")
 
     def settings(self):
-        """What `ragon claude` has to set for a session (§9.1), here by hand until it exists."""
+        """The least a session needs, set by hand; `ragon claude` sets the whole block of §9.1."""
         return {
             "ANTHROPIC_BASE_URL": f"http://{self.address}",
             "ANTHROPIC_AUTH_TOKEN": self.key,
@@ -188,6 +191,100 @@ def test_the_settings_can_come_from_the_users_settings_file(place):
     output = (done.stdout + done.stderr)[-3000:]
     assert done.returncode == 0, output
     place.was_mended(node, output)
+
+
+class Ragon:
+    """A built launcher whose user is signed in to the node and has Claude Code on PATH."""
+
+    def __init__(self, place, node, switch):
+        self.program, self.place, self.node = os.environ["RAGON_E2E_RAGON"], place, node
+        config = place.home / ".config/dreamference/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"[features]\nclaude_api = {str(switch).lower()}\n")
+        programs = place.home / "programs"
+        programs.mkdir()
+        (programs / "claude").symlink_to(place.claude)
+        self.env = {
+            "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}",
+            "DREAMFERENCE_VLLM_HOST": f"http://{node.address}",
+            # Of the user's own shell: neither may reach the session.
+            "ANTHROPIC_API_KEY": "not-the-nodes",
+            "CLAUDE_CODE_USE_BEDROCK": "1",
+        }
+        login = [self.program, "login", "--username", USER, "--password-stdin"]
+        done = subprocess.run(
+            login,
+            input=PASSWORD + "\n",
+            env={"HOME": str(place.home), **self.env},
+            capture_output=True,
+            text=True,
+            timeout=PAGE_S,
+            check=False,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    def keys(self):
+        return [name for name in self.node.key_names() if name.startswith("claude-code-")]
+
+    def run(self, command):
+        return run(command, self.place.home, self.place.repo, self.env)
+
+
+@pytest.fixture
+def ragon(place, monkeypatch):
+    # `ragon claude` hands the node's window to the client, which refuses to start in a tiny one.
+    monkeypatch.setattr(recorded_engine, "WINDOW", 65536)
+    if not os.access(os.environ.get("RAGON_E2E_RAGON", ""), os.X_OK):
+        if os.environ.get("RAGON_E2E_REQUIRE") == "1":
+            pytest.fail("RAGON_E2E_RAGON does not name a built ragon")
+        pytest.skip("no built ragon")
+
+    def start(switch=True):
+        return Ragon(place, place.node({TASK: (place.fix(), DONE)}), switch)
+
+    return start
+
+
+def test_a_session_started_by_ragon_claude(place, ragon):
+    """One command, no setting by hand: the file is mended, and everything went to the node."""
+    here = ragon()
+    options = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits"]
+    words = ["claude", *options, "--allowedTools", ALLOWED, "--", TASK]
+    for turn in (1, 2):
+        done = here.run(place.traced(here.program, *words))
+        output = (done.stdout + done.stderr)[-3000:]
+        assert done.returncode == 0, output
+        assert json.loads(done.stdout)["result"] == DONE, output
+        said = "Claude Code on b: the answers come from the node's own model"
+        assert any(line.startswith(said) for line in done.stderr.splitlines()), output
+        place.was_mended(here.node, output)
+        assert len(here.keys()) == 1, f"one key for this machine, also in run {turn}"
+        place.calc.write_text(BROKEN)
+    assert not (place.home / ".claude/settings.json").exists()
+    # A key that was revoked in between is replaced, not sent again and again.
+    here.node.revoke_keys()
+    done = here.run([here.program, *words])
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
+    assert (place.calc.read_text(), len(here.keys())) == (FIXED, 2)
+
+
+def test_the_lines_of_ragon_claude_env_serve_any_client(place, ragon):
+    here = ragon()
+    script = f'eval "$({here.program} claude --env)" && exec "$@"'
+    # Taken out by hand: a shell keeps what the lines do not name.
+    here.env.pop("CLAUDE_CODE_USE_BEDROCK")
+    done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
+    output = (done.stdout + done.stderr)[-3000:]
+    assert done.returncode == 0, output
+    place.was_mended(here.node, output)
+
+
+def test_without_the_switch_ragon_claude_is_a_prompt_as_before(place, ragon):
+    here = ragon(switch=False)
+    done = here.run([here.program, "claude", "--env"])
+    assert done.returncode != 0
+    assert "ANTHROPIC" not in done.stdout + done.stderr
+    assert here.keys() == [] and here.node.prompts == []
 
 
 @pytest.mark.parametrize("language", ["python", "typescript"])

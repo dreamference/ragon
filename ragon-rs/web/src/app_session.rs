@@ -18,7 +18,11 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::body::Bytes;
+use futures::SinkExt;
+use futures::StreamExt;
 use serde_json::Value;
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::server::Server;
 
@@ -90,6 +94,45 @@ pub(crate) fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
     let token = text(tokens.get("access_token"))?;
     let sid = session_of(&token)?;
     Some((Holder::SignIn { user_id, sid }, token))
+}
+
+/// How long the app-server may take to start and to renew the home's sign-in.
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Has the app-server renew the home's recorded sign-in, when it is one of the served account.
+/// The refresh token in `auth.json` is Codex's: its processes share the file, look there for a
+/// newer one before they spend it, and write the successor back. This server therefore never
+/// presents it. True when the app-server answered; the file then says what there is.
+pub(crate) async fn renew_recorded(server: &Server) -> bool {
+    if !recorded_sign_in(&server.config.codex_home).is_some_and(|(holder, _)| serves(server, &holder)) {
+        return false;
+    }
+    tokio::time::timeout(RENEWAL_TIMEOUT, async {
+        let (mut upstream, _) = server.app_server.connect().await.ok()?;
+        let info = json!({ "clientInfo": { "name": "ragon-web-sign-in", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+        ask(&mut upstream, "ragon-web-sign-in-1", "initialize", info).await?;
+        upstream.send(Message::Text(json!({ "method": "initialized" }).to_string().into())).await.ok()?;
+        let answer = ask(&mut upstream, "ragon-web-sign-in-2", "account/read", json!({ "refreshToken": true })).await?;
+        let _ = upstream.close(None).await;
+        answer.get("error").is_none().then_some(())
+    })
+    .await
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// One request to the app-server and its answer, skipping the notifications between.
+async fn ask(upstream: &mut crate::app_server::Upstream, id: &str, method: &str, params: Value) -> Option<Value> {
+    upstream.send(Message::Text(json!({ "id": id, "method": method, "params": params }).to_string().into())).await.ok()?;
+    while let Some(Ok(frame)) = upstream.next().await {
+        let Message::Text(text) = frame else { continue };
+        let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+        if value.get("id").and_then(Value::as_str) == Some(id) && value.get("method").is_none() {
+            return Some(value);
+        }
+    }
+    None
 }
 
 /// Who the app is by this machine's own files; nothing is asked of the accounts service.

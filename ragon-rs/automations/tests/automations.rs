@@ -1186,7 +1186,7 @@ const RUNNER_DIFFERS: [&str; 5] = [
 fn the_shared_rrule_vectors_match_the_runner() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/data/automations/rrule_vectors.json"
+        "/../vectors/automations/rrule_vectors.json"
     );
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(path).expect("vector file")).expect("json");

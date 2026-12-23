@@ -1087,3 +1087,177 @@ def test_no_task_is_placed_while_the_primary_is_under_maintenance(tmp_path):
             return await c.nodes["P"]["gate"].cloud_place("alice")
 
     assert run(go()) is None
+
+
+def set_remote_sessions(state, enabled):
+    (state / mgc.FEATURES_FILE).write_text(
+        f"[features]\nremote_sessions = {str(enabled).lower()}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            set_remote_sessions(c.nodes["P"]["state"], True)
+            payload = {**CREATE, "new_task": {"environment_id": environment(c)}}
+            payload["metadata"] = {"best_of_n": 2}
+            path = "/backend-api/wham/tasks"
+            made = await user_call(c, "POST", path, doc=payload)
+            assert status(made) == 200
+            identifier = json.loads(body(made))["id"]
+            await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
+            main, sibling = sorted(spooled(c), key=lambda job: job["task_id"] != identifier)
+            assert main["task_id"] == identifier != sibling["task_id"]
+
+            async def get(url, bearer=ALICE):
+                result = await user_call(c, "GET", url, bearer)
+                assert status(result) == 200
+                return json.loads(body(result))
+
+            detail_url = f"{path}/{identifier}"
+            pending = (await get(detail_url))["current_assistant_turn"]
+            sibling_url = f"{detail_url}/turns/{pending['id']}/sibling_turns"
+            (other,) = (await get(sibling_url))["sibling_turns"]
+            assert pending["sibling_turn_ids"] == [other["id"]]
+            assert (pending["attempt_placement"], other["attempt_placement"]) == (0, 1)
+            assert pending["turn_status"] == other["turn_status"] == mgc.RUNNING
+            assert status(await user_call(c, "GET", sibling_url, BOB)) == 404
+
+            async def finish(job, result):
+                return await node_call(c, "P", "POST", mgc.REPORT_PATH, result, caller="S", key=KEY)
+
+            alternate = {**GOOD, "diff": DIFF.replace("+y", "+second")}
+            assert status(await finish(sibling, report_doc(sibling, alternate))) == 200
+            after_sibling = (await get(detail_url))["current_assistant_turn"]
+            assert after_sibling == pending
+            (completed_sibling,) = (await get(sibling_url))["sibling_turns"]
+            assert completed_sibling["id"] == other["id"]
+            assert completed_sibling["turn_status"] == mgc.COMPLETED
+            assert completed_sibling["output_items"][-1]["output_diff"]["diff"] == alternate["diff"]
+            assert status(await finish(main, report_doc(main, GOOD))) == 200
+
+            done = await get(detail_url)
+            assert done["current_assistant_turn"]["id"] == pending["id"]
+            assert done["current_assistant_turn"]["turn_status"] == mgc.COMPLETED
+            assert done["current_diff_task_turn"]["output_items"][-1]["output_diff"]["diff"] == DIFF
+            assert (await get(sibling_url))["sibling_turns"] == [completed_sibling]
+            (listed,) = (await get(f"{path}/list"))["items"]
+            assert listed["id"] == identifier
+            assert listed["task_status_display"]["latest_turn_status_display"][
+                "sibling_turn_ids"
+            ] == [other["id"]]
+
+    run(go())
+
+
+def test_the_attempts_of_a_task_are_browsed_from_any_of_them_and_only_with_the_switch(tmp_path):
+    cloud = plain_cloud(tmp_path)
+    set_remote_sessions(tmp_path, True)
+    request = json.loads(task_body(cloud.add_environment("repo", REPO)))
+    request["metadata"] = {"best_of_n": 3}
+    _, made = cloud.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    detail = f"wham/tasks/{made['id']}"
+
+    def read(route, user="alice"):
+        return cloud.answer(user, "GET", route, {}, b"")
+
+    def shown():
+        (listed,) = read("wham/tasks/list")[1]["items"]
+        display = listed["task_status_display"]["latest_turn_status_display"]
+        main = read(detail)[1]["current_assistant_turn"]
+        assert display["sibling_turn_ids"] == main["sibling_turn_ids"]
+        return [main["id"], *main["sibling_turn_ids"]]
+
+    turns = shown()
+    assert len(turns) == 3
+    for turn in turns:
+        route = f"{detail}/turns/{turn}/sibling_turns"
+        code, answer = read(route)
+        assert code == 200
+        assert [row["id"] for row in answer["sibling_turns"]] == [t for t in turns if t != turn]
+        assert read(route, "bob")[0] == 404
+    assert read(f"{detail}/turns/unknown/sibling_turns")[0] == 404
+
+    set_remote_sessions(tmp_path, False)
+    assert shown() == turns[:1]
+    for turn in turns:
+        assert read(f"{detail}/turns/{turn}/sibling_turns") == (200, {"sibling_turns": []})
+    set_remote_sessions(tmp_path, True)
+    assert shown() == turns
+
+
+@pytest.mark.parametrize("first", [mgc.RUNNING, mgc.FAILED, mgc.COMPLETED])
+def test_an_attempt_keeps_its_number_when_an_earlier_one_has_no_patch(tmp_path, first):
+    """Patch 0054 counts every attempt the gate lists, so the gate must list the patchless ones."""
+    cloud = plain_cloud(tmp_path)
+    set_remote_sessions(tmp_path, True)
+    request = json.loads(task_body(cloud.add_environment("repo", REPO)))
+    request["metadata"] = {"best_of_n": 3}
+    _, made = cloud.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    state = cloud.load()
+    root = state["tasks"][made["id"]]
+    second, third = (state["tasks"][job] for job in root["sibling_job_ids"])
+    root["status"] = first
+    second.update(status=mgc.FAILED, error="no node took it")
+    third.update(status=mgc.COMPLETED, diff=DIFF)
+    cloud.save(state)
+
+    detail = f"wham/tasks/{made['id']}"
+    _, details = cloud.answer("alice", "GET", detail, {}, b"")
+    main = details["current_assistant_turn"]
+    assert details["current_diff_task_turn"] is None
+    _, answer = cloud.answer("alice", "GET", f"{detail}/turns/{main['id']}/sibling_turns", {}, b"")
+    turns = [main, *answer["sibling_turns"]]
+    assert [turn["attempt_placement"] for turn in turns] == [0, 1, 2]
+    patches = [[i for i in turn["output_items"] if i["type"] == "pr"] for turn in turns]
+    assert [len(patch) for patch in patches] == [0, 0, 1]
+    assert patches[2][0]["output_diff"]["diff"] == DIFF
+
+
+@pytest.mark.parametrize(
+    ("enabled", "metadata", "count"),
+    [
+        (True, {}, 1),
+        (True, {"best_of_n": 1}, 1),
+        (True, {"best_of_n": 2}, 2),
+        (True, {"best_of_n": 3}, 3),
+        (True, {"best_of_n": 4}, 4),
+        (True, {"best_of_n": 0}, 0),
+        (True, {"best_of_n": 5}, 0),
+        (True, {"best_of_n": True}, 0),
+        (True, {"best_of_n": "2"}, 0),
+        (None, {"best_of_n": 2}, 1),
+        (False, {"best_of_n": 2}, 1),
+    ],
+)
+def test_cloud_attempt_count_respects_switch_and_limits(tmp_path, enabled, metadata, count):
+    cloud = plain_cloud(tmp_path)
+    if enabled is not None:
+        set_remote_sessions(tmp_path, enabled)
+    env = cloud.add_environment("repo", REPO)
+    request = json.loads(task_body(env))
+    if metadata:
+        request["metadata"] = metadata
+    code, response = cloud.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    assert code == (200 if count else 400)
+    assert len(cloud.load()["tasks"]) == count
+    if count == 1:
+        path = f"wham/tasks/{response['id']}"
+        _, details = cloud.answer("alice", "GET", path, {}, b"")
+        assert details["current_assistant_turn"]["sibling_turn_ids"] == []
+
+
+def test_cloud_attempt_admission_never_saves_a_partial_group(tmp_path):
+    cloud = plain_cloud(tmp_path)
+    env = cloud.add_environment("repo", REPO)
+    first, _ = cloud.create("alice", cloud.load(), task_body(env))
+    assert first == 200
+    before = cloud.load()
+    set_remote_sessions(tmp_path, True)
+    request = json.loads(task_body(env))
+    request["metadata"] = {"best_of_n": 4}
+    code, _ = cloud.create("alice", cloud.load(), json.dumps(request).encode())
+    assert code == mgc.HTTP_TOO_MANY
+    assert cloud.load() == before

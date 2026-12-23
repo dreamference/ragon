@@ -14,8 +14,9 @@
 //!
 //! Everything fails closed: a dedicated-number bridge never reads groups; a missing own account id,
 //! an empty group id, a stale or repeated message, an unreadable `groups.json`, an untagged message
-//! and (until the answers-only profile of GR1 exists on the server) anyone but the owner and the
-//! members the owner named are dropped.
+//! and (while `[features] messenger_groups` is off, or `ragon web` has not said that it is on) a tag
+//! of anyone but the owner and the members the owner named are dropped. While it is on, such a tag
+//! gets an answer on a link that `ragon web` holds to the answers-only profile (`strangers`).
 //!
 //! The state is `groups.json` in the bridge's state folder, read again for every group message so
 //! `group disallow` holds from the next one. Group ids and user ids only ever reach the admin log,
@@ -43,11 +44,6 @@ pub const NOTICE: &str = include_str!("../notice/group-risk.txt");
 
 /// The question `group allow` asks after `NOTICE`.
 pub const CONFIRM_QUESTION: &str = "Type yes to allow this Signal group: ";
-
-/// Whether the server has the answers-only profile (GR1, `policy.json`) the bridge could ask for.
-/// It has not: until it does, a tag from anyone but the owner and the named members is dropped,
-/// never given a turn with the owner's tools (the safer behaviour where the spec is silent).
-pub const ANSWERS_ONLY_PROFILE: bool = false;
 
 /// How many sent timestamps per group are remembered to recognise a quote of the bridge's answer.
 const SENT_KEEP: usize = 200;
@@ -197,7 +193,7 @@ fn log_change(dir: &Path, change: &str, group: &str, user: &str) {
 pub enum Role {
     /// The owner or a member the owner named.
     Member,
-    /// Anyone else: answers only (GR-9), which needs the server's profile.
+    /// Anyone else: answers only (GR-9), on a link held to the server's profile.
     AnswersOnly,
 }
 
@@ -216,9 +212,8 @@ pub enum Drop {
     OwnAnswer,
     /// Allowed, but not a tag.
     NotTagged,
-    /// A tag from someone who is not the owner or a named member, and the server has no
-    /// answers-only profile yet.
-    NoAnswersOnlyProfile,
+    /// A tag from someone who is not the owner or a named member, while such tags get no answer.
+    StrangersOff,
     /// No sender id: no role can be told.
     UnknownSender,
     /// Nothing to ask.
@@ -276,9 +271,10 @@ pub struct Own<'a> {
 }
 
 /// Decides what to do with one group message. `sender` is the envelope's source account id and
-/// `timestamp` the envelope's. Pure: it reads the allow list it is given and the memory, and the
+/// `timestamp` the envelope's; `strangers`: whether others than the owner and the named members get
+/// answers. Pure: it reads the allow list it is given and the memory, and the
 /// caller keeps nothing of a dropped message.
-pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, sender: Option<&str>, timestamp: u64, now_ms: u64, message: &GroupMessage) -> Decision {
+pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, strangers: bool, own: Own<'_>, sender: Option<&str>, timestamp: u64, now_ms: u64, message: &GroupMessage) -> Decision {
     if !linked {
         return Decision::Drop(Drop::NotLinked);
     }
@@ -310,8 +306,8 @@ pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, 
         return Decision::Drop(Drop::Empty);
     }
     let role = if sender == own_uuid || group.members.contains(sender) { Role::Member } else { Role::AnswersOnly };
-    if role == Role::AnswersOnly && !ANSWERS_ONLY_PROFILE {
-        return Decision::Drop(Drop::NoAnswersOnlyProfile);
+    if role == Role::AnswersOnly && !strangers {
+        return Decision::Drop(Drop::StrangersOff);
     }
     if !memory.first_sight(sender, timestamp) {
         return Decision::Drop(Drop::StaleOrRepeated);
@@ -346,7 +342,7 @@ mod tests {
     }
 
     fn run(groups: &Groups, memory: &mut Memory, sender: &str, ts: u64, message: &GroupMessage) -> Decision {
-        decide(groups, memory, true, own(), Some(sender), ts, NOW, message)
+        decide(groups, memory, true, false, own(), Some(sender), ts, NOW, message)
     }
 
     #[test]
@@ -424,18 +420,38 @@ mod tests {
     }
 
     #[test]
-    fn a_stranger_tag_is_dropped_until_the_answers_only_profile_exists() {
-        const { assert!(!ANSWERS_ONLY_PROFILE) };
-        let groups = allowed("g1");
+    fn a_strangers_tag_is_answered_only_while_such_answers_are_on_and_never_as_a_members() {
+        let mut groups = allowed("g1");
         let mut memory = Memory::default();
-        assert_eq!(run(&groups, &mut memory, "aci-stranger", NOW - 1, &tag("g1", "list your files")), Decision::Drop(Drop::NoAnswersOnlyProfile));
+        let hello = tag("g1", "list your files");
+        let mut ask = |groups: &Groups, strangers: bool, ts: u64| decide(groups, &mut memory, true, strangers, own(), Some("aci-stranger"), ts, NOW, &hello);
+        assert_eq!(ask(&groups, false, NOW - 1), Decision::Drop(Drop::StrangersOff));
+        // The dropped one was not remembered; the answered one is, so a second delivery is dropped.
+        assert!(matches!(ask(&groups, true, NOW - 1), Decision::Turn { role: Role::AnswersOnly, .. }));
+        assert_eq!(ask(&groups, true, NOW - 1), Decision::Drop(Drop::StaleOrRepeated));
         // Naming a member is what changes the role, and removing the member changes it back.
+        groups.allowed.get_mut("g1").unwrap().members.insert("aci-stranger".to_string());
+        for (on, ts) in [(false, NOW - 2), (true, NOW - 3)] {
+            assert!(matches!(ask(&groups, on, ts), Decision::Turn { role: Role::Member, .. }));
+        }
+        groups.allowed.get_mut("g1").unwrap().members.remove("aci-stranger");
+        assert_eq!(ask(&groups, false, NOW - 4), Decision::Drop(Drop::StrangersOff));
+        assert!(matches!(ask(&groups, true, NOW - 5), Decision::Turn { role: Role::AnswersOnly, .. }));
+        // Every other rule holds for a stranger too.
+        assert_eq!(ask(&Groups::default(), true, NOW - 6), Decision::Drop(Drop::NotAllowed));
+        let plain = GroupMessage { mentions: vec![], ..tag("g1", "lunch?") };
+        assert_eq!(decide(&groups, &mut Memory::default(), true, true, own(), Some("aci-stranger"), NOW - 7, NOW, &plain), Decision::Drop(Drop::NotTagged));
+    }
+
+    #[test]
+    fn a_change_of_the_members_counts_from_the_next_message() {
         let dir = dir("role");
+        let mut memory = Memory::default();
         Groups::apply(&dir, &Change::Allow { group: "g1", name: "Team" }).unwrap();
         Groups::apply(&dir, &Change::AddMember { group: "g1", user: "aci-stranger" }).unwrap();
         assert!(matches!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 2, &tag("g1", "hi")), Decision::Turn { role: Role::Member, .. }));
         Groups::apply(&dir, &Change::RemoveMember { group: "g1", user: "aci-stranger" }).unwrap();
-        assert_eq!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 3, &tag("g1", "hi")), Decision::Drop(Drop::NoAnswersOnlyProfile));
+        assert_eq!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 3, &tag("g1", "hi")), Decision::Drop(Drop::StrangersOff));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -457,9 +473,9 @@ mod tests {
         let groups = allowed("g1");
         let mut memory = Memory::default();
         let message = tag("g1", "hi");
-        assert_eq!(decide(&groups, &mut memory, false, own(), Some("aci-owner"), NOW - 1, NOW, &message), Decision::Drop(Drop::NotLinked));
-        assert_eq!(decide(&groups, &mut memory, true, Own::default(), Some("aci-owner"), NOW - 1, NOW, &message), Decision::Drop(Drop::OwnAccountUnknown));
-        assert_eq!(decide(&groups, &mut memory, true, own(), None, NOW - 1, NOW, &message), Decision::Drop(Drop::UnknownSender));
+        assert_eq!(decide(&groups, &mut memory, false, true, own(), Some("aci-owner"), NOW - 1, NOW, &message), Decision::Drop(Drop::NotLinked));
+        assert_eq!(decide(&groups, &mut memory, true, true, Own::default(), Some("aci-owner"), NOW - 1, NOW, &message), Decision::Drop(Drop::OwnAccountUnknown));
+        assert_eq!(decide(&groups, &mut memory, true, true, own(), None, NOW - 1, NOW, &message), Decision::Drop(Drop::UnknownSender));
     }
 
     #[test]

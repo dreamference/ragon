@@ -45,7 +45,7 @@
   .drawer-files .file-tree { width: 100%; max-height: 40dvh; border-right: none; background: transparent; }
   .bar .menu-toggle { display: inline-flex; }
   .bar .sidebar-toggle, .bar .nav-button { display: none; }
-  .settings-view { grid-template-columns: 1fr; grid-template-rows: auto 1fr; left: 0; }
+  .settings-view { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .settings-view .settings-sidebar { max-height: 40dvh; }
   .bar { padding: calc(6px + max(env(safe-area-inset-top), var(--tg-content-safe-top, 0px))) 8px 6px; gap: 6px; }
   .bar .title { max-width: none; flex: 1; min-width: 0; }

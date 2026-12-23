@@ -747,3 +747,182 @@ fn the_page_drives_attach_approval_and_a_task_on_each_route() {
         assert_eq!(seen["taskout"], "Started: task-1", "{route}");
     }
 }
+
+/// An access token of the same session as `NODE_TOKEN`, past its hour.
+const EXPIRED_TOKEN: &str = "h.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6MX19.expired";
+
+/// `fake_accounts` that also renews: the refresh token `handed-1` brings `NODE_TOKEN`. Returns the
+/// refresh grants it was asked for.
+async fn renewing_accounts() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let grants = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = grants.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                let mut buffer = [0u8; 8192];
+                // The head, then the body its length names: they may come in two reads.
+                let text = loop {
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    seen.extend_from_slice(&buffer[..n]);
+                    let text = String::from_utf8_lossy(&seen).into_owned();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        assert!(n > 0, "a request with no head");
+                        continue;
+                    };
+                    let length = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()));
+                    if n == 0 || body.len() >= length.unwrap_or(0) {
+                        break text;
+                    }
+                };
+                let (status, answer) = if text.starts_with("POST /oauth/token") {
+                    let body = text.split_once("\r\n\r\n").unwrap().1.to_string();
+                    let good = body.contains("refresh_token=handed-1");
+                    kept.lock().unwrap().push(body);
+                    if good { ("200 OK", json!({ "access_token": NODE_TOKEN, "refresh_token": "handed-2" })) } else { ("400 Bad Request", json!({ "error": "invalid_grant" })) }
+                } else if text.contains(&format!("Bearer {NODE_TOKEN}\r\n")) {
+                    ("200 OK", json!({ "username": "ada", "user_id": "u1", "role": "user" }))
+                } else {
+                    ("401 Unauthorized", json!({}))
+                };
+                let answer = answer.to_string();
+                let _ = stream
+                    .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).as_bytes())
+                    .await;
+            });
+        }
+    });
+    (address, grants)
+}
+
+fn start_task(cookie: &str) -> Request<Body> {
+    by("lan", "POST", "/api/phone/cloud-task", Some(cookie), Body::from(json!({ "environment_id": "env-1", "prompt": "p" }).to_string()))
+}
+
+/// The home's sign-in is past its hour. Its refresh token is Codex's, so the app-server renews it
+/// (`account/read` with `refreshToken`) and this server never presents it.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn an_expired_sign_in_of_the_home_is_renewed_by_the_app_server_and_its_refresh_token_is_not_spent() {
+    let scratch = scratch("expired");
+    let home = scratch.0.clone();
+    record_sign_in(&home, EXPIRED_TOKEN);
+    let (accounts_addr, grants) = renewing_accounts().await;
+    let server = Server::new(Config { accounts_addr, ..config(&home, 3100) }).unwrap();
+    enable_phone_page(&server);
+    let mut app = fake_app_server(&server.config.socket).await;
+    let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = renewals.clone();
+    tokio::spawn(async move {
+        while let Some((message, reply)) = app.recv().await {
+            if message["method"] == "account/read" {
+                assert_eq!(message["params"]["refreshToken"], true, "{message}");
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                record_sign_in(&home, NODE_TOKEN);
+            }
+            if let Some(id) = message.get("id") {
+                let _ = reply.send(json!({ "method": "account/updated", "params": {} }));
+                let _ = reply.send(json!({ "id": id, "result": {} }));
+            }
+        }
+    });
+    let cookie = sign_in(&server).await;
+    let (address, received) = fake_primary().await;
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
+    let (status, answer) = call(&server, start_task(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["task"]["id"], "task_1");
+    drop(received);
+    // The renewed sign-in serves the next task: nothing is renewed again.
+    let (address, _received) = fake_primary().await;
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
+    let (status, answer) = call(&server, start_task(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(renewals.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(grants.lock().unwrap().is_empty(), "this server spent a refresh token: {:?}", grants.lock().unwrap());
+}
+
+/// The sign-in a browser handed over is this server's to renew, with its own refresh token.
+#[tokio::test]
+async fn an_expired_sign_in_handed_over_by_a_browser_is_renewed_for_a_cloud_task() {
+    let scratch = scratch("handed");
+    record_sign_in(&scratch.0, EXPIRED_TOKEN);
+    let (accounts_addr, grants) = renewing_accounts().await;
+    let server = Server::new(Config { accounts_addr, ..config(&scratch.0, 3100) }).unwrap();
+    enable_phone_page(&server);
+    let ada = ragon_web_server::web_login::Identity { user_id: "u1".into(), username: "ada".into(), role: "user".into(), key_name: None, binding_verified: false };
+    server.login.set_session(EXPIRED_TOKEN, "handed-1", ada);
+    let cookie = sign_in(&server).await;
+    let (address, _received) = fake_primary().await;
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
+    let (status, answer) = call(&server, start_task(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let grants = grants.lock().unwrap();
+    assert!(grants.len() == 1 && grants[0].contains("refresh_token=handed-1"), "{grants:?}");
+}
+
+/// An accounts service that does not answer says nothing about the sign-in: no renewal, and no
+/// advice to sign in again.
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_checked_is_not_called_signed_out() {
+    let scratch = scratch("unchecked");
+    record_sign_in(&scratch.0, NODE_TOKEN);
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string();
+    let server = Server::new(Config { accounts_addr: gone, ..config(&scratch.0, 3100) }).unwrap();
+    enable_phone_page(&server);
+    let cookie = sign_in(&server).await;
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), "127.0.0.1:9").unwrap();
+    let (status, answer) = call(&server, start_task(&cookie)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert!(answer.contains("could not be checked") && !answer.contains("ragon login"), "{answer}");
+}
+
+/// `ragon web phone`: the switch and the gate's address, as the running server reads them.
+#[tokio::test]
+async fn the_command_switches_the_page_and_names_the_gate() {
+    let scratch = scratch("command");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let state = server.config.state_dir.clone();
+    let environment = ragon_web_server::cli::Environment {
+        codex_home: server.config.codex_home.clone(),
+        home: scratch.0.join("user"),
+        ragon: PathBuf::from("/bin/true"),
+        child_env: Vec::new(),
+    };
+    let run = async |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+        ragon_web_server::cli::run_cli(&words, environment.clone()).await
+    };
+    let cookie = sign_in(&server).await;
+    let page = async || call(&server, by("lan", "GET", "/phone", Some(&cookie), Body::empty())).await.0;
+    assert_ne!(page().await, StatusCode::OK);
+    // A wrong address changes nothing, the switch included.
+    for wrong in ["primary.example.org:8000", "127.0.0.1", ""] {
+        assert_eq!(run(&["phone", "on", "--primary", wrong]).await, 2, "{wrong}");
+    }
+    for wrong in [&["phone", "maybe"][..], &["phone", "on", "--primary"], &["phone", "off", "--primary", "127.0.0.1:1"]] {
+        assert_eq!(run(wrong).await, 2, "{wrong:?}");
+    }
+    assert!(!phone::page_on(&state) && !state.join(phone::PRIMARY_MARKER).exists());
+    assert_eq!(run(&["phone", "on", "--primary", "127.0.0.1:8100"]).await, 0);
+    assert_eq!(page().await, StatusCode::OK);
+    assert_eq!(phone::cloud_primary(&state, None).as_deref(), Some("127.0.0.1:8100"));
+    assert_eq!(run(&["phone", "--primary", "default"]).await, 0);
+    assert_eq!(phone::cloud_primary(&state, None).as_deref(), Some("127.0.0.1:8000"));
+    assert_eq!(run(&["phone"]).await, 0);
+    assert_eq!(page().await, StatusCode::OK, "asking changes nothing");
+    assert_eq!(run(&["phone", "off"]).await, 0);
+    assert_eq!(run(&["phone", "off"]).await, 0, "off twice");
+    assert_ne!(page().await, StatusCode::OK);
+    assert!(!phone::internet_on(&state), "the internet route has no command");
+    // On a secondary the page is the primary's.
+    let advertise = scratch.0.join("user/.config/dreamference");
+    std::fs::create_dir_all(&advertise).unwrap();
+    std::fs::write(advertise.join("node-advertise.json"), r#"{"primary":"0123456789abcdef"}"#).unwrap();
+    assert_eq!(run(&["phone", "on"]).await, 1);
+    assert!(!phone::page_on(&state));
+}

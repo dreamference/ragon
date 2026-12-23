@@ -738,3 +738,18 @@ def test_night_systemd_lease_binds_exact_run_resources_and_local_dockerd(
 
     # After the lease context exits, the same Docker command is denied again.
     assert not _throwaway_night_systemd(request, ["docker", "rm", "-f", lease.container])
+
+
+@pytest.mark.parametrize("verb", ["bootstrap", "bootout", "kickstart", "enable", "disable"])
+def test_a_test_cannot_change_launchd(verb):
+    argv = ["/bin/launchctl", verb, "gui/501/ai.dreamference.ragon-public-tunnel"]
+    with pytest.raises(AssertionError, match="real launchd command"):
+        subprocess.run(argv, check=False)
+
+
+def test_a_test_sees_no_page_agent_of_this_mac():
+    from dreamference.remote.remote_public_web_launchd import WEB_LABEL, PublicWebLaunchd
+
+    assert PublicWebLaunchd.state(WEB_LABEL) == "absent" and PublicWebLaunchd.web_pid() == 0
+    with pytest.raises(AssertionError, match="real launchd command"):
+        PublicWebLaunchd._run(["launchctl", "bootout", f"gui/501/{WEB_LABEL}"])

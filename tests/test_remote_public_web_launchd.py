@@ -47,9 +47,17 @@ class Mac:
         self.stuck = False
         self.refuses = False
         self.lingers = 0
+        self.no_domain = 0  # launchd's answer while the user has no session at the screen
         self.lsof = ""
 
     def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if not self.no_domain or argv[0] == "lsof":
+            return self.signed_in(argv)
+        if argv[1] != "print":
+            self.calls.append((argv[1], argv[2].rpartition("/")[2]))
+        return subprocess.CompletedProcess(argv, self.no_domain, "", "no domain")
+
+    def signed_in(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         code, out = 0, ""
         if argv[0] == "lsof":
             return subprocess.CompletedProcess(argv, 0 if self.lsof else 1, self.lsof, "")
@@ -112,15 +120,18 @@ def test_remove_ends_the_agent_and_its_file(mac: Mac) -> None:
     assert not PublicWebTunnel.enabled() and TUNNEL_LABEL not in mac.pids
 
 
+class Quiet(PublicWebService):
+    """A web server whose public listeners are closed."""
+
+    @staticmethod
+    def answers(port: int) -> bool:
+        return False
+
+
 def test_an_agent_that_does_not_end_is_never_called_closed(mac: Mac, capsys) -> None:
     PublicWebSettings().path.parent.mkdir(parents=True)
     assert PublicWebTunnel.install(BOX)
     mac.stuck = True
-
-    class Quiet(PublicWebService):
-        @staticmethod
-        def answers(port: int) -> bool:
-            return False
 
     switch = PublicWebSwitch(service=Quiet, airgapped=lambda: "off")
     assert switch.disable() == 1
@@ -128,6 +139,56 @@ def test_an_agent_that_does_not_end_is_never_called_closed(mac: Mac, capsys) -> 
     assert PublicWebTunnel.enabled(), "the next run tries again although the file is gone"
     mac.stuck = False
     assert switch.disable() == 0 and not PublicWebTunnel.enabled()
+
+
+# What `launchctl print` answers for a user who is not signed in at the screen: 125 "Domain does not
+# support specified action" after a start without a sign-in, 112 "Could not find domain".
+NO_DOMAIN = pytest.mark.parametrize("code", [112, 125])
+
+
+@NO_DOMAIN
+def test_with_nobody_signed_in_no_route_is_reported_and_disable_ends_at_once(
+    mac: Mac, monkeypatch, capsys, code: int
+) -> None:
+    mac.no_domain = code
+    monkeypatch.setattr(launchd_module.time, "sleep", lambda s: pytest.fail("waited for launchd"))
+    assert PublicWebTunnel.state() == "absent" and not PublicWebTunnel.enabled()
+    assert EgressAudit._public_web_exceptions() == []
+    assert PublicWebSwitch(service=Quiet, airgapped=lambda: "off").disable() == 0
+    assert mac.calls == [], "nothing is there to stop"
+    assert "could not be stopped" not in capsys.readouterr().out
+
+
+@NO_DOMAIN
+def test_with_nobody_signed_in_the_agents_file_is_still_a_route_until_disable(
+    mac: Mac, code: int
+) -> None:
+    assert PublicWebTunnel.install(BOX)
+    mac.pids.clear()
+    mac.no_domain = code
+    assert PublicWebTunnel.enabled(), "the next sign-in starts it"
+    assert PublicWebTunnel.remove() and not PublicWebTunnel.enabled()
+
+
+def test_an_agent_that_ends_with_its_users_session_is_gone(mac: Mac, monkeypatch) -> None:
+    assert PublicWebTunnel.install(BOX)
+
+    def sign_out(_seconds: float) -> None:
+        mac.no_domain = 125
+
+    monkeypatch.setattr(launchd_module.time, "sleep", sign_out)
+    assert PublicWebTunnel.remove() and mac.no_domain == 125
+
+
+@pytest.mark.parametrize(("uid", "code"), [(501, 1), (501, 127), (0, 112), (0, 125)])
+def test_an_answer_that_says_nothing_about_the_agent_is_never_absent(
+    mac: Mac, monkeypatch, uid: int, code: int
+) -> None:
+    # Root's own `gui/0` never exists: its answer tells nothing about the user's agent.
+    monkeypatch.setattr(launchd_module.os, "getuid", lambda: uid)
+    mac.no_domain = code
+    assert PublicWebTunnel.state() == "unknown" and PublicWebTunnel.enabled()
+    assert not PublicWebTunnel.remove()
 
 
 def test_a_refusal_of_launchd_is_a_failure(mac: Mac) -> None:

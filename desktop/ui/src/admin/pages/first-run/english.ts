@@ -49,7 +49,7 @@ export const firstRunText = localized({
   secondaryChoice: "This node joins another primary",
   primaryNow: (node: string) => msg("{node} is the primary now. Add secondaries later in Nodes with Add node.", { node }),
   secondaryHow:
-    "On the primary, open Nodes and choose Add node: it shows a one-time code. Type or scan that code on this node; the primary pairs it, sets itself as its primary, syncs the model and checks it.",
+    "At the primary, run this command with this node's name: ragon-admin node add <name>. The primary pairs this node over SSH and then lists it in Nodes.",
   summaryTitle: "Steps",
   laterTitle: "Left for later",
   allDone: "Every step is done.",

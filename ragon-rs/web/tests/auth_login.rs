@@ -285,8 +285,8 @@ async fn the_page_signs_in_with_the_password_grant() {
 #[tokio::test]
 async fn the_socket_and_the_voice_upload_take_the_jwt_as_bearer() {
     let (server, _dir) = server_for("bearer").await;
-    for path in ["/ws", "/api/transcribe"] {
-        let method = if path == "/ws" { "GET" } else { "POST" };
+    for path in ["/ws", "/ws/answers", "/api/transcribe"] {
+        let method = if path.starts_with("/ws") { "GET" } else { "POST" };
         let (status, _) = call(&server, req(method, path).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} without a credential");
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer nope").body(Body::empty()).unwrap()).await;
@@ -726,6 +726,7 @@ async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_
         let bearer = format!("Bearer {token}");
         for (method, path) in [
             ("GET", "/ws"),
+            ("GET", "/ws/answers"),
             ("POST", "/api/transcribe"),
             ("GET", "/api/ask/files"),
             ("GET", "/api/airgapped"),
@@ -745,11 +746,75 @@ async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_
     }
 }
 
+/// A phone bridge's binding key opens `/ws/answers` as it opens `/ws`, held to the answers-only
+/// profile there (GR-9). A person's credential has only `/ws`, and a bridge of another account is told
+/// so on both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_key_opens_the_answers_only_socket_and_a_persons_credential_does_not() {
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
+
+    let (server, _dir) = server_for("answers-binding").await;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = server::router(server.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+    let open = async |path: &str, token: &str| {
+        let mut upgrade = format!("ws://{HOST}{path}").into_client_request().unwrap();
+        upgrade.headers_mut().insert(header::ORIGIN, format!("http://{HOST}").parse().unwrap());
+        upgrade.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        match tokio_tungstenite::client_async(upgrade, tcp).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(Error::Http(response)) => Err((response.status().as_u16(), String::from_utf8_lossy(response.body().as_deref().unwrap_or_default()).into_owned())),
+            Err(err) => panic!("{path} {token}: {err}"),
+        }
+    };
+    assert!(open("/ws", "sk-ragon-bk1").await.is_ok());
+    let mut answers = open("/ws/answers", "sk-ragon-bk1").await.expect("the binding key opens the answers-only socket");
+    // The profile refuses what goes to the app-server, so one must be there; this one says nothing.
+    std::fs::create_dir_all(server.config.socket.parent().unwrap()).unwrap();
+    let app_server = ragon_web_server::app_server::TestListener::bind(&server.config.socket).unwrap();
+    let silent = tokio::spawn(async move {
+        let stream = app_server.accept().await.unwrap();
+        let mut link = tokio_tungstenite::accept_async(stream).await.unwrap();
+        while let Some(Ok(_)) = link.next().await {}
+    });
+    let mut say = async |call: u32, message: Value| {
+        answers.send(Message::text(json!({ "call": call, "message": message }).to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), answers.next()).await.unwrap().unwrap().unwrap();
+            if let Message::Text(text) = frame
+                && let Ok(answer) = serde_json::from_str::<Value>(&text)
+                && answer["answer"] == call
+            {
+                break answer;
+            }
+        }
+    };
+    let started = say(1, json!({ "type": "work/start" })).await;
+    assert!(started.get("error").is_none(), "{started}");
+    let refused = say(2, json!({ "type": "work/send", "message": { "id": 1, "method": "thread/turns/list", "params": { "threadId": "t" } } })).await;
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("answers-only")), "{refused}");
+    for person in ["at1", "sk-ragon-own"] {
+        assert!(open("/ws", person).await.is_ok(), "{person} has /ws");
+        assert_eq!(open("/ws/answers", person).await.err().map(|(status, _)| status), Some(403), "{person}");
+    }
+    for path in ["/ws", "/ws/answers"] {
+        let (status, body) = open(path, "sk-ragon-bk-other").await.err().expect("a bridge of another account");
+        assert_eq!(status, 403, "{path}: {body}");
+        assert!(body.contains("wrong_account"), "{path}: {body}");
+    }
+    serving.abort();
+    silent.abort();
+}
+
 #[tokio::test]
 async fn a_server_that_serves_one_account_refuses_every_other_account() {
     let (server, _dir) = server_for("served").await;
-    for path in ["/ws", "/api/transcribe"] {
-        let method = if path == "/ws" { "GET" } else { "POST" };
+    for path in ["/ws", "/ws/answers", "/api/transcribe"] {
+        let method = if path.starts_with("/ws") { "GET" } else { "POST" };
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: another account");
     }

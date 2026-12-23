@@ -1,6 +1,6 @@
 .tip-button[aria-pressed="true"] { color: var(--accent-text); }
-.tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; visibility: hidden; opacity: 0; white-space: nowrap; padding: 5px 12px; border-radius: var(--radius-pill); background: var(--text); box-shadow: 0 0 0 1px rgb(255 255 255 / 5%), var(--shadow-focus); color: var(--canvas); font-size: 13px; font-weight: 400; line-height: 18px; pointer-events: none; }
-.tip kbd { height: 20px; margin-left: 8px; padding: 0 7px; border-radius: 12.5px; background: color-mix(in srgb, var(--canvas) 25%, transparent); box-shadow: none; color: var(--canvas); font: inherit; }
+.tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; visibility: hidden; opacity: 0; white-space: nowrap; padding: 5px 12px; border-radius: var(--radius-pill); border: 1px solid rgb(255 255 255 / 5%); background: var(--text); box-shadow: var(--shadow-focus); color: var(--canvas); font-size: 13px; font-weight: 400; line-height: 18px; pointer-events: none; }
+.tip kbd { height: 18px; margin-left: 8px; padding: 0 6px; border-radius: 12.5px; background: color-mix(in srgb, var(--canvas) 25%, transparent); box-shadow: none; color: var(--canvas); font: inherit; }
 :is(.tip-button, .rail-button):is(:hover, :focus-visible) > .tip { visibility: visible; opacity: 1; transition: visibility 0s 400ms, opacity var(--motion-fast) 400ms; }
 .section-head { display: flex; align-items: center; }
 .section-head .section-label { flex: 1; }

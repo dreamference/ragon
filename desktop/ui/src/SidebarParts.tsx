@@ -36,7 +36,7 @@ export function useDismiss(open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;
     const down = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) close(); };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); close(); } };
     document.addEventListener("mousedown", down);
     document.addEventListener("keydown", key);
     return () => {

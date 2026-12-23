@@ -666,18 +666,16 @@ const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warni
 /**
  * The permission picker's rows (§8.2): Codex's three names in its order, then our own Read only as a
  * fourth choice (owner answer 6: it is kept, never dropped). At `/airgapped on` Full access is shown disabled with the
- * reason. The desktop host advertises whether the local reviewer is available.
+ * reason. "Approve for me" is a row only where the desktop host has a local reviewer.
  */
 export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean, approveForMe = false): PermissionChoice[] {
-  return PERMISSION_ROWS.map((row) => {
+  return PERMISSION_ROWS.filter((row) => row.id !== null || approveForMe).map((row) => {
     const profile = profiles.find((entry) => entry.id === (row.id ?? ":workspace"));
-    const reason = row.id === null && !approveForMe
-      ? "not available in this build yet"
-      : profile && !profile.allowed
-        ? "not allowed by this machine's requirements"
-        : airgappedOn && row.id === ":danger-full-access"
-          ? FULL_ACCESS_AT_ON
-          : null;
+    const reason = profile && !profile.allowed
+      ? "not allowed by this machine's requirements"
+      : airgappedOn && row.id === ":danger-full-access"
+        ? FULL_ACCESS_AT_ON
+        : null;
     return { id: row.id ?? ":approve-for-me", label: row.label, detail: row.detail, disabled: reason !== null, reason, ...(row.warning ? { warning: true } : {}) };
   });
 }

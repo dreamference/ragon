@@ -222,6 +222,37 @@ describe("every Settings group is the one card", () => {
     expect(main().querySelector('input[aria-label="Worktree root"]')).not.toBeNull();
   });
 
+  it("General shows the terminal's shell as a path, and Change opens its field (tracker #969)", async () => {
+    const onChange = vi.fn();
+    const field = () => main().querySelector<HTMLInputElement>('input[aria-label="Terminal shell"]');
+    const row = () => [...main().querySelectorAll(".setting-row")].find((entry) => entry.querySelector(".setting-title")?.textContent === "Terminal shell")!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field()!, value);
+      field()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const key = (name: string) => act(async () => { field()!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
+    const props = await show("general", { onChange });
+    expect(field()).toBeNull();
+    expect(row().querySelector("code.setting-path")?.textContent).toBe("$SHELL");
+    await press("Change the terminal shell");
+    await type(" /usr/bin/fish ");
+    await key("Escape");
+    expect(field()).toBeNull();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+    await press("Change the terminal shell");
+    expect(field()!.value).toBe("");
+    await type(" /usr/bin/fish ");
+    await key("Enter");
+    expect(onChange.mock.calls).toEqual([[{ terminalShell: "/usr/bin/fish" }]]);
+    await show("general", { onChange, prefs: { ...DEFAULT_PREFS, terminalShell: "/usr/bin/fish" } });
+    expect(row().querySelector("code.setting-path")?.textContent).toBe("/usr/bin/fish");
+    await press("Change the terminal shell");
+    await type("");
+    await act(async () => field()!.blur());
+    expect(onChange.mock.calls[1]).toEqual([{ terminalShell: null }]);
+  });
+
   it("Notifications shows no half-loaded line, and what a terminal does is folded away (tracker #969)", async () => {
     let answer = (_text: string) => {};
     vi.mocked(bridge.statusText).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
