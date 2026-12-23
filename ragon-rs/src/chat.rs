@@ -118,10 +118,11 @@ where
         .collect();
     command.build();
     let index = crate::first_positional(&command, &words)?;
-    if words.get(index).map(String::as_str) != Some("chat") {
-        return None;
+    match words.get(index).map(String::as_str) {
+        Some("chat") => ragon_chat::check_primary_role(&words[index + 1..], home, browse).err(),
+        Some("signal") => ragon_node_locator::signal_refusal(home, &words[index + 1..], browse),
+        _ => None,
     }
-    ragon_chat::check_primary_role(&words[index + 1..], home, browse).err()
 }
 
 pub(crate) fn browse_primary_name(id: &str) -> Option<String> {
@@ -482,7 +483,20 @@ mod tests {
                 ))
             );
         }
+        for (argv, rendered) in [
+            (&["ragon", "signal", "setup"][..], "ragon signal setup"),
+            (&["ragon", "-c", "a=1", "signal", "start", "--name", "work"], "ragon signal start --name work"),
+        ] {
+            assert_eq!(
+                secondary_refusal_for_argv(startup_command(), argv, &home, &|_| Some("primary-box".to_string())),
+                Some(format!("Phone bridges run only on the primary node, primary-box; run `{rendered}` there."))
+            );
+        }
         assert!(!home.join(".ragon").exists());
+        assert_eq!(
+            secondary_refusal_for_argv(startup_command(), &["ragon", "signal", "status"], &home, &|_| panic!("no browse")),
+            None
+        );
         assert_eq!(
             secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "status"], &home, &|_| panic!("no browse")),
             None

@@ -978,6 +978,36 @@ pub fn node_role(home: &Path) -> NodeRole {
     }
 }
 
+/// The one line a paired node prints instead of turning a phone bridge on: bridges run only on the
+/// primary (FrontDoor R48, A38). `None` on a single box and on the primary. `command` is what to run
+/// there; `browse` finds the primary's name by its id. Every bridge asks here.
+pub fn bridge_refusal(
+    home: &Path,
+    command: &str,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Option<String> {
+    let NodeRole::Secondary { primary_id } = node_role(home) else {
+        return None;
+    };
+    let name = browse(&primary_id)
+        .and_then(|raw| clean_display_node_name(&raw))
+        .unwrap_or_else(|| short_node_id(&primary_id));
+    Some(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
+}
+
+/// [`bridge_refusal`] for the words after `ragon signal`: `setup` and `start` turn the bridge on;
+/// every other command still works on a node.
+pub fn signal_refusal(
+    home: &Path,
+    args: &[String],
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Option<String> {
+    if !matches!(args.first().map(String::as_str), Some("setup" | "start")) {
+        return None;
+    }
+    bridge_refusal(home, &format!("ragon signal {}", args.join(" ")), browse)
+}
+
 /// Short display form of a node id (`node-` + 8 hex characters) when no browse answers.
 /// Never echoes a host name, IP address, or non-hex identifier.
 pub fn short_node_id(node_id: &str) -> String {

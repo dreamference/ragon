@@ -29,6 +29,7 @@ fn setup_checks_accounts_before_linking_and_starts_a_bound_bridge() {
             bridge: Some(root.join("bin/bridge")),
             bridge_commands: false,
             host: Host { root },
+            home: None,
         };
         std::process::exit(run(&["setup".into()], &invocation));
     }

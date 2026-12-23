@@ -505,15 +505,10 @@ pub fn check_primary_role(
         return Ok(());
     }
     let node_home = matrix_node_home(args)?;
-    match ragon_node_locator::node_role(node_home.as_deref().unwrap_or(home)) {
-        ragon_node_locator::NodeRole::Single | ragon_node_locator::NodeRole::Primary => Ok(()),
-        ragon_node_locator::NodeRole::Secondary { primary_id } => {
-            let name = browse(&primary_id)
-                .and_then(|raw| ragon_node_locator::clean_display_node_name(&raw))
-                .unwrap_or_else(|| ragon_node_locator::short_node_id(&primary_id));
-            let command = format!("ragon chat {}", args.join(" "));
-            Err(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
-        }
+    let command = format!("ragon chat {}", args.join(" "));
+    match ragon_node_locator::bridge_refusal(node_home.as_deref().unwrap_or(home), &command, browse) {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
     }
 }
 
