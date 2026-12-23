@@ -74,7 +74,7 @@ The owner's one-to-one chats keep every rule they have today; this spec adds gro
 
 ### 4.2 Anyone else: answers only
 
-- **GR-9. The answers-only profile.** A tag from anyone else starts an Ask turn with no workspace, no file access, no shell, no `docs_*`, no `/apps`, no node files, no approvals and no memory of the owner's other threads; web search through `ragon-search` is allowed (owner answer Q119 of 2026-12-07). The profile is a named entry in `ragon-rs/web/policy.json`, enforced by the server like every bridge message, with conformance cases that try each refused capability.
+- **GR-9. The answers-only profile.** A tag from anyone else starts an Ask turn with no workspace, no file access, no shell, no `docs_*`, no `/apps`, no node files, no approvals and no memory of the owner's other threads; web search through `ragon-search` is allowed (owner answer Q119 of 2026-12-07). The profile is a named entry in `ragon-rs/web/policy.json`, enforced by the server like every bridge message, with conformance cases that try each refused capability. Each such tag is a thread of its own with one turn: when the turn ends, the link can no longer rename the thread or ask in it again.
 - **GR-10. No escalation through the thread.** A later tag by the owner or a named member in the same group does not give an earlier stranger's request tools: each turn takes the role of the person who sent it. A test has a stranger ask for a file and a named member then reply "do it", and checks the stranger's request is not run.
 
 ---
