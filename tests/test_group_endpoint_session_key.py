@@ -81,8 +81,10 @@ def test_leading_hash_ignores_bytes_past_the_window():
 def test_a_sub_agent_has_its_parents_group() -> None:
     parent = {"session-id": "a", "thread-id": "a"}
     child = {"Session-Id": "a", "thread-id": "b"}
-    assert session_group(parent, "u") == session_group(child, "u") == session_group(
-        {"session_id": "a"}, "u"
+    assert (
+        session_group(parent, "u")
+        == session_group(child, "u")
+        == session_group({"session_id": "a"}, "u")
     )
     assert session_group({"session-id": "b"}, "u") != session_group(parent, "u")
 
