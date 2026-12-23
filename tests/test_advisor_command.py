@@ -2645,6 +2645,15 @@ def test_a_peer_file_that_cannot_be_read_keeps_the_pairing_of_a_registered_stage
     assert windows_scm.running and PEER_TAG in auth.read_text()
 
 
+def test_a_wipe_ends_a_registered_stage_whose_peer_file_cannot_be_read(
+    env, windows_scm, windows_pair, monkeypatch
+):
+    _let_in("ssh-ed25519 AAAApeer")
+    (env.root / PEERS_NAME).chmod(0)
+    assert _wipe(monkeypatch, PEER_TAG) == (0, ["data"])
+    assert windows_scm.image is None
+
+
 def test_a_peer_file_that_cannot_be_read_says_nothing_of_another_profiles_stage(
     env, windows_scm, other_profile
 ):
