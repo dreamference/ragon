@@ -67,7 +67,7 @@ import { continueInProject, continueTargets, type ContinueTarget } from "./conti
 import { artifactKind, createdArtifacts } from "./artifacts";
 import { keptQuestions, transcript } from "./recall";
 import { FileSearch } from "./FileSearch";
-import { TabArea } from "./TabArea";
+import { NewTabMenu, TabArea, type NewTabChoices } from "./TabArea";
 import { PR_TAB, REVIEW_TAB, fileTab, previewTab, surfaceOf, tabbedTerminals, terminalTab, withTab, withoutTab, type WorkspaceTab } from "./tabs";
 import { TerminalView } from "./TerminalView";
 import { PreviewTab } from "./PreviewTab";
@@ -3649,6 +3649,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(selectedRepo) }] : []),
     ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
   ].map((space) => ({ ...space, open: () => { setSettingsOpen(false); space.open(); } }));
+  const newTab: NewTabChoices = { terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null };
   const nodeLine = (() => {
     const load = workingCount(state);
     const slower = slowerModeLabel(slowerMode);
@@ -3953,6 +3954,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             })} />
           ) : null}
           {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {!selected && canCompose && !incognitoShown && !showWorkspaceTabs && !POPOUT && !IN_EDITOR ? <NewTabMenu {...newTab} iconSize={16} /> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
@@ -4343,7 +4345,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (tab?.kind === "terminal") closeTerminal(tab.processId);
           closeTabKey(key);
         }}
-          onNewTab={{ terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null }}
+          onNewTab={newTab}
           workspaceLayout={prefs.layout} setWorkspaceLayout={(layout) => updatePrefs({ layout })}
           treeShown={paneTree} onToggleTree={composeRoot ? () => (view === "ask" ? setAskTree : setTreeShown)((shown) => !shown) : null}
           tree={paneTree && composeRoot ? (

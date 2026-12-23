@@ -70,6 +70,13 @@ test("R29: General holds the file and terminal destinations and a Notifications 
     await expect(settings.getByRole("combobox", { name: "Default file open destination" })).toBeVisible();
     await settings.getByRole("combobox", { name: "Default terminal location" }).selectOption("tabs");
     await expect.poll(() => readPrefs(home).terminalPlace).toBe("tabs");
+    const change = settings.getByRole("button", { name: "Change the terminal shell" });
+    expect((await change.boundingBox())?.height).toBe(28);
+    await change.click();
+    await settings.getByRole("textbox", { name: "Terminal shell" }).fill("/bin/sh");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => readPrefs(home).terminalShell).toBe("/bin/sh");
+    await expect(settings.locator("code.setting-path", { hasText: "/bin/sh" })).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     await expect(nav.getByRole("button", { name: "Project and terminal" })).toHaveCount(0);
     // Owner answer 12: the notices have a page of their own, with the messenger bridges.

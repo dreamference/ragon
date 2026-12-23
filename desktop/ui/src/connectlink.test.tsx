@@ -136,6 +136,23 @@ describe("the rail beside Settings (tracker #968)", () => {
   });
 });
 
+describe("the home screen's New tab button (tracker #972)", () => {
+  it("is the header's last control, opens the tab menu, and gives way to the tab area's own", async () => {
+    desktop({ cwd: null });
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".view-ask .bar .new-tab")).not.toBeNull());
+    await press("Mode");
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((entry) => entry.textContent?.startsWith("Work"))!.click());
+    expect(host.querySelector(".view-work .bar .new-tab")).not.toBeNull();
+    expect(host.querySelector(".bar")!.lastElementChild?.className).toBe("new-tab");
+    await act(async () => host.querySelector<HTMLButtonElement>(".bar .new-tab > button")!.click());
+    expect([...host.querySelectorAll(".new-tab-menu [role=menuitem] > span")].map((entry) => entry.textContent)).toContain("Terminal");
+    await act(async () => host.querySelector<HTMLButtonElement>('.bar [aria-label="Review"]')!.click());
+    await vi.waitFor(() => expect(host.querySelector(".tab-area .new-tab")).not.toBeNull());
+    expect(host.querySelector(".bar .new-tab")).toBeNull();
+  });
+});
+
 describe("Settings' SSH hosts", () => {
   it("offer a removed host again, not enabled, and read the list afresh for it", async () => {
     const sent = desktop({ cwd: null, page: "settings", settingsPage: "connections" }, [{ alias: "box", enabled: true, endpoint }]);
