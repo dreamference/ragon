@@ -162,3 +162,64 @@ fn a_stop_request_from_the_supervisor_ends_the_server_cleanly_within_its_grace()
     drop(client);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const STOP_HOME: &str = "RAGON_WEB_STOP_COMMAND_TEST_HOME";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_command_child() {
+    let Some(home) = std::env::var_os(STOP_HOME).map(PathBuf::from) else {
+        return;
+    };
+    let environment = cli::Environment {
+        codex_home: home.join(".ragon"),
+        ragon: home.join("no-ragon"),
+        home,
+        child_env: Vec::new(),
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime.block_on(cli::run_cli(&["stop".to_string()], environment)),
+        0
+    );
+}
+
+/// systemd keeps a failed unit "failed" when it is stopped, and the node monitor restarts a failed
+/// one (tracker #190): `ragon web stop` clears that. `systemctl` is a stand-in that writes down its
+/// arguments.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_stop_command_also_clears_a_failed_unit() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let program = home.path().join("systemctl");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}/log'\n",
+            home.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        home.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "stop_command_child"])
+        .env(STOP_HOME, home.path())
+        .env("PATH", path)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("log")).unwrap(),
+        "--user stop ragon-web.service\n--user reset-failed ragon-web.service\n"
+    );
+}

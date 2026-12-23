@@ -284,6 +284,25 @@ node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install
 available in the kernel: the host side of each task's link has IPv6 switched off, and a node where
 either switch cannot be set or read back refuses the task rather than running it unfenced.
 
+### From a phone
+
+The primary's web server has a small page for a phone: it lists your sessions, attaches to one,
+answers its approvals and starts a cloud task. It is off until you switch it on, on the primary:
+
+```bash
+touch ~/.ragon/web/phone-page     # switch the page on; delete the file to switch it off
+```
+
+Open `/phone` at the address of your [Web UI](../apps/web.md) and sign in with your Ragon account. To
+start a cloud task, enter the environment's id from `ragon-admin cloud environments list` and run `ragon login`
+on the primary once with the same account: the page sends the task with the primary's own sign-in, not
+with the phone's.
+
+Over the internet the page stays closed unless you also create `~/.ragon/web/phone-internet`. Anyone
+who can sign in to your account can then do from there what they can do at home, approvals included.
+If the primary's gate does not listen on port 8000, write its address on that machine, such as
+`127.0.0.1:8100`, to `~/.ragon/web/phone-primary`.
+
 ## What does this change about privacy?
 
 The relay box sees that devices connect and, when it carries traffic, how much, but not the

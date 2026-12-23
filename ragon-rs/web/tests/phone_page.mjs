@@ -164,13 +164,45 @@ const click = async (el) => { el.onclick(); await flush(); await flush(); };
   assert.equal(p.socket.sent.filter(f => f.message.message?.result).length, 0);
 }
 
-// Crossing the log limit closes the relay before the oversized delta is displayed.
+// A log over the limit keeps its end; the connection stays and the turn goes on.
+{
+  const p = await page({});
+  const say = (delta) => p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t1", delta } });
+  await click(p.els.sessions.children[0]);
+  say("start" + "x".repeat(65531));
+  assert.equal(p.els.log.textContent.length, 65536);
+  say(" the end");
+  assert.equal(p.els.log.textContent.length, 65536);
+  assert.ok(p.els.log.textContent.endsWith("x the end") && !p.els.log.textContent.includes("start"));
+  assert.doesNotMatch(p.els.route.textContent, /limit|disconnected/i);
+  say(" and more");
+  assert.ok(p.els.log.textContent.endsWith(" the end and more"));
+  // The cut never leaves the second half of a character at the start.
+  say("\u{1F600}" + "y".repeat(65535));
+  assert.equal(p.els.log.textContent, "y".repeat(65535));
+}
+
+// A question this page has no form for is shown as waiting elsewhere, until it is answered there.
+for (const method of ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"]) {
+  const p = await page({});
+  await click(p.els.sessions.children[0]);
+  // A large form is no reason to drop the connection.
+  p.socket.emit({ id: 7, method, params: { threadId: "t1", form: "f".repeat(9000) } });
+  const cards = p.els.approvals.children;
+  assert.equal(cards.length, 1, method);
+  assert.match(cards[0].children[0].textContent, /waits for an answer/);
+  assert.equal(cards[0].children.length, 1, "no Approve or Decline on it");
+  p.socket.emit({ id: 8, method, params: { threadId: "t2" } });
+  assert.match(p.els.route.textContent, /question is waiting in another session/);
+  p.socket.emit({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: 7 } });
+  assert.equal(p.els.approvals.children.length, 0);
+}
+// A request no person answers shows nothing.
 {
   const p = await page({});
   await click(p.els.sessions.children[0]);
-  p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: "x".repeat(65537) } });
-  assert.equal(p.els.log.textContent, "");
-  assert.match(p.els.route.textContent, /limit/i);
+  p.socket.emit({ id: 9, method: "item/tool/call", params: { threadId: "t1" } });
+  assert.equal(p.els.approvals.children.length, 0);
 }
 
 // An upload reply can arrive in chunks with no declared length.
