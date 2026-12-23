@@ -1451,7 +1451,15 @@ eval "$line"
             let folder = root.path().join(name);
             refusing_program(&folder);
             // PowerShell takes a `using` only as the first statement of a script.
-            for line in [line.to_string(), format!("using namespace System.IO; {line}")] {
+            let mut lines = vec![line.to_string(), format!("using namespace System.IO; {line}")];
+            if cfg!(windows) {
+                // The event comes from `$input`, the answer from a file with an absolute name.
+                let answer = crate::compaction::powershell_literal(&folder.join("answer").to_string_lossy());
+                lines.push(format!(
+                    "$event = $input | ConvertFrom-Json; if ($event.tool_name -eq 'Bash') {{ [IO.File]::ReadAllText({answer}) }}"
+                ));
+            }
+            for line in lines {
                 let outcome = run_hook(line.clone(), (&shell, &["-NoProfile", "-Command"]), &folder);
                 assert!(outcome.should_block, "{name}: {line}: {outcome:?}");
                 assert_eq!(outcome.block_reason.as_deref(), Some("no"), "{name}: {line}");
