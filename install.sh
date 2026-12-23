@@ -102,6 +102,9 @@
 # before host preparation or payload downloads. A disk shortfall stops a node's model download
 # (--no-model only warns).
 #
+# RAGON_JOINS_CLUSTER=1 (`ragon-admin node push` sets it): this machine is being added to a cluster, so
+# another machine having the cluster's name is as it should be.
+#
 # RAGON_LINGER_DIR, RAGON_PCI_DEVICES and the PATH are where the tests point it at
 # stand-ins; nothing else reads them.
 #
@@ -1603,21 +1606,23 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # root can open: a system socket, handed to a service of this user).
     if [ "$NODE_ROOT" = 1 ]; then
         say ""
-        door=0
+        door=0 joins="${RAGON_JOINS_CLUSTER:-0}"
         admin node door --install --yes || door=$?
         # 3: another machine has the name (FRONTDOOR OP20). Ask for another one, if somebody is there.
-        while [ "$door" = 3 ] && have_terminal; do
-            printf '   Another name for this cluster, for example office (Enter to leave it): '
+        while [ "$door" = 3 ] && [ "$joins" != 1 ] && have_terminal; do
+            printf '   Another name for this cluster, for example office (Enter if this machine joins the one that has it): '
             name=""
             if [ -t 0 ]; then read -r name || true; else read -r name < /dev/tty || true; fi
-            [ -n "$name" ] || break
+            [ -n "$name" ] || { joins=1; break; }
             door=0
             admin node door --install --yes --name "$name" || door=$?
         done
         if [ "$door" = 0 ]; then
             step done "the cluster's door on port 443 (\`ragon-admin node door\` shows it)"
+        elif [ "$door" = 3 ] && [ "$joins" = 1 ]; then
+            step off "the cluster's name: the machine this one joins has it (for a cluster of its own: \`ragon-admin node door --install --name <name>\`)"
         else
-            [ "$door" = 3 ] && hint="the cluster's name is taken: \`ragon-admin node door --install --name <name>\` takes another" \
+            [ "$door" = 3 ] && hint="the cluster's name is taken: \`ragon-admin node door --install --name <name>\` takes another; nothing to do if this machine joins that cluster" \
                 || hint="\`ragon-admin node door --install\` opens it"
             step failed "the cluster's door: $hint"
         fi

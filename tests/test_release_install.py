@@ -28,7 +28,7 @@ import pytest
 from dreamference import release_signature
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.chat.desktop_runner import DesktopRunner
-from dreamference.node import fleet_bundle, node_provisioner
+from dreamference.node import fleet_bundle, node_provisioner, node_push_session
 from dreamference.node.fleet_bundle import FleetBundle
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.runner import codex_branded_builder
@@ -1196,6 +1196,41 @@ def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, re
     doors = [line for line in logged(alone, "admin.log").splitlines() if "node door" in line]
     assert doors == ["node door --install --yes"]
     assert "--name <name>` takes another" in result.stdout
+    assert result.returncode == 1
+    left = tmp_path / "left"
+    left.mkdir()
+    result = run_install(left, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="\n\n\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "\u26aa the cluster's name: the machine this one joins has it" in result.stdout
+
+
+@pytest.mark.parametrize("terminal", [None, "\n"])
+def test_a_machine_that_node_push_adds_leaves_the_name_to_its_primary(
+    tmp_path, release_server, terminal
+):
+    """The primary has the cluster's name, so the pushed install asks for none and succeeds."""
+    line = next(
+        row
+        for row in node_push_session.INSTALL.splitlines()
+        if '"$installer"' in row and "--role" in row
+    )
+    words = shlex.split(line.removesuffix("</dev/null"))
+    at = words.index("bash")
+    env = {"FAKE_NAME_TAKEN": "1", "FAKE_GROUPS": "tester docker"}
+    env |= dict(word.split("=", 1) for word in words[:at])
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        *words[at + 2 :],
+        gpu="NVIDIA GB10",
+        env_extra=env,
+        terminal_input=terminal,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    doors = [row for row in logged(tmp_path, "admin.log").splitlines() if "node door" in row]
+    assert doors == ["node door --install --yes"]
+    assert "Another name for this cluster" not in result.stdout
+    assert "the machine this one joins has it" in result.stdout
 
 
 def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path, release_server):
