@@ -55,6 +55,11 @@ impl ChildEngine {
         })
     }
 
+    /// The arguments of the next start.
+    pub fn set_args(&mut self, args: Vec<String>) {
+        self.args = args;
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
