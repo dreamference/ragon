@@ -526,6 +526,41 @@ test.describe("packaged desktop languages", () => {
     }
   });
 
+  test("translates every Settings page and the avatar menu", async () => {
+    const { page } = await start(true);
+    const read = async () => {
+      await page.locator(".avatar-button").click();
+      const items = page.locator('[role="menu"] [role="menuitem"]');
+      await items.and(page.locator("[aria-haspopup]")).click();
+      const menu = await items.allInnerTexts();
+      await items.filter({ hasText: /^(Settings|Configurações)/ }).click();
+      const entries = page.locator(".settings-nav button");
+      await expect(entries).not.toHaveCount(0);
+      const pages: string[][] = [menu.map(text => text.trim())];
+      for (let index = 0; index < await entries.count(); index++) {
+        // An event, not a click: in a hidden window each click waits two seconds for its frames.
+        await entries.nth(index).dispatchEvent("click");
+        await expect(entries.nth(index)).toHaveAttribute("aria-current", "page");
+        await expect(page.locator(".settings-page h2, .settings-page h3").first()).toBeVisible();
+        pages.push((await page.locator(".settings-view").innerText()).split("\n").map(text => text.trim()));
+      }
+      return pages;
+    };
+    const english = await read();
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const portuguese = await read();
+    expect(portuguese).toHaveLength(english.length);
+    expect(portuguese[0]).toEqual(expect.arrayContaining(["Ajuda", "Guia do usuário"]));
+    // Sentences cannot be the same in both; single words and names (Git, Hooks, a font) can.
+    portuguese.forEach((texts, index) => {
+      const before = new Set(english[index].filter(text => text.split(" ").length > 3));
+      expect(texts.filter(text => before.has(text)), `page ${index}`).toEqual([]);
+    });
+    expect(portuguese.flat()).toEqual(expect.arrayContaining(["Voz", "Programação", "Árvores de trabalho"]));
+  });
+
   test("translates the command menu, the menu names, dictation and the answers of /status, /advisor and /airgapped", async () => {
     const { page } = await start(true);
     // A recording needs a microphone: this one is a silent stream of the page's own.

@@ -1440,6 +1440,8 @@
 /desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
 /desktop/ui/src/i18n/desktop.tsx                 @dreamference/desktop
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
+/desktop/ui/src/i18n/settingsMessages.ts         @dreamference/desktop
+/desktop/ui/src/settingsLanguage.test.tsx        @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
 /desktop/electron/src/file-edit.ts                @dreamference/desktop
 /desktop/electron/src/preview-guard.ts            @dreamference/desktop
