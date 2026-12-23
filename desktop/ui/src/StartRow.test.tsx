@@ -41,16 +41,36 @@ describe("helpers", () => {
     expect(projectChipName(null, "C:\\a\\b")).toBe("b");
     expect(projectChipName(null, "")).toBe("Choose project");
   });
-  it("locationRows lists Local, Worktree only with git, then nodes", () => {
+  it("locationRows lists Local, Worktree only with git, cloud environments when provided, then nodes", () => {
     const nodes = [{ name: "Box", choice: "box-1" }];
     expect(locationRows({ worktree: true, nodes }).map((r) => r.id)).toEqual(["local", "worktree", "node:box-1"]);
     expect(locationRows({ worktree: false, nodes: [] }).map((r) => r.label)).toEqual(["Local"]);
+    expect(
+      locationRows({
+        worktree: true,
+        nodes,
+        cloudEnvironments: [{ id: "env_1", label: "Spark Cloud" }],
+      }).map((r) => r.label),
+    ).toEqual(["Local", "Worktree", "Cloud: Spark Cloud", "Node: Box"]);
     expect(locationLabel("worktree")).toBe("Worktree");
     expect(locationLabel("local")).toBe("Local");
+    expect(locationLabel("cloud", { id: "env_1", label: "Spark Cloud" })).toBe("Cloud: Spark Cloud");
   });
 });
 
 describe("StartRow", () => {
+  it("offers cloud environments only when provided and selects the chosen environment", () => {
+    const onCloudEnvironment = vi.fn();
+    const env = { id: "env_spark", label: "Spark Cloud" };
+    render(props({ cloudEnvironments: [env], onCloudEnvironment }));
+    click(host.querySelector(".location-chip"));
+    click(item("Cloud: Spark Cloud"));
+    expect(onCloudEnvironment).toHaveBeenCalledWith(env);
+
+    render(props({ mode: "cloud", cloudEnvironment: env, cloudEnvironments: [env], needsFiles: true }));
+    expect(host.querySelector(".location-chip")?.textContent).toContain("Cloud: Spark Cloud");
+    expect(host.querySelector("[role=status]")).toBeNull();
+  });
   it("shows chip names and the menus are closed at first", () => {
     render(props());
     expect(host.querySelector(".project-chip")?.textContent).toContain("Choose project");
@@ -67,7 +87,7 @@ describe("StartRow", () => {
     expect(host.querySelector("[role=menu]")).toBeNull();
     render(props({ projects: [] }));
     click(host.querySelector(".project-chip"));
-    expect(host.textContent).toContain("No projects yet.");
+    expect(host.textContent).toContain("No projects found");
   });
   it("offers New task in a folder only when given, and calls New project", () => {
     const onNewTaskInFolder = vi.fn();

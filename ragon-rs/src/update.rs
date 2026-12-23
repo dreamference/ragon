@@ -401,6 +401,20 @@ pub(crate) fn sends_token(url: &str) -> bool {
     url.starts_with(GITHUB_API)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_RELEASE_API: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Release metadata for the updater and sibling repair. The installer has its own API setting.
+fn api_base() -> String {
+    #[cfg(test)]
+    if let Some(base) = TEST_RELEASE_API.with(|base| base.borrow().clone()) {
+        return base;
+    }
+    GITHUB_API.to_string()
+}
+
 /// The token to send, if any. `GH_TOKEN` and `GITHUB_TOKEN` are used when set; the token of a
 /// logged-in `gh` is asked for only when `RAGON_RELEASE_REPO` names another repository (a
 /// private fork). The public repository needs none, and a `gh` login usually carries far more
@@ -640,8 +654,18 @@ fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     Some((file, record))
 }
 
-/// Runs `ragon update`.
+fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
+    if install_dir.join(".ragon-homebrew-managed").is_file() {
+        bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
+    }
+    Ok(())
+}
+
+/// Runs `ragon update` after the CLI has parsed the subcommand.
 pub async fn run() -> anyhow::Result<()> {
+    // The marker is beside the real executable, even when it was launched through a symlink.
+    let (install_dir, _) = resolve_launcher_exe()?;
+    ensure_self_update_allowed(&install_dir)?;
     update_release().await?;
     // An already-current release must also retry a deferred or failed migration.
     #[cfg(target_os = "linux")]
@@ -708,7 +732,7 @@ async fn update_release() -> anyhow::Result<()> {
         _ => request,
     };
 
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", api_base());
     let response = authorized(
         &latest_url,
         client
@@ -1689,7 +1713,7 @@ async fn fetch_and_install_missing_sibling(
     };
 
     let wanted_version = current_version.trim_start_matches('v');
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", api_base());
     let latest_resp = authorized(
         &latest_url,
         client
@@ -1705,7 +1729,7 @@ async fn fetch_and_install_missing_sibling(
         if candidate_tag.trim_start_matches('v') == wanted_version {
             candidate
         } else {
-            let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+            let tag_url = format!("{}repos/{repo}/releases/tags/v{wanted_version}", api_base());
             authorized(
                 &tag_url,
                 client
@@ -1720,7 +1744,7 @@ async fn fetch_and_install_missing_sibling(
             .await?
         }
     } else {
-        let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+        let tag_url = format!("{}repos/{repo}/releases/tags/v{wanted_version}", api_base());
         authorized(
             &tag_url,
             client
@@ -2100,6 +2124,16 @@ pub fn sweep_old_in(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homebrew_owns_updates_only_when_its_marker_is_present() {
+        let keg = tempfile::tempdir().unwrap();
+        assert!(ensure_self_update_allowed(keg.path()).is_ok());
+
+        std::fs::write(keg.path().join(".ragon-homebrew-managed"), b"").unwrap();
+        let err = ensure_self_update_allowed(keg.path()).unwrap_err();
+        assert!(err.to_string().contains("brew upgrade dreamference/tap/ragon"));
+    }
 
     #[test]
     fn the_plugin_mirror_is_staged_beside_the_install_folder_and_moved_into_place() {
@@ -3645,6 +3679,167 @@ mod tests {
         assert!(!node_due(&node, "v0.9.11"));
         assert!(!node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes()));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    // Re-exec just this test with a disposable environment. Sibling tests may read the same
+    // environment variables concurrently, and the host may actually have a node installed.
+    fn with_update_fixture(test: &str, check: impl FnOnce()) {
+        const CHILD: &str = "RAGON_UPDATE_TEST_CHILD";
+        if std::env::var(CHILD).ok().as_deref() == Some(test) {
+            check();
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let localhost = std::net::Ipv4Addr::LOCALHOST;
+        // Hold the port without serving HTTP. Unexpected HTTPS requests from the updater stay
+        // on loopback, including when a regression ignores the release API fixture.
+        let closed_api = std::net::TcpListener::bind((localhost, 0)).unwrap();
+        let proxy = format!("http://{}", closed_api.local_addr().unwrap());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, test)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("RAGON_MAC_PREFIX", home.path())
+            .env("RAGON_NODE_PROGRAM_FILES", home.path())
+            .env("RAGON_RELEASE_API", &proxy)
+            .env("RAGON_RELEASE_REPO", "fixture/ragon")
+            .env("GH_TOKEN", "synthetic-release-credential")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("RAGON_STANDIN_RELEASE_API")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("no_proxy")
+            .env("HTTPS_PROXY", &proxy)
+            .env("NO_PROXY", localhost.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{test} failed in its isolated environment:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+            "isolated invocation did not run {test}"
+        );
+    }
+
+    #[test]
+    fn update_release_ignores_the_installers_release_api() {
+        with_update_fixture(
+            "update::tests::update_release_ignores_the_installers_release_api",
+            || {
+                assert!(std::env::var_os("RAGON_RELEASE_API").is_some());
+                assert_eq!(api_base(), GITHUB_API);
+            },
+        );
+    }
+
+    async fn stand_in_release_request(
+        listener: tokio::net::TcpListener,
+        status: &str,
+        json: &str,
+    ) -> std::io::Result<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() == 8192 {
+                return Err(std::io::Error::other(
+                    "release request headers exceed 8192 bytes",
+                ));
+            }
+            head.push(stream.read_u8().await?);
+        }
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+            json.len()
+        );
+        stream.write_all(reply.as_bytes()).await?;
+        Ok(String::from_utf8_lossy(&head).into_owned())
+    }
+
+    async fn run_update_against_fixture(status: &str, json: &str) -> String {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let api = format!("http://{}/", listener.local_addr().unwrap());
+        // The current-thread test runtime keeps the endpoint local to this updater call.
+        TEST_RELEASE_API.with(|base| *base.borrow_mut() = Some(api));
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(stand_in_release_request(listener, status, json), run())
+        })
+        .await;
+        TEST_RELEASE_API.with(|base| *base.borrow_mut() = None);
+        let (head, result) = result.expect("release fixture did not complete within 5 seconds");
+        let head = head.expect("release fixture could not read or answer the request");
+
+        // Never include captured headers in the assertion output.
+        assert!(
+            head.lines().next() == Some("GET /repos/fixture/ragon/releases/latest HTTP/1.1"),
+            "release fixture received an unexpected request line"
+        );
+        let lower = head.to_ascii_lowercase();
+        assert!(
+            lower
+                .lines()
+                .any(|line| line == "accept: application/vnd.github+json")
+        );
+        assert!(
+            lower
+                .lines()
+                .any(|line| line.starts_with("user-agent: ragon/"))
+        );
+        assert!(
+            !lower.lines().any(|line| line.starts_with("authorization:")),
+            "stand-in release request carried an Authorization header"
+        );
+        format!("{:#}", result.unwrap_err())
+    }
+
+    #[test]
+    fn update_release_asks_the_release_server_for_the_latest_and_refuses_a_prerelease() {
+        with_update_fixture(
+            "update::tests::update_release_asks_the_release_server_for_the_latest_and_refuses_a_prerelease",
+            || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let error = runtime.block_on(run_update_against_fixture(
+                    "200 OK",
+                    r#"{"tag_name":"v9.9.9-rc1","prerelease":true,"draft":false,"assets":[]}"#,
+                ));
+                assert!(error.contains("pre-release"), "{error}");
+                assert!(error.contains("v9.9.9-rc1"), "{error}");
+            },
+        );
+    }
+
+    #[test]
+    fn update_release_names_the_repository_when_the_server_has_no_release() {
+        with_update_fixture(
+            "update::tests::update_release_names_the_repository_when_the_server_has_no_release",
+            || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let error = runtime.block_on(run_update_against_fixture(
+                    "404 Not Found",
+                    r#"{"message":"Not Found"}"#,
+                ));
+                assert!(
+                    error.contains("no published release found in fixture/ragon"),
+                    "{error}"
+                );
+            },
+        );
     }
 
     #[test]

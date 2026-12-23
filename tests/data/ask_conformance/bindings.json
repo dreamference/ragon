@@ -34,7 +34,7 @@
  "forge.service-state": "fact.forge.service-state",
  "forge.turn-on": "forge.on",
  "keys.metadata": "keys",
- "models.model-name": "main-model.set",
+ "models.model-name": "main-model.set.modelName",
  "nodes.remove": "node.remove",
  "sidecars.current-mode": "fact.sidecars.mode"
 }

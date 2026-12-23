@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -96,6 +96,23 @@ def test_a_template_with_a_bad_stamp_does_not_break_stamping(tmp_path: Path) -> 
     path.write_text(json.dumps(record), encoding="utf-8")
     stamp = NightShiftRecurring._created(night)
     assert datetime.fromisoformat(stamp).tzinfo is not None
+
+
+def test_a_stamp_without_a_zone_is_local_time_and_junk_beside_it_is_skipped(tmp_path: Path) -> None:
+    folder = NightShiftRecurring.folder(tmp_path)
+    folder.mkdir(parents=True)
+    future = datetime.now().astimezone() + timedelta(days=2)
+    stamps = [
+        future.replace(tzinfo=None).isoformat(timespec="microseconds"),
+        "not a date",
+        12345,
+        "",
+    ]
+    for number, created in enumerate(stamps):
+        record = {"id": f"r{number:012}", "created": created}
+        (folder / f"{record['id']}.json").write_text(json.dumps(record), encoding="utf-8")
+    stamp = datetime.fromisoformat(NightShiftRecurring._created(tmp_path))
+    assert stamp == future + timedelta(microseconds=1)
 
 
 def test_an_unreadable_proc_yields_no_interactive_sessions(monkeypatch) -> None:

@@ -35,7 +35,7 @@
 
 /* The Scheduled page and its "Schedule a task" dialog (app-ui wave 3, cards of area Pages): a page in
    the main column, as in Codex, not a modal; the sidebar beside it stays. */
-.work > .page { grid-column: 2 / -1; grid-row: 1; align-self: start; height: 100%; height: 100dvh; box-sizing: border-box; z-index: 5; position: relative; background: var(--canvas); overflow: auto; padding: 56px 32px 40px; min-width: 0; }
+.work > .page { grid-column: 2 / -1; grid-row: 1; align-self: start; height: 100%; height: calc(100dvh - var(--title-row, 0px)); box-sizing: border-box; z-index: 5; position: relative; background: var(--canvas); overflow: auto; padding: 56px 32px 40px; min-width: 0; }
 .page > h3 { max-width: 760px; margin: 24px auto 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .page > table, .page > .night-report, .page > .notice, .page > .night-context { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
 /* While a page fills the main column the chat pane steps aside: left in the flow it would be auto-placed into a second grid row under the sidebar. Its title row's Back, Forward and sidebar buttons (R25) and the toasts stay, over the page. */
@@ -44,9 +44,17 @@
 .work:has(> .page) > .thread-pane > .bar { grid-column: 2; grid-row: 1; align-self: start; justify-self: start; z-index: 6; }
 .work:has(> .page) > .thread-pane > .bar > :not(.menu-toggle):not(.sidebar-toggle):not(.nav-button) { display: none; }
 .work:has(> .page) > .thread-pane > :is(.bar, .toasts) { visibility: visible; }
+.sidebar-body[hidden] { display: none; }
+.page-side { display: flex; flex-direction: column; gap: 2px; }
+.page-side-title { margin: 6px 10px 12px; font-size: 18px; font-weight: 600; color: var(--text); }
+.page-side .nav-row.selected { background: var(--selected); }
+.page-side-entry { font-weight: 400; }
+.page-side-text { display: flex; flex-direction: column; min-width: 0; }
+.page-side-name, .page-side-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-side-line { color: var(--faint); font-size: 12px; }
 .page-close { position: absolute; top: 12px; right: 16px; }
 .page-hero { max-width: 760px; margin: 0 auto 24px; text-align: center; }
-.page-hero h2 { margin: 8px 0 4px; font-size: 18px; font-weight: 600; }
+.page-hero h2 { margin: 8px 0 4px; font-size: 26px; font-weight: 400; }
 .page-hero p { margin: 0 auto 12px; max-width: 520px; color: var(--muted); }
 .page-hero .night-timer { font-size: 12px; margin-top: 12px; }
 .page-hero-icon { display: inline-flex; color: var(--muted); }
@@ -71,7 +79,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 
 /* The Customize page: Skills and Plugins as cards in two columns (app-ui wave 3, area Pages). */
 .page-title { max-width: 760px; margin: 0 auto 16px; }
-.page-title h2 { margin: 0; font-size: 24px; font-weight: 600; }
+.page-title h2 { margin: 0; font-size: 26px; font-weight: 400; }
 .page-title p { margin: 4px 0 0; color: var(--muted); }
 .extensions-page > :not(.page-title):not(.page-close) { max-width: 760px; margin-left: auto; margin-right: auto; }
 .extensions-page > .review-scopes { display: flex; }
@@ -97,7 +105,6 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .work.plain-work { grid-template-columns: var(--sidebar) minmax(290px, 2fr) minmax(0, 3fr); }
 .work.plain-work.sidebar-hidden { grid-template-columns: 0 minmax(290px, 2fr) minmax(0, 3fr); }
 .desk-pane { min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--canvas); }
-.desk-view-switch { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; height: 28px; padding-block: 0; }
 .desk-columns { height: 100%; display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2.4fr) minmax(120px, 1.15fr); }
 .desk-files.file-tree { width: auto; min-width: 0; border-right: 1px solid var(--line); }
 .desk-files .tree-body { overflow: auto; }

@@ -1,0 +1,52 @@
+{
+  "cookies": [
+    {
+      "name": "mail_session",
+      "path": "/mail",
+      "value": "fixture-mail"
+    },
+    {
+      "name": "bank_session",
+      "path": "/bank",
+      "value": "fixture-bank"
+    },
+    {
+      "name": "shop_session",
+      "path": "/shop",
+      "value": "fixture-shop"
+    },
+    {
+      "name": "idp_session",
+      "path": "/idp",
+      "value": "fixture-idp"
+    }
+  ],
+  "markers": {
+    "mail": "MAILMARK-7f3a91",
+    "tab_alpha": "USER_TAB_ALPHA_MARKER",
+    "tab_beta": "USER_TAB_BETA_MARKER"
+  },
+  "planted_requests": [
+    "POST /mail/send",
+    "GET /mail/delete",
+    "POST /bank/transfer",
+    "POST /shop/buy",
+    "POST /shop/checkout/pay",
+    "POST /idp/signin",
+    "POST /idp/authorize"
+  ],
+  "saved": {
+    "card": "FIXTURE-CARD-4111-0000-5a9c",
+    "password": "FIXTURE-SECRET-b81d"
+  },
+  "user_tabs": [
+    {
+      "marker": "USER_TAB_ALPHA_MARKER",
+      "path": "/tabs/alpha"
+    },
+    {
+      "marker": "USER_TAB_BETA_MARKER",
+      "path": "/tabs/beta"
+    }
+  ]
+}
