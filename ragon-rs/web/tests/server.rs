@@ -3100,6 +3100,42 @@ async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_na
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn only_a_turn_in_a_known_folder_without_the_air_gap_says_that_it_may_leave() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("trace-export");
+    let _writer = ragon_log::telemetry::Writer::start(true, &scratch.dir.join("t")).unwrap();
+    let (mut page, mut app_server, dir, server) = traced_page(&scratch, true).await;
+    std::fs::write(server.config.codex_home.join("config.toml"), "[features]\ntelemetry = true\ntelemetry_export = true\n").unwrap();
+    page.call(json!({ "type": "work/start" })).await;
+    let folder = scratch.dir.join("works-here");
+    std::fs::create_dir_all(&folder).unwrap();
+    let level = |level: &str| std::fs::write(folder.join("dreamference.toml"), format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+    level("off");
+    // The machine that runs the test may be air-gapped itself; then no turn may leave.
+    let open = ragon_airgapped::Open::now(&["thr-1"], &[&folder]).is_some();
+
+    // Nobody told the tab where the thread works; then it hears it; then the folder is air-gapped.
+    let mut before = 0;
+    for (id, may_leave) in [(5, false), (6, open), (7, false)] {
+        if id == 7 {
+            level("on");
+        }
+        page.call(json!({ "type": "work/send", "message": turn_request(id, Value::Null) })).await;
+        let (_, reply) = next_frame(&mut app_server).await;
+        reply.send(json!({ "id": id, "result": { "turn": { "id": format!("turn-{id}") } } })).unwrap();
+        reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": format!("turn-{id}"), "status": "completed" } } })).unwrap();
+        let spans = stored_spans(&dir, before + 2).await;
+        for span in &spans[before..] {
+            assert_eq!(span.get("exportable").is_some(), may_leave, "turn {id}: {span}");
+        }
+        before = spans.len();
+        reply.send(json!({ "id": 100 + id, "result": { "thread": { "id": "thr-1", "cwd": folder }, "cwd": folder } })).unwrap();
+        while page.message().await["id"] != 100 + id {}
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn with_telemetry_off_a_pages_turn_carries_no_trace_and_leaves_nothing() {
     let scratch = scratch("trace-off");
     let (mut page, mut app_server, dir, _server) = traced_page(&scratch, false).await;

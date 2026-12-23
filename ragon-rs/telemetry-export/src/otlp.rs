@@ -25,18 +25,25 @@ const BOUNDS: [f64; 14] = [
 pub struct Item {
     fields: Map<String, Value>,
     pub ts: u64,
+    /// Its turn may leave the machine. Nothing sends an item without it ([`crate::export`]).
+    pub exportable: bool,
 }
 
 impl Item {
     /// `None` for a line that is not a record.
     pub fn read(line: &[u8]) -> Option<Item> {
         // The schema is the filter: a record holds words of fixed tables, ids and numbers only.
-        let whole = Record::from_json(line)?.to_json();
-        let Ok(Value::Object(fields)) = serde_json::from_str(&whole) else {
+        let record = Record::from_json(line)?;
+        let Ok(Value::Object(fields)) = serde_json::from_str(&record.to_json()) else {
             return None;
         };
         let ts = fields.get("ts")?.as_u64()?;
-        Some(Item { fields, ts })
+        let exportable = record.is_exportable();
+        Some(Item {
+            fields,
+            ts,
+            exportable,
+        })
     }
 
     fn word(&self, key: &str) -> Option<&str> {

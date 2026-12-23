@@ -49,7 +49,8 @@ pub struct Counts {
     pub sent: u64,
     /// Records of a batch that was refused, or that found the queue full.
     pub dropped: u64,
-    /// Lines that are no records, and records from before this generation.
+    /// Lines that are no records, records that do not say that their turn may leave, and records
+    /// from before this generation.
     pub not_admitted: u64,
 }
 
@@ -111,7 +112,8 @@ impl Generation {
     /// Takes one line of the writer.
     pub fn take(&self, line: &[u8]) {
         let now = now_ns();
-        let item = Item::read(line).filter(|item| (self.since..=now).contains(&item.ts));
+        let item = Item::read(line)
+            .filter(|item| item.exportable && (self.since..=now).contains(&item.ts));
         let mut state = self.state();
         if state.ended.is_some() {
             return;
