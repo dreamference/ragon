@@ -9,6 +9,7 @@ pub mod api;
 pub mod engine;
 pub mod host;
 pub mod serve;
+pub mod service;
 
 pub use api::{Api, ApiResponse};
 pub use engine::{Control, Machine, Scheduler, Settings, TickReport};

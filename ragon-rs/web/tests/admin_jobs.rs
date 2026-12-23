@@ -140,7 +140,8 @@ struct Env {
     tokens: Arc<Tokens>,
 }
 
-/// A stand-in accounts service: `GET /ragon/v1/users/me` answers from `users` by Bearer token.
+/// A stand-in accounts service: the caller's identity from `users` by Bearer token, and the pairing
+/// queue, whose switch is off once `users` holds `PAIRING_OFF`.
 async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -149,16 +150,37 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let users = users.clone();
             tokio::spawn(async move {
-                let mut buffer = vec![0u8; 8192];
-                let n = stream.read(&mut buffer).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buffer[..n]).to_string();
-                let token = head
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Authorization: Bearer ").map(|token| token.trim().to_string()))
-                    .unwrap_or_default();
+                let field = |head: &str, name: &str| {
+                    head.lines().find_map(|line| line.split_once(": ").filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_string()))
+                };
+                let (mut buffer, mut head) = (vec![0u8; 8192], String::new());
+                // The body may come after the head.
+                loop {
+                    let n = stream.read(&mut buffer).await.unwrap_or(0);
+                    head.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                    let body = field(&head, "content-length").and_then(|length| length.parse().ok()).unwrap_or(0);
+                    if n == 0 || head.split_once("\r\n\r\n").is_some_and(|(_, sent)| sent.len() >= body) {
+                        break;
+                    }
+                }
+                let token = field(&head, "authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_string)).unwrap_or_default();
                 let found = users.lock().unwrap().get(&token).cloned();
                 let (status, body) = match found {
                     Some(profile) if head.starts_with("GET /internal/admin/identity ") => ("200 OK", profile.to_string()),
+                    Some(_) if head.contains(" /ragon/v1/nodes/pairing/") && users.lock().unwrap().contains_key(PAIRING_OFF) => {
+                        ("404 Not Found", json!({ "error": { "code": "unknown_url", "message": "Node pairing requests are unavailable." } }).to_string())
+                    }
+                    Some(_) if head.starts_with("GET /ragon/v1/nodes/pairing/requests ") => {
+                        let row = json!({ "id": PAIRING_ID, "node_id": "attic", "code": "ABCD-EFGH-JKMN-PQRS", "expires": 1600 });
+                        ("200 OK", json!({ "requests": [row], "overflow": true }).to_string())
+                    }
+                    Some(_) if head.starts_with("POST /ragon/v1/nodes/pairing/approve ") => {
+                        if head.ends_with(&json!({ "id": PAIRING_ID }).to_string()) {
+                            ("200 OK", json!({ "id": PAIRING_ID, "status": "approved" }).to_string())
+                        } else {
+                            ("404 Not Found", json!({ "error": { "code": "approval_refused", "message": "The pairing request was not approved." } }).to_string())
+                        }
+                    }
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
@@ -627,6 +649,47 @@ async fn with_no_job_store_connected_every_job_route_says_not_available_yet() {
     assert_eq!(send(&env, &Spec::get(&format!("job?job={JOB1}"))).await.0, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(send(&env, &Spec::post("logTicket", json!({ "job": JOB1 }))).await.0, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(send(&env, &Spec::post("cancel", json!({ "job": JOB1, "nonce": uuid(1) }))).await.0, StatusCode::NOT_IMPLEMENTED);
+}
+
+const PAIRING_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PAIRING_OFF: &str = "pairing-off";
+
+#[tokio::test]
+async fn an_admin_reads_and_approves_node_pairing_requests_on_the_primary() {
+    let env = env("pairing", true, &[]).await;
+    let queue = format!("v1/nodes/{N1}/pairing-requests");
+    let (status, body) = send(&env, &Spec::get(&queue)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = json!({ "id": PAIRING_ID, "nodeId": "attic", "code": "ABCD-EFGH-JKMN-PQRS", "expires": 1600 });
+    assert_eq!(json_of(&body), json!({ "items": [row], "nextPageToken": null, "overflow": true }));
+
+    let approve = Spec::post(&format!("{queue}/{PAIRING_ID}:approve"), json!({}));
+    let (status, body) = send(&env, &approve).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({ "id": PAIRING_ID, "status": "approved" }));
+    let line = env.audit.0.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((&line["action"], &line["result"]), (&json!("approvePairing"), &json!("ok")), "{line}");
+    assert_eq!(line["inputs"]["id"], PAIRING_ID, "{line}");
+
+    // A request that expired or was decided keeps the service's own code; a malformed one never leaves.
+    let stale = Spec::post(&format!("{queue}/{}:approve", "b".repeat(32)), json!({}));
+    let (status, body) = send(&env, &stale).await;
+    assert_eq!((status, &json_of(&body)["error"]["code"]), (StatusCode::NOT_FOUND, &json!("approval_refused")), "{body}");
+    for refused in [Spec::post(&format!("{queue}/ABCD:approve"), json!({})), Spec::post(&format!("{queue}/{PAIRING_ID}:approve"), json!({ "code": "x" }))] {
+        assert_eq!(send(&env, &refused).await.0, StatusCode::BAD_REQUEST);
+    }
+    // Only an admin, and only on the node that holds the queue.
+    for spec in [Spec::get(&queue), approve.clone()] {
+        assert_eq!(send(&env, &spec.as_token(CY)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()));
+    }
+    let member = Spec::get(&format!("v1/nodes/{N2}/pairing-requests"));
+    assert_eq!(send(&env, &member).await.0, StatusCode::FORBIDDEN);
+    // The switch off: both routes say so as the service does.
+    env.users.lock().unwrap().insert(PAIRING_OFF.into(), json!({}));
+    for spec in [Spec::get(&queue), approve] {
+        let (status, body) = send(&env, &spec).await;
+        assert_eq!((status, &json_of(&body)["error"]["code"]), (StatusCode::NOT_FOUND, &json!("unknown_url")), "{body}");
+    }
 }
 
 #[tokio::test]

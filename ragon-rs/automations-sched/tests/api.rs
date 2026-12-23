@@ -650,6 +650,61 @@ fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
 }
 
 #[test]
+fn discard_without_a_worktree_deletes_the_branch_in_the_project_that_has_it() {
+    let (rig, work, repo, wt) = managed_rig("run-6");
+    let second = work.path().join("second");
+    git_cmd(work.path(), &["clone", "-q", repo.to_str().unwrap(), second.to_str().unwrap()]);
+    let mut auto = standalone("two-projects");
+    auto["cwds"] = json!([repo.to_string_lossy(), second.to_string_lossy()]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], auto).status, 201);
+    let branch = "automation/two-projects/run-6";
+    git_cmd(&second, &["branch", branch]);
+    let tip = git_cmd(&second, &["rev-parse", branch]);
+    let mut rec = finished("run-6", "two-projects", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch.into());
+    rig.store.save_run(&rec).unwrap();
+
+    let out = call(&rig, "POST", "/api/automations/runs/run-6/discard", &[], Value::Null);
+
+    assert_eq!(out.status, 200, "{:?}", out.body);
+    assert!(git_cmd(&second, &["branch", "--list", branch]).is_empty(), "the branch is gone");
+    assert_eq!(out.body["snapshot_ref"], "refs/ragon/snapshots/run-6");
+    assert_eq!(git_cmd(&second, &["rev-parse", "refs/ragon/snapshots/run-6"]), tip);
+}
+
+#[test]
+fn a_run_of_an_archived_night_task_is_still_shown_applied_and_discarded() {
+    let (rig, _work, repo, _) = managed_rig("run-7");
+    let base = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    let home = git_cmd(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git_cmd(&repo, &["checkout", "-q", "-b", "night/t7"]);
+    std::fs::write(repo.join("lib.rs"), "two\n").unwrap();
+    git_cmd(&repo, &["commit", "-q", "-am", "night work"]);
+    git_cmd(&repo, &["checkout", "-q", &home]);
+    // Where `ragon-admin night archive` moves the task's file.
+    let archive = rig._dir.path().join("night/archive/tasks");
+    std::fs::create_dir_all(&archive).unwrap();
+    let task = json!({ "repo": repo.to_string_lossy(), "base": base, "result": { "branch": "night/t7" } });
+    std::fs::write(archive.join("t7.json"), task.to_string()).unwrap();
+    let mut rec = finished("run-7", "fix-answer", NOW, true);
+    rec.night_task_id = Some("t7".into());
+    rec.branch = Some("other".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-7") {
+        assert_eq!(status, 409, "{what} of a branch the archived task does not name");
+    }
+
+    rec.branch = Some("night/t7".into());
+    rig.store.save_run(&rec).unwrap();
+    for (what, status) in run_calls(&rig, "run-7") {
+        assert_eq!(status, 200, "{what}");
+    }
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "two\n", "applied");
+    assert!(git_cmd(&repo, &["branch", "--list", "night/t7"]).is_empty(), "discarded");
+}
+
+#[test]
 fn night_records_need_the_task_branch_and_a_hex_base() {
     let (rig, _work, repo, _) = managed_rig("run-5");
     git_cmd(&repo, &["branch", "night/t1"]);

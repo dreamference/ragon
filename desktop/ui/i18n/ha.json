@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Zuwarawa da ke cikin memori",
   "admin.shell.en.serverActiveRequests": "Buƙatun da ake aiki a kai",
   "admin.power.powerText.onTheNode": "Sabar yanar gizo ba ta iya sake kunna na’ura ko kashe ta. Rubuta umarnin a tashar {node}; ka fara jira ayyukan da ke gudana su ƙare.",
-  "admin.placement.placementText.admin.placement.setAside": "An ajiye ƙa'idodin node da tsohuwar siga ta adana a gefe, kuma ba a aiki da su."
+  "admin.placement.placementText.admin.placement.setAside": "An ajiye ƙa'idodin node da tsohuwar siga ta adana a gefe, kuma ba a aiki da su.",
+  "admin.nodes.pairingText.title": "Buƙatun haɗa node",
+  "admin.nodes.pairingText.check": "Kafin ka amince, duba ko lambar ta yi daidai da ta ƙaramin node.",
+  "admin.nodes.pairingText.none": "Babu buƙatun da ke jira.",
+  "admin.nodes.pairingText.approve": "Amince",
+  "admin.nodes.pairingText.approveNode": "Amince da {node}",
+  "admin.nodes.pairingText.refresh": "Sabunta buƙatu",
+  "admin.nodes.pairingText.approved": "An amince da node. Rasidin bincike {receipt}.",
+  "admin.nodes.pairingText.stale": "Wannan buƙatar ta ƙare ko an riga an amince da ita.",
+  "admin.nodes.pairingText.denied": "Zaman Gudanarwarka bai iya amincewa da wannan buƙatar ba.",
+  "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta."
 }

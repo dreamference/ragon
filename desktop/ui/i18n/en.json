@@ -1955,5 +1955,15 @@
   "admin.shell.en.serverResidentSessions": "Resident sessions",
   "admin.shell.en.serverActiveRequests": "Active requests",
   "admin.power.powerText.onTheNode": "The web server cannot restart or turn off a machine. Type the command in a terminal on {node}; wait for running jobs first.",
-  "admin.placement.placementText.admin.placement.setAside": "Node rules saved by an older version were set aside and are not applied."
+  "admin.placement.placementText.admin.placement.setAside": "Node rules saved by an older version were set aside and are not applied.",
+  "admin.nodes.pairingText.title": "Node pairing requests",
+  "admin.nodes.pairingText.check": "Check that the code matches the one on the secondary before approving.",
+  "admin.nodes.pairingText.none": "No pending requests.",
+  "admin.nodes.pairingText.approve": "Approve",
+  "admin.nodes.pairingText.approveNode": "Approve {node}",
+  "admin.nodes.pairingText.refresh": "Refresh requests",
+  "admin.nodes.pairingText.approved": "Node approved. Audit receipt {receipt}.",
+  "admin.nodes.pairingText.stale": "This request expired or was already approved.",
+  "admin.nodes.pairingText.denied": "Your admin session could not approve this request.",
+  "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status."
 }

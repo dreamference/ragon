@@ -1,0 +1,56 @@
+import { en } from "../../../english";
+
+type Reply = { status: number; body: unknown };
+type Send = (message: { type: string; node: string; id?: string }) => Promise<Reply>;
+
+export interface PendingPairing {
+  id: string;
+  nodeId: string;
+  code: string;
+}
+
+export type PairingDecision =
+  | { status: "approved"; id: string }
+  | { status: "stale" | "denied" | "unavailable" };
+
+export interface PairingApi {
+  pending(): Promise<PendingPairing[] | null>;
+  approve(id: string): Promise<PairingDecision>;
+}
+
+function fields(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+const requestId = /^[a-f0-9]{32}$/;
+const comparisonCode = /^(?:[A-HJKMNP-Z2-9]{4}-){3}[A-HJKMNP-Z2-9]{4}$/;
+
+/** `primary` names the node that holds the queue; it is read at each call, as the fleet may load later. */
+export function pairingApi(send: Send, primary: () => string): PairingApi {
+  return {
+    async pending() {
+      const { status, body } = await send({ type: "admin/v1/pairingRequests", node: primary() });
+      if (status === 404 || status === 403) return null;
+      const { items } = fields(body);
+      if (status !== 200 || !Array.isArray(items)) throw new Error(en.failed);
+      return items.map(entry => {
+        const { id, nodeId, code } = fields(entry);
+        if (typeof id !== "string" || !requestId.test(id) || typeof nodeId !== "string" ||
+          typeof code !== "string" || !comparisonCode.test(code)) throw new Error(en.failed);
+        return { id, nodeId, code };
+      });
+    },
+    async approve(id) {
+      if (!requestId.test(id)) throw new Error(en.failed);
+      const { status, body } = await send({ type: "admin/v1/approvePairing", node: primary(), id });
+      const result = fields(body);
+      if (status === 200 && result.status === "approved" && result.id === id) return { status: "approved", id };
+      const error = fields(result.error).code;
+      if (status === 404 && error === "approval_refused") return { status: "stale" };
+      if (status === 404 && error === "unknown_url") return { status: "unavailable" };
+      if (status === 401 || status === 403 || status === 404 || status === 423) return { status: "denied" };
+      throw new Error(en.failed);
+    },
+  };
+}

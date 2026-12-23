@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Sitzungen im Speicher",
   "admin.shell.en.serverActiveRequests": "Aktive Anfragen",
   "admin.power.powerText.onTheNode": "Der Webserver kann einen Rechner weder neu starten noch ausschalten. Geben Sie den Befehl in einem Terminal auf {node} ein; warten Sie zuerst laufende Aufträge ab.",
-  "admin.placement.placementText.admin.placement.setAside": "Knotenregeln, die eine ältere Version gespeichert hat, wurden beiseitegelegt und werden nicht angewendet."
+  "admin.placement.placementText.admin.placement.setAside": "Knotenregeln, die eine ältere Version gespeichert hat, wurden beiseitegelegt und werden nicht angewendet.",
+  "admin.nodes.pairingText.title": "Kopplungsanfragen von Knoten",
+  "admin.nodes.pairingText.check": "Prüfen Sie vor der Freigabe, ob der Code mit dem auf dem Sekundärknoten übereinstimmt.",
+  "admin.nodes.pairingText.none": "Keine offenen Anfragen.",
+  "admin.nodes.pairingText.approve": "Freigeben",
+  "admin.nodes.pairingText.approveNode": "{node} freigeben",
+  "admin.nodes.pairingText.refresh": "Anfragen aktualisieren",
+  "admin.nodes.pairingText.approved": "Knoten freigegeben. Prüfbeleg {receipt}.",
+  "admin.nodes.pairingText.stale": "Diese Anfrage ist abgelaufen oder wurde bereits freigegeben.",
+  "admin.nodes.pairingText.denied": "Ihre Verwaltungs-Sitzung konnte diese Anfrage nicht freigeben.",
+  "admin.nodes.pairingText.failed": "Die Kopplungsanfrage konnte nicht aktualisiert werden. Aktualisieren Sie die Anfragen, um den Status zu prüfen."
 }
