@@ -3,6 +3,7 @@
 //! where export stands, and `ended` returns once no export runs any more. The admin actions run these
 //! four; nobody has to start `run` by hand.
 
+use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -33,7 +34,7 @@ const ENVIRONMENT: [&str; 12] = [
     "TMPDIR",
 ];
 
-/// How long `ended` waits. An export looks at the policy ten times a second.
+/// How long `ended` and `disable` wait for the export that runs. An export looks at the policy ten times a second.
 const ENDED: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
@@ -81,14 +82,20 @@ fn enable(files: &Files) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns when the settings are gone and no export runs any more.
 fn disable(dir: &Path) -> Result<(), String> {
-    for name in [FILE, STATUS_FILE] {
-        match std::fs::remove_file(dir.join(name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-            _ => {}
-        }
+    // First the settings: without them the export that runs ends, and no other one begins.
+    remove(dir, FILE)?;
+    let _stopped = stopped(dir)?;
+    // What it said last goes after it.
+    remove(dir, STATUS_FILE)
+}
+
+fn remove(dir: &Path, name: &str) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn status(files: &Files) -> Result<(), String> {
@@ -108,8 +115,14 @@ fn status(files: &Files) -> Result<(), String> {
 /// Waits until the export that ran has ended, sockets and queue included. One that starts later reads
 /// the policy again while it holds the lock, so it sees what was written before this was asked.
 fn ended(dir: &Path) -> Result<(), String> {
+    stopped(dir).map(|_| ())
+}
+
+/// The exporter's lock, once nobody holds it: no export runs, and none begins while it is kept.
+/// `None` where there never was one.
+fn stopped(dir: &Path) -> Result<Option<File>, String> {
     if !dir.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let running = settings::running(dir).map_err(|e| e.to_string())?;
     let end = Instant::now() + ENDED;
@@ -119,7 +132,7 @@ fn ended(dir: &Path) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    Ok(())
+    Ok(Some(running))
 }
 
 /// Waits for the permission, then exports until it ends. Leaving is what closes the rest: a lookup
