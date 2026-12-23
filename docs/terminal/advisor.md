@@ -25,7 +25,9 @@ To see which advisor node is found and at what level, run `ragon advise --status
 
 ## When a session asks on its own
 
-When a session starts and one of your [paired nodes](../nodes/connect.md) serves the advisor, the session asks it without being told to, and a line at the start names the node. This happens at two moments:
+Sessions ask the advisor on their own only after it is set up on the machine they run on. This release cannot set it up yet, so for now a consultation happens only when you ask for it.
+
+Once it is set up, a line at the start of each new session on that machine names the advisor. The session asks it at two moments:
 
 - The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
 - The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
@@ -38,7 +40,7 @@ The environment variable `RAGON_ADVISOR_LEVEL` changes this. Set it before you s
 | `verdict` | Asks only before it stops. |
 | `off` | Never asks on its own. `ragon advise` still works. |
 
-With no advisor node, nothing is asked and nothing is sent. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
+A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask, so only sessions on that node do so. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
 
 ## What a consultation sends
 

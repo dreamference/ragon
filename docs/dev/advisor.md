@@ -61,6 +61,8 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 A session asks the Advisor only when `ragon-admin advisor setup` has run on its own box. Without that setup it continues silently, also when another node advertises an Advisor.
 
+The launcher registers the `PostToolUse` and `Stop` hooks when a session starts, from the recorded setup alone. With the Advisor of this box (its address is on 127.0.0.1, so half 0) it registers them without a look at the network, also at `/airgapped on`. With a setup that records another box, the paired node that resolves must have the recorded address and certificate. With no setup, with one that does not verify, on half 1's box (it has no address to ask) or with `advisor.level` off, it registers none and removes those of an earlier session.
+
 `ragon advise --status` looks for the advisor node, first match wins: the paired node named in `RAGON_ADVISOR_NODE`, the node used last time, then a paired node that advertises `advisor=1`. An unpaired node found on the network is only suggested for pairing. An Advisor set up on this box comes before all of these.
 
 A session belongs to the pairing it started under. After this box is set up with another peer, sessions that are already open stop asking; new ones use the new pairing.
