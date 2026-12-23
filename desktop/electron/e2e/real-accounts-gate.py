@@ -4,9 +4,12 @@ Both listen on disposable loopback ports and keep state under the test's HOME.
 The first argument is the discovery stub's port. The gate URL is written to stdout.
 The second, if given, is a private folder: it gets the names and passwords of one account of each kind,
 an admin, a user, and one whose password an admin reset (`<kind>-user`, `<kind>-pass`).
+A third argument (`tls`) serves the gate over HTTPS with the node's own certificate, whose issuer
+is that address: the desktop app then pins the certificate, as it does for a primary on the network.
 """
 
 import asyncio
+import json
 import secrets
 import socket
 import sys
@@ -17,7 +20,10 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
-from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_service import NODE_FILE, ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+HOST = "127.0.0.1"
 
 
 def add_accounts(store: AccountsStore, creds: Path) -> None:
@@ -32,7 +38,7 @@ def add_accounts(store: AccountsStore, creds: Path) -> None:
         (creds / f"{kind}-pass").write_text(password)
 
 
-async def serve(upstream_port: int, creds: Path | None = None) -> None:
+async def serve(upstream_port: int, creds: Path | None = None, *, tls: bool = False) -> None:
     """Start the disposable node and publish its gate URL to the test process."""
     # The first account updates this machine's mDNS advertisement, the one thing outside $HOME.
     NodeServiceFile.service_path = Path.home() / "ragon-node.service"
@@ -40,22 +46,41 @@ async def serve(upstream_port: int, creds: Path | None = None) -> None:
     store = AccountsStore(primary_name=socket.gethostname().split(".", 1)[0])
     if creds:
         add_accounts(store, creds)
-    accounts = AccountsService.server(AccountsService.build(store), 0)
+    service, port, tls_dir = AccountsService, 0, None
+    if tls:
+        with socket.socket() as probe:
+            probe.bind((HOST, 0))
+            port = probe.getsockname()[1]
+        issuer = f"https://{HOST}:{port}"
+
+        class HttpsAccounts(AccountsService):
+            """The normal accounts service, naming this gate's address as its issuer."""
+
+            @classmethod
+            def issuer(cls, primary_name: str) -> str:
+                return issuer
+
+        service, tls_dir = HttpsAccounts, str(ModelGateTls.ensure(names=["localhost"]))
+    accounts = service.server(service.build(store), 0)
     threading.Thread(target=accounts.serve_forever, daemon=True).start()
     GATE_DIR.mkdir(parents=True, exist_ok=True)
     ModelGate.write_node_info()
+    if tls:
+        (GATE_DIR / NODE_FILE).write_text(json.dumps({**ModelGate.node_info(), "issuer": issuer}))
     ModelGate.write_auth_settings()
     gate = ModelGateService(
-        ("127.0.0.1", 0),
-        ("127.0.0.1", upstream_port),
+        (HOST, port),
+        (HOST, upstream_port),
         str(GATE_DIR),
-        accounts=("127.0.0.1", accounts.server_address[1]),
+        accounts=(HOST, accounts.server_address[1]),
+        tls_dir=tls_dir,
     )
     port = await gate.start()
-    sys.stdout.write(f"GATE http://127.0.0.1:{port}\n")
+    sys.stdout.write(f"GATE {'https' if tls else 'http'}://{HOST}:{port}\n")
     sys.stdout.flush()
     await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
-    asyncio.run(serve(int(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None))  # noqa: PLR2004
+    creds_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else None  # noqa: PLR2004
+    asyncio.run(serve(int(sys.argv[1]), creds_dir, tls=len(sys.argv) > 3))  # noqa: PLR2004
