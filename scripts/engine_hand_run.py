@@ -242,8 +242,9 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     finished = datetime.now(UTC)
     # The record is public: it names neither the machine nor its user.
     text = report.read_text(encoding="utf-8", errors="replace")
-    # Pytest names a file from CTest's directory; the record names it from the engine's root.
+    # Pytest names a file from CTest's directory; the record names it from the engine's root, or as foreign to it.
     here = re.escape(os.path.relpath(root, server))
+    text = re.sub(rf"^PASSED (?!{here}/)", "PASSED outside the engine: ", text, flags=re.MULTILINE)
     text = re.sub(rf"^PASSED {here}/", "PASSED ", text, flags=re.MULTILINE)
     home = Path.home()
     for private, public in (
