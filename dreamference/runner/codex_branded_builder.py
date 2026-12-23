@@ -200,10 +200,10 @@ BUILDS_AUTOMATIONS_CLI: Final[bool] = sys.platform.startswith("linux")
 # The program of the update rollback (`ragon-rs/update-rollback/`,
 # specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md): a workspace member through the launcher's dependency,
 # built in the same Cargo run as `ragon` and installed beside it, from where the set-up copies it to its
-# fixed path. Never linked onto PATH. Mac and Windows only until Linux keeps versions too (#216).
+# fixed path. Never linked onto PATH.
 RESCUE_PACKAGE: Final[str] = "ragon-update-rollback"
 RESCUE_BIN_NAME: Final[str] = "ragon-rescue"
-BUILDS_RESCUE: Final[bool] = sys.platform in ("darwin", "win32")
+BUILDS_RESCUE: Final[bool] = sys.platform.startswith(("linux", "darwin", "win32"))
 
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB

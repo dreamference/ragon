@@ -347,8 +347,12 @@ def _release_job(tmp_path, extra=()):
             "fit.sh",
             "fit.ps1",
         ),
-        "ragon": ("ragon-aarch64-unknown-linux-gnu.gz",),
+        "ragon": (
+            "ragon-aarch64-unknown-linux-gnu.gz",
+            "ragon-rescue-aarch64-unknown-linux-gnu.gz",
+        ),
         "clients": (
+            "ragon-rescue-x86_64-unknown-linux-gnu.gz",
             "ragon-aarch64-apple-darwin.gz",
             "ragon-rescue-aarch64-apple-darwin.gz",
             "ragon-rescue-x86_64-apple-darwin.gz",
