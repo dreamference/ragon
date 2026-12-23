@@ -576,7 +576,8 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/admin-primary-venv"
           fixture_python="$RUNNER_TEMP/admin-primary-venv/bin/python"
-          "$fixture_python" -m pip install ../..
+          "$fixture_python" -m pip install --no-deps ../..
+          "$fixture_python" -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
           app_dir=$(ls -d out/Ragon-linux-* | head -1)
           xvfb-run -a "$fixture_python" e2e/admin-primary.py "$app_dir/Ragon" "$RAGON_GATE_VERSION" \
             npx playwright test -c e2e/playwright.config.ts admin-entry 2>&1 | tee e2e-admin-entry.log
