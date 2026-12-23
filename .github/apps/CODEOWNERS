@@ -328,6 +328,8 @@
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
+/ragon-rs/src/uninstall_mac.rs                    @dreamference/release
+/ragon-rs/src/uninstall_mac_tests.rs              @dreamference/release
 /ragon-rs/tests/update_standin_release.rs        @dreamference/release
 /ragon-rs/src/release_signature.rs               @dreamference/release @dreamference/security
 /dreamference/release_signature.py              @dreamference/release @dreamference/security
