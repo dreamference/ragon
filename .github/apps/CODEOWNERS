@@ -955,6 +955,7 @@
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_linux_node_update.py                @dreamference/release
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
+/tests/test_release_build_messenger_round_trip_gate.py  @dreamference/quality
 /tests/test_release_build_desk_sandbox_gate.py          @dreamference/quality
 /.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security
 /.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
