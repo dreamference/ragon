@@ -1787,9 +1787,17 @@ class ModelGateService:
         known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
         if not known or method == METHOD_OPTIONS or not self.claude_api():
             return False
+        return bool(self.claude_route().applies(method, path, headers))
+
+    def claude_route(self) -> Any:  # noqa: ANN401 - a `ModelGateClaudeRoute`, loaded when it is used
+        """The Claude routes, now loaded."""
         if self.claude is None:
             self.claude = self.load_claude().ModelGateClaudeRoute(self)
-        return bool(self.claude.applies(method, path, headers))
+        return self.claude
+
+    def thinking_keys(self) -> Any:  # noqa: ANN401 - as `claude_route`
+        """The keys of the thinking blocks, None while `[features] claude_api` is off."""
+        return self.claude_route().keys if self.claude_api() else None
 
     def answer_tap(
         self,
