@@ -40,7 +40,7 @@ from dreamference.node.group_endpoint.own_model import OwnModel
 from dreamference.node.group_endpoint.own_reader import Ask
 from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS, Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
-from dreamference.node.group_endpoint.report_reader import ReportReader
+from dreamference.node.group_endpoint.report_reader import KeysFor, ReportReader
 from dreamference.node.group_endpoint.routing_log import RoutingLog
 from dreamference.node.group_endpoint.waited_out import WaitedOut
 
@@ -80,9 +80,10 @@ class FrontDoor:
         self._state_dir = state_dir
         self._placement = Placement(self._primary, held=held)
         self._settings = settings
+        self._reader = ReportReader(self._placement, certificates)
         self._states = NodeStates(
             self._placement,
-            ReportReader(self._placement, certificates),
+            self._reader,
             self._saved,
             self._pool_step,
             certificates=functools.partial(ClusterTls.status, certificates),
@@ -105,6 +106,10 @@ class FrontDoor:
     def active(self) -> bool:
         """Whether the cluster has nodes."""
         return bool(self._listed)
+
+    def hand_keys(self, keys_for: KeysFor) -> None:
+        """Send each node the signing keys of the thinking blocks that it lacks, from now on."""
+        self._reader.keys_for = keys_for
 
     def follow(self) -> None:
         """Read the list of the nodes now and, once there is one, every few seconds."""

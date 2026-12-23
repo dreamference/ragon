@@ -24,6 +24,7 @@ from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_claude_keys import GROUP_FILE, KEYS_FILE, ThinkingKeys
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -785,10 +786,18 @@ class ChatEngine(Engine):
         call.wfile.write(b"".join([*rest, b"data: [DONE]\n\n"]))
 
 
+def start_all(front, *others):
+    """Start the nodes and then the primary: with the Messages API on it asks them at once."""
+    for machine in others:
+        machine.start()
+        machine.until(lambda machine=machine: machine.is_open(machine.link))
+    front.start()
+
+
 @pytest.fixture
-def messages(machines, tmp_path):
-    """The machines with the Messages API on, and a key of an account of the primary."""
-    front, *others = machines
+def chatting(machines, tmp_path):
+    """The machines with chat engines, stopped; the primary has the Messages API and a key."""
+    front = machines[0]
     for machine in machines:
         model = machine.engine.model
         machine.stop()
@@ -803,13 +812,16 @@ def messages(machines, tmp_path):
     front.accounts = accounts.server_address[1]
     settings = json.loads((front.folder / "node.json").read_text())
     (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
-    for machine in machines:
-        machine.start()
-    for machine in others:
-        machine.until(lambda machine=machine: machine.is_open(machine.link))
     yield machines
     accounts.shutdown()
     accounts.server_close()
+
+
+@pytest.fixture
+def messages(chatting):
+    """The machines with the Messages API on at the primary."""
+    start_all(*chatting)
+    return chatting
 
 
 def ask(front, *headers, **fields):
@@ -1127,3 +1139,115 @@ def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_pa
     assert sum(row["tokens"] for row in shown("t-alice", "day")["fields"]["rows"]) == 39
     refused = shown("t-bob", "user")
     assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)
+
+
+# -- a session with thinking that moves to another node (RAGON_CLAUDE_API CL-27) ------------------
+
+
+def reasons(call, body):
+    """An engine's answer whose model reasoned."""
+    message = {"role": "assistant", "content": "Yes.", "reasoning_content": "Let me see."}
+    choice = {"index": 0, "message": message, "finish_reason": "stop"}
+    call.reply(200, json.dumps({"id": "c", "choices": [choice], "usage": COUNTS}).encode())
+
+
+@pytest.fixture
+def thinkers(chatting):
+    """The machines with the Messages API on at the nodes too, and with models that reason."""
+    front, *others = chatting
+    for machine in chatting:
+        machine.engine.answer = reasons
+    for node in others:
+        node.accounts = front.accounts
+        known = json.loads((node.folder / "node.json").read_text())
+        (node.folder / "node.json").write_text(json.dumps({**known, "claude_api": True}))
+    start_all(*chatting)
+    return chatting
+
+
+def group_file(node):
+    return node.folder / "runtime" / GROUP_FILE
+
+
+def think(machine, key, *earlier):
+    """One Messages turn at a machine's own gate: the answer's thinking block and what was dropped."""
+    user = {"role": "user", "content": "hi"}
+    said = {"role": "assistant", "content": [*earlier, {"type": "text", "text": "Yes."}]}
+    turns = [user, said, user] if earlier else [user]
+    body = {"model": machine.engine.model, "max_tokens": 64, "messages": turns}
+    headers = (f"x-api-key: {key}", "anthropic-version: 2023-06-01")
+    answer = machine.post(body, *headers, path=MESSAGES)
+    head, _, text = answer.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200 "), answer
+    return json.loads(text)["content"][0], b"ignored=thinking" in head
+
+
+def reasoning_seen(machines):
+    """Whether a request to one of the engines had the earlier reasoning in it."""
+    return any(b"Let me see." in body for machine in machines for body in machine.engine.bodies)
+
+
+def test_a_session_keeps_its_thinking_on_every_node_of_the_group(thinkers):
+    front, a, b = thinkers
+    front.until(lambda: group_file(a).is_file() and group_file(b).is_file())
+    for first in thinkers:
+        block, _ = think(first, front.key)
+        assert (block["type"], block["thinking"]) == ("thinking", "Let me see.")
+        for other in thinkers:
+            for machine in thinkers:
+                machine.engine.bodies.clear()
+            assert think(other, front.key, block)[1] is False, (first.folder, other.folder)
+            assert reasoning_seen(thinkers), "the model gets its reasoning back"
+            assert think(other, front.key, {**block, "thinking": "Another."})[1] is True
+    # The key is in the two files only their gate's user reads, and in no log.
+    (row,) = json.loads((front.folder / "runtime" / KEYS_FILE).read_text())["keys"]
+    assert all(row["key"] in group_file(node).read_text() for node in (a, b))
+    assert not any(row["key"] in machine.log for machine in thinkers)
+
+
+def test_a_node_takes_the_groups_new_key_and_loses_it_when_it_leaves(thinkers):
+    front, a, _ = thinkers
+    front.until(lambda: group_file(a).is_file())
+    old, _ = think(a, front.key)
+    # A month later, for the primary: its key is too old to sign, and still accepted.
+    front.stop()
+    path = front.folder / "runtime" / KEYS_FILE
+    (row,) = json.loads(path.read_text())["keys"]
+    path.write_text(json.dumps({"keys": [{**row, "made": row["made"] - 31 * 86400}]}))
+    front.start()
+    front.until(lambda: len(json.loads(group_file(a).read_text())["keys"]) == 2)
+    new, dropped = think(a, front.key, old)
+    assert not dropped and new["signature"] != old["signature"]
+    assert think(front, front.key, new)[1] is False
+    # A restarted node still has them. One that left the group has not, and says so.
+    a.stop()
+    a.start()
+    assert think(a, front.key, new)[1] is False
+    (a.certificates / "node.pem").unlink()
+    a.until(lambda: not group_file(a).exists())
+    own, dropped = think(a, front.key, new)
+    assert dropped and think(a, front.key, own)[1] is False
+
+
+def report(node, *lines, context=True):
+    head = "\r\n".join(["GET /ragon/v1/load HTTP/1.1", "Host: node", *lines, "", ""])
+    tls = ClusterTls.primary_client_context() if context else None
+    return _raw(node.link, head.encode(), tls)
+
+
+def test_only_the_primary_hands_keys_over_and_only_to_a_node_with_the_api_on(messages, tmp_path):
+    front, node, _ = messages
+    front.stop()  # so that only this test asks
+    line = "ragon-thinking-keys: " + ThinkingKeys(str(tmp_path)).for_node([])
+    # The nodes of `messages` have the API off: the report is as it was, and nothing is kept.
+    assert b"thinking_keys" not in report(node, line) and not group_file(node).exists()
+    known = json.loads((node.folder / "node.json").read_text())
+    (node.folder / "node.json").write_text(json.dumps({**known, "claude_api": True}))
+    assert b'"thinking_keys": []' in report(node)
+    assert report(node, line, context=False) == b"", "without the primary's certificate"
+    node.post(b"", line, path="/ragon/v1/load")  # nor at the port the clients use
+    assert b'"thinking_keys": []' in report(node, "ragon-thinking-keys: e30=")
+    assert not group_file(node).exists()
+    held = re.search(rb'"thinking_keys": \["([0-9a-f]{8})"\]', report(node, line))
+    assert held and group_file(node).is_file()
+    assert held[1].decode() in (tmp_path / KEYS_FILE).read_text()

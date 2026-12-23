@@ -143,9 +143,16 @@ class ModelGateNodes:
             importlib.invalidate_caches()
             module = importlib.import_module(FRONT_DOOR)
         settings = self.gate.placement.node_settings
-        return module.FrontDoor(
+        front = module.FrontDoor(
             self.own_engine, self.state_dir, self.folder, settings, self.report.report, self.held
         )
+        front.hand_keys(self.keys_for)
+        return front
+
+    def keys_for(self, held: list[str]) -> str:
+        """The signing keys a node lacks (`ThinkingKeys.for_node`); empty while the API is off."""
+        keys = self.gate.thinking_keys()
+        return "" if keys is None else str(keys.for_node(held))
 
     @staticmethod
     def module(name: str) -> Any:  # noqa: ANN401 - as `load`

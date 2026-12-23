@@ -17,7 +17,7 @@ from test_model_gate_claude import ASK, KEY, NEW, OLD, Gate
 from test_model_gate_claude_stream import WEATHER, assembled, call, stream
 
 from dreamference.vllm_server import model_gate_claude_betas as betas
-from dreamference.vllm_server.model_gate_claude_keys import DAY_S, ThinkingKeys
+from dreamference.vllm_server.model_gate_claude_keys import DAY_S, GROUP_FILE, ThinkingKeys
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
 COUNT = "/v1/messages/count_tokens"
@@ -289,6 +289,66 @@ def test_a_signature_says_nothing_of_the_text(tmp_path):
     keys = ThinkingKeys(str(tmp_path))
     sizes = {len(base64.b64decode(keys.sign(text))) for text in ("", "a", "long " * 100)}
     assert len(sizes) == 1
+
+
+def pair(tmp_path, skew=0.0):
+    """The keys of a primary and of a node whose clock is `skew` ahead, and the primary's clock."""
+    now = [1_000_000.0]
+    made = []
+    for name, ahead in (("primary", 0.0), ("node", skew)):
+        (tmp_path / name).mkdir()
+        made.append(ThinkingKeys(str(tmp_path / name)))
+        made[-1].now = lambda ahead=ahead: now[0] + ahead
+    return *made, now
+
+
+@pytest.mark.parametrize("skew", [0.0, 3 * DAY_S, -3 * DAY_S])
+def test_a_node_signs_with_the_groups_key_whatever_its_clock_says(tmp_path, skew):
+    primary, node, now = pair(tmp_path, skew)
+    before = node.sign("a")
+    assert not primary.verifies("a", before)
+    assert node.held() == [] and node.adopt(primary.for_node(node.held()))
+    assert primary.for_node(node.held()) == "", "a node that has them gets nothing"
+    first = node.sign("a")
+    assert first == primary.sign("a") and node.verifies("a", before)
+    now[0] += 31 * DAY_S
+    assert node.adopt(primary.for_node(node.held())) and len(node.held()) == 2
+    second = node.sign("a")
+    assert second != first and second == primary.sign("a")
+    assert node.verifies("a", first) and primary.verifies("a", first)
+    now[0] += 7 * DAY_S
+    assert not node.verifies("a", first) and not primary.verifies("a", first)
+    assert primary.for_node(node.held()) == "", "both have dropped the old key"
+    # A node that no primary reaches any more signs with its own key again.
+    now[0] += 31 * DAY_S
+    assert node.verifies("a", node.sign("a")) and node.held() == []
+
+
+def test_a_spoiled_hand_over_changes_nothing(tmp_path):
+    primary, node, _ = pair(tmp_path)
+    handed = primary.for_node([])
+    assert node.adopt(handed)
+    assert stat.S_IMODE(node.path(GROUP_FILE).stat().st_mode) == 0o600
+    kept = node.path(GROUP_FILE).read_text()
+    (row,) = json.loads(base64.b64decode(handed))
+    many = [{**row, "id": f"{number:08x}"} for number in range(9)]
+    spoiled = [[], {}, 3, [3], many, [row, {**row, "key": "00"}], [{**row, "id": "00"}]]
+    spoiled += [[{**row, "age": age}] for age in (-1, 37 * DAY_S, "x", None, float("nan"))]
+    texts = [base64.b64encode(json.dumps(one).encode()).decode() for one in spoiled]
+    for text in ["", "é", handed[:-6], "bm90IGpzb24=", *texts]:
+        assert node.adopt(text) is False, text
+    assert node.path(GROUP_FILE).read_text() == kept
+    assert node.sign("a") == primary.sign("a")
+
+
+def test_a_node_that_leaves_wipes_the_groups_keys_and_keeps_its_own(tmp_path):
+    primary, node, _ = pair(tmp_path)
+    own = node.sign("a")
+    node.adopt(primary.for_node([]))
+    ThinkingKeys.leave(tmp_path / "node")
+    ThinkingKeys.leave(tmp_path / "node")
+    assert node.held() == [] and node.sign("a") == own
+    assert not node.verifies("a", primary.sign("a"))
 
 
 # -- counting tokens -------------------------------------------------------------------------------
