@@ -283,5 +283,15 @@ fn the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs() {
                 .success()
         );
         check(None, "on");
+        std::fs::remove_file(&path).unwrap();
+        // A link to nothing is a tier that exists and cannot be read, not an absent one:
+        // the file itself, or a folder on the way to it.
+        let missing = dir.path().join("missing");
+        std::os::unix::fs::symlink(&missing, &path).unwrap();
+        check(None, "on");
+        std::fs::remove_file(&path).unwrap();
+        check(None, "off");
+        std::os::unix::fs::symlink(&missing, dir.path().join(".config")).unwrap();
+        check(None, "on");
     }
 }
