@@ -138,6 +138,8 @@ def test_ten_wrong_proofs_without_tls_withdraw_the_code():
     listener = _Listener()
     for _ in range(10):
         assert _post_without_tls(listener, {**_good(), "proof": "0" * 64})[0] == 426
+    listener.thread.join(5)
+    assert not listener.thread.is_alive()  # before `finish`, which sends wrong proofs of its own
     assert listener.finish() == "withdrawn"
     assert listener.minted == []
 
