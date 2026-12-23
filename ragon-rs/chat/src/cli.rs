@@ -2467,6 +2467,8 @@ approval_timeout_s = 81
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(secret, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        #[cfg(windows)]
+        crate::hooks::set_test_secret_acl(&secret);
         assert!(crate::hooks::HooksConfig::load(&node).is_some());
         std::fs::write(MatrixConfig::path(&data), "{}").unwrap();
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), run_cli(&bridge, env)).await.unwrap(), 1);
