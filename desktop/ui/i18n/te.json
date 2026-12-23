@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "ఒకేసారి గరిష్ఠంగా {max} ఫైళ్లు జోడించవచ్చు.",
   "app.projectText.notAdded": "ప్రాజెక్ట్ సృష్టించబడింది, కానీ {count, plural, one {# ఫైల్ జోడించబడలేదు} other {# ఫైళ్లు జోడించబడలేదు}}.",
   "admin.shell.en.serverResidentSessions": "మెమొరీలో ఉన్న సెషన్లు",
-  "admin.shell.en.serverActiveRequests": "చురుకైన అభ్యర్థనలు"
+  "admin.shell.en.serverActiveRequests": "చురుకైన అభ్యర్థనలు",
+  "admin.power.powerText.onTheNode": "వెబ్ సర్వర్ యంత్రాన్ని రీస్టార్ట్ చేయలేదు లేదా ఆపలేదు. {node}లోని టెర్మినల్‌లో కమాండ్ టైప్ చేయండి; ముందుగా నడుస్తున్న పనులు పూర్తయ్యే వరకు వేచి ఉండండి."
 }

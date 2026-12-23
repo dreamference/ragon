@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "一度に追加できるファイルは最大 {max} 個です。",
   "app.projectText.notAdded": "プロジェクトは作成されましたが、{count, plural, other {# 個のファイル}}を追加できませんでした。",
   "admin.shell.en.serverResidentSessions": "メモリ内のセッション",
-  "admin.shell.en.serverActiveRequests": "処理中のリクエスト"
+  "admin.shell.en.serverActiveRequests": "処理中のリクエスト",
+  "admin.power.powerText.onTheNode": "Web サーバーはマシンの再起動や電源オフを実行できません。{node} のターミナルでコマンドを入力してください。先に実行中のジョブの完了を待ってください。"
 }

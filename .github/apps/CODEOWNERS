@@ -140,6 +140,9 @@
 /ragon-rs/                                       @dreamference/agent
 /ragon-rs/automations-runner/src/browser_report.rs @dreamference/agent
 /contracts/ragon-rs-automations/v1/browser-denial-result.json @dreamference/agent
+/scripts/qa/post_build_airgapped_sandbox_network.sh @dreamference/quality
+/scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
+/ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/tests/no_codex_signin.rs                @dreamference/agent
@@ -436,6 +439,8 @@
 /desktop/electron/e2e/mcp-signin.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop
+/desktop/electron/src/renderer-styles.test.ts    @dreamference/desktop
+/desktop/ui/workspace-styles.ts                  @dreamference/desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/styles/                         @dreamference/desktop
 /desktop/electron/src/ssh-project.ts            @dreamference/desktop
@@ -539,6 +544,7 @@
 /dreamference/node/node_push_session.py         @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
+/dreamference/node/node_pairing_admin.py         @dreamference/nodes
 /dreamference/node/pairing_requests.py           @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
 /tests/test_node_api_route.py                  @dreamference/nodes
@@ -1106,6 +1112,9 @@
 /desktop/ui/src/i18n/desktopMessages.ts          @dreamference/desktop
 /desktop/ui/src/i18n/desktop.test.ts             @dreamference/desktop
 /desktop/electron/src/file-edit.ts                @dreamference/desktop
+/desktop/electron/src/preview-guard.ts            @dreamference/desktop
+/desktop/electron/src/preview-preload.ts          @dreamference/desktop
+/desktop/electron/src/preview-preload.test.ts     @dreamference/desktop
 /desktop/electron/src/handoff.ts @dreamference/desktop
 /desktop/electron/src/handoff.test.ts @dreamference/desktop
 /desktop/electron/src/handoff.appserver.test.ts @dreamference/desktop

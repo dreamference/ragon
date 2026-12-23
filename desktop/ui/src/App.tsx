@@ -1058,7 +1058,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready") return;
     let current = true;
     bridge.airgapped(state.selected).then((level) => current && setAirgap(level)).catch(notice);
-    bridge.advisorStatus().then((status) => current && setAdvisor(status)).catch(() => current && setAdvisor(null));
     return () => {
       current = false;
     };
@@ -1097,6 +1096,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd.trim() || null)) : (selected?.thread.cwd ?? null);
+  // Asked for the chat in front and its folder: at that chat's or that project's `/airgapped on` the launcher looks for no node.
+  useEffect(() => {
+    if (state.server !== "ready") return;
+    let current = true;
+    bridge.advisorStatus(composeRoot, state.selected).then((status) => current && setAdvisor(status)).catch(() => current && setAdvisor(null));
+    return () => {
+      current = false;
+    };
+  }, [composeRoot, state.selected, state.server]);
   // The tabs beside the thread are one list; each view shows its own part of it: Ask the files of the
   // question in front (DESKTOP_PARITY_CLAUDE §4.1), Work everything else.
   const askFolder = view === "ask" ? (selected?.thread.cwd ?? null) : null;
@@ -2933,11 +2941,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (!args) return setInfo({ title: "Advisor", body: <p>Ask it something: <code>/advisor &lt;question&gt;</code>. Advisor: {advisorLine(advisor, false).text}.</p> });
           setAdvising(true);
           try {
-            const answer = await bridge.advise(args, selected?.thread.cwd ?? composeRoot);
+            const answer = await bridge.advise(args, composeRoot, threadId);
             return setInfo({ title: "Advisor", body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
           } finally {
             setAdvising(false);
-            bridge.advisorStatus().then(setAdvisor).catch(() => setAdvisor(null));
+            bridge.advisorStatus(composeRoot, threadId).then(setAdvisor).catch(() => setAdvisor(null));
           }
         }
         case "airgapped": {
@@ -4123,7 +4131,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               describe={(root, title, diff) => pullRequestDescription(client, listen, root, chosenModel ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
               onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} />
           ) : tab.kind === "preview" ? (
-            <PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} devTools={prefs.previewDevTools}
+            <PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} cwd={composeRoot} devTools={prefs.previewDevTools}
               visible={tabsShown && tab.key === paneActive?.key && !overlayOpen}
               layoutKey={`${prefs.layout}|${prefs.sidebarHidden}|${prefs.fontScale}|${treeShown}|${prefs.bottomPanel}|${tabs.length}`}
               onTitle={(title, url) => setTabs((list) => list.map((entry) => (entry.key === tab.key && entry.kind === "preview" ? { ...entry, title, url: url || entry.url } : entry)))}

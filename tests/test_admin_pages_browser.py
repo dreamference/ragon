@@ -24,7 +24,6 @@ import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.admin.backups import AdminBackups
-from dreamference.admin.jobs import STATE_RUNNING, AdminJobs
 from dreamference.forge.forge_settings import ForgeSettings
 from tests.test_accounts_page_browser import (
     GATE,
@@ -217,24 +216,14 @@ def test_a_service_restarted_on_the_power_page_is_the_one_unit_the_node_restarts
     assert node.changes() == ["systemctl --user restart ragon-chat.service"]
 
 
-@pytest.mark.parametrize(("button", "verb"), [("Reboot", "reboot"), ("Shut down", "shutdown")])
-def test_reboot_and_shut_down_are_refused_while_a_job_runs_and_forced_they_ask_first(
-    node, button, verb
-):
-    job = AdminJobs.create(
-        NODE_ID, "adapter.verify", {"name": "x"}, {"id": node.user_id, "username": "root"}
-    )
-    AdminJobs.write({**job, "state": STATE_RUNNING})
+def test_the_power_page_has_no_button_the_web_server_would_refuse(node):
+    seen = node.drive("power")
 
-    seen = node.drive("power", BUTTON=button)
-
-    assert seen["refused"].startswith("1 job is running on ") and seen["askedWhenRefused"] == 0
-    assert f"{button} {NODE_NAME}. Every session ends. Running jobs will also end." in seen["asked"]
-    assert "Your account password" in seen["asked"]
-    assert seen["sent"] == {
-        "path": f"/api/admin/v1/nodes/{NODE_ID}/membership:{verb}",
-        "force": True,
-    }
+    assert seen["buttons"] == 0
+    assert "sudo shutdown -r now" in seen["said"] and "sudo shutdown -h now" in seen["said"]
+    assert f"in a terminal on {NODE_NAME}" in seen["said"]
+    # The page asked the node for nothing that ends it.
+    assert node.changes() == []
 
 
 def test_the_backups_forge_and_sidecars_panes_show_what_the_node_holds(node):
