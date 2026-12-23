@@ -126,6 +126,14 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     assert ".map(tokio_tungstenite::Connector::Rustls)" in remote
     assert "/*disable_nagle*/ false,\n            connector," in remote
     assert "connect_async_with_config(" not in remote
+    # Both Noise rendezvous dialers trust the same CA; unset, they dial as before (0052).
+    exec_server = tmp_path / "src" / "codex-rs" / "exec-server" / "src"
+    dialer = (exec_server / "client_transport.rs").read_text(encoding="utf-8")
+    assert "maybe_build_rustls_client_config_with_custom_ca()" in dialer
+    assert "new_with_tls_mode(&http_client_factory, tls_mode)" in dialer
+    executor = (exec_server / "remote.rs").read_text(encoding="utf-8")
+    assert "client_transport::rendezvous_tls_mode()" in executor
+    assert "TungsteniteDefault" not in executor
     assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text(
         encoding="utf-8"
     )
@@ -544,6 +552,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0050-browser-history.patch", 0) <= 857
     # 0051 is the default-off direct exec-server feature and its guard.
     assert sizes.pop("0051-direct-remote-sessions.patch", 0) <= 1_929
+    # 0052 (the Noise rendezvous dialers trust CODEX_CA_CERTIFICATE, 3,020 bytes) has its own
+    # allowance, so it gives the rest of the series no extra room.
+    assert sizes.pop("0052-rendezvous-ca-certificate.patch") <= 3_020
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 

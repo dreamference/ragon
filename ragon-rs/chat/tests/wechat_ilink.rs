@@ -18,6 +18,11 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use ragon_chat::agent::AgentCommand;
 use ragon_chat::agent::AgentHandle;
+use ragon_chat::bindings::Binding;
+use ragon_chat::bindings::Bindings;
+use ragon_chat::cli::Environment;
+use ragon_chat::cli::SupervisedDirs;
+use ragon_chat::cli::run_cli_supervised;
 use ragon_chat::hub::Hub;
 use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Inbound;
@@ -1339,4 +1344,37 @@ async fn latency_the_answer_is_sent_soon_after_the_turn_completes_and_typing_sto
         assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), count);
     }
     assert!(best < BOUND, "turn end -> answer sent took {best:?}, budget {BOUND:?}");
+}
+
+#[tokio::test]
+async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_bridge_for_good() {
+    let mut rig = rig("cli-off", false, true).await;
+    let mut bindings = Bindings::default();
+    bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ada".into(), chat: format!("wechat:{USER}") });
+    bindings.bind("telegram", "42", Binding { username: "bob".into(), key: "sk-bob".into(), chat: "telegram:42".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    until("task", || !rig.turn_starts().is_empty()).await;
+    assert!(WechatState::path(&rig.dir).is_file(), "the poll left a cursor to delete");
+
+    // The command the user types, on the running poller's own folder. Homes are scratch folders.
+    let home = scratch("cli-off-home");
+    let environment = Environment { codex_home: home.join(".ragon"), home: home.clone(), ragon: home.join("no-ragon"), accounts: Some(true) };
+    let dirs = SupervisedDirs { chat_dir: Some(rig.dir.clone()), node_dir: None, state_dir: None };
+    let args = ["wechat", "off"].map(str::to_owned);
+    assert_eq!(run_cli_supervised(&args, environment.clone(), dirs.clone()).await, 0);
+
+    assert!(!WechatConfig::path(&rig.dir).exists(), "the bot token is gone");
+    assert!(!WechatState::path(&rig.dir).exists(), "the cursor is gone");
+    let left = Bindings::load(&rig.dir);
+    assert!(left.identities("wechat").is_empty(), "the WeChat pairing is gone");
+    assert_eq!(left.identities("telegram"), vec!["42".to_string()], "another messenger's pairing stays");
+
+    let polls = rig.stand.calls_to("/ilink/bot/getupdates").len();
+    assert_eq!(rig.poller.step().await, Step::Stop);
+    assert_eq!(rig.stand.calls_to("/ilink/bot/getupdates").len(), polls, "no request after off");
+    // Started again, the bridge finds no WeChat: with nothing else set up it refuses to run.
+    let restarted = tokio::time::timeout(Duration::from_secs(10), run_cli_supervised(&["serve".to_string()], environment, dirs)).await;
+    assert_eq!(restarted.expect("the bridge started a WeChat that was turned off"), 1);
+    let _ = std::fs::remove_dir_all(&home);
 }

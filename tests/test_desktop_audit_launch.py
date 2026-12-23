@@ -186,6 +186,22 @@ def test_the_mac_qa_first_window_still_fails_a_broken_app_while_the_node_is_clos
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the check is bash")
+def test_the_mac_qa_first_window_fails_without_a_launch_when_the_stand_in_never_starts(
+    tmp_path, monkeypatch
+):
+    stand_in = tmp_path / "never_starts.py"
+    stand_in.write_text("raise SystemExit(1)\n")
+    program(tmp_path / "stubs" / "sleep", "exit 0\n")
+    module = desktop_qa()
+    monkeypatch.setattr(module, "STAND_IN", stand_in)
+    monkeypatch.setitem(globals(), "desktop_qa", lambda: module)
+    (tmp_path / "asked").write_text("not launched")
+    verdict, asked, _ = run_first_window(tmp_path, 403, "exit 0\n")
+    assert verdict.startswith("fail|the stand-in model server did not start"), verdict
+    assert asked == "not launched"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the check is bash")
 def test_the_mac_qa_first_window_uses_the_node_that_answers(tmp_path):
     verdict, asked, node_port = run_first_window(tmp_path, 200, ASKS_THE_SERVER)
     assert verdict.startswith("pass|"), verdict
@@ -198,3 +214,21 @@ def test_the_mac_qa_first_window_uses_the_node_that_answers(tmp_path):
 def test_the_new_files_have_their_own_owner_line(path):
     owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text().splitlines()
     assert [line for line in owners if line.split()[:1] == [f"/{path}"]]
+
+
+def test_the_stand_in_server_never_waits_for_a_name_lookup(monkeypatch):
+    """`HTTPServer` looks up its host name when it binds, which can outlast the launch step's wait."""
+    spec = importlib.util.spec_from_file_location(
+        "audit_model_server", ROOT / "scripts" / "audit_model_server.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def lookup(*args):
+        raise AssertionError("a name lookup")
+
+    monkeypatch.setattr("socket.getfqdn", lookup)
+    monkeypatch.setattr("socket.gethostbyaddr", lookup)
+    server = module.Server(("127.0.0.1", 0), module.Handler)
+    server.server_close()
+    assert server.server_port > 0

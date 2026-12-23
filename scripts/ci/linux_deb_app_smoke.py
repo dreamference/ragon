@@ -448,6 +448,14 @@ class LinuxDebAppSmoke:
                     return target.resolve()
         return resolved
 
+    @staticmethod
+    def _split_cmdline(raw_cmd: bytes) -> list[str]:
+        """Split `/proc/<pid>/cmdline`, also when Chromium rewrote it as one spaced string."""
+        parts = [part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\0") if part]
+        if parts and " --" in parts[0]:
+            return [*parts[0].split(), *parts[1:]]
+        return parts
+
     @classmethod
     def descendant_processes(
         cls, root_pid: int, proc_root: Path
@@ -466,9 +474,7 @@ class LinuxDebAppSmoke:
                 status = (entry / "status").read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
-            cmdline = [
-                part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\0") if part
-            ]
+            cmdline = cls._split_cmdline(raw_cmd)
             ppid_match = re.search(r"(?m)^PPid:\s*(\d+)\s*$", status)
             if ppid_match:
                 children_by_ppid.setdefault(int(ppid_match.group(1)), []).append(pid)
