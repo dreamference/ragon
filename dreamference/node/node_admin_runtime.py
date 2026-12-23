@@ -125,13 +125,6 @@ class NodeAdminRuntime:
             return cleared
 
     @classmethod
-    def follow_authorized_primary(cls, primary: str, pairing: str) -> bool:
-        """Follows the approved, locally pinned primary without replacing another role.
-
-        Args:
-            primary: The primary's id.
-            pairing: The approved request's id, which the primary has in its record too.
-        """
     def end_waiting(cls) -> None:
         """An unpaired node follows its pinned primary, called once that primary's key has worked."""
         if not NodeSettings.unpaired():
@@ -142,11 +135,16 @@ class NodeAdminRuntime:
             except ValueError:
                 return
         if primary:
-            cls.follow_authorized_primary(primary)
+            cls.follow_authorized_primary(primary, NodeSettings.pairing())
 
     @classmethod
-    def follow_authorized_primary(cls, primary: str) -> bool:
-        """Follows the approved, locally pinned primary without replacing another role."""
+    def follow_authorized_primary(cls, primary: str, pairing: str) -> bool:
+        """Follows the approved, locally pinned primary without replacing another role.
+
+        Args:
+            primary: The primary's id.
+            pairing: The approved request's id, which the primary has in its record too.
+        """
         with cls.pin_lock() as path:
             if not (NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == primary):
                 return False
@@ -177,8 +175,6 @@ class NodeAdminRuntime:
                 if not cls.keep_pin(path, primary, pem):
                     return invalid
                 NodeSettings.set_pairing(uuid.uuid4().hex)
-                if NodeSettings.unpaired():
-                    NodeSettings.set_pinned_primary(primary)  # the primary it waited for
                 return None
         except (OSError, ValueError):
             return invalid

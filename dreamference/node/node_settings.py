@@ -336,7 +336,7 @@ class NodeSettings:
     @classmethod
     def clear_pinned_primary(cls) -> None:
         """Ends following a primary, without making this machine one: it is a node that is not paired."""
-        cls._write({"primary": None})
+        cls._write({"primary": None, UNPAIRED: True})
 
     @classmethod
     def features(cls) -> dict[str, bool]:

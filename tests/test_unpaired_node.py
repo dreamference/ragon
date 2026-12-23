@@ -197,7 +197,7 @@ def test_it_is_advertised_as_unpaired_and_shares_no_search(monkeypatch):
     assert place() == "node"
     monkeypatch.setattr(node_advertiser.NodeBrowser, "browse", classmethod(lambda cls: []))
     assert "not paired" not in NodeAdvertiser.status()
-    NodeSettings.write_value("primary", None)  # it leaves the cluster: it waits again
+    NodeSettings.clear_pinned_primary()  # it leaves the cluster: it waits again
     assert place() == "unpaired" and "not paired" in NodeAdvertiser.status()
 
 
@@ -310,6 +310,7 @@ def test_only_the_primary_that_came_with_its_key_ends_the_waiting(monkeypatch, c
     assert NodeSettings.pinned_primary() is None
     NodeServe.unauthorize(tag)
     NodeSettings.set_unpaired()
+    pairing = NodeSettings.pairing()
 
     def full_disk(*_arguments, **_options):
         raise OSError("No space left on device")
@@ -324,4 +325,5 @@ def test_only_the_primary_that_came_with_its_key_ends_the_waiting(monkeypatch, c
     capsys.readouterr()
     assert NodeServe.serve("info", key_tag=tag) == 0
     assert NodeSettings.pinned_primary() == PRIMARY and not NodeSettings.unpaired()
+    assert NodeSettings.pairing() not in ("", pairing)  # the id the primary has in its record
     assert json.loads(capsys.readouterr().out)["node"] == NodeIdentity.read()
