@@ -233,13 +233,22 @@ fn words(time: Duration) -> String {
     }
 }
 
+const WAITING: &str = "Waiting for ";
+const STOPPED: &str = "The turn was stopped: ";
+
+/// Whether the terminal app prints this warning in the conversation (patch 0061). It only counts
+/// the others in its bottom line, and the user would not learn why the turn waits or ended.
+pub fn shown(warning: &str) -> bool {
+    warning.starts_with(STOPPED) || (warning.starts_with(WAITING) && warning.contains(": nothing received for "))
+}
+
 /// The line for the user; extension warnings are cut at 256 bytes, so the command comes early.
 fn line(due: Due, node: &str, session: &str) -> String {
     let node: String = node.chars().take(60).collect();
     match due {
         Due::Nothing => String::new(),
         Due::Notice => format!(
-            "Waiting for {node}: nothing received for {}. It may be busy with a long prompt or be gone.{}",
+            "{WAITING}{node}: nothing received for {}. It may be busy with a long prompt or be gone.{}",
             words(NOTICE),
             // The web UI and the desktop app have their own button.
             if matches!(PROCESS.get(), Some(Process::Tui | Process::Exec)) {
@@ -249,11 +258,11 @@ fn line(due: Due, node: &str, session: &str) -> String {
             }
         ),
         Due::Silent(time) => format!(
-            "The turn was stopped: {node} sent nothing for {}. When it is back: ragon resume {session}",
+            "{STOPPED}{node} sent nothing for {}. When it is back: ragon resume {session}",
             words(time)
         ),
         Due::Unreachable(time) => format!(
-            "The turn was stopped: {node} could not be reached for {}. When it is back: ragon resume {session}",
+            "{STOPPED}{node} could not be reached for {}. When it is back: ragon resume {session}",
             words(time)
         ),
     }
@@ -620,11 +629,13 @@ mod tests {
         for due in [Due::Silent(secs(1800)), Due::Unreachable(secs(600)), Due::Notice] {
             let text = line(due, &"n".repeat(300), thread);
             assert!(text.len() <= 256, "{text}");
+            assert!(shown(&text), "{text}");
             assert!(
                 due == Due::Notice || text.ends_with(&format!("ragon resume {thread}")),
                 "{text}"
             );
         }
         assert!(line(Due::Unreachable(secs(600)), "box", "id").contains("box could not be reached for 10 minutes"));
+        assert!(!shown("Waiting for a skill to load"));
     }
 }

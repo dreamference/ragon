@@ -620,6 +620,9 @@ def test_the_patches_stay_small():
     # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
     # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    # Tracker #1260: 0061 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
+    # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
+    assert sizes.pop("0061-node-silence-in-transcript.patch") <= 397
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

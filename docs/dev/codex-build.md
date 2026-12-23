@@ -155,6 +155,8 @@ step larger than the patch that asks for it (owner ruling of 2026-12-01).
 
 `0057-fork-in-thread-list` (4,074 bytes; owner ruling of 2026-12-22) has an allowance of its own too: a fork that keeps its history as a reference gets its source's preview, without which `thread/list` leaves it out until it has a message of its own. A fork cut at a turn, or made from one without a preview, gets the first message still visible in it. The first message of its own replaces that line, also after a restart. The default `thread/list` answers from the rollout files, where such a fork has no message; a page on which the state database has one comes from the database, as it already does in recency order. Its tests are `codex-tests/patches/0010-tests-fork-in-thread-list.patch` and, on the built binary, `tests/test_fork_in_thread_list_built.py`.
 
+`0061-node-silence-in-transcript` (397 bytes; tracker #1260) has an allowance of its own as well: Codex's terminal app only counts warnings in its bottom line, so one hook asks `ragon_launcher::node_silence::shown` whether a warning goes into the conversation. That is so for the two lines about a silent model node, that Ragon waits for it and that the turn was stopped.
+
 One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes; owner ruling of 2026-12-22, for tracker issue #891 only). The test holds that file to 5,699 bytes and the rest of the series to the cap, so no other patch can use the allowance. It lets the shared remote session run a realtime conversation against a local provider on the primary: the node's user config opts in with `[features] remote_sessions = true` and `[remote_sessions] realtime_port`; otherwise the shared server refuses `thread/realtime/*`.
 
 ### V8 is not denoland's

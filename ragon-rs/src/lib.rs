@@ -103,7 +103,7 @@ pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
 pub mod node_request;
-mod node_silence;
+pub mod node_silence;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
