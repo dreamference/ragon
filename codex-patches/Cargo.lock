@@ -13013,6 +13013,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-log",
  "ragon-node-locator",
+ "ragon-signal",
  "ragon-web-server",
  "rand 0.9.3",
  "rcgen",
