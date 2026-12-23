@@ -551,34 +551,264 @@ def test_the_marker_is_read_and_never_written_by_the_script() -> None:
     assert text.index('provisioned "$command" ||') < text.index('setup) setup "$@"')
 
 
-@linux_only
-def test_an_admin_case_that_never_started_did_not_run(tmp_path: Path) -> None:
-    """A namespace that cannot be made exits 1, as a failed case does: it must not read as one."""
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    fake = tools / "bwrap"
-    env = {
-        "PATH": f"{tools}:/usr/bin:/bin",
-        "HOME": str(tmp_path),
-        "RUNNER_TEMP": str(tmp_path),
-        "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
-        "RAGON_GATE_APP": "/bin/true",
-        "RAGON_GATE_VERSION": "1.2.3",
-        "PLAYWRIGHT_BROWSERS_PATH": str(tmp_path),
+STARTED = ["the app tells its version", "the app has started"]
+TO_THE_BUTTON = [*STARTED, "the account state is shown", "the Admin button is there"]
+TO_THE_PRIMARY = [
+    *STARTED,
+    "the person is signed in",
+    "the Admin button is there",
+    "Admin is pressed",
+    "Admin shows the primary",
+]
+NO_TARGET = (
+    "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoHaveValue\x1b[2m(\x1b[22m"
+    "\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m failed\n\n"
+    'Locator:  locator(\'[data-admin-control="target-node"]\')\nExpected: \x1b[32m"node-1"\x1b[39m\n'
+    "Timeout:  30000ms\nError: element(s) not found\n\nCall log:\n  - waiting for locator"
+    "\n\n\n\x1b[0m \x1b[90m 125 |\x1b[39m   }\n> 126 |     await last(); // not closed\n      |     ^\n"
+)
+NO_BUTTON = (
+    "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoBeVisible\x1b[2m(\x1b[22m"
+    "\x1b[2m)\x1b[22m failed\n\nLocator: getByRole('button', { name: 'Admin', exact: true })\n"
+    "Expected: visible\nTimeout: 60000ms\nError: element(s) not found\n\nCall log:\n  - waiting for it"
+)
+TIME_LIMIT = "\x1b[31mTest timeout of 240000ms exceeded.\x1b[39m"
+
+
+def _report(case: str, steps: list[str], *errors: str, status: str = "failed") -> dict:
+    """Playwright's JSON report of one Admin case that stopped in the last of STEPS."""
+    done: list[dict] = [{"title": title, "duration": 900} for title in steps]
+    if NO_TARGET in errors:
+        done[-1]["duration"] = 30_010
+    if NO_BUTTON in errors:
+        done[-1]["duration"] = 60_010
+    if status == "timedOut" and done:
+        done[-1]["duration"] = -1  # what Playwright writes for a step that never ended
+    elif errors and done:
+        done[-1]["error"] = {"message": errors[0]}
+    where = {"file": "e2e/admin-entry.e2e.ts", "line": 122, "column": 9}
+    result = {
+        "status": status,
+        "errors": [{"message": text, "location": where} for text in errors],
+        "steps": done,
     }
-    verdict = tmp_path / "release-check" / "admin-company" / "verdict"
-    for body, code in (("", 3), (f"echo FAIL >{verdict}", 1), (f"echo PASS >{verdict}", 0)):
-        fake.write_text(f"#!/bin/sh\n{body}\nexit 1\n")
-        fake.chmod(0o755)
-        done = subprocess.run(
-            ["bash", str(_provisioned_machine(tmp_path)), "admin", "company"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
-        assert done.returncode == code, done.stdout + done.stderr
+    test = {
+        "timeout": 240_000,
+        "expectedStatus": "passed",
+        "results": [result],
+        "status": "expected" if status == "passed" else "unexpected",
+    }
+    spec = {
+        "title": f"packaged Admin opens the primary after {case}",
+        "file": "admin-entry.e2e.ts",
+        "tests": [test],
+    }
+    return {"suites": [{"title": "admin-entry.e2e.ts", "specs": [spec]}], "errors": []}
+
+
+def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int) -> tuple:
+    """Run the machine script's `admin CASE` with a stand-in for its namespace that leaves REPORT."""
+    tools = tmp_path / "bin"
+    tools.mkdir(exist_ok=True)
+    made = tmp_path / "made.json"
+    made.write_text(report if isinstance(report, str) else json.dumps(report))
+    target = tmp_path / "release-check" / f"admin-{case}" / "report.json"
+    copy = "" if report is None else f"cp {made} {target}"
+    (tools / "bwrap").write_text(f"#!/bin/sh\n{copy}\nexit {ended}\n")
+    (tools / "bwrap").chmod(0o755)
+    script = _provisioned_machine(tmp_path)
+    shutil.copy(MACHINE.with_name("release_check_admin_verdict.py"), script.parent)
+    done = subprocess.run(
+        ["bash", str(script), "admin", case],
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
+            "RAGON_E2E_RAGON": _fake_binary(tmp_path, "1.2.3"),
+            "RAGON_GATE_APP": "/bin/true",
+            "RAGON_GATE_VERSION": "1.2.3",
+            "PLAYWRIGHT_BROWSERS_PATH": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return done.returncode, done.stdout
+
+
+@linux_only
+def test_an_admin_case_fails_only_at_its_last_check_and_names_the_error(tmp_path: Path) -> None:
+    code, out = _admin_case(tmp_path, "company", _report("company", TO_THE_PRIMARY, NO_TARGET), 1)
+    assert code == 10, out
+    assert "FAIL at the step 'Admin shows the primary': admin-entry.e2e.ts:122: " in out
+    assert "target-node" in out and "element(s) not found" in out
+    missing = _report("local", TO_THE_BUTTON, NO_BUTTON)
+    code, out = _admin_case(tmp_path, "local", missing, 1)
+    assert code == 10, out
+    assert "FAIL at the step 'the Admin button is there': admin-entry.e2e.ts:122: " in out
+    assert "name: 'Admin'" in out and "element(s) not found" in out
+    # a pass is a pass of both the test and the run
+    whole = _report("company", TO_THE_PRIMARY, status="passed")
+    assert _admin_case(tmp_path, "company", whole, 0)[0] == 0
+    assert _admin_case(tmp_path, "company", whole, 1)[0] == 3
+
+
+def _closed_while_waiting(note: str, waited: int) -> dict:
+    """Playwright words a window that closes under the last check like a missing element."""
+    report = _report("company", TO_THE_PRIMARY, NO_TARGET + note)
+    result = report["suites"][0]["specs"][0]["tests"][0]["results"][0]
+    result["steps"][-1]["duration"] = waited
+    return report
+
+
+def _skipped() -> dict:
+    report = _report("company", [], status="skipped")
+    report["suites"][0]["specs"][0]["tests"][0].update(expectedStatus="skipped", status="skipped")
+    return report
+
+
+NOT_RUN: dict[str, tuple[str, dict | str | None]] = {
+    "no report": ("company", None),
+    "half a report": ("company", '{"suites": ['),
+    "a report of something else": ("company", "[]"),
+    "no test found": ("company", {"suites": [], "errors": [{"message": "Error: No tests found"}]}),
+    "the file did not load": (
+        "company",
+        {**_report("company", TO_THE_PRIMARY, NO_TARGET), "errors": [{"message": "SyntaxError"}]},
+    ),
+    "another case's report": ("company", _report("restart", TO_THE_PRIMARY, NO_TARGET)),
+    "skipped": ("company", _skipped()),
+    "no credentials file": ("company", _report("company", [], "Error: ENOENT: creds/pass")),
+    "version probe": ("company", _report("company", STARTED[:1], "Error: spawnSync ETIMEDOUT")),
+    "crash before the window": (
+        "company",
+        _report("company", STARTED, "Error: the app named no DevTools endpoint"),
+    ),
+    "crash before the window, local": (
+        "local",
+        _report("local", STARTED, "Error: the app named no DevTools endpoint"),
+    ),
+    "company browser": ("company", _report("company", STARTED, "Error: browserType.launch: x")),
+    "bad credentials": (
+        "company",
+        _report("company", STARTED, "TimeoutError: page.waitForResponse: Timeout 30000ms exceeded"),
+    ),
+    "not signed in": (
+        "company",
+        _report(
+            "company", TO_THE_PRIMARY[:3], "Error: expect(locator).toHaveCount(expected) failed"
+        ),
+    ),
+    "no account state": (
+        "local",
+        _report("local", TO_THE_BUTTON[:3], "Error: expect(received).toEqual(expected)"),
+    ),
+    "time limit at the start": (
+        "local",
+        _report("local", STARTED, TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the account state": (
+        "local",
+        _report("local", TO_THE_BUTTON[:3], TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the click": (
+        "local",
+        _report("local", [*TO_THE_BUTTON, "Admin is pressed"], TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the button": (
+        "local",
+        _report("local", TO_THE_BUTTON, TIME_LIMIT, status="timedOut"),
+    ),
+    "a hidden button": (
+        "local",
+        _report(
+            "local",
+            TO_THE_BUTTON,
+            NO_BUTTON.replace("Error: element(s) not found", "Received: hidden"),
+        ),
+    ),
+    "company with local's error": ("company", _report("company", TO_THE_PRIMARY[:4], NO_BUTTON)),
+    "company without a button": (
+        "company",
+        _report("company", TO_THE_PRIMARY[:4], TIME_LIMIT, status="timedOut"),
+    ),
+    "time limit at the last check": (
+        "company",
+        _report("company", TO_THE_PRIMARY, TIME_LIMIT, status="timedOut"),
+    ),
+    "two errors": (
+        "company",
+        _report("company", TO_THE_PRIMARY, NO_TARGET, "Error: EBUSY: rmdir"),
+    ),
+    "two errors, local": (
+        "local",
+        _report("local", TO_THE_BUTTON, NO_BUTTON, "Error: EBUSY: rmdir"),
+    ),
+    "the window closed at the last check": (
+        "company",
+        _report(
+            "company", TO_THE_PRIMARY, "Error: Target page, context or browser has been closed"
+        ),
+    ),
+    "the window closed while the last check waited": (
+        "company",
+        _closed_while_waiting("\n  - Target page, context or browser has been closed", 30_010),
+    ),
+    "the last check did not wait its time": ("company", _closed_while_waiting("", 1012)),
+    "the window closed at the button": (
+        "local",
+        _report("local", TO_THE_BUTTON, "Error: locator.waitFor: Target page has been closed"),
+    ),
+    "another node": (
+        "company",
+        _report(
+            "company",
+            TO_THE_PRIMARY,
+            NO_TARGET.replace("Error: element(s) not found", 'Received: "node-2"'),
+        ),
+    ),
+    "local with company's error": ("local", _report("local", TO_THE_PRIMARY, NO_TARGET)),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("name", NOT_RUN)
+def test_an_admin_case_that_stopped_anywhere_else_did_not_run_and_fails_the_step(
+    tmp_path: Path, name: str
+) -> None:
+    """Exit 1 of the run is what the test runner gives for each of these: only the report tells."""
+    case, report = NOT_RUN[name]
+    code, out = _admin_case(tmp_path, case, report, 1)
+    assert code == 3 and "DID NOT RUN" in out, out
+    codes = {"restart": 0, "cli": 0, "company": 10, "local": 10, case: code}
+    failed, lines, _ = _admin_step(tmp_path, "0.9.11", **codes)
+    assert failed == 1 and f"::error::ADMIN_CASE {case}: DID NOT RUN" in lines
+
+
+@linux_only
+@pytest.mark.parametrize("ended", [0, 2, 3, 10, 124, 137, 143])
+def test_the_known_failure_counts_only_when_the_test_runner_ended_by_itself(
+    tmp_path: Path, ended: int
+) -> None:
+    """A complete report of the known failure, but a run ended by a time limit or a kill."""
+    known = {
+        "company": _report("company", TO_THE_PRIMARY, NO_TARGET),
+        "local": _report("local", TO_THE_BUTTON, NO_BUTTON),
+    }
+    for case, report in known.items():
+        code, out = _admin_case(tmp_path, case, report, ended)
+        assert code == 3 and "DID NOT RUN" in out, out
+        codes = {"restart": 0, "cli": 0, "company": 10, "local": 10, case: code}
+        assert _admin_step(tmp_path, "0.9.11", **codes)[0] == 1
+
+
+def test_the_verdict_reads_the_steps_the_case_names() -> None:
+    e2e = ROOT / "desktop" / "electron" / "e2e" / "admin-entry.e2e.ts"
+    named = re.findall(r'test\.step\("([^"]+)"', e2e.read_text(encoding="utf-8"))
+    assert set(named) == {*TO_THE_PRIMARY, *TO_THE_BUTTON} and len(named) == len(set(named))
+    reader = MACHINE.with_name("release_check_admin_verdict.py").read_text(encoding="utf-8")
+    assert all(f'"{name}"' in reader for name in named)
 
 
 def test_the_set_up_script_pins_its_downloads_and_leaves_live_searches_off() -> None:
@@ -591,3 +821,57 @@ def test_the_set_up_script_pins_its_downloads_and_leaves_live_searches_off() -> 
     assert '((live)) && echo "RAGON_SIDECAR_LIVE_SEARCH_OK=1"' in text
     # it registers no runner
     assert "config.sh" not in text and "registration" not in text
+
+
+def _admin_step(tmp_path: Path, version: str, **exits: int) -> tuple[int, list[str], list[str]]:
+    """Run the Admin step with a stand-in machine script: its exit, its report lines, the cases run."""
+    folder = tmp_path / ".github" / "scripts"
+    folder.mkdir(parents=True, exist_ok=True)
+    ran = tmp_path / "ran"
+    ran.write_text("")
+    codes = " ".join(f"{name}) exit {code} ;;" for name, code in exits.items())
+    (folder / "release_check_machine.sh").write_text(
+        f'[ "$1" = admin ] || exit 9\necho "$2" >>"{ran}"\ncase "$2" in {codes} esac\n'
+    )
+    done = subprocess.run(
+        ["bash", "-e", "-c", _step("Check packaged Admin entry on the disposable primaries")],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "RAGON_GATE_VERSION": version},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return done.returncode, done.stdout.splitlines(), ran.read_text().split()
+
+
+@linux_only
+def test_the_admin_step_reports_the_two_known_cases_of_0_9_11_and_fails_on_anything_else(
+    tmp_path: Path,
+) -> None:
+    good = {"restart": 0, "cli": 0, "company": 0, "local": 0}
+    known = {**good, "company": 10, "local": 10}
+    code, out, ran = _admin_step(tmp_path, "0.9.11", **known)
+    assert (code, ran) == (0, list(good))
+    assert out == [
+        "ADMIN_CASE restart: PASS",
+        "ADMIN_CASE cli: PASS",
+        "::warning::ADMIN_CASE company: FAIL (known, not passing in 0.9.11)",
+        "::warning::ADMIN_CASE local: FAIL (known, not passing in 0.9.11)",
+    ]
+    code, out, _ = _admin_step(tmp_path, "0.9.11", **good)
+    assert code == 0
+    assert [("unexpected" in line) for line in out] == [False, False, True, True]
+    # a required case fails the step, and the cases after it still run
+    for name in ("restart", "cli"):
+        code, out, ran = _admin_step(tmp_path, "0.9.11", **{**known, name: 10})
+        assert (code, ran) == (1, list(good))
+        assert f"::error::ADMIN_CASE {name}: FAIL" in out
+    # a case that did not run is no known failure, nor is the machine script's own exit 1
+    for name, bad in [(name, bad) for name in good for bad in (1, 3)]:
+        code, out, _ = _admin_step(tmp_path, "0.9.11", **{**known, name: bad})
+        assert code == 1 and f"::error::ADMIN_CASE {name}: DID NOT RUN" in out
+    # any other release requires all four
+    for name in ("company", "local"):
+        assert _admin_step(tmp_path, "0.9.12", **{**good, name: 10})[0] == 1
+    assert _admin_step(tmp_path, "0.9.12", **good)[0] == 0

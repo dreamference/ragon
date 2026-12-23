@@ -19,7 +19,8 @@
 #   start           the candidate's node on this machine: the stub on port 8000, the four sidecars, `ragon web`
 #   check           the same as `check machine`, and what the workflow's own steps must have set
 #   admin CASE      one packaged Admin case (restart, cli, company, local) against its own fresh primary
-#                   exit 0: passed; 1: the case ran and failed; 3: it did not run
+#                   exit 0: passed; 10: it came to its last check and failed there, nowhere else; any other
+#                   exit: it did not run (release_check_admin_verdict.py reads that from the test's report)
 #   stop            ends what start began
 #
 # Every secret is made here, for one run: the sidecars' own, and each primary's admin password.
@@ -30,6 +31,7 @@ set -euo pipefail
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 ROOT=$(cd "$(dirname "$SELF")/../.." && pwd)
 HELPER=$ROOT/.github/scripts/release_check_primary.py
+VERDICT=$ROOT/.github/scripts/release_check_admin_verdict.py
 
 NODE=v24.19.0
 NODE_SHA=01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc
@@ -336,15 +338,11 @@ admin() {
         --ro-bind "$base/hosts" "$(readlink -f /etc/hosts)" --ro-bind "$base/hostname" "$(readlink -f /etc/hostname)" \
         --bind "$base/ca-bundle.crt" /etc/ssl/certs/ca-certificates.crt \
         bash "$SELF" admin-inside "$entry" "$kind" "$base" || rc=$?
-    # only the test runner's own summary is a verdict: any other end, whatever its exit code, is a case that did not run
-    case "$(cat "$base/verdict" 2>/dev/null)" in
-        PASS) return 0 ;;
-        FAIL) return 1 ;;
-        *) say "Admin case $entry did not run (exit $rc)"; return 3 ;;
-    esac
+    # the test's own report is the verdict: any other end, whatever its exit code, is a case that did not run
+    python3 -I "$VERDICT" "$entry" "$rc" "$base/report.json"
 }
 
-# Inside the namespace: one primary with its own home, then the case. The verdict goes to BASE/verdict.
+# Inside the namespace: one primary with its own home, then the case. The test's report goes to BASE/report.json.
 admin_inside() {
     local entry=$1 kind=$2 base=$3 home=$3/primary client=$3/client gate ca web up=0 log=$3/case.log rc=0
     local python=$RUNNER_TEMP/venv/bin/python3
@@ -389,14 +387,10 @@ admin_inside() {
         export RAGON_GATE_NODE=https://gatebox.local:8000
     fi
     cd "$ROOT/desktop/electron"
-    xvfb-run -a -e "$base/xvfb.log" -s '-screen 0 1400x900x24' \
-        npx playwright test -c e2e/playwright.config.ts --output "$base/results" admin-entry >"$log" 2>&1 || rc=$?
-    if ((rc == 0)) && grep -qE '^ +1 passed' "$log"; then
-        echo PASS >"$base/verdict"
-        return 0
-    fi
-    grep -v '^ *$' "$log" | head -n 40 | cut -c1-240
-    if grep -qE '^ +1 failed' "$log"; then echo FAIL >"$base/verdict"; fi
+    PLAYWRIGHT_JSON_OUTPUT_NAME=$base/report.json xvfb-run -a -e "$base/xvfb.log" -s '-screen 0 1400x900x24' \
+        npx playwright test -c e2e/playwright.config.ts --reporter=list,json --output "$base/results" admin-entry >"$log" 2>&1 || rc=$?
+    ((rc == 0)) || grep -v '^ *$' "$log" | head -n 40 | cut -c1-240
+    return "$rc"
 }
 
 command=${1:-}
@@ -413,5 +407,5 @@ case "$command" in
     stop) stop ;;
     admin) admin "${1:?a case}" ;;
     admin-inside) admin_inside "$@" ;;
-    *) sed -n '2,31s/^# \{0,1\}//p' "$SELF"; exit 2 ;;
+    *) sed -n '2,32s/^# \{0,1\}//p' "$SELF"; exit 2 ;;
 esac
