@@ -180,6 +180,10 @@ def test_a_plain_request_is_answered_as_a_message(gate):
 def test_the_reasoning_is_never_shown_as_the_answer(gate):
     gate.engine.queue(completion({"reasoning_content": "secret plan"}))
     _, _, body = gate.ask()
+    assert [block["type"] for block in body["content"]] == ["thinking", "text"]
+    assert body["content"][1]["text"] == REPLY
+    gate.engine.queue(completion({"reasoning_content": "secret plan"}))
+    _, _, body = gate.ask(thinking={"type": "disabled"})
     assert "secret plan" not in json.dumps(body)
 
 
@@ -347,13 +351,19 @@ def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
     assert "trailing whitespace" in gate.refused(messages=turns)
 
 
-def test_a_started_answer_is_not_called_continued_on_ragon_serve(gate):
-    # ragon-serve reads no `continue_final_message`: its model sees one more user message.
+def test_a_started_answer_is_not_called_continued_on_an_older_ragon_serve(gate):
+    # It reads no `continue_final_message`: its model sees one more user message.
     assert gate.engine.server.owner == "ragon-engine"
+    gate.engine.server.tokenize = False
     turns = [{"role": "user", "content": "Give JSON"}, {"role": "assistant", "content": "{"}]
     asked, compat = gate.sent(messages=turns)
     assert asked["messages"] == turns
     assert compat == "ignored=prefill"
+    gate.service.claude.found = None  # as a minute later, after an update of the engine
+    gate.engine.server.tokenize = True
+    asked, compat = gate.sent(messages=turns)
+    assert asked["continue_final_message"] is True
+    assert compat == "mapped=prefill"
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (2, 1, 0)])
@@ -395,7 +405,8 @@ def test_sampling_and_the_output_format_reach_the_engine(gate):
     )
     assert (asked["temperature"], asked["top_p"], asked["top_k"]) == (0.5, 0.9, 5)
     assert asked["response_format"]["json_schema"]["schema"] == schema
-    assert compat == "ignored=output_config.effort; mapped=output_config.format"
+    assert asked["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert compat == "mapped=output_config.format,output_config.effort"
 
 
 def test_what_the_node_lacks_is_answered_and_named(gate):
@@ -808,7 +819,7 @@ def test_every_top_level_field_of_the_reference_is_served_or_named(gate):
         "system",
         "temperature",
     }
-    served |= {"tool_choice", "tools", "top_k", "top_p", "output_config"}
+    served |= {"tool_choice", "tools", "top_k", "top_p", "output_config", "thinking"}
     named = set(fields) - served
     assert not [name for name in named if fields[name] == "works"]
     for name in sorted(named):

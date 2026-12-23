@@ -113,8 +113,11 @@ CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(name)
     for name in (
         "model_gate_claude.py",
+        "model_gate_claude_betas.py",
+        "model_gate_claude_keys.py",
         "model_gate_claude_route.py",
         "model_gate_claude_stream.py",
+        "model_gate_claude_thinking.py",
         "model_gate_claude_tools.py",
         "model_gate_pdf.py",
         "model_gate_openai.py",
