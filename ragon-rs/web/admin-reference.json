@@ -103,6 +103,10 @@
    "label": "Audit"
   },
   {
+   "id": "traces",
+   "label": "Traces"
+  },
+  {
    "id": "developer",
    "label": "Developer"
   }
@@ -2312,6 +2316,30 @@
    "id": "storage.usage",
    "kind": "action",
    "action": "storage.usage",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "fact.traces.list",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "fact.traces.scope",
+   "kind": "fact",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "traces.days",
+   "kind": "control",
+   "perNode": false
+  },
+  {
+   "page": "traces",
+   "id": "traces.refresh",
+   "kind": "control",
    "perNode": false
   },
   {
