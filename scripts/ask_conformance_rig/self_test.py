@@ -144,6 +144,7 @@ def start_forge(values: dict[str, Any]) -> None:
 def dry_run(values: dict[str, Any]) -> None:
     """Verify the actual dry-run CLI stages every supported catalogue row."""
     from ask_conformance import load_cases
+    from ask_conformance_stage_a import MODELS_ABSENT
     from ask_conformance_staging import product_gap
 
     values_path = STATE / "seed.json"
@@ -168,8 +169,14 @@ def dry_run(values: dict[str, Any]) -> None:
         "browser",
     )
     *rows, counts = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    # The rig's node is the product, which registers the Models picker: that row does not apply.
     expected = {
-        case["id"]: "product_gap" if product_gap(case) else "staged" for case in load_cases()
+        case["id"]: "product_gap"
+        if product_gap(case)
+        else "left_out"
+        if MODELS_ABSENT in case["setup"]
+        else "staged"
+        for case in load_cases()
     }
     if len(rows) != len(expected) or {row["case"]: row["status"] for row in rows} != expected:
         raise RuntimeError("the dry run omitted a row or failed to stage it")
