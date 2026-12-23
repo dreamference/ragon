@@ -166,7 +166,7 @@ Fine-grained tool streaming, now asked per tool with `eager_input_streaming: tru
 ### 5.4 Server tools: web search and web fetch
 
 - **CL-45. Web search** (the server tool's documented `type` **[?]**) runs on the node through its search sidecar (`ragon-search`, SearXNG), and **web fetch** through `ragon-fetch`. The answer carries `server_tool_use` and the documented result blocks, with `max_uses`, allowed and blocked domains honoured. Every dated version of the two tool types the reference lists is accepted **[?]**. A search or fetch that cannot run (at `/airgapped on`, or when the sidecar fails) is answered as the API answers a failing server tool: status 200, with an error object and its `error_code` inside the result block **[?]** and, at `/airgapped on`, a sentence naming the level (DEFAULT, open point P5).
-- **CL-46.** Other server tools (code execution, the tool search tool, the MCP connector) are left out of the tools the model is offered, and `ragon-compat` names them (C0.7); the model answers without them. Since the tool search tool is left out, tools marked `defer_loading: true` are offered to the model directly, as if the mark were absent.
+- **CL-45 as built');j=c.index("- **CL-46.** Other server tools (code execution, the tool search tool, the MCP connector) are left out of the tools the model is offered, and `ragon-compat` names them (C0.7); the model answers without them. Since the tool search tool is left out, tools marked `defer_loading: true` are offered to the model directly, as if the mark were absent.
 
 ---
 
