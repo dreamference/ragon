@@ -204,9 +204,14 @@ def test_bad_command_shapes_and_encodings_are_refused_without_writing(command, c
 
 
 @REQUIRES_POSIX
-def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(capsys):
+@pytest.mark.parametrize("identity", [{}, {"product": "0.9.12rc1", "hardware": "nvidia-gb10"}])
+def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(identity, capsys):
     fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
     text = fixture.read_text(encoding="utf-8").strip()
+    if identity:  # what a node knows about itself is optional in the same version
+        snapshot = json.loads(text)
+        snapshot["health"].update(identity)
+        text = json.dumps(snapshot)
     _write_status().write_text(text, encoding="utf-8")
     assert NodeServe.serve("monitor-status") == 0
     out = capsys.readouterr().out
