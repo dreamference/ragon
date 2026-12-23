@@ -52,7 +52,7 @@ const rows = (page, id) => page.locator(`#${id} tr`);
 async function startFront(front) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rg-front-"));
   process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", `/CN=${front}`, "-addext", `subjectAltName=DNS:${front}`, "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem")], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve", "-nodes", "-days", "1", "-subj", `/CN=${front}`, "-addext", `subjectAltName=DNS:${front}`, "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem")], { stdio: "ignore" });
   const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert: fs.readFileSync(path.join(dir, "c.pem")) }, (req, res) => {
     const upstream = http.request({ host: "127.0.0.1", port: new URL(base).port, path: req.url, method: req.method, headers: req.headers }, (answer) => {
       res.writeHead(answer.statusCode, answer.headers);
