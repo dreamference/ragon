@@ -28,6 +28,7 @@
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/nodes/clusters.md                        @dreamference/docs
 /docs/nodes/remote-sessions.md                  @dreamference/docs
+/docs/nodes/one-address.md                      @dreamference/docs
 /docs/apps/messengers/groups.md                 @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
 /docs/dev/release-gate-7.md                      @dreamference/docs
@@ -1428,6 +1429,7 @@
 /tests/test_claude_conformance.py                @dreamference/nodes @dreamference/models
 /tests/test_claude_conformance_node.py           @dreamference/nodes @dreamference/models
 /tests/test_docs_claude_api.py                   @dreamference/docs
+/tests/test_docs_one_address.py                  @dreamference/docs
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
 /scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
