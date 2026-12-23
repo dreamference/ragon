@@ -572,14 +572,11 @@ pub async fn run_cli_with_browse_supervised(
     {
         let _wecom_lock = if messenger == "wecom" {
             let lock = match wecom_lock(&dir) { Ok(lock) => lock, Err(code) => return code };
-            if args.get(2).is_some_and(|arg| arg == "allow") && args.len() >= 4 {
-                if WecomConfig::load(&dir).is_none() {
-                    eprintln!("Set up WeCom before allowing a group.");
-                    return 1;
-                }
-                if !stdin_is_terminal() || read_line("Every member of the group can read the bot's answers. Type yes to allow the group: ", false).as_deref() != Some("yes") {
-                    return 1;
-                }
+            if args.get(2).is_some_and(|arg| arg == "allow")
+                && args.len() >= 4
+                && !wecom_group_confirmed(&dir, |prompt| stdin_is_terminal().then(|| read_line(prompt, false)).flatten())
+            {
+                return 1;
             }
             lock
         } else {
@@ -1419,6 +1416,15 @@ fn discord_test_peer(text: &str) -> Option<discord::TestPeer> {
     let bot = chat_text(text, "discord_test_peer").filter(|id| discord::is_snowflake(id))?;
     let channel = chat_text(text, "discord_test_channel").filter(|id| discord::is_snowflake(id))?;
     Some(discord::TestPeer { bot, channel })
+}
+
+/// Whether the owner allows a WeCom group: WeCom is set up and `ask` (None without a terminal) brought a typed yes.
+fn wecom_group_confirmed(dir: &Path, ask: impl FnOnce(&str) -> Option<String>) -> bool {
+    if WecomConfig::load(dir).is_none() {
+        eprintln!("Set up WeCom before allowing a group.");
+        return false;
+    }
+    ask("Every member of the group can read the bot's answers. Type yes to allow the group: ").as_deref() == Some("yes")
 }
 
 fn stdin_is_terminal() -> bool {
@@ -2572,6 +2578,32 @@ approval_timeout_s = 81
     }
 
     #[test]
+    fn a_wecom_group_needs_the_setup_and_the_typed_yes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        assert!(!wecom_group_confirmed(dir, |_| panic!("nothing is asked while WeCom is off")));
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()], ..Default::default() }.save(dir).unwrap();
+        for answer in [None, Some(""), Some("y"), Some("YES")] {
+            assert!(!wecom_group_confirmed(dir, |_| answer.map(str::to_string)), "{answer:?}");
+        }
+        assert!(wecom_group_confirmed(dir, |prompt| prompt.contains("Every member of the group can read").then(|| "yes".to_string())));
+    }
+
+    #[tokio::test]
+    async fn wechat_and_kakao_have_no_group_commands() {
+        let home = tempfile::tempdir().unwrap();
+        let environment = Environment { home: home.path().to_path_buf(), codex_home: home.path().join(".ragon"), ragon: home.path().join("ragon"), accounts: Some(false) };
+        let config = environment.user_config();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[features]\nmessenger_groups = true\n").unwrap();
+        for line in ["wechat group allow g1", "kakao group allow g1", "kakao group list"] {
+            let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            assert_eq!(run_cli_with_browse(&args, environment.clone(), &|_| panic!("no node is looked for")).await, 2, "{line}");
+        }
+        assert!(!environment.dir().join("groups.json").exists());
+    }
+
+    #[test]
     fn wecom_edits_change_only_the_named_list_and_refuse_odd_ids() {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
@@ -2584,9 +2616,11 @@ approval_timeout_s = 81
         assert!(Groups::apply(dir, &Change::Allow { chat: &chat, name: "Team" }).unwrap());
         assert_eq!(wecom_edit(dir, "fixture_member", false), 0);
         assert!(Groups::load(dir).is_allowed(&chat));
+        assert!(Groups::apply(dir, &Change::Allow { chat: "telegram:-5", name: "Other" }).unwrap());
         assert_eq!(wecom_off(dir), 0);
         assert!(WecomConfig::load(dir).is_none());
         assert!(!Groups::load(dir).is_allowed(&chat));
+        assert!(Groups::load(dir).is_allowed("telegram:-5"), "another messenger's group stays");
         let _ = std::fs::remove_dir_all(dir);
     }
 
