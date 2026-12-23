@@ -81,8 +81,19 @@ pub fn enabled(config: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the `config.toml` text also switches the export to the admin's own collector on. Off unless
+/// `telemetry` is on; the collector itself is set by an admin action (ragon-rs/telemetry-export).
+pub fn export_enabled(config: &str) -> bool {
+    enabled(config)
+        && config
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|table| table.get("features")?.get("telemetry_export")?.as_bool())
+            .unwrap_or(false)
+}
+
 /// Makes `dir` this account's own private directory, or says why it is not.
-pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     ipc::private_dir(dir)
 }
 
@@ -120,6 +131,11 @@ pub fn default_dir() -> Option<PathBuf> {
 /// [`enabled`] for a file; one that cannot be read is off.
 pub fn enabled_in(config: &Path) -> bool {
     std::fs::read_to_string(config).is_ok_and(|text| enabled(&text))
+}
+
+/// [`export_enabled`] for a file; one that cannot be read is off.
+pub fn export_enabled_in(config: &Path) -> bool {
+    std::fs::read_to_string(config).is_ok_and(|text| export_enabled(&text))
 }
 
 /// A payload with its length in front, or `None` when it is over [`RECORD_MAX_BYTES`].

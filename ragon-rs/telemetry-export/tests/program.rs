@@ -1,0 +1,291 @@
+//! The program itself, with a home folder of its own and the real resolver.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use ragon_log::telemetry::{Operation, Record, Severity};
+use ragon_telemetry_export::export::now_ns;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_ragon-telemetry-export");
+const ON: &str = "[features]\ntelemetry = true\ntelemetry_export = true\n";
+const SOON: Duration = Duration::from_secs(20);
+
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn new() -> Home {
+        let home = Home(tempfile::tempdir().unwrap());
+        home.config(ON);
+        home.policy("ragon_airgapped = \"off\"\n");
+        home
+    }
+
+    fn put(&self, at: &str, text: &str) {
+        let path = self.0.path().join(at);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Whole or not at all, as Ragon writes it.
+        std::fs::write(path.with_extension("new"), text).unwrap();
+        std::fs::rename(path.with_extension("new"), path).unwrap();
+    }
+
+    fn config(&self, text: &str) {
+        self.put(".ragon/config.toml", text);
+    }
+
+    fn policy(&self, text: &str) {
+        self.put(".config/dreamference/config.toml", text);
+    }
+
+    fn command(&self, word: &str) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command.arg(word).env_clear().current_dir(self.0.path());
+        for name in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+            command.env(name, self.0.path());
+        }
+        for name in ["SystemRoot", "XDG_RUNTIME_DIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn enable(&self, collector: &str) -> Output {
+        let mut child = self.command("enable").spawn().unwrap();
+        let text = serde_json::json!({
+            "collector": collector, "token": "0123456789abcdef", "owner_confirmed": true,
+        });
+        let _ = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.to_string().as_bytes());
+        child.wait_with_output().unwrap()
+    }
+
+    fn settings(&self) -> Option<PathBuf> {
+        find(self.0.path(), "settings.json")
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let out = self.command("status").output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            find(&path, name)
+        } else {
+            path.ends_with(name).then_some(path)
+        }
+    })
+}
+
+struct Running {
+    child: Child,
+    said: Receiver<String>,
+}
+
+impl Running {
+    fn of(command: &mut Command) -> Running {
+        let mut child = command.spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (say, said) = channel();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                let _ = say.send(line);
+            }
+        });
+        Running { child, said }
+    }
+
+    fn says(&self) -> String {
+        self.said.recv_timeout(SOON).unwrap()
+    }
+
+    fn leaves(&mut self) {
+        let end = Instant::now() + SOON;
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "it still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// No socket of any kind is open.
+    #[cfg(target_os = "linux")]
+    fn has_no_socket(&self) {
+        for entry in std::fs::read_dir(format!("/proc/{}/fd", self.child.id())).unwrap() {
+            let to = std::fs::read_link(entry.unwrap().path()).unwrap_or_default();
+            assert!(!to.to_string_lossy().starts_with("socket:"), "{to:?}");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn has_no_socket(&self) {}
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn error(out: &Output) -> String {
+    assert!(!out.status.success());
+    String::from_utf8_lossy(&out.stderr).trim().to_string()
+}
+
+#[test]
+fn enable_writes_private_settings_and_disable_leaves_nothing() {
+    let home = Home::new();
+    let out = home.enable("https://otel.example.org:4318");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"otel.example.org:4318\n");
+    let status = home.status();
+    assert_eq!(status["allowed"], true);
+    assert_eq!(status["collector"], "otel.example.org:4318");
+    assert!(!status.to_string().contains("0123456789abcdef"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.settings().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert!(home.command("disable").output().unwrap().status.success());
+    assert_eq!(home.settings(), None);
+    assert_eq!(home.status()["why_not"], "no collector is set");
+}
+
+#[test]
+fn enable_is_refused_on_air_gap_an_unreadable_policy_and_a_switch_that_is_off() {
+    let home = Home::new();
+    let url = "https://otel.example.org:4318";
+    for (policy, why) in [
+        ("ragon_airgapped = \"on\"\n", "air-gapped"),
+        ("ragon_airgapped = \"of\"\n", "air-gap"),
+        ("ragon_airgapped = \n", "air-gap"),
+    ] {
+        home.policy(policy);
+        let said = error(&home.enable(url));
+        assert!(said.contains(why), "{policy:?}: {said}");
+    }
+    home.policy("ragon_airgapped = \"off\"\n");
+    for config in [
+        "",
+        "[features]\ntelemetry = true\n",
+        "[features]\ntelemetry_export = true\n",
+    ] {
+        home.config(config);
+        let said = error(&home.enable(url));
+        assert!(said.contains("is off"), "{config:?}: {said}");
+    }
+    home.config(ON);
+    assert!(error(&home.enable("http://192.168.1.9:4318")).contains("unencrypted"));
+    assert_eq!(home.settings(), None);
+}
+
+#[test]
+fn with_the_switch_off_run_leaves_at_once() {
+    let home = Home::new();
+    assert!(home.enable("https://otel.example.org").status.success());
+    home.config("[features]\ntelemetry = true\n");
+    let out = home.command("run").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(error(&out), "[features] telemetry_export is off");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn air_gap_on_ends_the_run_and_the_next_one_waits_without_a_socket() {
+    let home = Home::new();
+    assert!(home.enable("https://otel.example.org").status.success());
+    let mut run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "ready");
+    run.has_no_socket();
+    let from = Instant::now();
+    home.policy("ragon_airgapped = \"on\"\n");
+    assert_eq!(run.says(), "ended: the machine is air-gapped");
+    run.leaves();
+    assert!(
+        from.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        from.elapsed()
+    );
+
+    let mut run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "held: the machine is air-gapped");
+    run.has_no_socket();
+    assert_eq!(
+        home.status()["last"]["state"],
+        "held: the machine is air-gapped"
+    );
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(run.says(), "ready");
+    // The writer goes away, and the exporter with it.
+    drop(run.child.stdin.take());
+    run.leaves();
+}
+
+#[test]
+fn proxies_and_sdk_variables_change_nothing() {
+    let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", elsewhere.local_addr().unwrap());
+    elsewhere.set_nonblocking(true).unwrap();
+    let home = Home::new();
+    // The real resolver answers this name with a loopback address, so nothing is connected to.
+    assert!(home.enable("https://localhost:9").status.success());
+    let mut command = home.command("run");
+    for name in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "all_proxy",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    ] {
+        command.env(name, &url);
+    }
+    command.env("OTEL_EXPORTER_OTLP_INSECURE", "true");
+    let mut run = Running::of(&mut command);
+    assert_eq!(run.says(), "ready");
+    let operation = Operation::registered("web", "web.turn").unwrap();
+    let line = Record::event(operation, Severity::Info, now_ns()).to_json();
+    let stdin = run.child.stdin.as_mut().unwrap();
+    // Twice: the first line after `ready` may still be thrown away.
+    for _ in 0..2 {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    assert_eq!(
+        run.says(),
+        "refused: the collector's name leads to a loopback address"
+    );
+    assert!(
+        elsewhere.accept().is_err(),
+        "somebody connected to the proxy"
+    );
+    drop(run.child.stdin.take());
+    run.leaves();
+    let mut left = String::new();
+    let _ = run.child.stderr.take().unwrap().read_to_string(&mut left);
+    assert_eq!(left, "");
+}
