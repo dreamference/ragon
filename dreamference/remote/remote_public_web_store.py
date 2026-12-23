@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -208,6 +209,20 @@ class PublicWebStore:
         self._write(
             self.folder(name, staging=staging) / SERVING, key_pem.rstrip() + b"\n" + chain_pem
         )
+
+    def forget(self, name: str) -> None:
+        """Deletes the certificate, key and state of `name` under both authorities, and its record."""
+        for staging in (False, True):
+            folder = self.folder(name, staging=staging)
+            if folder.is_symlink():
+                folder.unlink()
+            elif folder.is_dir():
+                shutil.rmtree(folder)
+        with self.names_lock():
+            names = self.names()
+            if name in names.values():
+                kept = {kind: None if held == name else held for kind, held in names.items()}
+                self.save_names(kept["project"], kept["own"])
 
     # -- state ------------------------------------------------------------------------------------
 

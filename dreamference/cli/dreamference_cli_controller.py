@@ -1228,12 +1228,14 @@ class DreamferenceCLIController:
         """
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+        from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
         actions = {
             "setup": lambda: RemotePublicSetup.setup(
                 args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
             ),
             "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
             "status": lambda: PublicWebAdmin().status(),
             "renew": lambda: PublicWebAdmin().renew(),
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
@@ -3502,6 +3504,11 @@ class DreamferenceCLIController:
             "--box-gone",
             action="store_true",
             help="The box no longer exists: forget its route here",
+        )
+        web_public_subparsers.add_parser(
+            "disable", help="Turn the page off: stop its route and end every internet session"
+        ).add_argument(
+            "--forget", action="store_true", help="Delete the page's certificate and key too"
         )
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"

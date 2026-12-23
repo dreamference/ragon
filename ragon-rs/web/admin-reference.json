@@ -19171,6 +19171,18 @@
    "action": null
   },
   {
+   "path": "web public disable",
+   "help": "Turn the page off: stop its route and end every internet session",
+   "options": [
+    {
+     "name": "--forget",
+     "dest": "forget",
+     "help": "Delete the page's certificate and key too"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "web public schedule-renewal",
    "help": "Arm the renewal timer for the running public page",
    "options": [],

@@ -321,6 +321,7 @@
    "dreamference/remote/remote_hooks.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_public_record.py": "names the ssh field of the relay server's record; runs no ssh",
    "dreamference/remote/remote_public_setup.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_public_web_tunnel.py": "the public page's tunnel to the remote-access relay",
    "dreamference/remote/remote_relay_certificate.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_tunnel.py": "the tunnel to the remote-access relay",
    "dreamference/remote/remote_windows_service.py": "the tunnel to the remote-access relay",

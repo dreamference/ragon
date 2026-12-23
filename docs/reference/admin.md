@@ -1838,6 +1838,14 @@ Take the page's route off the relay box.
 | `--yes` | Do not ask before starting. |
 | `--box-gone` | The box no longer exists: forget its route here. |
 
+#### `ragon-admin web public disable`
+
+Turn the page off: stop its route and end every internet session.
+
+| Option | Description |
+|---|---|
+| `--forget` | Delete the page's certificate and key too. |
+
 #### `ragon-admin web public schedule-renewal`
 
 Arm the renewal timer for the running public page.

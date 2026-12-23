@@ -1088,6 +1088,9 @@
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_service.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_switch.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_tunnel.py @dreamference/nodes @dreamference/security
 /ragon-rs/web/src/public_restart.rs @dreamference/web
 /ragon-rs/web/src/public_wiring.rs @dreamference/web
 /ragon-rs/web/src/door.rs @dreamference/web @dreamference/nodes
@@ -1222,6 +1225,7 @@
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_switch.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
 /desktop/electron/src/ssh-connections.ts        @dreamference/desktop
 /desktop/electron/src/ssh-connections.test.ts   @dreamference/desktop

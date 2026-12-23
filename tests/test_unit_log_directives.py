@@ -203,6 +203,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "remote/remote_control_plane",
             "remote/remote_public_certificate",
             "remote/remote_public_web_timer",
+            "remote/remote_public_web_tunnel",
             "night_shift/night_shift_scheduler",
             "node/cluster_certificate_timer",
             "node/cluster_door_setup",
