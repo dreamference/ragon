@@ -161,7 +161,7 @@ fn scan(command: &Command, words: &[String]) -> Scan {
                 }
             }
         } else if at_root {
-            if crate::LAUNCHER_SUBCOMMANDS.contains(&word) {
+            if crate::is_launcher_subcommand(word) {
                 return Scan::default();
             }
             if let Some(subcommand) = command.find_subcommand(word) {
