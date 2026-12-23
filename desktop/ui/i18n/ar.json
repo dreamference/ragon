@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "إعادة تشغيل الخادم",
   "admin.shell.en.startEffect": "بدء تشغيل خادم النماذج على {node} بخياراته المحددة.",
   "admin.shell.en.restartEffect": "إعادة تشغيل خادم النماذج على {node} بخياراته المحددة. ستنتهي الجلسات الجارية.",
+  "admin.shell.en.typeOnNode": "لا يستطيع خادم الويب تنفيذ ذلك. اكتب الأمر في طرفية على {node}.",
   "admin.shell.en.serverControlsUnavailable": "مهام دورة حياة الخادم غير متوفرة على هذا العُقد.",
   "admin.shell.en.serverUnsafe": "رفض فحص سلامة المضيف تحميل النموذج.",
   "admin.shell.en.port": "منفذ الخادم",

@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { CheckStatus, useCheck, type CheckedValue, type CheckMode } from "../../CheckStatus";
-import { ActionForm } from "../../ActionForm";
+import { ActionForm, NodeCommand } from "../../ActionForm";
+import { nodeCommand } from "../../nodeCommands";
 import { SERVER_REQUEST_COUNTS } from "../../../releaseSwitches";
 import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
@@ -91,6 +92,9 @@ export function ServerPage({ node, session, transport, openJob }: {
   };
   const start = configured("server.start");
   const stop = configured("server.stop");
+  // The web server refuses `server.start` (nodeCommands.ts): the commands stand here whatever the node offers.
+  const startCommand = nodeCommand({ id: "server.start" }, withPort({}));
+  const startAction = { id: "server.start", area: "server" as const, label: en.startServer };
 
   return <>
     <section aria-label={en.modelServer}>
@@ -114,7 +118,11 @@ export function ServerPage({ node, session, transport, openJob }: {
         {events ? events.map(event => eventLabel(event)).join("\n") || en.serverNone : en.serverUnavailable}
       </pre>
     </section>
-    {start ? <>
+    {startCommand ? <>
+      <NodeCommand action={startAction} node={node} command={startCommand} />
+      <NodeCommand action={startAction} label={en.restartServer} node={node} unanchored
+        command={`${startCommand.replace("server start", "server stop")} && ${startCommand}`} />
+    </> : start ? <>
       <ActionForm key={`start-${port}`} action={start} {...{ node, session, openJob }} transport={lifecycle} />
       <ActionForm key={`restart-${port}`} action={{ ...start, label: en.restartServer, effect: en.restartEffect }}
         {...{ node, session, openJob }} transport={lifecycle} unanchored />
@@ -123,6 +131,6 @@ export function ServerPage({ node, session, transport, openJob }: {
       <button disabled>{en.restartServer}</button>
     </>}
     {stop ? <ActionForm key={`stop-${port}`} action={stop} {...{ node, session, openJob }} transport={lifecycle} /> : <button disabled>{en.stop}</button>}
-    {(!start || !stop) && <p>{en.serverControlsUnavailable}</p>}
+    {((!start && !startCommand) || !stop) && <p>{en.serverControlsUnavailable}</p>}
   </>;
 }

@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "サーバーを再起動",
   "admin.shell.en.startEffect": "{node} のモデルサーバーを、設定されたオプションで起動します。",
   "admin.shell.en.restartEffect": "{node} のモデルサーバーを、設定されたオプションで再起動します。実行中のセッションは終了します。",
+  "admin.shell.en.typeOnNode": "Web サーバーはこの操作を実行できません。{node} のターミナルでコマンドを入力してください。",
   "admin.shell.en.serverControlsUnavailable": "このノードではサーバーのライフサイクル操作を利用できません。",
   "admin.shell.en.serverUnsafe": "ホストの安全性チェックにより、モデルの読み込みが拒否されました。",
   "admin.shell.en.port": "サーバーのポート",

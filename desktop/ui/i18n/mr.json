@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "सर्व्हर पुन्हा सुरू करा",
   "admin.shell.en.startEffect": "{node} वर त्याच्या संरचित पर्यायांसह मॉडेल सर्व्हर सुरू करा.",
   "admin.shell.en.restartEffect": "{node} वर त्याच्या संरचित पर्यायांसह मॉडेल सर्व्हर पुन्हा सुरू करा. चालू सत्रे संपतील.",
+  "admin.shell.en.typeOnNode": "वेब सर्व्हर हे करू शकत नाही. {node} वरील टर्मिनलमध्ये कमांड टाइप करा.",
   "admin.shell.en.serverControlsUnavailable": "या नोडवर सर्व्हर जीवनचक्र कामे उपलब्ध नाहीत.",
   "admin.shell.en.serverUnsafe": "होस्ट सुरक्षा तपासणीने मॉडेल लोड करणे नाकारले.",
   "admin.shell.en.port": "सर्व्हर पोर्ट",

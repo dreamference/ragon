@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "সার্ভার রিস্টার্ট করুন",
   "admin.shell.en.startEffect": "{node}-এর সেট করা অপশনসহ মডেল সার্ভারটি চালু করুন।",
   "admin.shell.en.restartEffect": "{node}-এর সেট করা অপশনসহ মডেল সার্ভারটি রিস্টার্ট করুন। চলমান সেশনগুলো বন্ধ হয়ে যাবে।",
+  "admin.shell.en.typeOnNode": "ওয়েব সার্ভার এটি করতে পারে না। {node}-এর টার্মিনালে কমান্ডটি লিখুন।",
   "admin.shell.en.serverControlsUnavailable": "এই নোডে সার্ভার লাইফসাইকেল জবগুলো ব্যবহার করা যাবে না।",
   "admin.shell.en.serverUnsafe": "হোস্টের নিরাপত্তা পরীক্ষা মডেলটি লোড করতে অস্বীকার করেছে।",
   "admin.shell.en.port": "সার্ভার পোর্ট",

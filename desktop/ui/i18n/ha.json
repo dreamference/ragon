@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Sake farawa na sabar",
   "admin.shell.en.startEffect": "Fara sabar model a kan {node} da saitin da aka tsara.",
   "admin.shell.en.restartEffect": "Sake farawa na sabar model a kan {node} da saitin da aka tsara. Ayyuka da ke tafiya za su ƙare.",
+  "admin.shell.en.typeOnNode": "Sabar yanar gizo ba ta iya yin wannan. Rubuta umarnin a tashar {node}.",
   "admin.shell.en.serverControlsUnavailable": "Ayyukan rayuwar sabar ba su da alaƙa a kan wannan node ba.",
   "admin.shell.en.serverUnsafe": "Binciken tsaro na na'ura ya hana sarrafawa model.",
   "admin.shell.en.port": "Port na sabar",

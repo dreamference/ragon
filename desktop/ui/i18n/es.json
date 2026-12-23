@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Reiniciar servidor",
   "admin.shell.en.startEffect": "Inicia el servidor de modelos en {node} con sus opciones configuradas.",
   "admin.shell.en.restartEffect": "Reinicia el servidor de modelos en {node} con sus opciones configuradas. Las sesiones en curso finalizarán.",
+  "admin.shell.en.typeOnNode": "El servidor web no puede hacer esto. Escriba la orden en una terminal de {node}.",
   "admin.shell.en.serverControlsUnavailable": "Los trabajos de ciclo de vida del servidor no están disponibles en este nodo.",
   "admin.shell.en.serverUnsafe": "La comprobación de seguridad del equipo se negó a cargar el modelo.",
   "admin.shell.en.port": "Puerto del servidor",

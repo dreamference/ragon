@@ -96,6 +96,7 @@
   "admin.shell.en.restartServer": "Khởi động lại máy chủ",
   "admin.shell.en.startEffect": "Khởi động máy chủ mô hình trên {node} với các tùy chọn đã cấu hình.",
   "admin.shell.en.restartEffect": "Khởi động lại máy chủ mô hình trên {node} với các tùy chọn đã cấu hình. Các phiên đang chạy sẽ kết thúc.",
+  "admin.shell.en.typeOnNode": "Máy chủ web không thể thực hiện việc này. Hãy gõ lệnh trong cửa sổ dòng lệnh trên {node}.",
   "admin.shell.en.serverControlsUnavailable": "Các công việc vòng đời máy chủ không khả dụng trên nút này.",
   "admin.shell.en.serverUnsafe": "Kiểm tra an toàn của máy chủ vật lý đã từ chối nạp mô hình.",
   "admin.shell.en.port": "Cổng máy chủ",
