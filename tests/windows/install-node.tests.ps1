@@ -148,6 +148,46 @@ function Test-SshConsent {
         Check "an existing matching configuration does not restart SSH" ($Events -contains "restart") $false
         [IO.File]::WriteAllText($Config, $Original)
 
+        # An administrator's later edit inside the block is theirs: undo keeps it and says so.
+        foreach ($Edit in @(
+                @{ Name = "a line added inside the block"; From = $NodeSshdEnd; To = "    AllowUsers admin`r`n$NodeSshdEnd" },
+                @{ Name = "a value changed inside the block"; From = "PermitTTY no"; To = "PermitTTY yes" },
+                @{ Name = "a block whose end marker is gone"; From = $NodeSshdEnd; To = "# mine now" },
+                @{ Name = "a block whose begin marker is gone"; From = $NodeSshdBegin; To = "# mine now" })) {
+            [IO.File]::WriteAllText($Config, $Original)
+            $State.Status = "Stopped"
+            $State.Startup = "Manual"
+            $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+            Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $true
+            $Edited = [IO.File]::ReadAllText($Config).Replace($Edit.From, $Edit.To)
+            [IO.File]::WriteAllText($Config, $Edited)
+            $Events.Clear()
+            Remove-NodeSshConsent $Record $Control
+            Check "undo keeps $($Edit.Name)" ([IO.File]::ReadAllText($Config)) $Edited
+            Check "undo reports $($Edit.Name)" (@($Events | Where-Object { $_ -like "tell *$Config*changed after*" }).Count) 1
+            Check "undo still restores the service and the account with $($Edit.Name)" "$($State.Status) $($State.Startup) $($State.Account) $(Test-Path $Record)" "Stopped Manual False False"
+        }
+
+        # Edits around the block, and an editor's other line ends, do not make the block theirs.
+        [IO.File]::WriteAllText($Config, $Original)
+        $State.Status = "Running"
+        $State.Startup = "Automatic"
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        [IO.File]::WriteAllText($Config, "# before`n" + [IO.File]::ReadAllText($Config).Replace("`r`n", "`n") + "# after`n")
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "undo removes the unchanged block and keeps the edits around it" ([IO.File]::ReadAllText($Config)) "# before`n$Original# after`n"
+        Check "and reports no conflict" ($Events -join ",") "console,read,restart"
+
+        # A file without a line end at its end is the same bytes again.
+        [IO.File]::WriteAllText($Config, "Port 22")
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        Remove-NodeSshConsent $Record $Control
+        Check "undo adds no line end to the file" ([IO.File]::ReadAllText($Config)) "Port 22"
+        [IO.File]::WriteAllText($Config, $Original)
+
         $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
         $State.Status = "Stopped"
         Throws "changed service state invalidates recorded consent" { Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false } "changed while waiting"
@@ -723,6 +763,44 @@ try {
     Check "and removes the three firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP") $true
     Reset-Log
     Check "the service SID is the one Windows computes" (Get-NodeServiceSid "ragon-node") "S-1-5-80-3518135819-602812445-1188497144-4013863811-1379065690"
+    # --- SSH consent comes last: a late failure leaves SSH as it was (#376) ---
+    $Ssh = @{ Status = "Stopped"; Startup = "Manual" }
+    $SshEvents = New-Object Collections.Generic.List[string]
+    $ConsentHooks = $Hooks.Clone()
+    $ConsentHooks.NewUser = { param($Name, $Disabled) [void]$Users.Add($Name) }.GetNewClosure()
+    $ConsentHooks.SshControl = @{
+        CanAsk = { $true }
+        RequireConsole = { }
+        Read = { @{ Status = $Ssh.Status; Startup = $Ssh.Startup } }.GetNewClosure()
+        Ask = { param($Line) "yes" }
+        Tell = { param($Line) }
+        Start = { $SshEvents.Add("start"); $Ssh.Status = "Running" }.GetNewClosure()
+        Stop = { $SshEvents.Add("stop"); $Ssh.Status = "Stopped" }.GetNewClosure()
+        Restart = { $SshEvents.Add("restart") }.GetNewClosure()
+        Startup = { param($Mode) $SshEvents.Add("startup $Mode"); $Ssh.Startup = $Mode }.GetNewClosure()
+        AccountSid = { param($Name) "S-1-5-21-1-2-3-1001" }
+        EnableAccount = { param($Name) $SshEvents.Add("enable $Name") }.GetNewClosure()
+        DisableAccount = { param($Name) $SshEvents.Add("disable $Name") }.GetNewClosure()
+    }
+    [void]$Users.Remove("RagonJob")
+    $ConsentConfig = Join-Path $Temp "consent_sshd_config"
+    [IO.File]::WriteAllText($ConsentConfig, $SshdOriginal)
+    $P6 = New-Prefix "latefail"
+    $LateExpect = Expect $Zip
+    $LateExpect.PluginMirror = Join-Path $Temp "no-such-mirror.tar.zst"
+    Throws "a plugin mirror that cannot be copied fails the install" { Install-RagonNode $P6 "v0.9.12" $Binaries $Zip $Tools $ConsentHooks @() @() $ConsentConfig 8000 1 $LateExpect @() @{} $true } "no-such-mirror"
+    Check "and SSH was never touched" ($SshEvents -join ",") ""
+    Check "nor its service, configuration or a receipt" "$($Ssh.Status) $($Ssh.Startup) $([IO.File]::ReadAllText($ConsentConfig) -eq $SshdOriginal) $(Test-Path -LiteralPath $P6.SshConsent)" "Stopped Manual True False"
+    Check "and the node is gone" (Test-Path $P6.Root) $false
+    $Mirror = Join-Path $Temp "mirror.src"
+    [IO.File]::WriteAllText($Mirror, "mirror bytes")
+    $LateExpect.PluginMirror = $Mirror
+    Install-RagonNode $P6 "v0.9.12" $Binaries $Zip $Tools $ConsentHooks @() @() $ConsentConfig 8000 1 $LateExpect @() @{} $true | Out-Null
+    Check "the plugin mirror is in the node's folder" ([IO.File]::ReadAllText((Join-Path $P6.Root "plugins-mirror.tar.zst"))) "mirror bytes"
+    Check "and consent was applied after it" ($SshEvents -join ",") "startup Automatic,start,enable RagonJob"
+    Uninstall-RagonNode $P6 $Tools $ConsentHooks $ConsentConfig $true | Out-Null
+    Check "uninstall restores SSH" "$($Ssh.Status) $($Ssh.Startup) $([IO.File]::ReadAllText($ConsentConfig) -eq $SshdOriginal)" "Stopped Manual True"
+
     $env:FAKE_ICACLS_EXIT = "5"
     $P5 = New-Prefix "failacl"
     Throws "a failing icacls is reported" { Install-RagonNode $P5 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "icacls"
