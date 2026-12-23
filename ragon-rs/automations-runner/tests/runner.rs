@@ -16,7 +16,7 @@ use ragon_automations::{
 };
 #[cfg(unix)]
 use ragon_automations_runner::appserver::ChildTransport;
-use ragon_automations_runner::appserver::{ChannelTransport, Client};
+use ragon_automations_runner::appserver::{ChannelTransport, Client, Recv, Transport};
 use ragon_automations_runner::limits::Limits;
 use ragon_automations_runner::run::{Host, RunInput, run};
 use serde_json::{Value, json};
@@ -66,6 +66,8 @@ enum Turn {
     Stuck,
     /// The server goes away after turn/start.
     Close,
+    /// The server takes the policy sent behind turn/start, announces it, and then goes away.
+    CloseAfterSettings,
     /// Commits a new file in the thread's folder, then completes.
     Commit,
     /// Overwrites `a.txt` in the thread's folder, then completes.
@@ -175,7 +177,14 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     settings_refusals -= 1;
                     let _ = to_client.send(json!({"id": id, "error": {"code": -32000, "message": "settings are busy"}}));
                 }
-                "thread/settings/update" => reply(json!({})),
+                "thread/settings/update" => {
+                    reply(json!({}));
+                    if matches!(stub.turn, Turn::CloseAfterSettings) {
+                        let settings = json!({"approvalPolicy": params["approvalPolicy"]});
+                        let _ = to_client.send(json!({"method": "thread/settings/updated", "params": {"threadId": active_thread_id, "threadSettings": settings}}));
+                        return;
+                    }
+                }
                 "thread/start" => {
                     if let Some(path) = &stub.warning_record {
                         let record: ragon_automations::RunRecord = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -264,6 +273,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                             done("completed", None);
                         }
                         Turn::Close => return,
+                        Turn::CloseAfterSettings => {}
                         Turn::Commit => {
                             std::fs::write(cwd.join("c.txt"), "c").unwrap();
                             git(&cwd, &["add", "."]);
@@ -1394,6 +1404,110 @@ fn a_policy_chosen_while_a_heartbeat_runs_stays() {
         assert_eq!(rec.state, RunState::Done);
         assert_eq!(policies_sent(&log).last().unwrap().1, json!(last));
     }
+}
+
+/// A runner that is killed mid-turn: once it has read the answer to `turn/start` it reads and writes
+/// nothing more, so nothing it would do while unwinding reaches the app-server either.
+struct KilledRunner {
+    server: ChannelTransport,
+    turn_started: bool,
+    dead: bool,
+}
+
+impl Transport for KilledRunner {
+    fn send(&mut self, msg: &Value) -> std::io::Result<()> {
+        if self.dead {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the runner is dead"));
+        }
+        self.server.send(msg)
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Recv {
+        if self.turn_started {
+            self.dead = true;
+            panic!("the runner is killed here");
+        }
+        let got = self.server.recv(timeout);
+        if let Recv::Msg(msg) = &got
+            && msg.pointer("/result/turn").is_some()
+        {
+            self.turn_started = true;
+        }
+        got
+    }
+}
+
+#[test]
+#[ignore = "bug #1343"]
+fn a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(Turn::CloseAfterSettings);
+    stub.resume_approval = json!("on-request");
+    let (server, _) = spawn_stub(stub);
+    let input = RunInput {
+        store: &fx.store,
+        automation: &beat,
+        run_id: "run-0".to_owned(),
+        scheduled_at_ms: 1_799_998_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
+            Ok(Client::new(KilledRunner { server, turn_started: false, dead: false }))
+        })
+    }));
+    assert!(died.is_err(), "the first runner was meant to die mid-turn");
+
+    // The app-server was restarted, so the chat is read from its file, which ends with `never`.
+    let next = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+    assert_eq!(next.resume_approval, json!("never"));
+    let (rec, log, _) = go(&fx, &beat, next, false, None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    let sent = policies_sent(&log);
+    assert!(
+        sent.contains(&("thread/settings/update".to_owned(), json!("on-request"))),
+        "the next start must write the chat's own policy back: {sent:?}"
+    );
+}
+
+#[test]
+#[ignore = "bug #1343"]
+fn a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+    stub.resume_approval = json!("on-request");
+    // The heartbeat's own `never`, the policy sent right behind it, then the person's `never`.
+    stub.policies_announced = vec!["never", "on-request", "never"];
+    let (rec, log, _) = go(&fx, &beat, stub, false, None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    let sent = policies_sent(&log);
+    let written: Vec<_> = sent.iter().filter(|(method, _)| method == "thread/settings/update").collect();
+    assert!(
+        written.iter().skip(1).all(|(_, policy)| policy == "never"),
+        "the person's own choice must stay: {sent:?}"
+    );
+}
+
+#[test]
+#[ignore = "bug #1343"]
+fn a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+    let mut stub = Stub::new(Turn::CloseAfterSettings);
+    stub.resume_approval = json!("on-request");
+    let (rec, _, _) = go(&fx, &beat, stub, false, None);
+    assert_eq!(rec.state, RunState::Failed, "{rec:?}");
+    let error = rec.error.unwrap_or_default();
+    assert!(error.contains("app-server exited"), "{error}");
+    assert!(
+        !error.contains("this chat may no longer ask for approval"),
+        "the chat has its own policy back, so the note must not say otherwise: {error}"
+    );
 }
 
 #[test]
