@@ -419,6 +419,21 @@ mod tests {
         assert!(ok.request_start("a").is_ok());
     }
 
+    /// A start of a script this test has just written: another test's child, between its fork and its exec, may
+    /// still hold the file open for writing ("Text file busy"). That passes within moments; nothing else is tried again.
+    #[cfg(unix)]
+    fn start_when_free(probe: &NodeProbe, id: &str) -> Result<(), String> {
+        for _ in 0..200 {
+            match probe.request_start(id) {
+                Err(err) if err.contains("Text file busy") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                done => return done,
+            }
+        }
+        probe.request_start(id)
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_start_request_passes_the_id_and_state_dir_and_reports_a_refusal() {
@@ -430,7 +445,7 @@ mod tests {
         std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let probe = NodeProbe::new(&dir, &fake);
-        probe.request_start("whisper").unwrap();
+        start_when_free(&probe, "whisper").unwrap();
         let args = std::fs::read_to_string(&log).unwrap();
         assert_eq!(args.trim(), format!("server sidecar start whisper --state-dir {}", dir.display()));
         let _ = std::fs::remove_file(&log);
@@ -438,7 +453,7 @@ mod tests {
         std::fs::write(&refuse, "#!/bin/sh\necho 'no such sidecar' >&2\nexit 3\n").unwrap();
         std::fs::set_permissions(&refuse, std::fs::Permissions::from_mode(0o755)).unwrap();
         let refusing = NodeProbe::new(&dir, &refuse);
-        let err = refusing.request_start("bad").unwrap_err();
+        let err = start_when_free(&refusing, "bad").unwrap_err();
         assert!(err.contains("ragon server sidecar start bad") && err.contains("no such sidecar"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
     }

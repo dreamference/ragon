@@ -179,6 +179,32 @@ pub fn resolve() -> Result<Resolved, String> {
     resolve_from(env.as_deref(), user_file, &others)
 }
 
+/// Why the takeover does nothing on Windows: for the reason of [`UNAVAILABLE_ON_WINDOWS`], a session
+/// there would read the project's files and skip its hooks and `deny` rules, so it reads none of them.
+pub const TAKEOVER_UNAVAILABLE_ON_WINDOWS: &str =
+    "[features] claude_takeover isn't available on Windows yet: a project's hooks and permission rules can't be \
+     enforced there, so its Claude Code files are not read";
+
+/// The user can opt into Claude project files without changing the terminal interface. The error
+/// says why a session that asked for them does not get them.
+pub(crate) fn takeover(resolved: &Resolved) -> Result<bool, &'static str> {
+    let config = user_config_file().and_then(|path| std::fs::read_to_string(path).ok());
+    takeover_from(&resolved.source, config.as_deref(), cfg!(windows))
+}
+
+pub(crate) fn takeover_enabled(resolved: &Resolved) -> bool {
+    takeover(resolved).unwrap_or(false)
+}
+
+fn takeover_from(source: &Source, config: Option<&str>, windows: bool) -> Result<bool, &'static str> {
+    let asked = *source == Source::Default
+        && config
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|table| table.get("features")?.get("claude_takeover")?.as_bool())
+            .unwrap_or(false);
+    if asked && windows { Err(TAKEOVER_UNAVAILABLE_ON_WINDOWS) } else { Ok(asked) }
+}
+
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
@@ -386,17 +412,19 @@ fn status_lines(resolved: &Resolved) -> Vec<String> {
 /// What `ragon compat doctor` prints: the setting, then what the mode does in this build.
 fn doctor_lines(resolved: &Resolved) -> Vec<String> {
     let mut lines = status_lines(resolved);
+    if let Err(why) = takeover(resolved) {
+        lines.push(format!("⚠️  {why}."));
+    }
     lines.push(String::new());
     let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let codex_home = codex_utils_home_dir::find_codex_home().ok().map(|home| home.as_path().to_path_buf());
     lines.extend(interface_lines(&dir, codex_home.as_deref()));
     lines.push(String::new());
-    lines.extend(memory_lines(&dir, codex_home.as_deref()));
+    lines.extend(memory_lines(&dir, codex_home.as_deref(), takeover_enabled(resolved)));
     lines.push(String::new());
-    lines.extend(hooks_and_agents_lines(&dir, codex_home.as_deref()));
+    lines.extend(hooks_and_agents_lines(&dir, codex_home.as_deref(), takeover_enabled(resolved)));
     lines.push(String::new());
-    lines.push("Not built yet: .claude/rules and \
-                the discrete tool roster (specs/DREAMFERENCE_RAGON_CLAUDE.md §12)."
+    lines.push("Not built yet: the discrete tool roster (specs/DREAMFERENCE_RAGON_CLAUDE.md §12)."
         .to_string());
     lines
 }
@@ -426,8 +454,24 @@ pub fn read_summary(dir: &Path, codex_home: &Path, hooks: &crate::compat_hooks::
     line
 }
 
-/// The hooks and agents part of `ragon compat doctor`.
-fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>) -> Vec<String> {
+/// Reports hooks that the native launcher cannot translate.
+pub(crate) fn takeover_hook_notes(dir: &Path, codex_home: &Path) -> Vec<String> {
+    let root = crate::compat_tui::project_root(dir);
+    let home = ragon_node_locator::home_dir();
+    let files = crate::compat_hooks::settings_files(&root, home.as_deref(), Path::new(crate::compat_hooks::MANAGED_SETTINGS));
+    let trusted = ragon_skills::catalog::is_trusted(codex_home, &root);
+    let plan = crate::compat_hooks::plan_for(&files, trusted, None, &str::to_owned);
+    let mut notes = Vec::new();
+    if crate::airgapped::resolve(None).level == crate::airgapped::Level::On {
+        notes.push("Claude settings command hooks are skipped at /airgapped on.".to_owned());
+    }
+    notes.extend(plan.notes);
+    notes
+}
+
+/// The hooks and agents part of `ragon compat doctor`. `takeover` adds Claude Code's plugins,
+/// which only a session with `[features] claude_takeover` reads.
+fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>, takeover: bool) -> Vec<String> {
     let root = crate::compat_tui::project_root(dir);
     let home = ragon_node_locator::home_dir();
     let trusted = codex_home.is_some_and(|home| ragon_skills::catalog::is_trusted(home, &root));
@@ -452,7 +496,18 @@ fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>) -> Vec<String> 
         lines.push(format!("  {}{} ({})", agent.name, if agent.read_only { ", read-only" } else { "" }, agent.source.display()));
     }
     lines.extend(notes.iter().map(|note| format!("  ⚠️  {note}")));
-    let commands = crate::compat_commands::discover(&root, home.as_deref(), trusted);
+    let managed = Path::new(crate::compat_hooks::MANAGED_SETTINGS);
+    let commands = if takeover {
+        let plugins = home.as_deref().map(|home| crate::compat_plugins::discover(&root, home, trusted, managed)).unwrap_or_default();
+        lines.push(format!("Plugins: {} of Claude Code's, switched on and on disk{}", plugins.plugins.len(), if plugins.plugins.is_empty() { "." } else { ":" }));
+        for plugin in &plugins.plugins {
+            lines.push(format!("  {}: {} skill(s), {} command(s) ({})", plugin.name, plugin.skills.len(), plugin.commands.len(), plugin.root.display()));
+        }
+        lines.extend(plugins.notes.iter().map(|note| format!("  ⚠️  {note}")));
+        crate::compat_commands::discover_takeover(&root, home.as_deref(), trusted, managed)
+    } else {
+        crate::compat_commands::discover(&root, home.as_deref(), trusted)
+    };
     lines.push(format!("Commands: {} from .claude/commands and the Claude Code skills, typed as /name{}", commands.len(), if commands.is_empty() { "." } else { ":" }));
     for command in commands.values() {
         let shadowed = crate::compat_commands::CODEX_COMMANDS.contains(&command.name.as_str());
@@ -484,12 +539,12 @@ fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>) -> Vec<String> 
 
 /// The memory part of `ragon compat doctor`: the CLAUDE.md files a session here would be given,
 /// and what was left out.
-fn memory_lines(dir: &Path, codex_home: Option<&Path>) -> Vec<String> {
+fn memory_lines(dir: &Path, codex_home: Option<&Path>, project_rules: bool) -> Vec<String> {
     use crate::compat_memory;
     let places = compat_memory::Places::for_dir(dir, codex_home);
-    let memory = compat_memory::read(&places);
+    let memory = compat_memory::read_instructions(&places, project_rules);
     let mut lines = vec![format!(
-        "Memory: {} CLAUDE.md file(s), given to the session by a SessionStart hook beside AGENTS.md{}",
+        "Memory: {} Claude instruction file(s), given to the session by a SessionStart hook beside AGENTS.md{}",
         memory.files.len(),
         if memory.files.is_empty() { "." } else { ":" }
     )];
@@ -554,8 +609,13 @@ pub fn run_cli(args: &[String]) -> i32 {
     // The hooks Codex runs inside a session in the mode: the memory (compat_memory.rs) and the
     // shim around each of the settings files' hooks (compat_hooks.rs).
     match args.first().map(String::as_str) {
-        Some("memory") => return crate::compat_memory::run_hook(),
-        Some("hook-shim") => return crate::compat_hooks::run_shim(&args[1..]),
+        Some("memory") => return crate::compat_memory::run_hook(args.get(1).is_some_and(|arg| arg == "--rules")),
+        Some("hook-shim") => return crate::compat_hooks::run_shim(&args[1..], None),
+        Some("takeover-hook") => {
+            let Some((root, args)) = args[1..].split_first() else { return 2 };
+            let Some(root) = crate::compat_hooks::from_hex_word(root) else { return 2 };
+            return crate::compat_hooks::run_shim(args, Some(Path::new(&root)));
+        }
         Some("mcp-run") => return crate::compat_mcp::run_server(&args[1..]),
         Some("guard") => return crate::compat_permissions::run_guard(&args[1..]),
         Some("mcp") => return crate::compat_mcp::run_cli(&args[1..]),
@@ -612,6 +672,21 @@ mod tests {
             };
             let summary = read_summary(root.path(), root.path(), &plan, 0, 0, 0);
             assert!(summary.contains("hooks 1,"), "windows={windows}: {summary}");
+        }
+    }
+
+    #[test]
+    fn the_takeover_is_the_users_switch_and_reads_nothing_on_windows() {
+        let on = Some("[features]\nclaude_takeover = true\n");
+        assert_eq!(takeover_from(&Source::Default, on, false), Ok(true));
+        assert_eq!(takeover_from(&Source::Default, on, true), Err(TAKEOVER_UNAVAILABLE_ON_WINDOWS));
+        // Not asked for: nothing to refuse, on any system.
+        let off = [None, Some(""), Some("[features]\nclaude_takeover = false\n"), Some("[features]\nclaude_takeover = \"yes\"\n"), Some("[features")];
+        for windows in [false, true] {
+            for config in off {
+                assert_eq!(takeover_from(&Source::Default, config, windows), Ok(false), "{config:?}");
+            }
+            assert_eq!(takeover_from(&Source::Variable, on, windows), Ok(false), "a chosen mode wins over the switch");
         }
     }
 

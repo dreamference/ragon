@@ -621,6 +621,12 @@ def test_the_patches_stay_small():
     # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
     # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    # 0059 hands ragon-rs/queue the wait for a model request (1,129 bytes; #1112). Its allowance
+    # is its own size and gives the rest no extra room.
+    assert sizes.pop("0059-queue-place.patch") <= 1_129
+    # Tracker #1323: 0060 starts the launcher's own Windows hooks without PowerShell. Its allowance
+    # is its own size and gives the rest no extra room.
+    assert sizes.pop("0060-hooks-without-shell.patch") <= 1_762
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
@@ -1483,6 +1489,25 @@ def test_a_windows_checkout_keeps_the_patches_and_shell_scripts_as_lf():
     )
     assert "*.patch -text" in rules
     assert "*.sh text eol=lf" in rules
+
+
+def test_a_windows_checkout_keeps_the_bytes_of_the_signed_file(tmp_path):
+    """The signatures of the Signal bridge's tests are over the committed bytes (tracker #1341)."""
+    repo = Path(__file__).resolve().parent.parent
+    signed = "ragon-rs/signal/testdata/payload.txt"
+    for name in (".gitattributes", signed):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes((repo / name).read_bytes())
+
+    def git(*args):
+        # core.autocrlf=true is the default of Git for Windows.
+        subprocess.run(["git", "-c", "core.autocrlf=true", *args], cwd=tmp_path, check=True)
+
+    git("init", "--quiet")
+    git("add", ".")
+    (tmp_path / signed).unlink()
+    git("checkout-index", "--all")
+    assert (tmp_path / signed).read_bytes() == (repo / signed).read_bytes()
 
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")

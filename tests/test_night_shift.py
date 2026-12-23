@@ -78,7 +78,8 @@ FAKE_RAGON = textwrap.dedent("""\
         os.execvp(command[0], command)
     append_record(calls_path, args)
     env_names = ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
-                 "DREAMFERENCE_RAGON_WORKLOAD", "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy")
+                 "DREAMFERENCE_RAGON_WORKLOAD", "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy",
+                 "DREAMFERENCE_RAGON_CLASS", "DREAMFERENCE_VLLM_HOST")
     append_record(calls_path + ".env", {{name: os.environ.get(name) for name in env_names}})
     cwd = args[args.index("-C") + 1]
     out = args[args.index("-o") + 1]
@@ -1002,6 +1003,8 @@ def test_refine_studies_a_new_task_first_and_puts_the_worktree_back(setup, monke
     ]
     assert seen and all(entry["DREAMFERENCE_RAGON_REFINE"] == "off" for entry in seen)
     assert all(entry["DREAMFERENCE_RAGON_WORKLOAD"] == "night" for entry in seen)
+    # At the primary its requests go after those of people (ragon-tracker #1111).
+    assert all(entry["DREAMFERENCE_RAGON_CLASS"] == "background" for entry in seen)
     text = NightShiftReport.render(datetime.now().astimezone(), [record], [])
     assert "- Refine: studied first for" in text and "which was put back" in text
 
@@ -3085,6 +3088,28 @@ def test_the_nodes_are_asked_only_when_one_is_paired_and_wanted(
     assert [lane["host"] for lane in lanes] == ["http://x"] and notes == []
 
 
+@pytest.mark.parametrize("version", [1, 2], ids=["listed", "a newer release's list"])
+def test_a_night_on_a_primary_with_nodes_calls_no_node(fake_host, monkeypatch, tmp_path, version):
+    # ragon-tracker #1111: the gate forwards to the nodes, so the night's one address is its own.
+    from dreamference.node import NodePairing
+    from dreamference.node.door_node_list import DoorNodeList
+
+    listed = {"version": version, "nodes": {"n-1": {"host": "192.0.2.7", "port": 1}}}
+    path = tmp_path / "nodes.json"
+    path.write_text(json.dumps(listed), encoding="utf-8")
+    monkeypatch.setattr(DoorNodeList, "path", classmethod(lambda cls: path))
+    monkeypatch.setattr(
+        NodePairing, "paired", classmethod(lambda cls: [{"node": "n-1", "name": "spark-2"}])
+    )
+    for name in ("run", "resolve"):
+        monkeypatch.setattr(
+            NodePairing, name, classmethod(lambda cls, *_, **__: pytest.fail("asked a node"))
+        )
+    lanes, notes = NightShiftRunner.lanes("http://x", NightShiftSettings({}))
+    assert [(lane["host"], lane["node"]) for lane in lanes] == [("http://x", None)]
+    assert "through this machine" in notes[0] and len(notes) == 1
+
+
 def test_a_running_request_on_a_lane_is_the_nights_only_if_its_task_is_on_that_lane_and_in_the_model(
     fake_host, monkeypatch
 ):
@@ -3602,6 +3627,7 @@ def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(s
     )
     assert variables["DREAMFERENCE_RAGON_ADAPTER"] == ""  # the base (adapters §10.4)
     assert variables["DREAMFERENCE_RAGON_WORKLOAD"] == "night"
+    assert variables["DREAMFERENCE_RAGON_CLASS"] == "background"
     assert variables["NO_PROXY"] == variables["no_proxy"] == "localhost,127.0.0.1,::1"
     assert run.last_message_path.parent == home
 

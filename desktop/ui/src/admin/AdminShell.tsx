@@ -202,7 +202,8 @@ export function AdminPage({
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
-  const offered = transport.catalogue(node.id).filter(action => action.area === area);
+  // A node's tags have their own controls on the dashboard's cards.
+  const offered = transport.catalogue(node.id).filter(action => action.area === area && !action.id.startsWith("fleet.tag."));
   // Nodes and Services can mount dedicated pages alongside catalogue operations.
   // Keep the generic operations in their typed renderer on either page.
   const mixedArea = area === "nodes" || area === "services";

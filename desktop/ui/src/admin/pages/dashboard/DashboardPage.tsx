@@ -18,7 +18,7 @@ import {
   type SortDirection,
   type SortState,
 } from "../../TableToolbar";
-import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
+import type { Action, AdminTransport, Inputs, NodeInfo, Session } from "../../transport";
 import {
   DASHBOARD_PAGE_SIZE,
   dashboardFor,
@@ -211,6 +211,12 @@ const dashboardComparators: Record<
   version: (a, b, dir) => compareText(a.version === "—" ? "" : a.version, b.version === "—" ? "" : b.version, dir),
   backup: (a, b, dir) => compareText(a.lastBackup.when ?? "", b.lastBackup.when ?? "", dir),
 };
+
+/** The inputs as a confirmation words them: the node a tag is for by its name. */
+function shownInputs(inputs: Inputs, cards: NodeCardData[]): Inputs {
+  const card = cards.find(item => item.id === inputs.node);
+  return card ? { ...inputs, node: card.name } : inputs;
+}
 
 export function DashboardView({ state, node, session, phone, primaryCatalogue, jobsCount, dashboardActions, transport, openJob, handlers }: {
   state: DashboardSnapshot; node: NodeInfo; session: Session; phone: boolean;
@@ -479,7 +485,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
     {dashboardActions.map(action =>
       <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
 
-    {state.pending && <Confirmation action={state.pending.action} inputs={state.pending.request.inputs}
+    {state.pending && <Confirmation action={state.pending.action} inputs={shownInputs(state.pending.request.inputs, state.cards)}
       node={state.pending.node} accounts={session.accounts} stepUp={state.pending.stepUp}
       close={handlers.onCancelPending} confirm={proof => handlers.onConfirmPending(proof)} />}
     {state.once && <Once values={state.once} close={handlers.onCloseOnce} />}

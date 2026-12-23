@@ -418,6 +418,8 @@ pub struct Inputs {
     /// The id of the primary this machine follows, when it is a node of a cluster.
     pub primary: Option<String>,
     pub remembered: Option<Node>,
+    /// The primary of the session this program was started from ([`locator::SESSION_ENV`]).
+    pub session: Option<Node>,
     /// Whether the remembered node's overlay name answers: NetBird's client is connected and the
     /// name resolves. Checked only when the node has one.
     pub overlay: bool,
@@ -849,6 +851,7 @@ pub fn inputs() -> Inputs {
     let is_node = locator::is_node();
     let primary = locator::own_primary();
     let remembered = locator::remembered();
+    let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
     // Asked only when it can decide something: no configured host, not a node, an overlay name.
     // NetBird is asked first so that, with the overlay down, the name is never sent to the
     // system's DNS servers.
@@ -857,7 +860,7 @@ pub fn inputs() -> Inputs {
     let network_error = status.as_deref().and_then(|status| check_network(remembered.as_ref(), status).err());
     let netbird_connected = network_error.is_none() && status.as_deref().is_some_and(locator::management_connected);
     let overlay = netbird_connected && remembered.as_ref().is_some_and(|node| resolves(&node.remote));
-    Inputs { configured, saved, pinned: std::env::var(PIN_ENV).ok(), is_node, primary, remembered, overlay, netbird_connected, network_error }
+    Inputs { configured, saved, pinned: std::env::var(PIN_ENV).ok(), is_node, primary, remembered, session, overlay, netbird_connected, network_error }
 }
 
 /// Whether `name` resolves; asked only while NetBird's client is connected.
@@ -907,6 +910,13 @@ async fn resolve_host_with<B: Browser>(inputs: &Inputs, browser: &B, own_server:
         Resolution::Host(host) => {
             if let Some(secured) = checked_overlay(&host, inputs.remembered.as_ref()).await? {
                 return Ok(secured);
+            }
+            // The automations scheduler of a client names the address of the session's or the
+            // remembered node, since an unattended caller must not browse (AGENTS.md): it is secured
+            // as after a browse.
+            let mut known = [inputs.session.as_ref(), inputs.remembered.as_ref()].into_iter().flatten();
+            if let Some(node) = known.find(|node| !inputs.serves_itself() && names_node(&host, node)) {
+                return secured(host, node).await;
             }
             if on_own_port(inputs) {
                 wait_for_own_port(&host, OWN_PORT_WAIT).await?;
@@ -995,6 +1005,24 @@ async fn resolve_host_with<B: Browser>(inputs: &Inputs, browser: &B, own_server:
         eprintln!("{hint}");
     }
     Ok(host)
+}
+
+/// [`resolve_host`] for a run that nobody watches: the configured host, else the primary this
+/// client remembers, else loopback, which on the primary is its own gate. It never browses.
+pub(crate) async fn known_host() -> anyhow::Result<String> {
+    if crate::configured_vllm_host().is_some() {
+        return resolve_host(false).await;
+    }
+    // It asks NetBird's client and tries the LAN address, both blocking.
+    match tokio::task::spawn_blocking(locator::remote_node).await? {
+        Some(node) => secured(node.model_url(), &node).await,
+        None => Ok(crate::DEFAULT_VLLM_HOST.to_string()),
+    }
+}
+
+/// Whether a configured host is this node's plain model address, as `Node::model_url` writes it.
+fn names_node(host: &str, node: &Node) -> bool {
+    host.trim().trim_end_matches('/').eq_ignore_ascii_case(&node.model_url())
 }
 
 /// A remembered node on a VPN address still proves its identity by certificate name.

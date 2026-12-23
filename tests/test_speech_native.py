@@ -3,6 +3,7 @@
 A stand-in transcriber stands for the speech model; no network, no model, no Mac.
 """
 
+import http.client
 import json
 import plistlib
 import socket
@@ -360,13 +361,18 @@ def test_upload_requires_one_bounded_length(served, monkeypatch):
     model = Mock()
     base = served(model)
     monkeypatch.setattr(speech_native, "MAX_UPLOAD_BYTES", 1)
-    for headers, expected in [({}, 413), ({"Transfer-Encoding": "chunked"}, 400)]:
-        request = urllib.request.Request(
-            base + "/v1/audio/transcriptions", data=b"ab", headers=headers
-        )
-        with pytest.raises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=2)
-        assert caught.value.code == expected
+    # The chunked request stops after its headers: the server refuses on them and closes without
+    # reading, so a chunk still under way would make the client see a broken pipe, not the answer.
+    for header, body, expected in [
+        (("Content-Length", "2"), b"ab", 413),
+        (("Transfer-Encoding", "chunked"), None, 400),
+    ]:
+        connection = http.client.HTTPConnection(base.removeprefix("http://"), timeout=2)
+        connection.putrequest("POST", "/v1/audio/transcriptions")
+        connection.putheader(*header)
+        connection.endheaders(body)
+        assert connection.getresponse().status == expected
+        connection.close()
     model.transcribe.assert_not_called()
 
 

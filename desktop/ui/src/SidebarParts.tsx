@@ -386,8 +386,8 @@ export function SidebarFoot(props: { node: { text: string; tone: "ok" | "warn"; 
   return (
     <div className="sidebar-foot" role="contentinfo" aria-label={text("nodeStatus")}>
       {props.node ? <span className={`node-status ${props.node.tone}`} title={props.node.detail}><span className="status-dot-inline" aria-hidden="true" />{props.node.text}</span> : null}
-      {props.airgapped ? <span className="airgap-mark" title={`${props.airgapped.source}`}><Icon name="shield" size={12} />Air-gapped</span> : null}
-      {props.advisor ? <span className={`advisor-line ${props.advisor.state}`} role="status">Advisor: {props.advisor.text}</span> : null}
+      {props.airgapped ? <span className="airgap-mark" title={`${props.airgapped.source}`}><Icon name="shield" size={12} />{text("airGapped")}</span> : null}
+      {props.advisor ? <span className={`advisor-line ${props.advisor.state}`} role="status">{text("advisor")}: {props.advisor.text}</span> : null}
       {props.children}
     </div>
   );

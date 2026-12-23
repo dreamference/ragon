@@ -4,6 +4,7 @@
 
 import path from "node:path";
 import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, powerSaveBlocker, shell } from "electron";
+import { desktopMessages, type DesktopMessage } from "../../ui/src/i18n/desktopMessages";
 import KEYMAP from "../../ui/src/keymap.json";
 
 export interface ShellActions {
@@ -31,6 +32,29 @@ export type MenuCommand =
 export const DOCS_URL = "https://ragon.dreamference.ai/docs/";
 export const WHATS_NEW_URL = `${DOCS_URL}releases/release-notes/`;
 
+/** The language the pages chose (`desktop_languages`); null is English. */
+let menuLocale: string | null = null;
+
+/** The menus' words in `locale`: the English given beside the key while it is null, "en" or unknown. */
+function menuWords(locale: string | null) {
+  const table = locale && locale !== "en" && Object.hasOwn(desktopMessages, locale) ? desktopMessages[locale as keyof typeof desktopMessages] : null;
+  return {
+    word: (english: string, key: DesktopMessage) => (table ? table[key] : english),
+    /** An item the system names itself (Undo, Copy…): Electron's own name stays in English. */
+    role: (role: NonNullable<Electron.MenuItemConstructorOptions["role"]>, key: DesktopMessage): Electron.MenuItemConstructorOptions => (table ? { role, label: table[key] } : { role }),
+    /** The application's own menu on a Mac, which Electron fills in English. */
+    translated: table !== null,
+  };
+}
+
+function editItems(locale: string | null): Electron.MenuItemConstructorOptions[] {
+  const { role } = menuWords(locale);
+  return [
+    role("undo", "undo"), role("redo", "redo"), { type: "separator" },
+    role("cut", "cut"), role("copy", "copy"), role("paste", "paste"), role("selectAll", "selectAll"),
+  ];
+}
+
 interface KeyRow { id: string; keys: string[] }
 
 /** The menu's accelerator for a keymap action: its first binding, Ctrl as Cmd-or-Ctrl; undefined when it has none. */
@@ -44,7 +68,8 @@ export function menuAccelerator(id: string, rows: readonly KeyRow[] = KEYMAP.act
  * page's keymap, so the menu and the keys the page handles cannot drift; the page handles the keys
  * itself, so the menu only shows them (`registerAccelerator: false`).
  */
-export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KEYMAP.actions, platform: NodeJS.Platform = process.platform, packaged = app.isPackaged): Electron.MenuItemConstructorOptions[] {
+export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KEYMAP.actions, platform: NodeJS.Platform = process.platform, packaged = app.isPackaged, locale: string | null = menuLocale): Electron.MenuItemConstructorOptions[] {
+  const { word, role, translated } = menuWords(locale);
   const shown = (id: string) => {
     const accelerator = menuAccelerator(id, rows);
     return accelerator ? { accelerator, registerAccelerator: false } : {};
@@ -58,67 +83,83 @@ export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KE
   const sep: Electron.MenuItemConstructorOptions = { type: "separator" };
   return [
     // On a Mac the first menu is the application's (About, Hide, Quit), named after it.
-    ...(platform === "darwin" ? [{ role: "appMenu" } as const] : []),
+    ...(platform !== "darwin" ? [] : !translated ? [{ role: "appMenu" } as const] : [{
+      role: "appMenu", submenu: [
+        role("about", "about"), sep, role("services", "services"), sep,
+        role("hide", "hideRagon"), role("hideOthers", "hideOthers"), role("unhide", "showAll"), sep, role("quit", "quit"),
+      ],
+    } as Electron.MenuItemConstructorOptions]),
     {
-      label: "File",
+      id: "File", label: word("File", "menuFile"),
       submenu: [
-        ...(actions.newWindow ? [{ label: "New Window", ...shown("newWindow"), click: (_item: Electron.MenuItem, window: From) => actions.newWindow?.(inWindow(window)) }] : []),
-        page("New Chat", "newChat"),
-        page("New Temporary Chat", "temporaryChat"),
-        page("Open Folder…", "openFolder"),
+        ...(actions.newWindow ? [{ label: word("New Window", "newWindow"), ...shown("newWindow"), click: (_item: Electron.MenuItem, window: From) => actions.newWindow?.(inWindow(window)) }] : []),
+        page(word("New Chat", "newChat"), "newChat"),
+        page(word("New Temporary Chat", "newTemporaryChat"), "temporaryChat"),
+        page(word("Open Folder…", "openFolder"), "openFolder"),
         sep,
-        page("Close", "closeTab"),
-        page("Settings…", "settings"),
-        page("Log Out", "logOut"),
+        page(word("Close", "close"), "closeTab"),
+        page(word("Settings…", "settings"), "settings"),
+        page(word("Log Out", "logOut"), "logOut"),
         sep,
-        { label: "Quit", ...shown("quit"), click: () => app.quit() },
+        { label: word("Quit", "quit"), ...shown("quit"), click: () => app.quit() },
       ],
     },
-    { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, sep, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    { id: "Edit", label: word("Edit", "menuEdit"), submenu: editItems(locale) },
     {
-      label: "View",
+      id: "View", label: word("View", "menuView"),
       submenu: [
-        page("Toggle Sidebar", "toggleSidebar"),
-        page("Toggle Bottom Panel", "bottomPanel"),
-        page("Open Terminal", "terminal"),
-        page("Toggle navigation panel", "fileTree"),
-        page("Switch between Chat and tabs", "chatTabsToggle"),
+        page(word("Toggle Sidebar", "toggleSidebar"), "toggleSidebar"),
+        page(word("Toggle Bottom Panel", "toggleBottomPanel"), "bottomPanel"),
+        page(word("Open Terminal", "openTerminal"), "terminal"),
+        page(word("Toggle navigation panel", "toggleFileTree"), "fileTree"),
+        page(word("Switch between Chat and tabs", "chatTabsToggle"), "chatTabsToggle"),
         sep,
-        page("Find", "findInChat"),
-        page("Previous Chat", "previousChat"),
-        page("Next Chat", "nextChat"),
-        page("Back", "back"),
-        page("Forward", "forward"),
+        page(word("Find", "findInChat"), "findInChat"),
+        page(word("Previous Chat", "previousChat"), "previousChat"),
+        page(word("Next Chat", "nextChat"), "nextChat"),
+        page(word("Back", "back"), "back"),
+        page(word("Forward", "forward"), "forward"),
         sep,
-        page("Zoom In", "fontBigger"),
-        page("Zoom Out", "fontSmaller"),
-        page("Actual Size", "fontReset"),
+        page(word("Zoom In", "fontBigger"), "fontBigger"),
+        page(word("Zoom Out", "fontSmaller"), "fontSmaller"),
+        page(word("Actual Size", "fontReset"), "fontReset"),
         sep,
-        { label: "Toggle Full Screen", ...shown("fullScreen"), click: (_item, window) => window?.setFullScreen(!window.isFullScreen()) },
+        { label: word("Toggle Full Screen", "toggleFullScreen"), ...shown("fullScreen"), click: (_item, window) => window?.setFullScreen(!window.isFullScreen()) },
         ...(packaged ? [] : [{ role: "toggleDevTools" } as const]),
       ],
     },
     {
-      label: "Window",
+      id: "Window", label: word("Window", "menuWindow"),
       submenu: [
-        { role: "minimize" },
+        role("minimize", "minimize"),
       ],
     },
     {
-      label: "Help",
+      id: "Help", label: word("Help", "menuHelp"),
       submenu: [
-        link("Documentation", DOCS_URL),
-        page("Keyboard Shortcuts", "shortcuts"),
-        link("What's New", WHATS_NEW_URL),
-        { label: "Troubleshooting", submenu: actions.showLogs ? [{ label: "Show Logs", click: () => actions.showLogs?.() }] : [link("Troubleshooting guide", `${DOCS_URL}`)] },
-        { label: "About", click: () => app.showAboutPanel() },
+        link(word("Documentation", "documentation"), DOCS_URL),
+        page(word("Keyboard Shortcuts", "keyboardShortcuts"), "shortcuts"),
+        link(word("What's New", "whatsNew"), WHATS_NEW_URL),
+        { label: word("Troubleshooting", "troubleshooting"), submenu: actions.showLogs ? [{ label: word("Show Logs", "showLogs"), click: () => actions.showLogs?.() }] : [link(word("Troubleshooting guide", "troubleshooting"), `${DOCS_URL}`)] },
+        { label: word("About", "about"), click: () => app.showAboutPanel() },
       ],
     },
   ];
 }
 
 export function installMenu(actions: ShellActions): void {
+  menuActions = actions;
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(actions)));
+}
+
+let menuActions: ShellActions | null = null;
+
+/** A page's language: the application menu is drawn again when it changed. */
+export function setMenuLanguage(locale: unknown): void {
+  const next = typeof locale === "string" ? locale : null;
+  if (next === menuLocale) return;
+  menuLocale = next;
+  if (menuActions) installMenu(menuActions);
 }
 
 /**
@@ -126,7 +167,7 @@ export function installMenu(actions: ShellActions): void {
  * The place comes in the page's pixels, which the window's zoom scales. False when there is no such menu.
  */
 export function showAppMenu(window: BrowserWindow, request: { name: string; x: number; y: number }): boolean {
-  const submenu = Menu.getApplicationMenu()?.items.find((item) => item.label === request.name)?.submenu;
+  const submenu = Menu.getApplicationMenu()?.items.find((item) => item.id === request.name)?.submenu;
   if (!submenu) return false;
   const zoom = window.webContents.getZoomFactor();
   submenu.popup({ window, x: Math.round(request.x * zoom), y: Math.round(request.y * zoom) });
@@ -135,11 +176,12 @@ export function showAppMenu(window: BrowserWindow, request: { name: string; x: n
 
 /** The context menu the page asks for: edit items on an editable field, copy on a selection. */
 export function showContextMenu(window: BrowserWindow, request: { x: number; y: number; editable: boolean; selection: string }): void {
+  const { role } = menuWords(menuLocale);
   const items: Electron.MenuItemConstructorOptions[] = request.editable
-    ? [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }]
+    ? editItems(menuLocale)
     : request.selection
-      ? [{ role: "copy" }, { role: "selectAll" }]
-      : [{ role: "selectAll" }];
+      ? [role("copy", "copy"), role("selectAll", "selectAll")]
+      : [role("selectAll", "selectAll")];
   Menu.buildFromTemplate(items).popup({ window, x: request.x, y: request.y });
 }
 

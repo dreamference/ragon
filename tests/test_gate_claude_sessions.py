@@ -1,17 +1,20 @@
-"""The Claude terminal client and both Agent SDKs, unmodified, against a node front (CA11, CL-43).
+"""Claude's terminal client, IDE extensions and Agent SDKs, unmodified, at a node front (CA11, CL-43).
 
 Each session fixes a small repository through the real gate: sign-in on, `[features] claude_api` on,
 a real key of one user. The engine's part is recorded (what it answers after each tool result); the
 client's part is its own: prompts, tools, permissions and files. Every session runs under `strace`,
 and its processes may connect to the node only (CL-44). Installed by
 `tests/claude_sessions/install.sh DIR`; without `RAGON_CLAUDE_SESSIONS=DIR` the sessions skip.
-The sessions `ragon claude` starts need a built `ragon` too, named by `RAGON_E2E_RAGON`.
+The sessions `ragon claude` starts need a built `ragon` too, named by `RAGON_E2E_RAGON`, and those in
+an IDE need `RAGON_CLAUDE_IDES=DIR`, installed by `tests/claude_sessions/install-ides.sh DIR`. There
+the rule on connections is about Claude's own processes, not about the IDE's.
 `tests/claude_sessions/sessions.toml` lists them, and the sessions with a real model not yet run.
 """
 
 import http.client
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +26,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 import recorded_engine
+from claude_ides import JetBrains, VsCode
 from recorded_engine import MODEL, chunks, completion
 from smoke_node import BROKEN, CHECK, DONE, FIXED, GREEN, PASSWORD, TASK, USER, Node, run
 
@@ -128,13 +132,34 @@ class Place:
     def traced(self, *command):
         return [*EgressAudit.strace_command(str(self.trace), SYSCALLS), *map(str, command)]
 
-    def was_mended(self, node, output):
-        """The file is right, its test ran green in the client, and it talked to the node only."""
+    def wrapper(self, *command):
+        """A program that runs the command and its own arguments traced, each start in its own file."""
+        program = self.folder / "traced"
+        words = shlex.join(self.traced()), shlex.join(map(str, command))
+        program.write_text(f'#!/bin/sh\nexec {words[0]}.$$ {words[1]} "$@"\n')
+        program.chmod(0o755)
+        return program
+
+    def settle(self, node, **more):
+        """The user's settings file as `ragon claude --settings` has it, in a folder they trust."""
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"env": node.settings(), **more}))
+        trusted = {str(self.repo): {"hasTrustDialogAccepted": True}}
+        state = {"hasCompletedOnboarding": True, "projects": trusted}
+        (self.home / ".claude.json").write_text(json.dumps(state))
+
+    def was_mended(self, node, output, *linked):
+        """The file is right, its test ran green in the client, and it talked to the node only.
+
+        `linked` is what else on this machine it must have talked to: the IDE it runs in.
+        """
         assert self.calc.read_text() == FIXED, output
         assert GREEN in node.answers[TASK][-1], output
-        seen = StraceParser.parse(self.trace.read_text(errors="replace"))
+        traces = [trace.read_text(errors="replace") for trace in self.folder.glob("trace*")]
+        seen = StraceParser.parse("".join(traces))
         assert "claude" in seen.processes, seen.processes
-        assert (set(seen.destinations), seen.dns_names) == ({node.address}, {})
+        assert (set(seen.destinations), seen.dns_names) == ({node.address, *linked}, {})
 
 
 @pytest.fixture
@@ -248,6 +273,12 @@ def ragon(place, monkeypatch):
 def test_a_session_started_by_ragon_claude(place, ragon):
     """One command, no setting by hand: the file is mended, and everything went to the node."""
     here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps(
+        {"env": {"ANTHROPIC_API_KEY": "fixture-key", "CLAUDE_CODE_USE_BEDROCK": "1"}}
+    )
+    settings.write_text(original)
     options = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits"]
     words = ["claude", *options, "--allowedTools", ALLOWED, "--", TASK]
     for turn in (1, 2):
@@ -260,12 +291,27 @@ def test_a_session_started_by_ragon_claude(place, ragon):
         place.was_mended(here.node, output)
         assert len(here.keys()) == 1, f"one key for this machine, also in run {turn}"
         place.calc.write_text(BROKEN)
-    assert not (place.home / ".claude/settings.json").exists()
+    assert settings.read_text() == original
     # A key that was revoked in between is replaced, not sent again and again.
     here.node.revoke_keys()
     done = here.run([here.program, *words])
     assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
     assert (place.calc.read_text(), len(here.keys())) == (FIXED, 2)
+
+
+@pytest.mark.parametrize("options", [("--settings", "mine.json"), ("--settings=mine.json",)])
+def test_ragon_claude_refuses_explicit_session_settings(place, ragon, options):
+    """Refuse before launching the client or obtaining a node key."""
+    here = ragon()
+    client = place.home / "programs/claude"
+    client.unlink()
+    client.write_text("#!/bin/sh\nexit 42\n")
+    client.chmod(0o700)
+    done = here.run([here.program, "claude", *options, "-p", TASK])
+    output = done.stdout + done.stderr
+    assert done.returncode == 1, output
+    assert "remove the session's --settings option" in output
+    assert here.keys() == [] and here.node.prompts == []
 
 
 def test_the_lines_of_ragon_claude_env_serve_any_client(place, ragon):
@@ -388,6 +434,40 @@ def test_an_interactive_session_in_a_terminal(place):
     assert DONE in json.dumps(first)
     assert GREEN in node.answers[AGAIN][0]
     place.was_mended(node, output)
+
+
+@pytest.fixture
+def ide(place):
+    folder = os.environ.get("RAGON_CLAUDE_IDES")
+    if not folder:
+        pytest.skip("the IDEs are not installed")
+    opened = []
+
+    def start(kind):
+        opened.append(kind(place, folder))
+        return opened[-1]
+
+    yield start
+    for each in opened:
+        each.close()
+
+
+def test_a_session_in_the_vs_code_extension(place, ide):
+    """The task in the extension's tab; the edit goes through, and the command is asked about."""
+    node = place.node({TASK: (place.fix(), DONE)})
+    place.settle(node)
+    asked = ide(VsCode).ask(TASK, DONE)
+    assert len(asked) == 1 and RUN_TEST in asked[0], asked
+    place.was_mended(node, asked)
+
+
+def test_a_session_the_jetbrains_plugin_opens(place, ide):
+    """The plugin's key opens the client in the IDE's terminal, linked to the IDE."""
+    node = place.node({TASK: (place.fix(), DONE)})
+    place.settle(node, permissions={"defaultMode": "acceptEdits", "allow": [ALLOWED]})
+    idea = ide(JetBrains)
+    port = idea.ask(TASK, DONE)
+    place.was_mended(node, idea.drawn()[-3000:], f"127.0.0.1:{port}")
 
 
 # -- what has run -----------------------------------------------------------------------------------

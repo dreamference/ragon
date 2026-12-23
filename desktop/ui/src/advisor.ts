@@ -4,6 +4,7 @@
 // statusMessage) or a `/advisor <question>` the window itself asked.
 
 import type { AdvisorStatus } from "./bridge";
+import { desktopMessages, type DesktopMessage } from "./i18n/desktopMessages";
 
 /** The prefix of the hook statusMessage the launcher registers (ragon-advise `status_message`). */
 export const HOOK_STATUS_PREFIX = "Advisor on ";
@@ -14,12 +15,13 @@ export const isAdvisorHook = (statusMessage: string | null | undefined): boolean
 export type AdvisorLine = { state: "off" | "on" | "waiting" | "unknown"; text: string };
 
 /** The session view's Advisor line: off, on (with the node and level) or waiting (with the node when known). */
-export function advisorLine(status: AdvisorStatus | null, waiting: boolean): AdvisorLine {
+export function advisorLine(status: AdvisorStatus | null, waiting: boolean, text: (key: DesktopMessage) => string = (key) => desktopMessages.en[key]): AdvisorLine {
+  const named = (key: DesktopMessage) => text(key).replace("{node}", () => status?.node ?? "");
   const node = status?.node ?? null;
-  if (waiting) return { state: "waiting", text: node ? `waiting for ${node}` : "waiting for the advisor" };
-  if (!status || status.state === "unknown") return { state: "unknown", text: "unknown" };
+  if (waiting) return { state: "waiting", text: node ? named("waitingFor") : text("waitingForAdvisor") };
+  if (!status || status.state === "unknown") return { state: "unknown", text: text("unknown") };
   if (status.state === "off") {
-    return { state: "off", text: status.level === "off" ? "off (advisor.level is off)" : "off (no advisor node)" };
+    return { state: "off", text: text(status.level === "off" ? "advisorLevelOff" : "advisorNoNode") };
   }
-  return { state: "on", text: `on (${node}, ${status.level === "verdict" ? "verdict only" : "auto"})` };
+  return { state: "on", text: named(status.level === "verdict" ? "advisorVerdict" : "advisorAuto") };
 }
