@@ -5,7 +5,8 @@
 #
 # What it does: updates a clean clone to origin/main, makes the Codex export (the builder's
 # prepare_source and the prebuilt V8, as launcher-macos.yml does), then runs the workflow's own
-# command, `cargo test --release -p ragon-launcher -p ragon-supervisor`, under a time limit.
+# command, `cargo test --release -p ragon-launcher -p ragon-supervisor`, and the launcher's ignored
+# Mac tests (`macos_qa.sh --box-proofs`), under a time limit.
 #
 # It skips itself (rc 3) when another run is going, or when mac-hold refuses a shared hold because a
 # timing hold lives (a speed measurement owns the CPU). The hold is shared: it lets other shared work
@@ -75,6 +76,10 @@ PY
     echo "cargo test --release -p ragon-launcher -p ragon-supervisor -j $JOBS in $RAGON_EXPORT"
     # --no-fail-fast: every failing test is listed, not only the first binary's.
     nice -n 10 cargo test --release -p ragon-launcher -p ragon-supervisor -j "$JOBS" --no-fail-fast
+    local tests=$?
+    # Then the ignored tests that read the real Mac, by pinned name; a red suite does not hide them.
+    CARGO_BUILD_JOBS="$JOBS" nice -n 10 bash "$DIR/clone/scripts/qa/macos_qa.sh" --box-proofs "$RAGON_EXPORT" || return 1
+    return "$tests"
 }
 
 case "${1:-}" in

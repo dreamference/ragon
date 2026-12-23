@@ -1,0 +1,301 @@
+"""The launcher's tests that need a real machine (scripts/qa/box_proofs.py).
+
+The pinned names exist, the Windows sequence touches only a clean machine and always cleans up, and
+the Mac script's exit code follows the pinned test. The machine and cargo are stand-ins; nothing is
+installed.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "ragon-rs" / "src"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location(
+        "box_proofs", ROOT / "scripts" / "qa" / "box_proofs.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+proofs = _load()
+
+
+def _ignored_tests(path: Path) -> list[str]:
+    source = path.read_text(encoding="utf-8")
+    return re.findall(r"#\[ignore[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async )?fn (\w+)", source)
+
+
+def test_every_pinned_name_is_an_ignored_test_of_the_launcher():
+    # All of the join's proofs, in the file's order: a new one there must be pinned here.
+    assert [
+        "remote_join::box_proof::" + n for n in _ignored_tests(SRC / "remote_join_box.rs")
+    ] == proofs.REMOTE_JOIN
+    assert "mod box_proof;" in (SRC / "remote_join.rs").read_text(encoding="utf-8")
+    for pinned, source in (
+        (proofs.LAN_DISCOVERY, "node.rs"),
+        (proofs.HOST_READINGS, "host_safety_macos.rs"),
+    ):
+        module, tests, name = pinned.split("::")
+        assert (f"{module}.rs", tests) == (source, "tests")
+        assert name in _ignored_tests(SRC / source)
+
+
+def test_the_downloads_are_the_joins_own_pins():
+    (client, client_url, client_sha), (wintun, wintun_url, wintun_sha) = proofs.pinned_downloads(
+        proofs.REMOTE_JOIN_RS.read_text(encoding="utf-8")
+    )
+    assert client_url.endswith("/" + client) and wintun_url.endswith("/" + wintun)
+    assert len(client_sha) == len(wintun_sha) == 64
+    # The proofs read the archives by these names.
+    box = (SRC / "remote_join_box.rs").read_text(encoding="utf-8")
+    version = re.fullmatch(r"netbird_(.+)_windows_amd64\.tar\.gz", client).group(1)
+    assert "netbird_{NETBIRD_VERSION}_windows_amd64.tar.gz" in box
+    assert f'NETBIRD_VERSION: &str = "{version}"' in proofs.REMOTE_JOIN_RS.read_text(
+        encoding="utf-8"
+    )
+    assert f'staged("{wintun}")' in box
+
+
+SD = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)"
+DOWNLOADS = [("client.tar.gz", "https://example.org/client.tar.gz", "sha")]
+
+
+class FakeBox(proofs.WindowsBox):
+    """A machine of strings: its files, its Netbird service and everything done to it, in order."""
+
+    def __init__(self, files=(), service=None, admin=True, sha="sha"):
+        self.files, self.service, self.admin, self.sha = set(files), service, admin, sha
+        self.descriptor, self.did = SD, []
+
+    def elevated(self):
+        return self.admin
+
+    def run(self, *argv, check=True):
+        program, *words = argv
+        if program == "sc.exe":
+            if words[0] == "query":
+                return f"STATE : {self.service}" if self.service else "FAILED 1060"
+            self.did.append(" ".join(words))
+            if words[0] == "sdshow":
+                return f"\r\n{self.descriptor}\r\n"
+            if words[0] == "sdset":
+                self.descriptor = words[2]
+            if words[0] == "delete":
+                self.service = None
+            return ""
+        assert program in self.files, program
+        self.did.append(" ".join(words))
+        self.service = {
+            "install": "STOPPED",
+            "start": "RUNNING",
+            "stop": "STOPPED",
+            "uninstall": None,
+        }[words[1]]
+        return ""
+
+    def exists(self, path):
+        return any(name == path or name.startswith(path + "\\") for name in self.files)
+
+    def download(self, url, path):
+        self.files.add(path)
+        return self.sha
+
+    def write(self, path, body):
+        assert body == b"MZ"
+        self.files.add(path)
+        self.did.append("break " + path.rsplit("\\", 2)[1])
+
+    def copy(self, source, target):
+        assert source in self.files
+        self.files.add(target)
+
+    def rename(self, source, target):
+        self.files.remove(source)
+        self.files.add(target)
+        self.did.append("rename")
+
+    def remove(self, path):
+        self.files = {name for name in self.files if not name.startswith(path + "\\")}
+
+    def remove_if_empty(self, path):
+        pass
+
+    def set_image_path(self, value):
+        self.did.append("image path " + value)
+
+    def prepend_path(self, folder):
+        self.did.append("PATH " + folder.rsplit("\\", 1)[1])
+
+    def pause(self):
+        raise AssertionError("the fake service never needs waiting for")
+
+
+def _prover(box, fail=None):
+    def proof(name):
+        short = name.split("::")[-1].split("_")[1]
+        box.did.append("proof " + short)
+        if short == "1":
+            box.files |= {box.ours + r"\netbird.exe", box.ours + r"\wintun.dll"}
+        if short == "3b":
+            assert box.descriptor == "D:(D;;LC;;;WD)" + SD[2:]
+        if short == fail:
+            raise proofs.ProofFailed(short)
+
+    return proof
+
+
+def test_the_join_proofs_run_in_order_between_their_machine_steps_and_leave_nothing():
+    box = FakeBox()
+    proofs.remote_join_proofs(box, _prover(box), DOWNLOADS)
+    assert box.did == [
+        "proof 0",
+        "proof 1", "service install", "service start", "break NetBird",
+        "proof 2", "service stop",
+        "proof 3", "sdshow Netbird", "sdset Netbird D:(D;;LC;;;WD)" + SD[2:],
+        "proof 3b", "sdset Netbird " + SD, "service uninstall", "break other", "break pathnb",
+        "service install", "PATH pathnb",
+        "proof 4", r'image path "%SystemRoot%\..\rfp\w7b\other\netbird.exe" service run',
+        "proof 5", "rename", "break NetBird",
+        "proof 6", "stop Netbird", "delete Netbird",
+    ]  # fmt: skip
+    assert (box.files, box.service) == (set(), None)
+
+
+@pytest.mark.parametrize("step", ["0", "1", "2", "3", "3b", "4", "5", "6"])
+def test_a_red_proof_stops_the_sequence_and_the_machine_is_still_cleaned(step):
+    box = FakeBox()
+    with pytest.raises(proofs.ProofFailed, match=f"^{step}$"):
+        proofs.remote_join_proofs(box, _prover(box, fail=step), DOWNLOADS)
+    assert [did for did in box.did if did.startswith("proof")][-1] == f"proof {step}"
+    assert (box.files, box.service, box.descriptor) == (set(), None, SD)
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        FakeBox(service="RUNNING"),
+        FakeBox(files=[proofs.WindowsBox.ours + r"\netbird.exe"]),
+        FakeBox(files=[proofs.WindowsBox.data + r"\config.json"]),
+        FakeBox(admin=False),
+    ],
+    ids=["a service", "a client", "its data", "no administrator"],
+)
+def test_a_machine_with_a_netbird_of_its_own_is_not_touched(box):
+    files, service = set(box.files), box.service
+    with pytest.raises(proofs.ProofFailed):
+        proofs.remote_join_proofs(box, _prover(box), DOWNLOADS)
+    assert (box.did, box.files, box.service) == ([], files, service)
+
+
+def test_an_archive_that_is_not_the_pinned_one_proves_nothing():
+    box = FakeBox(sha="another")
+    with pytest.raises(proofs.ProofFailed, match="pinned sha"):
+        proofs.remote_join_proofs(box, _prover(box), DOWNLOADS)
+    assert not [did for did in box.did if did.startswith("proof")]
+
+
+def test_lan_discovery_looks_for_the_node_it_advertises(monkeypatch):
+    monkeypatch.delenv("RAGON_TEST_NODE_ID", raising=False)
+    seen = []
+
+    @contextlib.contextmanager
+    def advert():
+        seen.append("advertised")
+        yield "node-1"
+        seen.append("withdrawn")
+
+    proofs.lan_proof(lambda name: seen.append((name, os.environ["RAGON_TEST_NODE_ID"])), advert)
+    assert seen == ["advertised", (proofs.LAN_DISCOVERY, "node-1"), "withdrawn"]
+    assert "RAGON_TEST_NODE_ID" not in os.environ
+    # The launcher's harness clears the environment of every test but these variables.
+    assert '"RAGON_TEST_NODE_ID"' in (ROOT / "ragon-rs" / "test_home.rs").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_a_red_part_does_not_hide_the_other_one(monkeypatch, capsys):
+    ran = []
+
+    def join(*_):
+        ran.append("join")
+        raise proofs.ProofFailed("the join")
+
+    monkeypatch.setattr(proofs, "remote_join_proofs", join)
+    monkeypatch.setattr(proofs, "lan_proof", lambda proof: ran.append("lan"))
+    assert proofs.main(["windows"]) == 1
+    assert ran == ["join", "lan"]
+    assert "error: ProofFailed: the join" in capsys.readouterr().out
+
+
+CARGO = """#!/bin/sh
+echo "$PWD $*" > "$CALLED"
+[ -n "$LINE" ] && echo "test host_safety_macos::tests::real_host_readings ... $LINE"
+echo "test result: $SUMMARY; 0 measured; 900 filtered out"
+exit "$CODE"
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize(
+    "line, summary, code, passes",
+    [
+        ("ok", "ok. 1 passed; 0 failed; 0 ignored", 0, True),
+        ("ignored", "ok. 0 passed; 0 failed; 1 ignored", 0, False),
+        ("", "ok. 0 passed; 0 failed; 0 ignored", 0, False),
+        ("FAILED", "FAILED. 0 passed; 1 failed; 0 ignored", 101, False),
+    ],
+    ids=["ok", "skipped", "missing", "red"],
+)
+def test_the_mac_script_fails_unless_the_host_readings_ran_and_passed(
+    tmp_path, line, summary, code, passes
+):
+    bin_dir, tree = tmp_path / "bin", tmp_path / "tree"
+    bin_dir.mkdir()
+    tree.mkdir()
+    (bin_dir / "cargo").write_text(CARGO)
+    (bin_dir / "cargo").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path / "home"),
+        "CALLED": str(tmp_path / "called"),
+        "LINE": line,
+        "SUMMARY": summary,
+        "CODE": str(code),
+    }
+    script = ROOT / "scripts" / "qa" / "macos_qa.sh"
+    done = subprocess.run(
+        ["bash", str(script), "--box-proofs", str(tree)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == (0 if passes else 1), done.stdout + done.stderr
+    where, command = (tmp_path / "called").read_text().strip().split(" ", 1)
+    assert Path(where).resolve() == tree.resolve()
+    assert (
+        command
+        == f"test --release -p ragon-launcher --lib -- --ignored --exact {proofs.HOST_READINGS}"
+    )
+    # None of the daily run's checks, and nothing in HOME.
+    assert "QA-RESULT" not in done.stdout
+    assert not (tmp_path / "home").exists()
+
+
+def test_the_nightly_mac_run_is_red_when_the_box_proofs_are():
+    text = (ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh").read_text(encoding="utf-8")
+    assert 'macos_qa.sh" --box-proofs "$RAGON_EXPORT" || return 1' in text
+    assert "local tests=$?" in text and 'return "$tests"' in text
