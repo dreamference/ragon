@@ -131,17 +131,22 @@ def test_the_listing_names_every_permission_and_no_data_collection():
     assert "127.0.0.1" in listing["description"]
 
 
-def test_nothing_starts_the_bridge_yet():
-    # The route stays off until pairing lands behind [features] browser_firefox: the module is
-    # declared and no other Rust source names it, so no command can open its socket.
-    users = [
-        f"{path.relative_to(REPO)}: {line.strip()}"
-        for path in sorted((REPO / "ragon-rs").rglob("*.rs"))
-        if path.is_file() and path.name != "ext_bridge.rs" and "target" not in path.parts
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if "ext_bridge" in line
-    ]
-    assert users == ["ragon-rs/browser/src/lib.rs: pub mod ext_bridge;"]
+def test_only_the_switched_pairing_route_starts_the_bridge():
+    # Behind [features] browser_firefox: `ext_pair.rs` checks the switch before it pairs and at
+    # every tool call (its Rust tests cover each state), so nothing else may open the bridge.
+    def users(text):
+        return sorted(
+            path.relative_to(REPO / "ragon-rs").as_posix()
+            for path in (REPO / "ragon-rs").rglob("*.rs")
+            if path.is_file()
+            and "target" not in path.parts
+            and text in path.read_text(encoding="utf-8")
+        )
+
+    assert users("ExtensionServer::bind()") == ["browser/src/ext_pair.rs"]
+    assert users("ext_pair::") == ["browser/src/mcp.rs"]
+    source = (REPO / "ragon-rs/browser/src/ext_pair.rs").read_text(encoding="utf-8")
+    assert source.count("browser_firefox_enabled()") == 2
 
 
 def test_the_extension_node_tests_pass():

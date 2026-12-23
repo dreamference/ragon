@@ -46,6 +46,8 @@ struct Features {
     bridge_browser: Option<bool>,
     browser_idle_close: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_firefox: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_user_rules: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_summaries: Option<bool>,
@@ -173,6 +175,15 @@ impl BrowserConfig {
     pub(crate) fn bridge_browser_enabled(&self) -> bool {
         self.user.features.bridge_browser == Some(true)
             && self.managed.features.bridge_browser != Some(false)
+    }
+
+    /// Whether the user's own Firefox may be paired and used through the Ragon extension (BX1):
+    /// off unless configured, and requirements can forbid it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn browser_firefox_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_firefox != Some(false)
+            && self.user.features.browser_firefox == Some(true)
     }
 
     /// Enables the BU29 memory scope, host-safety checks and idle close.
