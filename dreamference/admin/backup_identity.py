@@ -22,17 +22,18 @@ ACCOUNTS: Final[str] = ".local/share/dreamference/accounts"
 NODES: Final[str] = f"{CONFIG}/nodes"
 NODE_ID: Final[str] = f"{CONFIG}/node-id"
 # Files that belong together: the first one tells whether the others are of any use.
+SIGNING: Final[tuple[str, ...]] = (
+    f"{ACCOUNTS}/signing-key.pem",
+    f"{ACCOUNTS}/signing-key-next.pem",
+    f"{ACCOUNTS}/signing-key-retiring.pem",
+    f"{ACCOUNTS}/signing-keys.json",
+)
 GROUPS: Final[tuple[tuple[str, ...], ...]] = (
     (NODE_ID,),
     (f"{CONFIG}/node-advertise.json",),
     (f"{CONFIG}/service-key",),
     (".ssh/ragon-node_ed25519", ".ssh/ragon-node_ed25519.pub"),
-    (
-        f"{ACCOUNTS}/signing-key.pem",
-        f"{ACCOUNTS}/signing-key-next.pem",
-        f"{ACCOUNTS}/signing-key-retiring.pem",
-        f"{ACCOUNTS}/signing-keys.json",
-    ),
+    SIGNING,
     (f"{ACCOUNTS}/admin-envelope-key.pem",),
     (f"{ACCOUNTS}/admin-ticket", f"{ACCOUNTS}/admin-ticket.pub"),
 )
@@ -122,6 +123,9 @@ class BackupIdentity:
         groups = [*GROUPS, nodes]
         if self.is_same(found):
             groups = [group for group in groups if group and not self._is_here(group)]
+            if SIGNING in groups and any((self.home / name).exists() for name in SIGNING):
+                # A next key that is staged stays so, and a key retired since does not come back.
+                groups[groups.index(SIGNING)] = SIGNING[:1]
         there = [name for group in groups for name in group if (self.home / name).exists()]
         if not self.is_same(found):
             there += [f"{NODES}/{path.name}" for path in (self.home / NODES).glob("known_hosts")]

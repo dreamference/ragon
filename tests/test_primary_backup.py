@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.accounts.accounts_key_set import AccountsKeySet
 from dreamference.admin import backup_folders, sealed_file
 from dreamference.admin.backup_authority import NOT_SET, OTHER_PASSPHRASE, BackupAuthority
 from dreamference.admin.backup_error import BackupError
@@ -183,7 +184,7 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     read, said = port.call(context)
     assert read is None and "revoked" in said.lower()
     # What that machine was given after the backup cannot be revoked, and the result says so.
-    assert "stays valid until it ends: keep the old machine off" in done["summary"]
+    assert "cannot be revoked and stay valid until they end, a node's also after" in done["summary"]
     # Nothing this machine had was deleted.
     (aside,) = (second.home / ".local/share/dreamference/replaced").iterdir()
     assert (aside / ".config/dreamference/node-id").read_text().strip() == own_id
@@ -313,6 +314,59 @@ def test_a_restore_on_the_same_machine_keeps_its_keys_and_its_nodes(first, nodes
     assert known.read_text() == "a pairing key made after the backup"
     assert [record["node"] for record in NodePairing.paired()] == [NODE]
     assert lost.read_text() == "the service key"
+
+
+def test_a_staged_next_key_stays_when_the_current_one_is_lost(first):
+    accounts = first.backups.accounts_path.parent
+    keys = AccountsKeySet(accounts / "signing-key.pem")
+    lost = keys.current_path.read_bytes()
+    name, _ = back_up(first)
+    keys.rotate_now()  # after the backup
+    staged, times = accounts / "signing-key-next.pem", accounts / "signing-keys.json"
+    before = staged.read_bytes(), times.read_bytes()
+    keys.current_path.unlink()
+    done = first.backups.restore(name, PASS)
+    assert (staged.read_bytes(), times.read_bytes()) == before and "were moved" not in done[
+        "summary"
+    ]
+    assert keys.current_path.read_bytes() == lost
+    found = AccountsKeySet(keys.current_path)
+    found.sync()
+    assert set(found.keys) == set(keys.keys) and found.current_kid == keys.current_kid
+
+
+@pytest.mark.parametrize("step", ["_sign_primary", "renew_all"])
+def test_a_restore_that_stopped_after_the_import_is_finished_by_a_retry(
+    first,
+    second,
+    port,  # noqa: F811
+    monkeypatch,
+    step,
+):
+    name, _ = back_up(first)
+    old = (ClusterTls.directory() / "primary.pem").read_bytes()
+    lose(first)
+    second.use()
+
+    def stopped(*_args, **_named):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NodeCertificate, step, stopped)
+        with pytest.raises(KeyboardInterrupt):
+            second.backups.restore(name, PASS, destination="nas")
+    done = second.backups.restore(name, PASS, destination="nas")
+    assert done["fields"]["restored"][-1] == "authority" and "stay valid" in done["summary"]
+    assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
+    (second.home / "old-primary.pem").write_bytes(old)
+    context = ClusterTls.primary_client_context()
+    context.load_cert_chain(second.home / "old-primary.pem")
+    assert port.call(context)[0] is None
+    # Complete now: once more changes no certificate.
+    held = (ClusterTls.directory() / "primary.pem").read_bytes()
+    again = second.backups.restore(name, PASS, destination="nas")
+    assert "authority" not in again["fields"]["restored"]
+    assert (ClusterTls.directory() / "primary.pem").read_bytes() == held
 
 
 def test_the_documented_steps_on_a_fresh_machine(first, second):

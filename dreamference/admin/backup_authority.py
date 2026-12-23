@@ -104,6 +104,16 @@ class BackupAuthority:
         return own.public_key() == held.public_key()
 
     @classmethod
+    def name_of(cls, sealed: bytes) -> str:
+        """Returns which authority a backup holds."""
+        try:
+            return cls._name(sealed.decode("ascii"))
+        except ValueError as error:
+            raise BackupError(
+                f"The certificate authority cannot be restored here: {error}"
+            ) from error
+
+    @classmethod
     def check(cls, sealed: bytes, passphrase: str) -> str:
         """Checks that the authority opens and may be put on this machine; changes nothing.
 

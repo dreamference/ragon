@@ -114,6 +114,8 @@ NODE_SECTIONS: Final[tuple[str, ...]] = ("accounts", "settings")
 IDENTITY: Final[str] = "identity"
 FOLDERS: Final[str] = "folders"
 AUTHORITY: Final[str] = "authority"
+# The state's note of an authority whose restore has begun and is not complete.
+AUTHORITY_DUE: Final[str] = "authority_due"
 SECTIONS: Final[tuple[str, ...]] = (*NODE_SECTIONS, IDENTITY, FOLDERS, AUTHORITY)
 SECTION_NAMES: Final[dict[str, str]] = {
     IDENTITY: "the pairing with its nodes",
@@ -171,8 +173,9 @@ MESSAGES: Final[dict[str, str]] = {
     "backup.folders_kept": " {count} files in the users' folders were there already and were kept.",
     "backup.set_aside": " The identity files this machine had were moved to {folder}.",
     "backup.later_certificates": (
-        " The old primary's certificate is revoked. One that it was given after this backup was"
-        " made is not known here and stays valid until it ends: keep the old machine off and"
+        " The old primary's certificate is revoked. Certificates that it or a node was given"
+        " after this backup was made are not known here: they cannot be revoked and stay valid"
+        " until they end, a node's also after it got a new one. Keep the old machine off and"
         " erase it."
     ),
     "backup.nodes_missed": " These nodes have not got the new revocation list yet: {why}.",
@@ -1498,6 +1501,12 @@ class AdminBackups:
         with self._run_lock():
             self._save_state({**self._state(), AUTHORITY: {"key": name, "problem": problem}})
 
+    def _note_due(self, name: str | None) -> None:
+        """Keep that the restore of this authority has begun, until it is complete."""
+        with self._run_lock():
+            state = {k: value for k, value in self._state().items() if k != AUTHORITY_DUE}
+            self._save_state({**state, AUTHORITY_DUE: name} if name else state)
+
     def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
 
@@ -2036,9 +2045,8 @@ class AdminBackups:
 
         return apply
 
-    @staticmethod
     def _authority_applier(
-        sealed: bytes | None, passphrase: str | None, notes: list[str]
+        self, sealed: bytes | None, passphrase: str | None, notes: list[str]
     ) -> Applier | None:
         from dreamference.admin.backup_authority import BackupAuthority
 
@@ -2046,14 +2054,18 @@ class AdminBackups:
             why = f"the {SECTION_NAMES[AUTHORITY]}, which this backup does not hold"
             notes.append(MESSAGES["backup.not_restored"].format(why=why))
             return None
-        if BackupAuthority.is_here(sealed):
+        # Here already, unless a restore of it stopped before the certificates were replaced.
+        name = BackupAuthority.name_of(sealed)
+        if BackupAuthority.is_here(sealed) and self._state().get(AUTHORITY_DUE) != name:
             return None
         if not passphrase:
             raise BackupError(MESSAGES["backup.need_passphrase"])
         opener = BackupAuthority.check(sealed, passphrase)
 
         def apply(data: bytes) -> None:
+            self._note_due(name)
             missed = BackupAuthority.restore(data, opener)
+            self._note_due(None)
             notes.append(MESSAGES["backup.later_certificates"])
             if missed:
                 notes.append(MESSAGES["backup.nodes_missed"].format(why="; ".join(missed)))

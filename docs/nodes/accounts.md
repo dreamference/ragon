@@ -232,11 +232,14 @@ machine the primary. The nodes accept it without being paired again.
 6. **Restart the new machine** so that every service reads what was restored.
 7. Check the nodes: `ragon-admin node certificates --renew`. A node that was off gets the new
    revocation list on the next daily run.
-8. Erase the old machine. A certificate it was given after the backup is not known to the new
-   primary, cannot be revoked and stays valid until it ends.
+8. Erase the old machine. Certificates that it or a node was given after the backup are not known
+   to the new primary. They cannot be revoked and stay valid until they end, a node's also after the
+   restore gave it a new one.
 
 What to know:
 
+- **If the restore stops halfway,** start it again with the same backup and passphrase. It finishes
+  what is left.
 - **The passphrase is the only way to the certificate authority.** Nothing on the primary can open
   it, and a lost passphrase cannot be replaced. Without the authority every node needs a new certificate.
 - **After a change of passphrase** the authority is still sealed with the earlier one and is left
