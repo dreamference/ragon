@@ -602,7 +602,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     if !info.accounts && !pinned {
         return Ok(Secured::AsIs);
     }
-    let presented = fetch(&lenient, &format!("{tls}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE"));
+    let presented = fetch(&lenient, &format!("{tls}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem));
     // The gate's name comes from the advert (what the browse found), not from the answer of a
     // machine not verified yet; the answer's name only when the advert has none usable.
     let gate = https_gate_for(host, node_name).or_else(|| https_gate_for(host, &info.node_name));
@@ -671,7 +671,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let Ok(route) = crate::destination::require_direct(gate, codex_home) else { return Ok(None) };
     let (named, presented) = match route.apply(reqwest::Client::builder()).redirect(reqwest::redirect::Policy::none()).no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
         Ok(lenient) => match fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
-            Some(info) => (Some(info), fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE"))),
+            Some(info) => (Some(info), fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem))),
             None => (None, None),
         },
         Err(_) => (None, None),
@@ -1048,7 +1048,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             .context("could not build the HTTP client")?;
         if let Some(info) = fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
             let presented = fetch(&client, &format!("{gate}/ragon/v1/ca.pem")).await;
-            if let Some(presented) = presented.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
+            if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
                 ca = Some(meet(codex_home, gate, &info, &presented)?);
             }
             if info.accounts {

@@ -192,11 +192,20 @@ impl Replaced {
     }
 }
 
-/// The bytes (DER) of the first certificate in `pem`; `None` when it holds none.
+/// The bytes (DER) of `pem`; `None` unless it is one whole certificate and nothing but white space
+/// around it. What is cut off, labelled as something else or more than one is never half read.
 fn der(pem: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
-    let body: String = pem.lines().map(str::trim).skip_while(|line| !line.starts_with("-----BEGIN")).skip(1).take_while(|line| !line.starts_with("-----END")).collect();
-    base64::engine::general_purpose::STANDARD.decode(body).ok().filter(|der| !der.is_empty())
+    let body = pem.trim().strip_prefix("-----BEGIN CERTIFICATE-----")?.strip_suffix("-----END CERTIFICATE-----")?;
+    if !body.starts_with(['\r', '\n']) || !body.ends_with(['\r', '\n']) {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(canonical(body)).ok().filter(|der| !der.is_empty())
+}
+
+/// Whether what a node answers as its authority is one whole certificate.
+pub(crate) fn is_certificate(pem: &str) -> bool {
+    der(pem).is_some()
 }
 
 /// The SHA-256 of a PEM certificate's bytes, in lower-case hex; of the text when it is no PEM.
@@ -401,32 +410,50 @@ pub fn import_into_trust_store(pem: &str, node_id: &str) {
     if cfg!(test) && !cfg!(target_os = "linux") {
         return;
     }
-    let (pem, id) = (pem.to_string(), node_id.to_string());
-    if let Some(Err(why)) = at_most(TRUST_STORE_WAIT, move || import_certificate(&pem, &id)) {
-        eprintln!("The certificate of {node_id} was not added to this account's trust store: {why:#}. A browser may warn about the node's page.");
-    }
+    let (pem, id, node) = (pem.to_string(), node_id.to_string(), node_id.to_string());
+    let work = move || import_certificate(&pem, &id);
+    at_most(TRUST_STORE_WAIT, std::thread::Builder::new(), work, move |why| {
+        eprintln!("The certificate of {node} was not added to this account's trust store: {why}. A browser may warn about the node's page.");
+    });
 }
 
-/// Runs `work` on a thread of its own and waits at most `limit` for its result. Work that takes
-/// longer goes on, with all it owns; `None` then.
-fn at_most<T: Send + 'static>(limit: std::time::Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let (done, result) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new().spawn(move || {
-        let _ = done.send(work());
+/// Runs `work` on a `thread` of its own and waits at most `limit` for it. Work that takes longer
+/// goes on, with all it owns. A failure is told to `say` once, whenever it comes, also when the
+/// thread does not start. Returns whether the work ended in time.
+fn at_most(
+    limit: std::time::Duration,
+    thread: std::thread::Builder,
+    work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    say: impl Fn(&str) + Clone + Send + 'static,
+) -> bool {
+    let (done, ended) = std::sync::mpsc::channel();
+    let tell = say.clone();
+    let started = thread.spawn(move || {
+        if let Err(why) = work() {
+            tell(&format!("{why:#}"));
+        }
+        let _ = done.send(());
     });
-    result.recv_timeout(limit).ok()
+    if let Err(why) = started {
+        say(&format!("no thread for it: {why}"));
+        return true;
+    }
+    ended.recv_timeout(limit).is_ok()
 }
+
+/// Why no trust store is touched for what is not one whole certificate.
+const NOT_A_CERTIFICATE: &str = "it is not one whole certificate";
 
 #[cfg(windows)]
 fn import_certificate(pem: &str, _node_id: &str) -> anyhow::Result<()> {
-    let der = der(pem).context("it is not a certificate")?;
+    let der = der(pem).context(NOT_A_CERTIFICATE)?;
     Ok(root_store::Store::user_root()?.add(&der)?)
 }
 
 #[cfg(not(windows))]
 fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
+    import_by_command(std::env::consts::OS, &home, &std::env::temp_dir(), pem, node_id, &mut |program, args| {
         use std::process::Stdio;
         let status = std::process::Command::new(program)
             .args(args)
@@ -441,26 +468,25 @@ fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
 }
 
 /// [`import_certificate`] by the commands of `os`, each given to `run`, which returns when it has
-/// ended. They read a file that holds `pem`, in a folder only this account can enter and that is
-/// gone afterwards. It is among the system's temporary files: Ragon's home may be on a volume that
-/// keeps no rights.
+/// ended. They read a file that holds `pem`, in a folder that is gone afterwards and that only this
+/// account can enter or move ([`private_folder`]). It is in `temporary`: Ragon's home may be on a
+/// volume that keeps no rights.
 #[cfg(not(windows))]
 fn import_by_command(
     os: &str,
     home: &Path,
+    temporary: &Path,
     pem: &str,
     node_id: &str,
     run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
+    anyhow::ensure!(is_certificate(pem), NOT_A_CERTIFICATE);
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let copied = if os == "linux" { write_private(&user_certificate_copy(home, &name), pem.as_bytes()) } else { Ok(()) };
-    let folder = tempfile::Builder::new()
-        .prefix("ragon-trust-")
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .context("no private folder for it")?;
+    let cache = home.join(if os == "macos" { "Library/Caches" } else { ".cache" });
+    let folder = private_folder(&[temporary, &cache])?;
     let file = folder.path().join("authority.pem");
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(pem.as_bytes())?;
     for command in trust_commands(os, home, &file, &name) {
@@ -469,6 +495,30 @@ fn import_by_command(
         }
     }
     copied
+}
+
+/// A new folder with mode 0700 in the first of `places` where no other account can put another in
+/// its place: one that is this user's or root's, and that others cannot write in unless it keeps
+/// each user's entries apart (the sticky bit).
+#[cfg(not(windows))]
+fn private_folder(places: &[&Path]) -> anyhow::Result<tempfile::TempDir> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: always succeeds and touches no memory.
+    let user = unsafe { libc::geteuid() };
+    places
+        .iter()
+        .filter_map(|place| {
+            // The place itself, not a link to it that could lead elsewhere later.
+            let place = place.canonicalize().ok()?;
+            let about = std::fs::metadata(&place).ok()?;
+            let kept_apart = about.mode() & 0o022 == 0 || about.mode() & 0o1000 != 0;
+            if !about.is_dir() || !(about.uid() == user || about.uid() == 0) || !kept_apart {
+                return None;
+            }
+            tempfile::Builder::new().prefix("ragon-trust-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(place).ok()
+        })
+        .next()
+        .context("neither the temporary folder nor the cache folder is safe from other accounts")
 }
 
 /// The current user's own Root store, in this process: the certificate goes from memory into the
@@ -655,63 +705,138 @@ mod bundle_tests {
         assert!(!reset(root, "id"));
     }
 
+    const CHECKED: &str = "-----BEGIN CERTIFICATE-----\nQ0hFQ0tFRA==\n-----END CERTIFICATE-----\n";
+
+    #[cfg(not(windows))]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
     /// Every command reads the certificate it was given, whole, from a file of its own that is not
     /// the pin and does not stay behind.
     #[cfg(not(windows))]
     #[test]
     fn an_import_reads_the_checked_certificate_on_every_system() {
-        use std::os::unix::fs::PermissionsExt;
         for os in ["linux", "macos"] {
             let home = tempfile::tempdir().unwrap();
+            set_mode(home.path(), 0o700);
             let pin = path(home.path(), "id");
-            check_or_pin(home.path(), "id", "checked").unwrap();
+            check_or_pin(home.path(), "id", CHECKED).unwrap();
             let mut read = Vec::new();
-            import_by_command(os, home.path(), "checked", "id", &mut |_, args| {
+            import_by_command(os, home.path(), home.path(), CHECKED, "id", &mut |_, args| {
                 std::fs::write(&pin, "another").unwrap();
                 let file = PathBuf::from(args.last().unwrap());
-                let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
                 assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
                 read.push((std::fs::read_to_string(&file).unwrap(), file));
                 Ok(())
             })
             .unwrap();
             let [(given, file)] = read.as_slice() else { panic!("{os}: {read:?}") };
-            assert_eq!(given, "checked", "{os}");
+            assert_eq!(given, CHECKED, "{os}");
             assert!(*file != pin && !file.parent().unwrap().exists(), "{os}");
             let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
-            assert_eq!(copy.as_deref(), (os == "linux").then_some("checked"), "{os}");
-            let error = import_by_command(os, home.path(), "checked", "id", &mut |_, _| anyhow::bail!("refused")).unwrap_err();
+            assert_eq!(copy.as_deref(), (os == "linux").then_some(CHECKED), "{os}");
+            let error = import_by_command(os, home.path(), home.path(), CHECKED, "id", &mut |_, _| anyhow::bail!("refused")).unwrap_err();
             assert_eq!(error.to_string(), "refused", "{os}");
         }
     }
 
-    /// The trust store waits for a window nobody answers: the start goes on, and the command still
-    /// finds its file when the answer comes.
+    /// What is not one whole certificate reaches no store, no command and no folder.
+    #[cfg(not(windows))]
+    #[test]
+    fn only_a_whole_certificate_is_imported() {
+        let home = tempfile::tempdir().unwrap();
+        let cut = CHECKED.replace("-----END CERTIFICATE-----\n", "");
+        let error = import_by_command("linux", home.path(), home.path(), &cut, "id", &mut |_, _| panic!("a command ran")).unwrap_err();
+        assert_eq!(error.to_string(), NOT_A_CERTIFICATE);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    /// A temporary folder where another account can move entries is not used: the cache folder is,
+    /// by the same rule, or nothing is imported.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_others_can_change_never_holds_the_certificate() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = home.path().join("shared");
+        let cache = home.path().join(".cache");
+        for folder in [&shared, &cache] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let import = || {
+            let mut used = None;
+            import_by_command("linux", home.path(), &shared, CHECKED, "id", &mut |_, args| {
+                used = PathBuf::from(args.last().unwrap()).ancestors().nth(2).map(Path::to_path_buf);
+                Ok(())
+            })
+            .map(|()| used.unwrap())
+        };
+        let [shared_place, cache_place] = [&shared, &cache].map(|folder| folder.canonicalize().unwrap());
+        for (in_shared, in_cache, want) in [
+            (0o1777, 0o700, Some(&shared_place)),
+            (0o755, 0o700, Some(&shared_place)),
+            (0o777, 0o700, Some(&cache_place)),
+            (0o770, 0o700, Some(&cache_place)),
+            (0o777, 0o777, None),
+        ] {
+            set_mode(&shared, in_shared);
+            set_mode(&cache, in_cache);
+            assert_eq!(import().ok().as_ref(), want, "{in_shared:o} {in_cache:o}");
+        }
+        assert!(import().unwrap_err().to_string().contains("safe from other accounts"));
+        for folder in [&shared, &cache] {
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+        }
+    }
+
+    /// The trust store waits for a window nobody answers: the start goes on, the command still
+    /// finds its file when the answer comes, and a no is said then, once.
     #[cfg(not(windows))]
     #[test]
     fn a_trust_store_question_nobody_answers_does_not_hold_the_start() {
         let home = tempfile::tempdir().unwrap();
+        set_mode(home.path(), 0o700);
         let root = home.path().to_path_buf();
         let (answer, answered) = std::sync::mpsc::channel::<()>();
         let (tell, told) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
         let started = std::time::Instant::now();
-        let ended = at_most(std::time::Duration::from_millis(300), move || {
-            let result = import_by_command("macos", &root, "checked", "id", &mut |_, args| {
+        let work = move || {
+            import_by_command("macos", &root, &root, CHECKED, "id", &mut |_, args| {
                 answered.recv().unwrap();
                 let file = PathBuf::from(args.last().unwrap());
                 tell.send((std::fs::read_to_string(&file).ok(), file)).unwrap();
-                Ok(())
-            });
-            drop(tell);
-            result
-        });
-        assert!(ended.is_none() && started.elapsed() < std::time::Duration::from_secs(10));
+                anyhow::bail!("the user said no")
+            })
+        };
+        let in_time = at_most(std::time::Duration::from_millis(300), std::thread::Builder::new(), work, move |why| say.send(why.to_string()).unwrap());
+        assert!(!in_time && started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(said.try_recv().is_err());
         answer.send(()).unwrap();
         let (given, file) = told.recv().unwrap();
-        assert_eq!(given.as_deref(), Some("checked"));
-        // The thread ends after the command and takes the folder along.
-        assert!(told.recv().is_err());
+        assert_eq!(given.as_deref(), Some(CHECKED));
+        assert_eq!(said.recv().as_deref(), Ok("the user said no"));
+        // The folder went before the word, and the thread ends without another.
         assert!(!file.parent().unwrap().exists());
+        assert!(said.recv().is_err());
+    }
+
+    /// No system gives a thread this much memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_thread_that_does_not_start_is_said() {
+        let (say, said) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().stack_size(1 << 60);
+        assert!(at_most(TRUST_STORE_WAIT, thread, || panic!("it ran"), move |why| say.send(why.to_string()).unwrap()));
+        assert!(said.recv().unwrap().starts_with("no thread for it"));
+        assert!(said.recv().is_err());
     }
 
     #[test]
@@ -719,9 +844,21 @@ mod bundle_tests {
         let made = rcgen::generate_simple_self_signed(vec!["ragon.local".into()]).unwrap().cert;
         let pem = made.pem();
         assert_eq!(der(&pem).as_deref(), Some(made.der().as_ref()));
-        assert_eq!(der(&format!("a note\r\n{}", pem.replace('\n', "\r\n"))).as_deref(), Some(made.der().as_ref()));
-        for none in ["", "checked", "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n"] {
-            assert_eq!(der(none), None, "{none}");
+        assert_eq!(der(&format!("\r\n {}\n", pem.replace('\n', "\r\n"))).as_deref(), Some(made.der().as_ref()));
+        for refused in [
+            String::new(),
+            "checked".into(),
+            "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n".into(),
+            pem.replace("-----END CERTIFICATE-----", ""),
+            pem.replace("-----BEGIN CERTIFICATE-----", ""),
+            pem.replace("CERTIFICATE", "PUBLIC KEY"),
+            pem.replace("BEGIN CERTIFICATE", "BEGIN TRUSTED CERTIFICATE"),
+            pem.replacen('M', "!", 1),
+            format!("{pem}{pem}"),
+            format!("a note\n{pem}"),
+            format!("{pem}a note\n"),
+        ] {
+            assert!(!is_certificate(&refused), "{refused}");
         }
     }
 
