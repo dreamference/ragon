@@ -3,6 +3,8 @@
 import asyncio
 import json
 import threading
+import time
+import types
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.vllm_server import model_gate_auth
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import (
     CACHE_TTL_S,
@@ -359,6 +362,16 @@ def test_the_cache_is_keyed_by_the_hash_and_lasts_sixty_seconds(live):
     (digest,) = auth.cache
     assert len(digest) == 64
     assert tokens["access_token"] not in digest
+
+
+def test_a_cached_token_ends_when_it_expires(live, monkeypatch):
+    """The gate's minute never makes a token live longer than the token says itself."""
+    token = {"Authorization": f"Bearer {sign_in(live)['access_token']}"}
+    key = {"Authorization": f"Bearer {live['store'].mint_key('t-alice', 'work')}"}
+    assert [call(live, each)[0] for each in (token, key, token)] == [200, 200, 200]
+    clock = types.SimpleNamespace(monotonic=time.monotonic, time=lambda: time.time() + 30 * 86400)
+    monkeypatch.setattr(model_gate_auth, "time", clock)
+    assert [call(live, each)[0] for each in (token, key, token)] == [401, 200, 401]
 
 
 def test_a_revocation_in_the_middle_of_a_response_lets_it_finish(live):
