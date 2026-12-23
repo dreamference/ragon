@@ -947,6 +947,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/assets/{*path}", get(asset))
         .route("/bridge.js", get(bridge_js))
         .route("/ws", get(websocket))
+        .route("/ws/answers", get(answers_websocket))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
         .route("/api/projects/own", get(project_own))
@@ -1077,7 +1078,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
     // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
     // the 401.
-    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
+    if (matches!(path, "/ws" | "/ws/answers" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
@@ -1092,7 +1093,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
                     return secured(next.run(request).await);
                 }
             }
-            Some(_) if path == "/ws" && identity.is_binding() => {
+            Some(_) if matches!(path, "/ws" | "/ws/answers") && identity.is_binding() => {
                 return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
             }
             _ => {}
@@ -1875,11 +1876,33 @@ fn socket_message_max(answers: bool, public: Option<usize>) -> usize {
     public.map_or(own, |public| own.min(public))
 }
 
+/// The websocket of a phone bridge that asks for less: whatever its credential opens on `/ws`, this
+/// socket is held to the answers-only profile (GR-9), for a question of someone in a messenger group
+/// who is not a named member. The Signal bridge needs it: it runs as its own system account and
+/// cannot make the sign-in code of `profile=answers`. A path of its own, so that an older `ragon web`
+/// answers 404 and never opens a wider socket. For phone bridges only, never from the internet.
+async fn answers_websocket(
+    state: State<Arc<Server>>,
+    from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if from_public.is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), headers, upgrade).await
+}
+
+/// Marks an upgrade that [`answers_websocket`] narrows.
+#[derive(Clone, Copy)]
+struct AnswersOnly;
+
 async fn websocket(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
+    narrowed: Option<axum::Extension<AnswersOnly>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -1902,13 +1925,16 @@ async fn websocket(
         Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let answers = server.answers_session(&headers);
+    let answers = narrowed.is_some() || server.answers_session(&headers);
     if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
         .any(|token| token.starts_with("answers-"))
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let bridge = server.is_bridge_caller(&headers) || binding || answers;
+    if narrowed.is_some() && !server.is_bridge_caller(&headers) && !binding {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let watch = server.watch_device(&headers);
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
