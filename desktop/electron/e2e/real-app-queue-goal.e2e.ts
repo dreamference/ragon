@@ -5,15 +5,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { closeDriven, restartDriven, type DrivenApp } from "./debug-port";
 import { appEnv, holdTurn, openWorkChat, packagedExe, startApp, welcomedWithChat, workMode, type SeededChat } from "./real-app-session";
-import { startStub, type Stub } from "./real-stub";
+import { startStub, userTexts, type Stub } from "./real-stub";
 
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
-
-/** The text of every user message in a request, oldest first. */
-function userTexts(request: Record<string, unknown>): string[] {
-  const input = (request.input ?? []) as { role?: string; content?: { text?: string }[] }[];
-  return input.filter((item) => item.role === "user").map((item) => (item.content ?? []).map((part) => part.text ?? "").join(""));
-}
 
 let stub: Stub | null = null;
 let app: DrivenApp | null = null;

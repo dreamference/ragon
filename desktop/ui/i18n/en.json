@@ -2053,6 +2053,7 @@
   "admin.traces.text.c": "{value} °C",
   "admin.traces.text.w": "{value} W",
   "admin.traces.text.tokensS": "{value} tokens/s",
+  "admin.shell.en.companyAccount": "Admin does not open in the app for company accounts yet.",
   "admin.usage.usageText.since": "Requests through the FrontDoor are counted since {time} UTC.",
   "admin.nodes.tableText.loading": "Loading the nodes.",
   "admin.nodes.tableText.empty": "No node is known yet.",

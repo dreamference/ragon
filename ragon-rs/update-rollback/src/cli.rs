@@ -15,7 +15,12 @@ pub struct Io<'a> {
 }
 
 /// Run one command and return its exit code: 0 done, 1 refused or returned, 2 wrong usage.
-pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &mut Io) -> i32 {
+pub fn run<H: Host + ?Sized>(
+    args: &[&str],
+    engine: &mut Engine<H>,
+    asked_by: &str,
+    io: &mut Io,
+) -> i32 {
     if args == ["--status"] {
         say(io, &engine.status().to_string());
         return 0;
@@ -70,7 +75,7 @@ pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &
     code
 }
 
-fn rollback<H: Host>(
+fn rollback<H: Host + ?Sized>(
     engine: &mut Engine<H>,
     yes: bool,
     asked_by: &str,
@@ -90,7 +95,7 @@ fn rollback<H: Host>(
     engine.rollback(&plan, asked_by)
 }
 
-fn check<H: Host>(engine: &Engine<H>, json: bool, io: &mut Io) -> i32 {
+fn check<H: Host + ?Sized>(engine: &Engine<H>, json: bool, io: &mut Io) -> i32 {
     let plan = engine.plan();
     if json {
         let value = match &plan {

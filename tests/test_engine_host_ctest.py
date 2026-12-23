@@ -119,6 +119,10 @@ def test_build_targets_come_from_the_registered_commands(tmp_path: Path) -> None
     ]
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the gate builds the engine with CUDA, which macOS has not; it uses GNU realpath and bash 4",
+)
 @pytest.mark.parametrize(
     ("listing", "status", "error"),
     [

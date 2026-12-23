@@ -158,6 +158,15 @@ export type CompanyStartAnswer =
   | { ok: true; loginId: string; userCode: string; timeoutMs: number }
   | { ok: false; message: string };
 
+/** Admin's own grant: given, or why not, and for how many seconds no other password is checked (electron admin-connection.ts). */
+export type AdminWants = "password" | "company" | "unknown" | null;
+/**
+ * What Admin lacks, and for which account on which node, all from one look of the main process. The
+ * window's own account view may be older. `binding` is opaque and goes back with the password.
+ */
+export type AdminState = { wants: null } | { wants: Exclude<AdminWants, null>; binding: string; account: string; node: string };
+export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
+
 export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }
   | { ok: false; code: number | null; message: string };

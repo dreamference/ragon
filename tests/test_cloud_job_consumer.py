@@ -575,6 +575,37 @@ def test_two_gates_end_to_end_spool_unit_hold_while_down_and_deliver_on_return(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("store", [True, False])
+@pytest.mark.parametrize("placement", [True, False])
+def test_the_primary_works_its_own_task_and_the_user_reads_the_result(
+    tmp_path, monkeypatch, store, placement
+):
+    """With nodes and on a single box, with a store folder beside the gate and without one."""
+    started_units = install_fake_units(monkeypatch, tmp_path)
+    set_unit_seams(fake_node_job, None)
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            state = c.nodes["P"]["state"]
+            if store:
+                (state / mgc.STORE_DIR).mkdir(mode=0o700)
+            if not placement:
+                (state / "placement.json").unlink()
+            task_id = json.loads(body(await create_task(c, ALICE, held_by=None)))["id"]
+            consumer = CloudJobConsumer(
+                state, jobs_root=tmp_path / "own-spaces", admin_bin="/bin/true"
+            )
+            assert consumer.tick()["started"] == 1
+            assert await asyncio.to_thread(AdminRunner.execute_job, started_units.pop()) == 0
+            return await user_call(c, "GET", f"/backend-api/wham/tasks/{task_id}", ALICE)
+
+    turn = json.loads(body(run(go())))["current_assistant_turn"]
+    assert turn["turn_status"] == "completed"
+    assert turn["output_items"][0]["content"][0]["text"] == "Fixed the flaky assertion.\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_two_gates_node_away_pauses_expiry_on_primary_until_secondary_returns(
     tmp_path, monkeypatch
 ):

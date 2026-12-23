@@ -4,7 +4,7 @@
 //! [`Transport`] so the protocol is tested against a stub app-server; [`ChildTransport`] is the
 //! real process.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -490,6 +490,8 @@ pub struct Client<T: Transport> {
     transport: T,
     next_id: u64,
     pending: VecDeque<Incoming>,
+    /// The requests sent and not collected yet, with the answer once it came.
+    answers: HashMap<u64, Option<Result<Value, RpcError>>>,
     skipped_frame: bool,
 }
 
@@ -500,6 +502,7 @@ impl<T: Transport> Client<T> {
             transport,
             next_id: 1,
             pending: VecDeque::new(),
+            answers: HashMap::new(),
             skipped_frame: false,
         }
     }
@@ -516,33 +519,45 @@ impl<T: Transport> Client<T> {
 
     /// Sends a request and waits for its answer; other messages are queued for [`Client::next`].
     pub fn request(&mut self, method: &str, params: Value, wait: Duration) -> Result<Value, RpcError> {
+        let id = self.submit(method, params)?;
+        self.answer(id, wait)
+    }
+
+    /// Sends a request whose answer [`Client::answer`] collects later, also after other messages.
+    pub fn submit(&mut self, method: &str, params: Value) -> Result<u64, RpcError> {
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or_else(|| RpcError::Io("request id limit reached".into()))?;
         self.transport
             .send(&json!({"id": id, "method": method, "params": params}))
             .map_err(|e| RpcError::Io(e.to_string()))?;
+        self.answers.insert(id, None);
+        Ok(id)
+    }
+
+    /// Waits for the answer to a request sent with [`Client::submit`].
+    pub fn answer(&mut self, id: u64, wait: Duration) -> Result<Value, RpcError> {
         let deadline = Instant::now() + wait;
-        loop {
+        let result = loop {
+            if let Some(Some(answer)) = self.answers.get_mut(&id).map(Option::take) {
+                break answer;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(RpcError::Timeout);
+                break Err(RpcError::Timeout);
             }
             match self.transport.recv(left) {
-                Recv::Closed => return Err(RpcError::Closed),
-                Recv::Timeout => return Err(RpcError::Timeout),
+                Recv::Closed => break Err(RpcError::Closed),
+                Recv::Timeout => break Err(RpcError::Timeout),
                 Recv::SkippedFrame => self.skipped_frame = true,
                 Recv::Msg(msg) => {
-                    if msg.get("id") == Some(&json!(id)) && msg.get("method").is_none() {
-                        if let Some(err) = msg.get("error") {
-                            let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
-                            return Err(RpcError::Server(text.to_owned()));
-                        }
-                        return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                    if let Err(e) = self.queue(msg) {
+                        break Err(e);
                     }
-                    self.queue(msg)?;
                 }
             }
-        }
+        };
+        self.answers.remove(&id);
+        result
     }
 
     /// Sends a request and does not wait for the answer (`turn/interrupt`).
@@ -600,6 +615,18 @@ impl<T: Transport> Client<T> {
     }
 
     fn queue(&mut self, msg: Value) -> Result<(), RpcError> {
+        if msg.get("method").is_none() {
+            // An answer nobody waits for is dropped.
+            if let Some(slot) = msg.get("id").and_then(Value::as_u64).and_then(|id| self.answers.get_mut(&id)) {
+                *slot = Some(match msg.get("error") {
+                    Some(err) => Err(RpcError::Server(
+                        err.get("message").and_then(Value::as_str).unwrap_or("error").to_owned(),
+                    )),
+                    None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                });
+            }
+            return Ok(());
+        }
         if self.pending.len() >= 64 {
             self.pending.clear();
             return Err(RpcError::Io("pending notification limit reached".into()));

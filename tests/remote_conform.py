@@ -169,6 +169,10 @@ class MockModel:
 
     Serves `POST /v1/responses` as a server-sent-event stream of one assistant message and counts
     the requests it saw. Point a Codex at it with `provider_config(port)`.
+
+    Only that POST is a turn. Any other GET is a probe: it is answered and not counted. Everything
+    else (another method, a GET on the Responses route, a POST elsewhere) could change something on
+    a real model server, so it is kept in `unexpected` and `stop` fails the test.
     """
 
     def __init__(self, text: str = "pong", items: list | None = None):
@@ -176,6 +180,8 @@ class MockModel:
         self.text = text
         self.items = items or []
         self.requests: list[bytes] = []
+        self.unexpected: list[str] = []
+        self.connections = 0
         self.heads: list[bytes] = []  # the HTTP head of each entry of `requests`
         self.server = None
         self.port = 0
@@ -212,6 +218,7 @@ class MockModel:
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)
         self.loop.close()
+        assert not self.unexpected, f"requests a model server should not get: {self.unexpected}"
 
     @staticmethod
     async def _answer_listing(writer):
@@ -227,13 +234,21 @@ class MockModel:
         await writer.drain()
 
     async def _serve(self, reader, writer):
+        self.connections += 1
         try:
             head = await reader.readuntil(b"\r\n\r\n")
+            request = head.split(b"\r\n", 1)[0].decode("latin-1")
+            method, _, target = request.partition(" ")
+            path = target.split(" ")[0].split("?")[0]
+            responses = path == "/v1/responses" or path.startswith("/v1/responses/")
+            is_turn = method == "POST" and path == "/v1/responses"
+            if not is_turn and (method != "GET" or responses):
+                self.unexpected.append(request)
             if head.startswith(b"GET /v1/models"):
                 # The ragon launcher asks the node's model server which model it serves, then starts.
                 await self._answer_listing(writer)
                 return
-            if not head.startswith(b"POST "):
+            if not is_turn:
                 # The built ragon probes the node's model server (`/model_info`, `/metrics`, ...):
                 # not a turn, so it must not use up a scripted item or count as a request.
                 writer.write(
@@ -446,7 +461,7 @@ async def session_script(rpc: "Rpc", cwd: str) -> list:
     """The T4/T5 script: start, turn, list, read, resume, fork, archive, unarchive. Returns the transcript.
 
     The transcript is the normalized (method, response) pairs in order, then the methods of the
-    notifications seen, in order.
+    notifications seen, in order, then the statuses `thread/status/changed` gave each thread.
     """
     steps = []
     await rpc.initialize()
@@ -471,7 +486,20 @@ async def session_script(rpc: "Rpc", cwd: str) -> list:
     ):
         steps.append((method, await rpc.call(method, params)))
     notes = [m["method"] for d, m in rpc.log if d == "in" and "method" in m and "id" not in m]
-    return [steps, notes]
+    named = {
+        reply["result"]["thread"]["id"]: method
+        for method, reply in steps
+        if method in ("thread/start", "thread/fork")
+    }
+    statuses: dict[str, list] = {}
+    for direction, message in rpc.log:
+        if direction == "in" and message.get("method") == "thread/status/changed":
+            params = message["params"]
+            of_thread = statuses.setdefault(named.get(params["threadId"], "another thread"), [])
+            # Two runs of one server differ in how often it repeats a status, not in the statuses.
+            if not of_thread or of_thread[-1] != params["status"]:
+                of_thread.append(params["status"])
+    return [steps, notes, statuses]
 
 
 def first_difference(a, b, path: str = "") -> str | None:

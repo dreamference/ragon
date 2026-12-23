@@ -999,6 +999,7 @@
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._bring_back": 1,
+   "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._ask_holder": 1,
    "dreamference/node/move_primary.py::MovePrimary.Wire.carry": 1,
    "dreamference/node/node_adapter_sync.py::NodeAdapterSync.send": 1,
    "dreamference/node/node_admin_runtime.py::NodeAdminRuntime.resolve": 1,

@@ -60,6 +60,81 @@ const LEVEL_FIXED_AT_LAUNCH: bool = cfg!(target_os = "macos");
 /// The `-c` setting that takes the network away from the workspace-write sandbox.
 const NO_NETWORK_SETTING: &str = "sandbox_workspace_write.network_access=false";
 const NETWORK_KEY: &str = "sandbox_workspace_write.network_access";
+const NETWORK_TABLE: &str = "sandbox_workspace_write";
+
+/// The `key=value` of a `-c` written in one word, as clap takes it: `--config=k=v`, `-ck=v`, `-c=k=v`.
+fn attached_config(arg: &str) -> Option<&str> {
+    arg.strip_prefix("--config=")
+        .or_else(|| arg.strip_prefix("-c").map(|rest| rest.strip_prefix('=').unwrap_or(rest)))
+        .filter(|setting| !setting.is_empty())
+}
+
+/// The words Codex can read as options: those before the first `--`. After it clap takes every word
+/// as it is, and no option of a session takes a `--` as its value.
+pub(crate) fn options(user_args: &[String]) -> &[String] {
+    user_args.split(|arg| arg == "--").next().unwrap_or_default()
+}
+
+/// The `key=value` of every `-c` in `user_args`, in order.
+fn config_settings(user_args: &[String]) -> impl Iterator<Item = &str> {
+    let mut args = options(user_args).iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        loop {
+            match args.next()? {
+                "-c" | "--config" => return args.next(),
+                arg => {
+                    if let Some(setting) = attached_config(arg) {
+                        return Some(setting);
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// What `-c` settings leave in `sandbox_workspace_write.network_access`, applied in order as Codex
+/// applies them (`config/src/overrides.rs`): a table replaces the whole table before it. `None` is
+/// a key left to the configuration files, where Ragon writes `true` unless the user chose.
+fn network_after<'a>(settings: impl IntoIterator<Item = &'a str>) -> Option<toml::Value> {
+    let mut network = None;
+    for (key, value) in settings.into_iter().filter_map(|setting| setting.split_once('=')) {
+        let (key, value) = (key.trim(), value.trim());
+        let value = toml::from_str::<toml::Table>(&format!("v = {value}"))
+            .ok()
+            .and_then(|mut table| table.remove("v"))
+            .unwrap_or_else(|| toml::Value::String(value.to_string()));
+        if key == NETWORK_TABLE {
+            network = value.get("network_access").cloned();
+        } else if key == NETWORK_KEY {
+            network = Some(value);
+        } else if key.strip_prefix(NETWORK_KEY).is_some_and(|rest| rest.starts_with('.')) {
+            // A key below it makes it a table, which is no answer.
+            network = Some(toml::Value::Table(toml::Table::new()));
+        }
+    }
+    network
+}
+
+fn network_refusal() -> String {
+    format!(
+        "airgapped is on, and -c {NETWORK_KEY} would decide the sandbox's network instead. Leave it out, or run ragon airgapped default off ({ENV_VAR}=off for one run)."
+    )
+}
+
+/// The last look at a command line before Codex gets it: `settings` is the `-c` list clap makes of
+/// `args`. Where the launcher took the network away at launch, the list has to end that way, however
+/// it was written.
+pub fn check_final_settings(args: &[std::ffi::OsString], settings: &[String]) -> Result<(), String> {
+    if LEVEL_FIXED_AT_LAUNCH && resolve(None).level == Level::On { final_settings(args, settings) } else { Ok(()) }
+}
+
+fn final_settings(args: &[std::ffi::OsString], settings: &[String]) -> Result<(), String> {
+    let launched = args.windows(2).any(|pair| pair[0] == "-c" && pair[1] == NO_NETWORK_SETTING);
+    if launched && network_after(settings.iter().map(String::as_str)) != Some(toml::Value::Boolean(false)) {
+        return Err(network_refusal());
+    }
+    Ok(())
+}
 
 /// What enforces `on` here, for the status.
 fn enforced_line(fixed_at_launch: bool) -> String {
@@ -75,7 +150,8 @@ fn enforced_line(fixed_at_launch: bool) -> String {
 /// into Seatbelt's network denial for every workspace-write command; the read-only sandbox is given
 /// the network only below `on` (patch 0031 asks [`ragon_airgapped::read_only_network`] per command),
 /// and Full Access is refused by [`full_access_conflict`]. A `-c` of the same key from the user
-/// would decide instead, so it is refused rather than silently lost or obeyed.
+/// would decide instead, so it is refused rather than silently lost or obeyed; so is a table of it
+/// that does not say `network_access=false` itself.
 pub fn launch_overrides(user_args: &[String], level: Level) -> Result<Vec<String>, String> {
     launch_overrides_for(user_args, level, LEVEL_FIXED_AT_LAUNCH)
 }
@@ -84,17 +160,11 @@ fn launch_overrides_for(user_args: &[String], level: Level, fixed_at_launch: boo
     if !fixed_at_launch || level != Level::On {
         return Ok(Vec::new());
     }
-    let mut args = user_args.iter().map(String::as_str);
-    while let Some(arg) = args.next() {
-        let setting = match arg {
-            "-c" | "--config" => args.next(),
-            _ => arg.strip_prefix("--config="),
-        };
-        if setting.is_some_and(|text| text.split_once('=').is_some_and(|(key, _)| key.trim() == NETWORK_KEY)) {
-            return Err(format!(
-                "airgapped is on, and -c {NETWORK_KEY} would decide the sandbox's network instead. Leave it out, or run ragon airgapped default off ({ENV_VAR}=off for one run)."
-            ));
-        }
+    let typed_key = config_settings(user_args).any(|text| text.split_once('=').is_some_and(|(key, _)| key.trim() == NETWORK_KEY));
+    // A whole table replaces the launcher's key as well; one that says `false` itself changes nothing.
+    let network = network_after(std::iter::once(NO_NETWORK_SETTING).chain(config_settings(user_args)));
+    if typed_key || network != Some(toml::Value::Boolean(false)) {
+        return Err(network_refusal());
     }
     Ok(vec![NO_NETWORK_SETTING.to_string()])
 }
@@ -623,7 +693,7 @@ pub(crate) fn full_access_selected(user_args: &[String]) -> bool {
 fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) -> Option<String> {
     let mut profile: Option<String> = None;
     let mut cli_override: Option<(String, bool)> = None;
-    let mut args = user_args.iter().map(String::as_str);
+    let mut args = options(user_args).iter().map(String::as_str);
     while let Some(arg) = args.next() {
         let sandbox = match arg {
             "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => return Some(arg.to_string()),
@@ -642,6 +712,7 @@ fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) ->
             }
             _ => arg.strip_prefix("--sandbox=").or_else(|| {
                 arg.strip_prefix("-s")
+                    .map(|mode| mode.strip_prefix('=').unwrap_or(mode))
                     .filter(|mode| matches!(*mode, "read-only" | "workspace-write" | FULL_ACCESS_SANDBOX))
             }),
         };
@@ -651,7 +722,7 @@ fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) ->
         if let Some(name) = arg.strip_prefix("--profile=") {
             profile = Some(name.to_string());
         }
-        if let Some(found) = arg.strip_prefix("--config=").and_then(config_override) {
+        if let Some(found) = attached_config(arg).and_then(config_override) {
             cli_override = Some(found);
         }
     }
@@ -738,30 +809,11 @@ pub fn read_only_network_now() -> bool {
 /// decides, then the configuration files (a later layer before an earlier one). `layers` are as
 /// [`config_layers`] returns them.
 fn network_refused(user_args: &[String], layers: &[(String, toml::Table)]) -> bool {
-    let mut cli = None;
-    let mut args = user_args.iter().map(String::as_str);
-    while let Some(arg) = args.next() {
-        let setting = match arg {
-            "-c" | "--config" => args.next(),
-            _ => arg.strip_prefix("--config="),
-        };
-        if let Some(access) = setting.and_then(network_override) {
-            cli = Some(access);
-        }
-    }
+    let cli = network_after(config_settings(user_args)).and_then(|value| value.as_bool());
     let access = cli.or_else(|| {
         layers.iter().rev().find_map(|(_, table)| table.get("sandbox_workspace_write")?.get("network_access")?.as_bool())
     });
     access == Some(false)
-}
-
-/// The value of a `-c sandbox_workspace_write.network_access=<bool>`, if `text` is one.
-fn network_override(text: &str) -> Option<bool> {
-    let (key, value) = text.split_once('=')?;
-    if key.trim() != NETWORK_KEY {
-        return None;
-    }
-    toml::from_str::<toml::Table>(&format!("v = {value}")).ok()?.get("v")?.as_bool()
 }
 
 /// The configuration files Codex layers, lowest first: the system file, the user's, and the
@@ -812,7 +864,7 @@ const WINDOWS_SELECT: &str = "Choose the elevated sandbox: [windows] sandbox = \
 /// The Windows sandbox these arguments and configuration files select: `[windows] sandbox`, else
 /// the legacy features, each from the last layer that sets it, with `-c` overrides last.
 pub fn windows_sandbox_of(user_args: &[String], layers: &[(String, toml::Table)]) -> WindowsSandbox {
-    let overrides = crate::option_values(user_args, &["-c", "--config"]).filter_map(override_table);
+    let overrides = crate::option_values(options(user_args), &["-c", "--config"]).filter_map(override_table);
     let tables: Vec<toml::Table> = layers.iter().map(|(_, table)| table.clone()).chain(overrides).collect();
     let mut mode = None;
     let mut features = std::collections::BTreeMap::new();
@@ -1040,6 +1092,7 @@ pub fn install(registry: &mut ExtensionRegistryBuilder<codex_core::config::Confi
     crate::turn_trace_hooks::install(registry);
     crate::content_debug::install(registry);
     crate::loop_guard::install(registry);
+    crate::node_silence::install(registry);
     crate::approval_review::install(registry);
     #[cfg(unix)]
     crate::browser_turns::install(registry);
@@ -1265,12 +1318,57 @@ mod tests {
             args(&["-c", "sandbox_workspace_write.network_access=true"]),
             args(&["--config", "sandbox_workspace_write.network_access = true"]),
             args(&["--config=sandbox_workspace_write.network_access=false"]),
+            args(&["-csandbox_workspace_write.network_access=true"]),
+            args(&["exec", "-c=sandbox_workspace_write.network_access=true"]),
+            args(&["-c", "sandbox_workspace_write={network_access=true}"]),
+            // Without the key, the `true` Ragon writes to config.toml would show through.
+            args(&["-csandbox_workspace_write={writable_roots=[]}"]),
+            args(&["-c", "sandbox_workspace_write={network_access=\"false\"}"]),
+            args(&["-c", "sandbox_workspace_write={network_access=false"]),
+            args(&["-c", "sandbox_workspace_write={network_access=false}", "exec", "-c", "sandbox_workspace_write={}"]),
+            args(&["-c", "sandbox_workspace_write.network_access.x=1"]),
+            args(&["exec", "-csandbox_workspace_write.network_access=true", "--", "hi"]),
         ] {
             let refusal = launch_overrides_for(&user, Level::On, true).unwrap_err();
             assert!(refusal.contains("airgapped is on") && refusal.contains(NETWORK_KEY));
         }
         // Another `-c` is no conflict.
-        assert!(launch_overrides_for(&args(&["-c", "model=x"]), Level::On, true).is_ok());
+        for user in [
+            args(&["-c", "model=x"]),
+            args(&["-c", "sandbox_workspace_write.writable_roots=[]"]),
+            // A table that leaves the network off itself.
+            args(&["-c", "sandbox_workspace_write={network_access=false,writable_roots=[]}", "exec", "-s", "workspace-write", "hi"]),
+            // A prompt after `--` is no option, whatever it looks like.
+            args(&["exec", "--", "-csandbox_workspace_write.network_access=false"]),
+            args(&["exec", "--", "-c", "sandbox_workspace_write.network_access=true"]),
+        ] {
+            assert!(launch_overrides_for(&user, Level::On, true).is_ok(), "{user:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_codex_gets_ends_with_the_network_off() {
+        let line: Vec<std::ffi::OsString> = ["ragon", "-c", NO_NETWORK_SETTING, "exec", "hi"].iter().map(Into::into).collect();
+        let check = |settings: &[&str]| final_settings(&line, &settings.iter().map(|text| text.to_string()).collect::<Vec<_>>());
+        for settings in [
+            &[NO_NETWORK_SETTING][..],
+            &[NO_NETWORK_SETTING, "model=x"],
+            &[NO_NETWORK_SETTING, "sandbox_workspace_write={network_access=false}"],
+        ] {
+            assert_eq!(check(settings), Ok(()), "{settings:?}");
+        }
+        for settings in [
+            // Any list that does not end with the key at `false`.
+            &[][..],
+            &["model=x"],
+            &[NO_NETWORK_SETTING, "sandbox_workspace_write.network_access=true"],
+            &[NO_NETWORK_SETTING, "sandbox_workspace_write={writable_roots=[]}"],
+            &[NO_NETWORK_SETTING, "sandbox_workspace_write=1"],
+        ] {
+            assert_eq!(check(settings), Err(network_refusal()), "{settings:?}");
+        }
+        // A command the launcher gave no setting to is not its business.
+        assert_eq!(final_settings(&["ragon".into(), "mcp".into()], &[]), Ok(()));
     }
 
     #[test]
@@ -1318,6 +1416,9 @@ mod tests {
         // The command line beats the files, and its last word counts.
         assert!(network_refused(&args(&["-c", "sandbox_workspace_write.network_access=false"]), &allowed));
         assert!(network_refused(&args(&["--config=sandbox_workspace_write.network_access = false"]), &layers(&[])));
+        assert!(network_refused(&args(&["-csandbox_workspace_write.network_access=false"]), &layers(&[])));
+        assert!(network_refused(&args(&["-c", "sandbox_workspace_write={network_access=false}"]), &allowed));
+        assert!(network_refused(&args(&["exec", "--", "-csandbox_workspace_write.network_access=true"]), &refused));
         assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &refused));
         assert!(!network_refused(
             &args(&["-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.network_access=true"]),
@@ -1413,7 +1514,12 @@ mod tests {
         assert_eq!(full_access_source(&args(&["-sdanger-full-access"]), &none).as_deref(), Some("--sandbox danger-full-access"));
         assert_eq!(full_access_source(&args(&["-c", "sandbox_mode=danger-full-access"]), &none).as_deref(), Some("-c sandbox_mode=danger-full-access"));
         assert_eq!(full_access_source(&args(&["--config=default_permissions=\":danger-full-access\""]), &none).as_deref(), Some("-c default_permissions=\":danger-full-access\""));
+        assert!(full_access_source(&args(&["-csandbox_mode=danger-full-access"]), &none).is_some());
+        assert!(full_access_source(&args(&["exec", "-c=sandbox_mode=danger-full-access"]), &none).is_some());
+        assert!(full_access_source(&args(&["-s=danger-full-access"]), &none).is_some());
         assert_eq!(full_access_source(&args(&["-c", "model=x"]), &none), None);
+        assert_eq!(full_access_source(&args(&["exec", "--", "-sdanger-full-access"]), &none), None);
+        assert_eq!(full_access_source(&args(&["exec", "--", "--yolo"]), &none), None);
 
         let user = layers(&[("user.toml", "sandbox_mode = \"danger-full-access\"\n")]);
         assert_eq!(full_access_source(&args(&[]), &user).as_deref(), Some("sandbox_mode in user.toml"));

@@ -66,6 +66,8 @@ PASSED = {**SERVED, "primary": SERVED["build"]}
 class Engine:
     """An engine: it lists its model, tells its load, and answers model requests."""
 
+    ROOM = 1000  # tokens
+
     def __init__(self, model="m", cap=2):
         self.model, self.cap = model, cap
         self.heads, self.bodies = [], []
@@ -93,14 +95,16 @@ class Engine:
                 self.wfile.write(body)
 
             def do_GET(self):
-                row = {"id": engine.model, "owned_by": "ragon-engine", "max_model_len": 1000}
+                row = {"id": engine.model, "owned_by": "ragon-engine", "max_model_len": engine.ROOM}
                 if self.path == "/v1/models":
                     self.reply(200, json.dumps({"data": [row]}).encode())
                 elif self.path == "/metrics":
                     text = f"sglang:num_running_reqs {engine.load}\nragon:batch {engine.cap}\n"
                     self.reply(200, text.encode(), "text/plain")
                 else:
-                    self.reply(404, b"{}")
+                    # As the real engine answers a route it does not have.
+                    error = {"message": f"no route for GET {self.path}", "type": "not_found"}
+                    self.reply(404, json.dumps({"error": error}).encode())
 
             def do_POST(self):
                 engine.heads.append((self.raw_requestline + bytes(self.headers)).decode("latin-1"))

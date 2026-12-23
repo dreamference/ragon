@@ -1,6 +1,5 @@
 //! The program `ragon-rescue` on a test install (case B8, tracker #1252): how it finds an installation
-//! without the launcher, whose switch counts, and what the set-up leaves for it. On Linux it reads the
-//! Mac layout.
+//! without the launcher, whose switch counts, and what the set-up leaves for it.
 
 mod support;
 

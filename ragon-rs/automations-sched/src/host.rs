@@ -62,6 +62,21 @@ pub fn machine_name(home: &Path) -> String {
     std::fs::read_to_string(home.join(".config/dreamference/node-id")).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).unwrap_or_else(|| "local".to_string())
 }
 
+/// Why a node of `primary` starts no automation and takes no new one.
+pub fn node_refusal(primary: &str) -> String {
+    format!("an automation cannot run on a node: nodes only compute the model, and automations run on the primary, {primary}, or on your own computer; create it there")
+}
+
+/// The id of the primary this machine is a node of (`primary` in its `node-advertise.json`). None on
+/// a user's own computer, on the primary and when the file cannot be read.
+pub fn primary_of_node(home: &Path) -> Option<String> {
+    std::fs::read(home.join(".config/dreamference/node-advertise.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|role| role["primary"].as_str().map(|primary| primary.trim().to_string()))
+        .filter(|primary| !primary.is_empty())
+}
+
 /// The IANA zone of the machine, `UTC` when it cannot be read.
 pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
@@ -745,7 +760,12 @@ impl Machine for HostMachine {
         file.cwds.iter().find(|cwd| !Path::new(cwd).is_dir()).map(|cwd| format!("project not found: {cwd}"))
     }
 
+    /// A node starts no new run. Its Night Shift window still works off the tasks it already holds.
     fn launch_blocker(&self, file: &AutomationFile, sidecar: &Sidecar) -> Option<String> {
+        let window = sidecar.is_night() && sidecar.role != Some(NightRole::Template);
+        if !window && let Some(primary) = primary_of_node(&self.home) {
+            return Some(node_refusal(&primary));
+        }
         if file.kind == AutomationKind::Heartbeat {
             return self.heartbeat_blocker(file, sidecar);
         }

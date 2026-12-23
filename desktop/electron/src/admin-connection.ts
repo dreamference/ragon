@@ -1,6 +1,7 @@
 // The desktop's Admin grant lives only in Electron main. The launcher owns the ordinary account
 // and reports the gate and verified node id used for sign-in. Reuse that binding and its pin.
 
+import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "smol-toml";
@@ -14,11 +15,28 @@ const WEB_PORT = /^\d{2,5}$/.test(process.env.RAGON_E2E_ADMIN_WEB_PORT ?? "") ? 
 const RAGON_CLAIM = "https://ragon.dev/auth";
 const ROLE_CLAIM = "https://api.openai.com/auth";
 
+/**
+ * What the password asked for on the Admin page came to: the page says which, never the server's words.
+ * `seconds`: how long the server checks no other password, 0 for not at all.
+ */
+export type AdminSignInResult = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
+
+/** "unknown": the node did not say whether the account has a password, so nothing is asked for. */
+export type AdminWants = "password" | "company" | "unknown" | null;
+
+/**
+ * One look at the launcher's files. `binding` stands for the node, account and session it found, an
+ * opaque value made anew in each run of the app; the page hands it back with the password, which goes
+ * nowhere else. `account` and `node` are the names of that same account and node, for the page to show.
+ */
+export type AdminState = { wants: null } | { wants: Exclude<AdminWants, null>; binding: string; account: string; node: string };
+
 interface Claims {
   aud?: string;
+  exp?: number;
   sub?: string;
   preferred_username?: string;
-  [RAGON_CLAIM]?: { org?: string; sid?: number };
+  [RAGON_CLAIM]?: { org?: string; sid?: number; primary_name?: string };
   [ROLE_CLAIM]?: { chatgpt_plan_type?: string };
 }
 
@@ -71,11 +89,18 @@ interface Primary {
   accountSession: number;
 }
 
-function readPrimary(home: string, localHome: string, gate: URL, nodeId: string): Primary | null {
+/** The primary with what only one question needs of the same read: the launcher's bearer and the node's name. */
+interface Snapshot extends Primary {
+  bearer: string;
+  nodeName: string;
+}
+
+function readPrimary(home: string, localHome: string, gate: URL, nodeId: string): Snapshot | null {
   try {
     const auth = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
     if (auth.version !== 2 || auth.active !== nodeId) return null;
-    const identity = claims(auth.entries?.[nodeId]?.tokens?.access_token);
+    const bearer = auth.entries?.[nodeId]?.tokens?.access_token;
+    const identity = claims(bearer);
     const account = identity?.[RAGON_CLAIM];
     if (account?.org !== nodeId || typeof account.sid !== "number" || typeof identity?.sub !== "string" ||
         typeof identity.preferred_username !== "string" || identity[ROLE_CLAIM]?.chatgpt_plan_type !== "admin") return null;
@@ -88,7 +113,10 @@ function readPrimary(home: string, localHome: string, gate: URL, nodeId: string)
     const web = new URL(gate);
     web.protocol = "https:";
     web.port = WEB_PORT;
-    return { gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid };
+    return {
+      gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid,
+      bearer, nodeName: account.primary_name || gate.hostname,
+    };
   } catch {
     return null;
   }
@@ -102,6 +130,7 @@ function samePrimary(left: Primary, right: Primary | null): boolean {
 export class AdminSession {
   private current: { primary: Primary; target: AdminTarget } | null = null;
   private generation = 0;
+  private readonly bindingKey = randomBytes(32);
 
   constructor(
     private readonly home: () => string | null,
@@ -132,11 +161,86 @@ export class AdminSession {
     const primary = readPrimary(home, this.localHome, gate, nodeId);
     if (!primary || primary.user !== result.username) return result;
 
+    // After a temporary password was replaced, the node knows only the new one.
+    await this.webGrant(primary, home, newPassword ?? password, generation);
+    return result;
+  }
+
+  /**
+   * What Admin lacks when the app holds an administrator's sign-in on a pinned primary but no grant:
+   * the password, not typed in this run (a restart, or a sign-in in the terminal), or nothing the
+   * person could type ("company"). Null when it lacks something else.
+   */
+  async state(): Promise<AdminState> {
+    const asked = (await this.target()) ? null : this.signedInPrimary();
+    if (!asked) return { wants: null };
+    const wants = await this.signInMethod(asked);
+    // The launcher may have changed its files while the node answered: then the answer is about nobody signed in now.
+    const now = this.signedInPrimary();
+    const same = samePrimary(asked, now) && asked.bearer === now?.bearer && asked.nodeName === now.nodeName;
+    return { wants: same ? wants : "unknown", binding: this.binding(asked), account: asked.user, node: asked.nodeName };
+  }
+
+  /** The same value for as long as the node, its pin, the account and its session stay the same. */
+  private binding(primary: Primary): string {
+    const { gate, url, nodeId, ca, user, subject, accountSession } = primary;
+    return createHmac("sha256", this.bindingKey).update(JSON.stringify([gate, url, nodeId, ca, user, subject, accountSession])).digest("hex");
+  }
+
+  /** What the node says the account signs in with. Only its 200 answer says anything. */
+  private async signInMethod(primary: Snapshot): Promise<"password" | "company" | "unknown"> {
+    try {
+      const url = new URL("/ragon/v1/users/me/sign-in-methods", primary.gate);
+      // The gate answers TLS on the same port where the launcher may use loopback HTTP.
+      url.protocol = "https:";
+      const reply = await this.transport({
+        url: url.href, method: "GET", ca: primary.ca, body: null,
+        headers: { Authorization: `Bearer ${primary.bearer}`, Accept: "application/json" },
+      });
+      if (reply.status !== 200) return "unknown";
+      const methods = JSON.parse(reply.body);
+      if (methods?.password === true) return "password";
+      return methods?.password === false && typeof methods.company === "object" && methods.company !== null ? "company" : "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+
+  /**
+   * Admin's own grant for the account that is signed in already; the ordinary sign-in stays as it is.
+   * `binding` is the one `state` gave with the question: when another node, account or session is
+   * active by now, the password was typed for that one and is not sent.
+   */
+  async adminSignIn(password: string, binding: string): Promise<AdminSignInResult> {
+    const generation = ++this.generation;
+    const home = this.home();
+    const primary = this.signedInPrimary();
+    if (!home || !primary) return { ok: false, reason: "unreachable" };
+    if (this.binding(primary) !== binding) return { ok: false, reason: "changed" };
+    return this.webGrant(primary, home, password, generation);
+  }
+
+  /** The primary and the administrator the launcher's own files name now. */
+  private signedInPrimary(): Snapshot | null {
+    const home = this.home();
+    const gate = issuerGate(configuredGate(home) ?? undefined);
+    if (!home || !gate) return null;
+    try {
+      const { active } = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
+      if (typeof active !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(active)) return null;
+      return readPrimary(home, this.localHome, gate, active);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The web password grant, over the primary's pin. It is kept in memory only, and not when a later call or sign-out overtook it. */
+  private async webGrant(primary: Primary, home: string, password: string, generation: number): Promise<AdminSignInResult> {
     try {
       // The app-server already handled account creation. This is the existing web password grant.
       // `/api/auth/login` is not an Admin route: `ragon web` accepts only the node's own http(s)
       // origin there (auth.rs `origin_ok`), so the sign-in names the node's origin, not `app://-`.
-      const body = JSON.stringify({ username, password: newPassword ?? password });
+      const body = JSON.stringify({ username: primary.user, password });
       const reply = await this.transport({
         url: new URL("/api/auth/login", primary.url).href,
         method: "POST",
@@ -144,18 +248,24 @@ export class AdminSession {
         headers: { Origin: new URL(primary.url).origin, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
         body,
       });
+      // Every wrong password comes back with a wait: 1, 2, 4 ... seconds, 15 minutes at the tenth. Until it is
+      // over the accounts service refuses the right one as well. From a minute on it is a lock to the person.
+      const seconds = Number(reply.headers?.["retry-after"]) || 0;
+      if (reply.status === 429) return { ok: false, reason: "limited", seconds: seconds || 60 };
+      if ([400, 401, 403].includes(reply.status)) return { ok: false, reason: seconds < 60 ? "password" : "limited", seconds };
       if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
-          !samePrimary(primary, this.readPrimary(primary))) return result;
+          !samePrimary(primary, this.readPrimary(primary))) return { ok: false, reason: "unreachable" };
       const token = JSON.parse(reply.body)?.access_token;
       const grant = claims(token);
       if (grant?.aud === "ragon-web" && grant.sub === primary.subject &&
           grant[RAGON_CLAIM]?.org === primary.nodeId && grant[ROLE_CLAIM]?.chatgpt_plan_type === "admin") {
         this.current = { primary, target: { url: primary.url, nodeId: primary.nodeId, token } };
+        return { ok: true };
       }
     } catch {
       // Leave Admin disconnected if the pinned web grant is unavailable.
     }
-    return result;
+    return { ok: false, reason: "unreachable" };
   }
 
   private readPrimary(primary: Primary): Primary | null {
@@ -165,6 +275,9 @@ export class AdminSession {
   }
 
   async target(): Promise<AdminTarget | null> {
+    const ends = this.current && claims(this.current.target.token)?.exp;
+    // A grant that ran out opens nothing: Admin asks for the password again.
+    if (typeof ends === "number" && ends * 1000 <= Date.now()) this.current = null;
     if (this.current && !samePrimary(this.current.primary, this.readPrimary(this.current.primary))) this.clear();
     return this.current?.target ?? null;
   }

@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "अ‍ॅडमिन अनलॉक करा",
   "admin.shell.en.idleUnlocking": "अनलॉक होत आहे…",
   "admin.shell.en.idleUnlockFailed": "पासवर्ड स्वीकारला गेला नाही.",
+  "admin.shell.en.companyAccount": "कंपनी खात्यांसाठी अ‍ॅपमध्ये अ‍ॅडमिन अजून उघडत नाही.",
   "admin.shell.unavailableArea.title": "विभाग अनुपलब्ध",
   "admin.shell.unavailableArea.offline": "निवडलेला नोड ऑफलाइन आहे.",
   "admin.shell.unavailableArea.reconnect": "पुढे जाण्यासाठी नोड पुन्हा ऑनलाइन आणा किंवा दुसरे लक्ष्य निवडा.",
