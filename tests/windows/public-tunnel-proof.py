@@ -10,7 +10,7 @@ two public ports only. Behind the tunnel stand-in listeners take the place of `r
 not serve the public page on Windows (`RestartPermit` in ragon-rs/web/src/public_restart.rs), so
 no page is requested here.
 
-It makes and removes a real service and edits the hosts file: only for a machine that is thrown away.
+It makes and removes a real service, stops the machine's own sshd and edits the hosts file: only for a machine that is thrown away.
 """
 
 import asyncio
@@ -140,6 +140,13 @@ async def relay_port_open() -> bool:
     return True
 
 
+def free_ssh_port() -> None:
+    """The hosted image runs an sshd of its own on the port the service dials."""
+    if "RUNNING" not in run("sc.exe", "query", "sshd").stdout:
+        return
+    check(run("net.exe", "stop", "sshd").returncode == 0, "the machine's own sshd is stopped")
+
+
 async def prove(work: Path) -> None:
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     keys = work / "authorized_keys"
@@ -196,6 +203,7 @@ def main() -> None:
     SETTINGS.write_text("[features]\npublic_web = true\n")
     hosts = HOSTS.read_bytes()
     HOSTS.write_bytes(hosts + f"\r\n{LOOPBACK} {RELAY}\r\n".encode())
+    free_ssh_port()
     try:
         asyncio.run(prove(Path(tempfile.mkdtemp())))
     finally:
