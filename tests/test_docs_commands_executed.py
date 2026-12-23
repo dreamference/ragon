@@ -2,7 +2,7 @@
 
 `test_docs_commands.py` and `test_terminal_commands_doc.py` read command names as text; the
 `ragon ...` lines are run against the launcher by `test_docs_commands_run.py`. This file runs
-what those leave alone, with no stand-in:
+what those leave alone, with no stand-in (the README counts as a page of the docs):
 
 * every `install.sh ... | bash -s -- ARGS` line in docs/: the real `install.sh` parses ARGS (a
   trailing `--help` stops it before any change), so a flag the page shows but the installer
@@ -26,19 +26,20 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
+README = ROOT / "README.md"
 DOWNLOAD = "releases/latest/download/"
 
 
 def _doc_lines():
-    """(path, line) for every non-comment line of a fenced code block under docs/."""
-    for md in sorted(DOCS.rglob("*.md")):
+    """(path, line) for every non-comment line of a fenced code block in README.md and under docs/."""
+    for md in [README, *sorted(DOCS.rglob("*.md"))]:
         in_fence = False
         for raw in md.read_text(encoding="utf-8").splitlines():
             if raw.lstrip().startswith("```"):
                 in_fence = not in_fence
                 continue
             if in_fence and raw.strip() and not raw.lstrip().startswith("#"):
-                yield md.relative_to(ROOT), raw.strip().lstrip("$ ").strip()
+                yield Path(os.path.relpath(md, ROOT)), raw.strip().lstrip("$ ").strip()
 
 
 def _install_lines():
@@ -70,6 +71,18 @@ def test_the_docs_show_install_commands():
     # A parser that matches nothing would make the checks below pass on nothing.
     assert len(_install_lines()) >= 6
     assert len(_script_lines()) >= 8
+    assert "README.md" in {page for page, *_rest in _install_lines()}
+
+
+def test_a_wrong_install_flag_in_the_readme_is_caught(tmp_path, monkeypatch):
+    copy = tmp_path / "README.md"
+    text = README.read_text(encoding="utf-8")
+    assert "bash -s -- --role node\n" in text
+    copy.write_text(text.replace("--role node\n", "--role node --no-such-flag\n"), encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "README", copy)
+    (wrong,) = (item for item in _install_lines() if "--no-such-flag" in item[3])
+    with pytest.raises(AssertionError, match="no-such-flag"):
+        test_documented_install_line_is_accepted_by_install_sh(tmp_path, *wrong)
 
 
 @pytest.mark.parametrize(
