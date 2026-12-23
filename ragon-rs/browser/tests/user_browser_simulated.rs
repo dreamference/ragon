@@ -617,8 +617,16 @@ fn status_and_the_session_agree_on_a_snap_browser() {
     assert_eq!(report.selection.browser.as_deref(), Some("Chromium (snap)"));
 
     // Nothing answers at the endpoint: the session falls back, and `--test-attach` says the same.
-    // Port 1: no test beside this one can be given it, so the connection is refused.
-    std::fs::write(root.join("DevToolsActivePort"), "1\n/devtools/browser/gone\n").unwrap();
+    // The port is bound but never listening: refused, and no test beside this one can be given it.
+    let held = {
+        use rustix::net::{AddressFamily, SocketType, bind, socket};
+        let held = socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
+        bind(&held, &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        held
+    };
+    let closed = std::net::SocketAddr::try_from(rustix::net::getsockname(&held).unwrap()).unwrap().port();
+    let endpoint = format!("{closed}\n/devtools/browser/gone\n");
+    std::fs::write(root.join("DevToolsActivePort"), endpoint).unwrap();
     let (chosen, attached) = session();
     assert_eq!(chosen.unwrap_err().to_string(), "clean");
     assert_eq!(attached, Err("confined browser".to_owned()));
