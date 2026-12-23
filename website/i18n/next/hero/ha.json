@@ -1,10 +1,12 @@
 {
-  "hero.title": "Daidai da Anthropic da OpenAI a kan na'urorin da ka mallaka. Yana aiki cikakke tare da Claude da Codex.",
+  "hero.title": "Daidai da Anthropic da OpenAI a kan na'urorin da ka mallaka.",
   "hero.lede": "Babu abin da ke fita daga na'urar.",
   "hero.install": "Shigar",
   "hero.docs": "Takardu",
   "hero.demo_pill": "Demo kai tsaye",
   "hero.requirements": "Duba ko kwamfutarka za ta iya gudanar da Ragon",
   "hero.intro": "Ragon yana gudanar da AI a na'urarka, ba tare da asusun gajimare ba.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.label": "Injin AI na gida, shirye don amfani nan take. Yana aiki cikakke tare da Claude da Codex.",
+  "hero.platforms": "Yana aiki gaba ɗaya a kan DGX Spark ɗinka, Mac mai Apple silicon ko PC mai AMD Ryzen AI Max."
 }

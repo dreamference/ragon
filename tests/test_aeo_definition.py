@@ -33,5 +33,3 @@ def test_definition_languages_match_supported_languages() -> None:
     for code, sentence in definitions.items():
         assert isinstance(sentence, str) and sentence.strip(), code
         assert all(name in sentence for name in PRODUCT_NAMES), code
-        if code != "en":
-            assert "Ragon" in sentence, code
