@@ -89,7 +89,9 @@ class Client:
 
 
 @contextmanager
-def signin_world(base: Path, throttle_clock: Callable[[], float] | None = None) -> Iterator[dict]:
+def signin_world(
+    node: str, base: Path, throttle_clock: Callable[[], float] | None = None
+) -> Iterator[dict]:
     """The real accounts service and the real web server; the clock drives the shared password lock."""
     store = AccountsStore(base / "accounts.db", "node-a", throttle_clock=throttle_clock)
     store.create_user("t-fixture-owner", password())
@@ -100,7 +102,7 @@ def signin_world(base: Path, throttle_clock: Callable[[], float] | None = None) 
     log = base / "web.log"
     lan = own_lan_address()
     try:
-        args = [NODE, "0", f"127.0.0.1:{httpd.server_address[1]}", str(base / "node")]
+        args = [node, "0", f"127.0.0.1:{httpd.server_address[1]}", str(base / "node")]
         with (
             log.open("w") as stderr,
             subprocess.Popen(
@@ -126,19 +128,20 @@ def signin_world(base: Path, throttle_clock: Callable[[], float] | None = None) 
 
 
 @pytest.fixture
-def world(tmp_path):
-    with signin_world(tmp_path / "web-signin") as started:
+def world(tmp_path, built_example):
+    with signin_world(built_example(NODE), tmp_path / "web-signin") as started:
         yield started
 
 
 @pytest.fixture
-def throttled_world(tmp_path, monkeypatch):
+def throttled_world(tmp_path, monkeypatch, built_example):
     """The same with `[accounts] shared_throttle` on and a clock the test moves."""
     config = tmp_path / "config.toml"
     config.write_text("[accounts]\nshared_throttle = true\n")
     monkeypatch.setattr(ConfigPathResolver, "user_path", lambda: config)
     now = [1_000_000.0]
-    with signin_world(tmp_path / "web-signin", lambda: now[0]) as started:
+    base = tmp_path / "web-signin"
+    with signin_world(built_example(NODE), base, lambda: now[0]) as started:
         yield {**started, "clock": now}
 
 
