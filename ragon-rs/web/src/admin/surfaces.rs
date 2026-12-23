@@ -420,7 +420,17 @@ async fn refresh_browser(server: &Arc<Server>, headers: &HeaderMap, refresh: &st
     let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
     let (status, told) = server.login.browser_answered(renewal, status.as_u16(), parsed).await;
     match accounts_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wait, told) {
-        Ok((_, set)) => no_store(answer(StatusCode::OK, credential_set(&set))),
+        Ok((_, set)) => {
+            let mut response = no_store(answer(StatusCode::OK, credential_set(&set)));
+            // A page renews only what it stored. So this device sign-in is the one the browser kept, and
+            // the older ones, which open nothing any more, go now.
+            let renewed = set.get("access_token").and_then(Value::as_str).and_then(crate::app_session::session_of);
+            let held: Vec<u64> = server::browser_cookies(headers).into_iter().map(|(session, _)| session).collect();
+            if let Some(renewed) = renewed.filter(|renewed| held.contains(renewed)) {
+                server::delete_browser_cookies(&mut response, held.into_iter().filter(|session| *session < renewed));
+            }
+            response
+        }
         Err(refused) => refused,
     }
 }
@@ -557,10 +567,8 @@ pub(super) async fn pre_admit(
                         if let Ok(value) = HeaderValue::from_str(&value) {
                             response.headers_mut().insert(header::SET_COOKIE, value);
                         }
-                        // The sign-in this browser has now stays until the page has stored the new one; the
-                        // ones before it opened nothing any more.
-                        let before = server::browser_cookies(&head.headers).into_iter().skip(1).map(|(of, _)| of);
-                        server::delete_browser_cookies(&mut response, before);
+                        // The cookies there now stay: which sign-in the page stores is not settled yet
+                        // (`refresh_browser`).
                     }
                     response
                 }
@@ -660,21 +668,22 @@ pub(super) async fn pre_admit(
                     "Unexpected query string.",
                 );
             }
-            if let Some(response) = server::browser_logout(server, &head.headers, None).await {
-                return response;
-            }
-            match server.sign_out(&head.headers).await {
-                Ok(true) => no_store(answer(
-                    StatusCode::OK,
-                    json!({ "state": "signed_out", "ok": true, "newer": server::newer_browsers(&head.headers) }),
-                )),
-                Ok(false) => err(
+            let (signed_out, ended) = server::sign_out(server, &head.headers).await;
+            let newer = server::newer_browsers(&head.headers);
+            let mut response = match signed_out {
+                Ok(true) => no_store(answer(StatusCode::OK, json!({ "state": "signed_out", "ok": true, "newer": newer }))),
+                Ok(false) => no_store(answer(
                     StatusCode::UNAUTHORIZED,
-                    "invalid_token",
-                    "Invalid access token.",
-                ),
+                    json!({
+                        "error": { "code": "invalid_token", "message": "Invalid access token." },
+                        "error_description": "Invalid access token.",
+                        "newer": newer,
+                    }),
+                )),
                 Err(reason) => accounts_unavailable(&reason),
-            }
+            };
+            server::delete_browser_cookies(&mut response, ended);
+            response
         }
         "approveDevice" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))

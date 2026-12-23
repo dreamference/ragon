@@ -138,3 +138,48 @@ def test_a_sign_out_while_another_tab_renews_ends_the_renewed_sign_in():
     steps = [["a", "signOut"], ["renew"], ["answer", "a", "session"]]
     out = run("plain", steps, stored=6)
     assert (out["held"], out["node"]) == (None, None)
+
+
+@pytest.mark.parametrize("kept", ["a", "b", "c"])
+def test_the_sign_in_that_three_tabs_agreed_on_keeps_its_cookie(kept):
+    numbers = {"a": 6, "b": 7, "c": 8}
+    order = [kept, *(tab for tab in numbers if tab != kept)]
+    steps = [[tab, "submit"] for tab in numbers] + [["answer", tab, "logins"] for tab in order]
+    out = run("device", steps, numbers=list(numbers.values()), older=[4, 5])
+    assert (out["held"], out["cookies"][-1]) == (numbers[kept], numbers[kept])
+    # The older cookies stay until the stored sign-in shows itself; its sign-out ends them too.
+    out = run("device", [*steps, ["a", "signOut"]], numbers=list(numbers.values()), older=[4, 5])
+    assert (out["held"], out["cookies"], out["alive"]) == (None, [], [])
+
+
+@pytest.mark.parametrize("sent", ["before", "after"])
+def test_a_failed_second_sign_out_leaves_the_first_one_standing(sent):
+    # Tab a's answer is on its way when the click in tab b fails.
+    clicks = [["a", "signOut"], ["b", "signOut"]]
+    steps = (
+        [["c", "submit"], *clicks]
+        if sent == "before"
+        else [clicks[0], ["c", "submit"], *clicks[1:]]
+    )
+    steps += [["answer", "c", "logins"], ["answer", "a", "session"]]
+    out = run("plain", steps, stored=6, numbers=[7], fail=["ok", "offline"])
+    assert out["said"]["b"] == FAILED
+    if sent == "before":
+        assert (out["held"], out["node"], 7 in out["alive"]) == (None, None, False)
+    else:
+        assert (out["held"], out["node"]) == (7, 7), "sent after the click that stands"
+
+
+@pytest.mark.parametrize("failed", [502, "offline", "lost"])
+@pytest.mark.parametrize("request_", ["fail", "failDrop"])
+def test_the_next_try_ends_what_a_failed_sign_out_left(failed, request_):
+    once = run("device", [["a", "signOut"]], stored=6, abandoned=7, **{request_: [failed]})
+    assert (once["said"]["a"], once["held"], once["left"]["a"]) == (FAILED, 6, [])
+    again = [["a", "signOut"], ["a", "signOut"]]
+    out = run("device", again, stored=6, abandoned=7, **{request_: [failed]})
+    assert (out["held"], out["cookies"], out["alive"], out["left"]["a"]) == (None, [], [], ["/"])
+
+
+def test_a_plain_sign_out_ends_the_older_cookies_and_the_nodes_session():
+    out = run("plain", [["a", "signOut"]], stored=6, older=[4])
+    assert (out["said"]["a"], out["cookies"], out["node"]) == ("Signed out.", [], None)
