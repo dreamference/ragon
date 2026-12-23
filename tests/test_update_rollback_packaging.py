@@ -6,7 +6,6 @@ that reached a Mac unsigned would not run there. No Linux release carries it (#2
 
 import gzip
 import importlib.util
-import os
 import re
 import subprocess
 import sys
@@ -117,7 +116,7 @@ def test_a_windows_client_is_not_packaged_without_it(tmp_path, monkeypatch):
     monkeypatch.setattr(package, "EXE_SUFFIX", ".exe")
     builder = package.CodexBrandedBuilder
     monkeypatch.setattr(builder, "host_target", classmethod(lambda cls: target))
-    ragon = os.path.join(folder, "ragon.exe")
+    ragon = str(Path(folder) / "ragon.exe")
     monkeypatch.setattr(builder, "executable_path", classmethod(lambda cls: ragon))
     monkeypatch.setattr(sys, "argv", ["package_ragon.py", str(tmp_path / "out")])
     with pytest.raises(SystemExit, match=RESCUE):
