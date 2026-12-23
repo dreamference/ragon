@@ -186,6 +186,26 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 Running and steering sessions on your nodes from another computer is coming; see
 [Sessions on other nodes](remote-sessions.md).
 
+**Voice in shared remote sessions** is off until you name a realtime provider that runs on the
+primary itself. Set both values in your own configuration file on the primary,
+`~/.config/dreamference/config.toml`:
+
+```toml
+[features]
+remote_sessions = true
+
+[remote_sessions]
+realtime_port = 8166
+```
+
+`realtime_port` is the port on which the provider listens on `127.0.0.1` (8166 is only an example;
+Ragon does not start a provider). The same setting in a project's `dreamference.toml` or on a secondary
+node has no effect. The port is read when the server starts, so after a change run
+`ragon server stop` and then `ragon server start` on the primary. This also restarts the shared session
+server, which ends the sessions it holds. A value that is not a port number (1 to 65535, without
+quotes) leaves voice off; `ragon server start` then prints a line with the wrong value, and the client
+shows "Remote realtime is disabled".
+
 ## What if it does not work?
 
 - **`ragon node remote join` finds no DGX Spark:** the code is for a computer on

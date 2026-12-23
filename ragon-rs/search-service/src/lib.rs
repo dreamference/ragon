@@ -1,5 +1,6 @@
 //! Native web search. Adapters translate a fixed provider's public search API.
 //! They return a refusal to the core without making another request.
+pub mod cli;
 pub mod core;
 pub mod engines;
 

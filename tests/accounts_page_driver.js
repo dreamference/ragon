@@ -39,6 +39,9 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
       await page.waitForSelector("#key-once:not([hidden])", { timeout: 8000 });
       out.key = (await text(page, "#key-value")).trim();
       out.snippet = await text(page, "#snippet-env");
+    } else if (action === "usage") {
+      await page.waitForSelector("#usage tr", { timeout: 8000 });
+      out.rows = await page.evaluate(() => [...document.querySelectorAll("#usage tr")].map((r) => [...r.cells].map((c) => c.textContent)));
     } else if (action === "revoke-key") {
       const row = page.locator("#keys tr", { hasText: env.KEY_NAME });
       await row.locator("button").click();

@@ -1327,7 +1327,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn desktop_installer_uses_the_primary_and_explicit_signed_distributions() {
         use crate::release_signature::{RELEASE_NAMESPACE, testing::sign};
         use ed25519_dalek::SigningKey;

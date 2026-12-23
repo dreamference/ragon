@@ -67,9 +67,10 @@ def _gb10_manager(monkeypatch, available, side=0.0, transient=5.0):
     monkeypatch.setattr(mgr, "_evict_model_page_cache", lambda model: 0.0)
     monkeypatch.setattr(mgr, "_estimate_model_weights_gb", lambda model: 20.0)
     monkeypatch.setattr(mgr, "load_transient_gb", lambda model, weights: (transient, "test"))
-    monkeypatch.setattr(
-        mgr, "side_service_allowance", lambda: [("the forge", side)] if side else []
-    )
+    if side is not None:
+        monkeypatch.setattr(
+            mgr, "side_service_allowance", lambda: [("the forge", side)] if side else []
+        )
     monkeypatch.setattr(vsm.subprocess, "check_output", lambda *a, **k: "")
     monkeypatch.setattr(
         HardwareManager,

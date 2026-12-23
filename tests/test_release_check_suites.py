@@ -363,6 +363,40 @@ def test_the_plugin_mirror_proof_with_a_real_codex_is_in_the_gate(tmp_path: Path
     assert rcs.unarmed(suite, {"RAGON_CONFORM_CODEX": str(codex)}) == []
 
 
+def test_default_gate_requires_live_remote_reachability(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The default release command refuses to pass without the live suite armed."""
+    monkeypatch.delenv("RAGON_REMOTE_REACHABILITY_BIN_DIR", raising=False)
+    run = rcs.run
+    monkeypatch.setattr(
+        rcs,
+        "run",
+        lambda suite, env: run(suite, env) if suite.name == "remote-reachability" else None,
+    )
+    assert rcs.main([]) == 1
+    assert (
+        "RELEASE_CHECK_SUITE remote-reachability: FAIL (not armed: RAGON_REMOTE_REACHABILITY_BIN_DIR"
+        in capsys.readouterr().out
+    )
+    [suite] = [s for s in rcs.SUITES if s.name == "remote-reachability"]
+    assert suite.targets == ("tests/test_remote_reachability_live.py",)
+
+
+def test_workflow_arms_live_reachability_before_running_suites() -> None:
+    """Extract both pinned binaries before the release command reads the exported path."""
+    from dreamference.remote.remote_settings import NETBIRD_VERSION, SERVER_IMAGE
+
+    steps = _workflow_steps()
+    [extract] = [s for s in steps if "RAGON_REMOTE_REACHABILITY_BIN_DIR=" in s.get("run", "")]
+    [suites] = [s for s in steps if "release_check_suites.py" in s.get("run", "")]
+    assert steps.index(extract) < steps.index(suites)
+    assert extract["env"]["NETBIRD_SERVER_IMAGE"] == SERVER_IMAGE
+    client, digest = extract["env"]["NETBIRD_CLIENT_IMAGE"].split("@")
+    assert client == f"netbirdio/netbird:{NETBIRD_VERSION}"
+    assert digest.startswith("sha256:") and len(bytes.fromhex(digest.removeprefix("sha256:"))) == 32
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the job runs on a Linux node")
 @pytest.mark.parametrize(
     ("version", "damaged", "armed"),
