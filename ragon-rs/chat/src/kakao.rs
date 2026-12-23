@@ -679,6 +679,8 @@ impl Kakao {
                 }
                 // Kakao has no edit operation. Its callback sends one waiting page or the answer.
                 Outbound::Draft { .. } | Outbound::RepoNotice { .. } | Outbound::ThreadNamed { .. } => return,
+                // The hub offers node pairing only to NODE_PAIR_KINDS.
+                Outbound::NodePairApproval { .. } => return,
             }
         }
         self.deliver(&user).await;

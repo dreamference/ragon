@@ -675,3 +675,66 @@ async fn a_long_approval_is_shown_in_full_before_its_buttons() {
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert!(posts[0].get("components").is_none());
 }
+
+#[tokio::test]
+async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_bot_dm() {
+    use ragon_chat::agent::AgentHandle;
+    use ragon_chat::hub::{Hub, HubConfig};
+
+    let default = default_answer();
+    let (stand, api) = stand_in(Arc::new(move |call, index| match call {
+        "GET /channels/222" => (StatusCode::OK, json!({ "type": 1, "recipients": [{ "id": "111" }] })),
+        "GET /channels/333" => (StatusCode::OK, json!({ "type": 3, "recipients": [{ "id": "111" }, { "id": "222" }] })),
+        _ => default(call, index),
+    })).await;
+    let dir = scratch("node-pair-button");
+    let (tx, mut actions) = mpsc::unbounded_channel();
+    let (out, mut messages) = mpsc::unbounded_channel();
+    let mut events = Events::new(api.clone(), dir.clone(), tx, None);
+    let mut renderer = Renderer::new(api, "123");
+    let approvals = Arc::new(Mutex::new(Vec::new()));
+    let recorded = approvals.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+        .with_node_pairing(Box::new(move |_, body| {
+            let response = if let Some(id) = body.get("id") {
+                recorded.lock().unwrap().push(id.clone());
+                json!({ "status": "approved" })
+            } else {
+                json!({ "requests": [{ "id": "request-a", "node_id": "node-a", "code": "123 456" }] })
+            };
+            Box::pin(async move { Ok(response) })
+        }));
+    hub.add_adapter("discord", out);
+    hub.push_node_pairs().await;
+    let prompt = messages.try_recv().unwrap();
+    let Outbound::NodePairApproval { id, text, .. } = &prompt else { panic!("expected a node prompt") };
+    renderer.render(Outbound::NodePairApproval {
+        chat: "discord:333".into(), identity: "111".into(), id: id.clone(), text: text.clone(),
+    }).await;
+    assert!(stand.bodies("POST /channels/333/messages").is_empty());
+    renderer.render(prompt).await;
+    let sent = stand.bodies("POST /channels/222/messages");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]["content"].as_str().unwrap().contains("123 456"));
+    let buttons = sent[0]["components"][0]["components"].as_array().unwrap();
+    assert_eq!(buttons.len(), 1);
+    let choice = json!({ "custom_id": buttons[0]["custom_id"] });
+
+    let mut group = interaction("111", "222", 3, choice.clone());
+    group["context"] = json!(0);
+    group["guild_id"] = json!("555");
+    events.handle("INTERACTION_CREATE", &group).await;
+    events.handle("INTERACTION_CREATE", &interaction("222", "222", 3, choice.clone())).await;
+    assert!(actions.try_recv().is_err());
+
+    for _ in 0..2 {
+        let mut press = interaction("111", "222", 3, choice.clone());
+        press["message"]["components"] = sent[0]["components"].clone();
+        events.handle("INTERACTION_CREATE", &press).await;
+        hub.on_inbound(actions.try_recv().unwrap()).await;
+    }
+    assert_eq!(*approvals.lock().unwrap(), vec![json!("request-a")]);
+    renderer.render(messages.try_recv().unwrap()).await;
+    assert!(messages.try_recv().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

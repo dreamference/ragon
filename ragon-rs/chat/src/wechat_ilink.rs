@@ -1144,6 +1144,8 @@ impl Renderer {
                     self.send(&chat, &render(&Line::MediaScope, lang)).await;
                 }
             }
+            // The hub offers node pairing only to NODE_PAIR_KINDS.
+            Outbound::NodePairApproval { .. } => {}
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
             Outbound::Approval { id, text, options, .. } => {
