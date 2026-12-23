@@ -93,6 +93,7 @@ pub fn install_refusal(rest: &[String], level: Level, source: &str) -> Option<St
 /// Whether the user turned plugins or remote plugins on for this run: `-c features.plugins=true`,
 /// `-c features.remote_plugin=true`, or `--enable plugins` / `--enable remote_plugin`.
 fn enabled_by_user(user_args: &[String]) -> bool {
+    let user_args = crate::airgapped::options(user_args);
     let configured = crate::option_values(user_args, &["-c", "--config"]).any(|value| {
         value.split_once('=').is_some_and(|(key, value)| {
             matches!(key.trim(), "features.plugins" | "features.remote_plugin") && value.trim() == "true"

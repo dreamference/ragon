@@ -1,43 +1,29 @@
-# Sessions on other nodes
+# Sessions on the primary
 
-Start a session on any of your nodes, see them all in one list and continue on another machine.
+Start a session on your primary, see all your sessions in one list and continue on another machine.
 
 !!! warning "Coming"
     This is not finished: it has not yet been proven between separate computers. Use
     [a client connected to your node](connect.md) for daily work. The text below describes how it is
     meant to work.
 
-With more than one node, your **primary** (the node you sign in to) decides where each session runs, lets one client see every node's sessions, and lets you drive a session on one machine from another. Cloud tasks, which run in the background on your nodes, are in [Away from home](remote.md#cloud-tasks-on-your-nodes).
+With more than one node, your **primary** (the node you sign in to) runs every session, lets one client see every node's sessions, and lets you drive a session on one machine from another. Cloud tasks, which run in the background on your primary, are in [Away from home](remote.md#cloud-tasks-on-your-primary). A primary on macOS or Windows cannot run cloud tasks: they need a primary that runs Linux. Such a primary refuses a cloud task when you submit it.
 
 Start a session on the primary with `ragon --remote`; sign in first with `ragon login` ([Accounts](accounts.md)).
 
 ## Where does my session run?
 
-The primary places every session. It picks, in this order:
+On the primary. The other nodes only compute the model, so a session cannot be placed on one: naming a node is refused with a message that names the primary. A session that already lives on a node from an earlier version stays there and can be resumed; it cannot be forked.
 
-1. the node you chose for this one session;
-2. otherwise the node you used last, if it is up;
-3. otherwise the least loaded node that serves your model.
-
-Show where your next session goes, and why:
+Show where your next session goes, and the state of the primary:
 
 ```bash
 ragon node remote place
 ```
 
-It lists the nodes you may use, each as ready, busy, full or model not up, with its load and free memory. To change it:
-
-```bash
-ragon node remote place <node>     # your next session goes to that node
-ragon node remote place --auto     # the primary takes the least loaded node instead of the last one
-ragon node remote place --clear    # drop a pending choice
-```
-
-A choice lasts two minutes; the node you then get stays your last node, so later sessions stay there. `ragon --remote --node <node>` names a node for one session directly (`--node auto` takes the least loaded). You see only the primary's certificate whichever node runs the session.
-
 `ragon --remote` trusts the certificate your computer pinned for the primary when you signed in. If `ragon` uses the model of another node and that node's certificate is configured and readable, the connection trusts that certificate too. It uses your signed-in account, so there is nothing to paste. An address you type after `--remote` goes to Codex unchanged, without your account's token.
 
-If the primary does not answer within 20 seconds, a bare `ragon --remote` stops with a message that names the node and suggests checking that the primary is up, or naming another with `--node <node>`; it does not wait for it. While the node answers but its model server is still loading, it waits and shows the progress. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable".
+If the primary does not answer within 20 seconds, a bare `ragon --remote` stops with a message that names the node and suggests checking that the primary is up; it does not wait for it. While the node answers but its model server is still loading, it waits and shows the progress. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable". While the primary cannot be reached, that node opens the sessions it already holds and refuses a new one with a message that names the primary.
 
 ## One list for all nodes
 
@@ -68,7 +54,7 @@ A watch is read-only: the administrator sees the account's threads and progress 
 `[features] remote_sessions` is off by default. It turns on:
 
 - in the terminal: ordinary `ragon` chats share one background server, so one terminal can resume a chat that is open in another. A chat joins only when its terminal has exactly the environment the server was started from, including window and session names such as `WINDOWID`. Otherwise it runs on its own, as without the switch, and says so;
-- in the desktop app: controlling a paired computer, connections over SSH and the list of [cloud tasks](remote.md#cloud-tasks-on-your-nodes); on macOS and Windows also `ragon app` fetching the app's installer when it is not installed;
+- in the desktop app: controlling a paired computer, connections over SSH and the list of [cloud tasks](remote.md#cloud-tasks-on-your-primary); on macOS and Windows also `ragon app` fetching the app's installer when it is not installed;
 - on the primary: the registry of computers that run commands for a session, the settings an operator gives an account for its remote sessions, uncommitted changes in a cloud task, and [voice in shared remote sessions](remote.md#running-sessions-from-another-computer);
 - on a computer that runs such commands: `ragon exec-server` with `--remote-transport direct`, which refuses to start while the switch is off.
 
@@ -84,7 +70,7 @@ Open the primary's [web page](../apps/web.md#open-it-from-a-phone-or-another-com
 and sign in. Use the primary's address on the local network or on your
 [private overlay](remote.md). You can open a session and respond to its approval prompts from
 the phone. For work that keeps running after you close the browser, use
-[cloud tasks on your nodes](remote.md#cloud-tasks-on-your-nodes).
+[cloud tasks on your primary](remote.md#cloud-tasks-on-your-primary).
 
 !!! warning "Public web sign-in"
     Anyone who obtains a public-facing administrator's password can sign in to the node as that

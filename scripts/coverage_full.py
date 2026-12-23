@@ -61,6 +61,9 @@ def measure_python(out: Path, workers: int) -> list[str]:
     data = out / "python-data"
     shutil.rmtree(data, ignore_errors=True)
     data.mkdir(parents=True)
+    # An earlier run's report, which a run that dies would otherwise hand on as its own.
+    report = out / "python.json"
+    report.unlink(missing_ok=True)
     config = data / "rc"
     config.write_text(
         "[run]\nbranch = true\nparallel = true\nrelative_files = true\n"
@@ -72,7 +75,6 @@ def measure_python(out: Path, workers: int) -> list[str]:
     run(tests, ROOT, out / "log/python.log", {"COVERAGE_PROCESS_START": str(config)})
     # Not `-m`: from scripts/ or the checkout that could pick up scripts/coverage.py.
     tool = str(Path(sys.executable).with_name("coverage"))
-    report = out / "python.json"
     run([tool, "combine", "-q", f"--rcfile={config}", str(data)], ROOT, out / "log/combine.log")
     run(
         [tool, "json", "-q", "-i", f"--rcfile={config}", "-o", str(report)],
@@ -88,14 +90,16 @@ def measure_typescript(out: Path, workers: int) -> list[str]:
     for name, folder in TS_PACKAGES.items():
         package = ROOT / folder
         reports = out / folder.replace("/", "-")
+        summary = reports / "coverage-summary.json"
+        summary.unlink(missing_ok=True)
         log = out / f"log/{reports.name}.log"
         if not (package / "node_modules").is_dir():
             run(["npm", "ci", "--no-audit", "--no-fund"], package, log)
         argv = ["npx", "vitest", "run", "--coverage", "--coverage.reporter=json-summary"]
         argv += ["--coverage.reportOnFailure", f"--coverage.reportsDirectory={reports}"]
         run([*argv, f"--maxWorkers={workers}"], package, log)
-        if (reports / "coverage-summary.json").is_file():
-            found += ["--ts-json", f"{name}={reports / 'coverage-summary.json'}"]
+        if summary.is_file():
+            found += ["--ts-json", f"{name}={summary}"]
     return found if len(found) == 2 * len(TS_PACKAGES) else []
 
 

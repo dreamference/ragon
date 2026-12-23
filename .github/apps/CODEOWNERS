@@ -28,6 +28,8 @@
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/nodes/clusters.md                        @dreamference/docs
 /docs/nodes/remote-sessions.md                  @dreamference/docs
+/docs/nodes/one-address.md                      @dreamference/docs
+/docs/nodes/manage-cluster.md                   @dreamference/docs
 /docs/apps/messengers/groups.md                 @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
 /docs/dev/release-gate-7.md                      @dreamference/docs
@@ -170,6 +172,7 @@
 /scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
 /ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /tests/test_node_uninstall.py                    @dreamference/agent
+/tests/test_node_silence.py                      @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
 /ragon-rs/automations-cli/src/enable.rs          @dreamference/agent
@@ -191,6 +194,7 @@
 /tests/test_desk_env.py                          @dreamference/quality
 /tests/test_desk_check_real_tools.py              @dreamference/quality
 /tests/test_automation_run_one_real_app_server.py   @dreamference/quality
+/tests/test_heartbeat_real_app_server.py         @dreamference/quality
 /tests/test_ragon_night_slash.py                @dreamference/quality
 /tests/test_automation_run_one_real_app_server_gate.py   @dreamference/quality
 /tests/test_ragon_old_outputs_built.py   @dreamference/quality
@@ -202,6 +206,7 @@
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
 /codex-patches/app-server-exports-experimental.json.zst @dreamference/agent
+/codex-patches/app-server-exports-stable.json.zst       @dreamference/agent
 /scripts/ci/desktop_protocol_freshness.sh       @dreamference/quality
 /codex-tests/                                   @dreamference/agent
 /codex-tests/prompt_history.py                    @dreamference/agent
@@ -375,6 +380,7 @@
 /ragon-rs/web/tests/phone_page.rs                @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/guard.rs                   @dreamference/agent
+/ragon-rs/browser/src/managed_mac.rs             @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
@@ -482,6 +488,7 @@
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
+/desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
@@ -711,6 +718,8 @@
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
 /tests/test_unpaired_node.py                     @dreamference/nodes
+/scripts/frontdoor_two_box.py                    @dreamference/nodes
+/tests/test_frontdoor_two_box.py                 @dreamference/nodes
 /tests/test_group_endpoint_routing_log.py        @dreamference/nodes
 /tests/test_cluster_export.py                    @dreamference/nodes
 /tests/test_cluster_role.py                      @dreamference/nodes
@@ -1018,6 +1027,7 @@
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /scripts/ci/node_update_container.py             @dreamference/release
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
+/.github/workflows/desktop-remote-awake.yml     @dreamference/release @dreamference/desktop
 /tests/test_linux_node_update.py                @dreamference/release
 /tests/test_ragon_rs_small_workspaces.py                @dreamference/quality
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
@@ -1259,6 +1269,9 @@
 /scripts/name_red_steps.py                    @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /.github/workflows/managed-browser.yml        @dreamference/quality @dreamference/release
+/.github/scripts/release_check_admin_verdict.py @dreamference/release
+/.github/scripts/release_check_machine.sh     @dreamference/release
+/.github/scripts/release_check_primary.py     @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release
 /scripts/node_gate_probes/G12.sh             @dreamference/nodes
 /tests/test_sync_cli_lifecycle.py               @dreamference/quality
@@ -1422,6 +1435,7 @@
 /tests/fixtures/picture_web.py                   @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_thinking.py        @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_access.py          @dreamference/nodes @dreamference/models
+/tests/test_model_gate_claude_web.py             @dreamference/nodes @dreamference/models
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
@@ -1431,6 +1445,8 @@
 /tests/test_claude_conformance.py                @dreamference/nodes @dreamference/models
 /tests/test_claude_conformance_node.py           @dreamference/nodes @dreamference/models
 /tests/test_docs_claude_api.py                   @dreamference/docs
+/tests/test_docs_one_address.py                  @dreamference/docs
+/tests/test_docs_manage_cluster.py               @dreamference/docs
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
 /scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
@@ -1464,3 +1480,4 @@
 /tests/test_egress_audit_cluster.py @dreamference/quality
 /codex-patches/0053-ragon-implicit-daemon.patch @dreamference/agent
 /tests/test_remote_implicit_daemon.py          @dreamference/agent
+/tests/test_agent_work_on_primary.py @dreamference/nodes @dreamference/security

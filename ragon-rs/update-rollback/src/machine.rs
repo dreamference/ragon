@@ -1,4 +1,4 @@
-//! The real Mac or Windows machine under the transaction, for `ragon` and for `ragon-rescue`.
+//! The real machine under the transaction, for `ragon` and for `ragon-rescue`.
 //!
 //! `ragon-rescue` runs without the launcher, at boot as root or SYSTEM, and so without a user's home.
 //! The set-up therefore writes down beside the record where the installation is and whose switch counts
@@ -14,10 +14,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// What the set-up needs on a real machine and this version does not have (§7 of the spec). The last
-/// part is here because an update stops on a machine that is set up.
+/// What the set-up needs on a real machine and this version does not have (§7 of the spec). An
+/// update through the record is named where an update stops on a machine that is set up.
 pub const MISSING: &str = if cfg!(windows) {
     "guarded service entries and an update through the record"
+} else if cfg!(target_os = "linux") {
+    "closed old paths, guarded service entries, a boot job and ragon-rescue"
 } else {
     "a guarded start of the desktop app and an update through the record"
 };
@@ -25,6 +27,9 @@ pub const MISSING: &str = if cfg!(windows) {
 pub const NOT_YET: &str = "This version cannot check yet which services and data a rollback would touch, so it does not go back. Nothing was changed.";
 
 pub(crate) const PLACE: &str = "place.json";
+/// Why an update on a Linux machine that is set up goes no further than its checks.
+pub const NO_GUARDS: &str = "This version cannot make sure on Linux that every service starts from the update record. Nothing was changed.";
+
 const PLACE_FORMAT: u32 = 1;
 /// No real configuration file comes near this.
 const MAX_CONFIG: u64 = 1 << 20;
@@ -55,7 +60,7 @@ impl Place {
         if cfg!(windows) {
             Layout::windows(folders, &self.installed)
         } else {
-            Layout::mac(folders, &self.installed)
+            Layout::unix(folders, &self.installed)
         }
     }
 
@@ -119,7 +124,7 @@ pub struct Machine<'a> {
     pub place: &'a Place,
     /// Whether nobody but an administrator can change a folder.
     pub trusted: fn(&Path) -> Result<()>,
-    /// Where launchd finds its definitions.
+    /// Where launchd finds its definitions. Empty on Linux, whose services have no guard yet.
     pub entries: Vec<PathBuf>,
     /// `launchctl` or `schtasks`.
     pub tool: Tool,
@@ -131,10 +136,14 @@ impl<'a> Machine<'a> {
             folders,
             place,
             trusted: os::only_administrators_write,
-            entries: vec![
-                "/Library/LaunchDaemons".into(),
-                "/Library/LaunchAgents".into(),
-            ],
+            entries: if cfg!(target_os = "macos") {
+                vec![
+                    "/Library/LaunchDaemons".into(),
+                    "/Library/LaunchAgents".into(),
+                ]
+            } else {
+                Vec::new()
+            },
             tool: boot::tool,
         }
     }
@@ -190,6 +199,9 @@ impl Host for Machine<'_> {
     }
     #[cfg(unix)]
     fn guards(&self) -> Result<()> {
+        if self.entries.is_empty() {
+            return Err(NO_GUARDS.into());
+        }
         self.with_entries(|entries| entries.verify())?;
         self.with_job(|job| job.verify())
     }
@@ -235,6 +247,10 @@ impl Host for Machine<'_> {
     }
     #[cfg(unix)]
     fn guard_starts(&mut self, on: bool) -> Result<()> {
+        if self.entries.is_empty() {
+            // Nothing was guarded, so there is nothing to put back.
+            return if on { Err(NO_GUARDS.into()) } else { Ok(()) };
+        }
         if on {
             // The guards first: they refuse before they change anything.
             self.with_entries(|entries| entries.guard())?;

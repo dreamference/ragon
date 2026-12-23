@@ -44,3 +44,19 @@ def test_a_crate_of_one_platform_is_used_only_in_modules_with_a_cfg():
             if "#[cfg" not in before:
                 wrong.append(f"{file.name}: {match[0].strip()}")
     assert wrong == []
+
+
+def test_no_file_opened_only_for_append_is_locked():
+    """Windows refuses the lock ("Access is denied"); Linux and macOS grant it."""
+    opened = re.compile(
+        r"let (?:mut )?(\w+) =[^;]*?OpenOptions::new\(\)([^;]*);(?:(?!\n    \}|\n\}).)*?\b\1\.(?:try_)?lock\(\)",
+        re.S,
+    )
+    seen, wrong = 0, []
+    for file in sorted(p for p in LAUNCHER.rglob("*.rs") if p.is_file()):
+        for match in opened.finditer(file.read_text(encoding="utf-8")):
+            seen += 1
+            if "append(true)" in match[2] and not re.search(r"\.(read|write)\(true\)", match[2]):
+                wrong.append(f"{file.relative_to(LAUNCHER)}: {match[1]}")
+    assert seen >= 3, "the scan finds the locks of the log crate"
+    assert wrong == []

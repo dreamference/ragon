@@ -1,0 +1,17 @@
+diff --git a/codex-rs/core/tests/suite/realtime_conversation.rs b/codex-rs/core/tests/suite/realtime_conversation.rs
+--- a/codex-rs/core/tests/suite/realtime_conversation.rs
++++ b/codex-rs/core/tests/suite/realtime_conversation.rs
+@@ -2799,7 +2799,12 @@ async fn conversation_uses_empty_instructions_for_null_or_empty_prompt() -> Resu
+     skip_if_no_network!(Ok(()));
+ 
+     let server = start_websocket_server(vec![
+-        vec![],
++        // The startup prewarm's own connection answers it. A connection that closes at once can
++        // make the prewarm connect again and take the next one, meant for a realtime session.
++        vec![vec![
++            responses::ev_response_created("resp_prewarm"),
++            responses::ev_completed("resp_prewarm"),
++        ]],
+         vec![vec![json!({
+             "type": "session.updated",
+             "session": { "id": "sess_null", "instructions": "" }

@@ -41,3 +41,16 @@ def test_relative_links_and_anchors_in_docs_resolve():
             elif frag and target.suffix == ".md" and frag not in _anchors(target):
                 broken.append(f"{page.relative_to(DOCS)}: {url} (anchor)")
     assert not broken, broken
+
+
+def test_no_page_has_a_section_twice():
+    """A section that landed by two routes stands in its page twice, word for word."""
+    twice = []
+    for page in sorted(DOCS.rglob("*.md")):
+        sections = re.split(r"^(?=## )", page.read_text(encoding="utf-8"), flags=re.M)[1:]
+        whole = [section.strip() for section in sections if section.strip().count("\n") > 0]
+        twice += [
+            f"{page.relative_to(DOCS)}: {section.splitlines()[0]}"
+            for section in {s for s in whole if whole.count(s) > 1}
+        ]
+    assert not twice, twice

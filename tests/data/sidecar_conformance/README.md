@@ -19,11 +19,20 @@ Point it at a real node (read-only requests, loopback only; forward a remote nod
 | Variable | Meaning |
 |--|--|
 | `RAGON_SIDECAR_LIVE=<linux|windows|macos>` | runs every sidecar's cases on its recorded loopback port |
+| `RAGON_SIDECAR_ON_NODE=1` | the run is on the node itself, not on a machine with forwarded ports |
 | `RAGON_IMAGE_SECRET` | the node's image-search credential (the image cases need it) |
+| `RAGON_SIDECAR_PIDS={"search":N,"image":N,"speech":N,"forge":N}` | each sidecar's listener process, for the socket scan (`sudo ss -ltnp`; a container's is its `docker-proxy`). The scan itself runs as the node's user |
 | `RAGON_SIDECAR_SEARCH_URL=http://127.0.0.1:8888` | search only (the native service on a box with no other sidecar) |
 | `RAGON_SIDECAR_WEB_URL=http://127.0.0.1:3100` | the web UI's signed-out cases |
 | `RAGON_SIDECAR_FORGE_SSH=2222` | the forge's SSH banner |
 | `RAGON_IMAGE_ENDPOINT`, `RAGON_IMAGE_SERVICE_CMD` | image search: a running node, or another implementation started by the harness |
+
+Two checks need the node itself, because they read the machine they run on. Forwarded ports are not enough:
+
+- The service status and memory budget (`test_live_production_status_and_budget`) read the home folder and
+  Docker. Without `RAGON_SIDECAR_ON_NODE=1` this check is skipped, and `release_check_suites.py` does not pass.
+- The socket scan (`test_c2_live_node_listens_on_loopback_only_bar_declared_ports`) reads the processes in
+  `RAGON_SIDECAR_PIDS` and all the machine's listening sockets, which on macOS takes root.
 
 Voice: `py -3 tests/speech_conformance.py --local` on the node, `--web <origin>` through a paired client.
 A change in what a sidecar answers is made here first, from the Linux behaviour, then in the platform's code.

@@ -256,6 +256,18 @@ def test_ten_wrong_user_codes_block_the_source(oauth, clock, lines, start):
     assert approve(oauth, token, "AAAA-AAAA")[1].get("Retry-After") is None
 
 
+def test_a_source_starts_thirty_device_sign_ins_a_minute(oauth, clock, lines):
+    path = "/api/accounts/deviceauth/usercode"
+    for _ in range(30):
+        assert post(oauth, path, {"client_id": "ragon"}, source(1))[0] == 200
+    status, headers, body = post(oauth, path, {"client_id": "ragon"}, source(1))
+    assert (status, headers["Retry-After"], body["error"]["code"]) == (429, "60", "rate_limited")
+    assert "user=- event=device client=- result=rate-limited" in lines
+    assert post(oauth, path, {"client_id": "ragon"}, source(2))[0] == 200, "another address"
+    clock.now += 60
+    assert post(oauth, path, {"client_id": "ragon"}, source(1))[0] == 200
+
+
 def test_five_wrong_codex_polls_cancel_the_request_and_five_second_polls_do_not(oauth, lines):
     started = post(oauth, "/api/accounts/deviceauth/usercode", {"client_id": "ragon"})[2]
     path = "/api/accounts/deviceauth/token"

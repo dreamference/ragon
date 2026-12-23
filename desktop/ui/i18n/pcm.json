@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Open Admin lock",
   "admin.shell.en.idleUnlocking": "Dey open lock…",
   "admin.shell.en.idleUnlockFailed": "System no gree the password.",
+  "admin.shell.en.companyAccount": "Admin never dey open inside the app for company accounts.",
   "admin.shell.unavailableArea.title": "Area no dey available",
   "admin.shell.unavailableArea.offline": "The node wey you pick no dey online.",
   "admin.shell.unavailableArea.reconnect": "Bring the node come back online or pick another target make you continue.",

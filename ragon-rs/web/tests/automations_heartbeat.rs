@@ -647,3 +647,110 @@ run_file.write_text(json.dumps(rec))
     ws_task.abort();
     model_task.abort();
 }
+
+/// Archives `thr-chat-1` from a signed-in page, over the page's own socket, on an app-server that
+/// takes the archive, refuses it or goes away before it answers.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_heartbeat_is_paused_only_when_its_chat_was_really_archived() {
+    use std::time::Duration;
+
+    use ragon_automations_sched::ragon_automations::{AutomationCreate, AutomationFile, AutomationKind};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    for (outcome, expected) in [
+        ("refused", AutomationStatus::Active),
+        ("lost", AutomationStatus::Active),
+        ("archived", AutomationStatus::Paused),
+    ] {
+        let scratch = scratch(&format!("archive-{outcome}"));
+        let codex_home = scratch.0.join("home/.ragon");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::write(codex_home.join("config.toml"), "[features]\nchat_heartbeats = true\n").unwrap();
+        let store = AutomationStore::new(&codex_home);
+        let file = AutomationFile::new(AutomationCreate {
+            id: Some("hb".into()),
+            kind: AutomationKind::Heartbeat,
+            name: "Watcher".into(),
+            prompt: "Check.".into(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=HOURLY".into(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-chat-1".into()),
+            destination: Some("thread".into()),
+            extra: Default::default(),
+        }, 1_700_000_000_000).unwrap();
+        store.create(&file, None).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Server::new(Config::for_test(&scratch.0, codex_home.clone(), port)).unwrap();
+        let app_server = TestListener::bind(server.app_server.socket()).unwrap();
+        let (asked, mut archives) = mpsc::unbounded_channel::<Value>();
+        let fixture = tokio::spawn(async move {
+            while let Ok(stream) = app_server.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(WsMessage::Text(text))) = ws.next().await {
+                    let msg: Value = serde_json::from_str(&text).unwrap();
+                    if msg["method"] != "thread/archive" {
+                        continue;
+                    }
+                    let frames = match outcome {
+                        "refused" => vec![json!({"id": msg["id"], "error": {"code": -32000, "message": "cannot archive"}})],
+                        "archived" => vec![
+                            json!({"id": msg["id"], "result": {}}),
+                            json!({"method": "thread/archived", "params": {"threadId": "thr-chat-1"}}),
+                        ],
+                        _ => Vec::new(),
+                    };
+                    for frame in frames {
+                        ws.send(WsMessage::Text(frame.to_string().into())).await.unwrap();
+                    }
+                    let _ = asked.send(msg);
+                    if outcome == "lost" {
+                        break;
+                    }
+                }
+            }
+        });
+        let cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+        let serving = tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+        let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+        upgrade.headers_mut().insert("origin", format!("http://127.0.0.1:{port}").parse().unwrap());
+        upgrade.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut page, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+        for call in [
+            json!({"call": 1, "message": {"type": "work/start"}}),
+            json!({"call": 2, "message": {"type": "work/send", "message": {
+                "id": 7, "method": "thread/archive", "params": {"threadId": "thr-chat-1"},
+            }}}),
+        ] {
+            page.send(WsMessage::Text(call.to_string().into())).await.unwrap();
+        }
+        // What the page sees last: the answer to its archive, the archive itself, or the lost server.
+        let last = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let Some(Ok(frame)) = page.next().await else { panic!("{outcome}: the page's socket closed") };
+                let WsMessage::Text(text) = frame else { continue };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                let payload = &frame["event"]["payload"];
+                let done = match outcome {
+                    "refused" => payload["id"] == 7 && payload.get("error").is_some(),
+                    "archived" => payload["method"] == "thread/archived",
+                    _ => frame["event"]["channel"] == "work://exit",
+                };
+                if done {
+                    break frame;
+                }
+            }
+        }).await;
+        assert!(last.is_ok(), "{outcome}: the page never heard the end of its archive");
+        assert_eq!(archives.recv().await.unwrap()["params"]["threadId"], "thr-chat-1");
+        assert_eq!(store.load("hb").unwrap().file.unwrap().status, expected, "{outcome}");
+        serving.abort();
+        fixture.abort();
+    }
+}

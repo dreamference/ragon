@@ -211,6 +211,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "node/cluster_door_setup",
             "node/node_pool_timer",
             "node/node_monitor_service",
+            "node/gate_web_service",
             "forge/forge_service",
             "chat/matrix_homeserver",
             "accounts/accounts_home",

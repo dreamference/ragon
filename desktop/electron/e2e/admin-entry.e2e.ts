@@ -1,6 +1,8 @@
 // Release fixture: a disposable primary with a known node id. Run the local case on the
 // accounts-off node itself, the other cases against an accounts-enabled test primary.
 // RAGON_GATE_ADMIN_DIR contains the test admin's user/pass for the three signed-in cases.
+// The step names are read from the JSON report by .github/scripts/release_check_admin_verdict.py, which tells
+// how far a case came: change them there too.
 import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -12,7 +14,8 @@ const mode = process.env.RAGON_GATE_ADMIN_CASE;
 
 test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) => {
   if (!mode || !["loopback", "restart", "cli", "company", "local"].includes(mode)) throw new Error("set RAGON_GATE_ADMIN_CASE to a supported Admin case");
-  test.setTimeout(180_000);
+  // Room for the start, the sign-in and the last checks' own limits (60 s for the button, 30 s for the primary).
+  test.setTimeout(240_000);
   const nodeId = process.env.RAGON_GATE_NODE_ID;
   const node = process.env.RAGON_GATE_NODE;
   if (!nodeId || !node) throw new Error("set RAGON_GATE_NODE_ID and RAGON_GATE_NODE");
@@ -20,7 +23,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
     throw new Error("the loopback case requires a packaged app, disposable primary home and seeded job");
   }
   const exe = packagedApp();
-  expect(appVersionLine(exe)).toBe(`Ragon ${process.env.RAGON_GATE_VERSION}`);
+  await test.step("the app tells its version", () => expect(appVersionLine(exe)).toBe(`Ragon ${process.env.RAGON_GATE_VERSION}`));
   const env: Record<string, string> = { DREAMFERENCE_VLLM_HOST: node };
   if (mode !== "loopback") env.RAGON_NODE = node;
   const localHome = process.env.RAGON_GATE_LOCAL_HOME;
@@ -32,7 +35,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
   const login = mode === "local" ? null : credentials(process.env.RAGON_GATE_ADMIN_DIR!);
   let app: DrivenApp | null = null;
   try {
-    app = await launchOverCdp(exe, env, 60_000, home => {
+    app = await test.step("the app has started", () => launchOverCdp(exe, env, 60_000, home => {
       welcomed(home);
       if (mode === "local" || mode === "loopback") {
         // The app runs on the node itself: over loopback HTTP the launcher knows the node by this machine's own id.
@@ -60,7 +63,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         });
         expect(result.status, "candidate CLI sign-in").toBe(0);
       }
-    });
+    }));
     if (mode === "restart" || mode === "loopback") {
       await app.page.locator("#account-username").fill(login!.user);
       await app.page.locator("#account-password").fill(login!.password);
@@ -84,17 +87,46 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         await approval.locator("#password").fill(login!.password);
         await approval.locator("#do-signin").click();
         await approval.locator("#user-code").fill(code);
+        // The first press checks who asks, the second one allows it.
+        await approval.locator("#do-approve").click();
+        await expect(approval.locator("#request-info")).not.toBeEmpty();
         await Promise.all([
-          approval.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/device" && response.status() === 200),
+          approval.waitForResponse(response => new URL(response.url()).pathname === "/api/admin/v1/access/device-approvals" && response.status() === 200),
           approval.locator("#do-approve").click(),
         ]);
       } finally {
         await browser.close();
       }
     }
-    if (login) await expectSignedInAs(app.page, login.user);
-    await app.page.getByRole("button", { name: "Admin", exact: true }).click();
-    await expect(app.page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 });
+    const page = app.page;
+    if (login) {
+      await test.step("the person is signed in", () => expectSignedInAs(page, login.user));
+    } else {
+      // The app knows its account state: the node answers and has accounts off, so no sign-in is asked.
+      await test.step("the account state is shown", async () => {
+        await expect.poll(() => page.evaluate(async () => {
+          const bridge = (window as unknown as { electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> } }).electronBridge;
+          const { reachable, accounts, signedIn } = await bridge.sendMessageFromView({ type: "account/state" }) as Record<string, unknown>;
+          return { reachable, accounts, signedIn };
+        }), { timeout: 30_000 }).toEqual({ reachable: true, accounts: false, signedIn: false });
+        await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
+        await expect(page.locator(".account-gate")).toHaveCount(0);
+      });
+    }
+    const admin = page.getByRole("button", { name: "Admin", exact: true });
+    await test.step("the Admin button is there", () => expect(admin).toBeVisible({ timeout: 60_000 }));
+    await test.step("Admin is pressed", () => admin.click());
+    // Admin's grant is kept in memory only: after a restart or a CLI sign-in the page asks for the password once.
+    if (mode === "restart" || mode === "cli") {
+      const password = app.page.locator('[data-admin-control="admin-password"]');
+      const submit = app.page.locator('[data-admin-control="admin-password-submit"]');
+      await password.fill(`${login!.password}-wrong`);
+      await submit.click();
+      await expect(app.page.locator('[data-admin-control="admin-password-error"]')).toHaveText("The password was not accepted.");
+      await password.fill(login!.password);
+      await submit.click();
+    }
+    await test.step("Admin shows the primary", () => expect(page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 }));
     if (mode === "loopback") {
       // These selectors name the disposable primary and its actual job. A shell that opens
       // Admin with empty data, or one that reaches a different primary, cannot pass.

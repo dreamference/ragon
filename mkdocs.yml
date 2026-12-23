@@ -151,13 +151,15 @@ nav:
           - WeChat add-on (unofficial): messengers-wechat-addon.md
   - Nodes:
       - Overview: nodes/overview.md
+      - One address for all your machines: nodes/one-address.md
+      - Manage a cluster: nodes/manage-cluster.md
       - Connect from another computer: nodes/connect.md
       - Join or start a cluster: nodes/clusters.md
       - Accounts: nodes/accounts.md
       - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
-      - Sessions on other nodes: nodes/remote-sessions.md
+      - Sessions on the primary: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
       - Mac node speed: nodes/mac-speed.md

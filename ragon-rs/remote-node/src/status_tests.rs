@@ -193,8 +193,8 @@ fn a_box_that_closes_is_closed_and_a_port_nobody_takes_unreachable() {
         }
     });
     assert_eq!(handshake("127.0.0.1", port, NAME, Expect::Nothing, T), Handshake::Closed);
-    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    assert_eq!(handshake("127.0.0.1", free, NAME, Expect::Nothing, T), Handshake::Unreachable);
+    // Port 1: no test beside this one can be given it, so the connection is refused.
+    assert_eq!(handshake("127.0.0.1", 1, NAME, Expect::Nothing, T), Handshake::Unreachable);
 }
 
 #[test]

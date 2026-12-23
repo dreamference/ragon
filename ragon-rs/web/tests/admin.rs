@@ -4126,7 +4126,8 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
     let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
     let messages = json_of(request)["messages"].as_array().unwrap().clone();
     let system = messages[0]["content"].as_str().unwrap();
-    assert!(system.contains(r#"PENDING REVIEW PARAMETERS: {"expires":"24h","role":"user"}"#));
+    let parameters = system.lines().find_map(|line| line.strip_prefix("PENDING REVIEW PARAMETERS: ")).unwrap();
+    assert_eq!(json_of(parameters), json!({ "expires": "24h", "role": "user" }));
     assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
     assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");

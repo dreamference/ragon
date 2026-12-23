@@ -2384,12 +2384,13 @@ mod tests {
 
     #[test]
     async fn a_server_that_comes_up_during_the_wait_ends_it() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        // Held from the start and listening only later: no test beside this one can get the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
         let late = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            tokio::net::TcpListener::bind(address).await.unwrap()
+            socket.listen(16).unwrap()
         });
         wait_for_own_port(&format!("http://{address}"), Duration::from_secs(20)).await.unwrap();
         drop(late.await.unwrap());

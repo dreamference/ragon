@@ -1,14 +1,16 @@
-"""Spool consumer and durable report delivery for cloud tasks on a node (§7.5, S24, S25).
+"""Spool consumer and durable report delivery for cloud tasks (§7.5, S24, S25).
 
-A secondary gate accepts a signed job from the primary and writes one private JSON document into
-`<state_dir>/cloud-jobs/`. This consumer runs on the host outside the gate container:
+Cloud tasks run on the primary: its gate writes one private JSON document per task into
+`<state_dir>/cloud-jobs/`. A node takes no new task, but finishes and reports the ones it held. This
+consumer runs on the host outside the gate container:
 
 * it picks up each spooled job and starts it as an existing Admin mode job unit (`AdminJobs.start`,
   `ragon-admin-job@<id>.service` on Linux and `NativeJobUnits` on macOS and Windows), with
   `report_secret` stored only in the unit's private secrets file;
 * inside the unit, `run_unit_job` runs `NodeJob` in its isolated task space and persists the signed
   report envelope to `<state_dir>/cloud-reports/<task_id>.json` (mode 0600) before attempting
-  delivery to the primary;
+  delivery to the primary; on the primary itself, delivery leaves the envelope in the gate's store
+  folder, where the gate takes it (the gate is the only writer of the task store);
 * if the primary is down or unreachable, the finished report waits on the node in `cloud-reports/`
   and `flush_reports` retries delivery on later ticks until the primary accepts it (or gives a
   terminal refusal, or the retention window expires).
@@ -29,6 +31,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.admin.jobs import STATE_FAILED, AdminJobs
+from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.forge.forge_bind import ForgeBind
 from dreamference.node.node_serve import NodeServe
 from dreamference.remote.cloud_node_job import COMPLETED, FAILED, NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
@@ -37,15 +41,17 @@ from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.vllm_server.model_gate_cloud import (
     JOB_KEYS,
+    LOCAL_NODE,
+    LOCAL_REPORTS_DIR,
     REPORT_BODY_LIMIT,
     REPORT_PATH,
     SPOOL_DIR,
     STARTING_DIFF,
     CloudTasks,
 )
-from dreamference.vllm_server.model_gate_placement import SECONDARY, GatePlacement
+from dreamference.vllm_server.model_gate_placement import PRIMARY, SECONDARY, Config, GatePlacement
 
-REPORTS_DIR: Final[str] = "cloud-reports"
+REPORTS_DIR: Final[str] = LOCAL_REPORTS_DIR
 SPACES_DIR: Final[str] = "cloud-spaces"
 CONSUMER_DIR: Final[str] = "cloud-consumer"
 CONSUMER_LOCK: Final[str] = "lock"
@@ -117,16 +123,36 @@ def subprocess_step(
     return Result(ran.returncode, ran.stdout, ran.stderr)
 
 
+def _placement(state_dir: Path) -> tuple[str | None, Config | None]:
+    """This machine's role and placement; no file is a primary with no nodes, a bad one is None."""
+    placement = GatePlacement(str(state_dir))
+    config = placement.config()
+    if config is None:
+        return (None if placement.unusable else PRIMARY), None
+    return config.role, config
+
+
+def _model_address(state_dir: Path) -> tuple[str, int] | None:
+    """The one address a task may reach: the primary's gate, on the primary its own LAN address."""
+    role, config = _placement(state_dir)
+    if role == PRIMARY:
+        own = ForgeBind.lan_addresses()
+        return (own[0], DEFAULT_MODEL_PORT) if own else None
+    if role != SECONDARY or config is None or config.primary is None:
+        return None
+    return config.primary.host, config.primary.port
+
+
 def _linux_egress_seams(
     state_dir: Path,
 ) -> tuple[Callable[[str], bool], Callable[[str], None]]:
     """Build the Linux per-task network namespace seams; fail closed when unavailable."""
-    config = GatePlacement(str(state_dir)).config()
-    if config is None or config.role != SECONDARY or config.primary is None:
+    address = _model_address(state_dir)
+    if address is None:
         return (lambda _name: False), (lambda _name: None)
     try:
         module = importlib.import_module("dreamference.remote.cloud_task_egress")
-        egress = module.TaskEgress(config.primary.host, config.primary.port)
+        egress = module.TaskEgress(*address)
     except (ImportError, ValueError):
         return (lambda _name: False), (lambda _name: None)
     return egress.make, egress.drop
@@ -153,15 +179,28 @@ def default_node_job(state_dir: Path, jobs_root: Path) -> NodeJob:
 def default_report_sender(state_dir: Path, envelope: dict[str, Any]) -> int:
     """Send one signed report call over TLS to the primary; 0 when unreachable.
 
+    On the primary itself the envelope goes to the gate's store folder, for the gate to take.
+
     Args:
-        state_dir: The secondary gate's state folder (`placement.json`).
+        state_dir: This machine's gate state folder (`placement.json`).
         envelope: Stored report record containing `task_id`, `secret` and `report`.
 
     Returns:
         int: HTTP status code from the primary, or 0 when unreachable or unconfigured.
     """
+    role, config = _placement(state_dir)
+    if role == PRIMARY:
+        store = CloudTasks(str(state_dir)).store_dir()
+        # Without a store folder the envelope already is where the gate looks.
+        kept = store != state_dir and persist_report(
+            store,
+            envelope["task_id"],
+            envelope["secret"],
+            envelope["report"],
+            envelope["created_at"],
+        )
+        return HTTP_OK if kept else 0
     placement = GatePlacement(str(state_dir))
-    config = placement.config()
     if config is None or config.role != SECONDARY or config.primary is None or config.key is None:
         return 0
     payload = json.dumps(
@@ -543,21 +582,21 @@ class CloudJobConsumer:
         return True
 
     def claim_spool(self) -> int:
-        """Start `AdminJobs` units for waiting files in `cloud-jobs/`; return the count started."""
-        config = GatePlacement(str(self.state_dir)).config()
-        if (
-            not CloudTasks(str(self.state_dir)).enabled()
-            or config is None
-            or config.role != SECONDARY
-        ):
+        """Start `AdminJobs` units for waiting files in `cloud-jobs/`; return the count started.
+
+        On a node only what its gate kept before nodes stopped taking tasks is there.
+        """
+        role, config = _placement(self.state_dir)
+        if not CloudTasks(str(self.state_dir)).enabled() or role not in (PRIMARY, SECONDARY):
             return 0
+        node_id = LOCAL_NODE if config is None else config.node_id
         dfd = _open_private_dir(self.state_dir / SPOOL_DIR, create=False)
         if dfd is None:
             return 0
         started = 0
         try:
             for name in _dir_names(dfd):
-                if name.endswith(JSON_SUFFIX) and self._claim_one(dfd, name, config.node_id):
+                if name.endswith(JSON_SUFFIX) and self._claim_one(dfd, name, node_id):
                     started += 1
         finally:
             os.close(dfd)

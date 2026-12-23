@@ -98,10 +98,6 @@ def test_a_language_without_a_report_fails_the_run(tmp_path):
     assert "desktop-ui: exit 0" in run.stdout
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug #1322: a run whose steps all die returns the report an earlier run left in --out",
-)
 def test_a_dead_run_does_not_read_an_earlier_report(full, tmp_path, monkeypatch):
     out = tmp_path / "out"
     out.mkdir()
