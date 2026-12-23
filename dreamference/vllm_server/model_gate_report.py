@@ -12,7 +12,12 @@ know the report's path.
   so asked for again, and a drop that was acknowledged is not repeated.
 - An epoch is one life of the engine's store. For another epoch than the primary's, or when drops
   are no longer listed, the answer is `all`: every history the primary knows of here is gone.
+- After `all` the number is a little behind, so the latest drops are named once more: one of them
+  may be of a session that the primary sent here while it asked.
 - `null`: the engine cannot be asked now, and nothing is said about its histories.
+
+An engine that does not tell its load is `unhealthy`, with `sessions_busy` and `queue` null: a busy
+engine that is slow to answer must not look idle.
 
 A history is named by the key the primary sent with the request (`prompt_cache_key`), and by
 nothing else. A key that is not of the primary's form came from a client of this node and is left out.
@@ -50,6 +55,8 @@ MODELS_PATH: Final[str] = "/v1/models"
 METRICS_PATH: Final[str] = "/metrics"
 # The engine's journal of dropped histories: `{"boot", "first", "last", "dropped": [[number, key]]}`.
 HISTORIES_PATH: Final[str] = "/histories"
+# More than an engine drops while the primary asks, far fewer than its journal keeps (about 4096).
+RECENT_DROPS: Final[int] = 256
 KEY: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 METRIC: Final[re.Pattern[str]] = re.compile(r"^([a-z_]+:[a-z_]+)(?:\{.*\})? ([0-9.eE+-]+)$", re.M)
 RUNNING: Final[tuple[str, ...]] = ("sglang:num_running_reqs", "vllm:num_requests_running")
@@ -160,7 +167,8 @@ class ModelGateReport:
             self.epoch = secrets.token_hex(8)
             self.has_journal = True
         self.has_served = self.has_served or bool(listed)
-        facts = self.facts(listed, metrics[1].decode("utf-8", "replace"))
+        text = metrics[1].decode("utf-8", "replace") if metrics[0] == HTTP_OK else None
+        facts = self.facts(listed, text)
         answer: dict[str, Any] = load.load_snapshot(facts)
         answer["histories"] = self.histories(journal, seen) if listed else None
         return answer
@@ -184,25 +192,27 @@ class ModelGateReport:
         rows = data if isinstance(data, list) else []
         return [row for row in rows if isinstance(row, dict) and row.get("id")]
 
-    def facts(self, listed: list[dict[str, Any]], metrics: str) -> dict[str, Any]:
-        """The facts `load_snapshot` puts in order."""
+    def facts(self, listed: list[dict[str, Any]], metrics: str | None) -> dict[str, Any]:
+        """The facts `load_snapshot` puts in order; no `metrics` when the engine did not tell."""
         now = time.time()
         node = self.gate.read_json(self.state_dir / NODE_FILE) or {}
         served = self.gate.read_json(self.state_dir / SERVED_FILE) or {}
         counts: dict[str, int] = {}
-        for name, value in METRIC.findall(metrics):
+        for name, value in METRIC.findall(metrics or ""):
             with contextlib.suppress(ValueError, OverflowError):
                 counts[name] = counts.get(name, 0) + int(float(value))
         seats = [counts[name] for name in SEATS if name in counts]
         base = [row for row in listed if not row.get("parent")]
+        known = metrics is not None
+        health = "ok" if listed and known else "unhealthy" if self.has_served else "loading"
         closed = self.gate.state(str(self.state_dir), now)["state"] == CLOSED
         run = (self.gate.read_json(self.state_dir / RUN_FILE) or {}) if closed else None
         return {
             "now": now,
-            "engine_health": "ok" if listed else "unhealthy" if self.has_served else "loading",
+            "engine_health": health,
             "sessions_total": min(seats) if seats else None,
-            "sessions_busy": sum(counts.get(name, 0) for name in RUNNING),
-            "queue": sum(counts.get(name, 0) for name in QUEUED),
+            "sessions_busy": sum(counts.get(name, 0) for name in RUNNING) if known else None,
+            "queue": sum(counts.get(name, 0) for name in QUEUED) if known else None,
             "mem_available_mib": self.gate.placement.memory_available_mb(),
             # The gate has judged the run's heartbeat already.
             "run": None if run is None else {**run, "heartbeat": now},
@@ -235,6 +245,7 @@ class ModelGateReport:
         except (ValueError, KeyError, TypeError, IndexError):
             return None
         if epoch != boot or not first - 1 <= after <= last:
-            return {"epoch": boot, "last": last, "all": True, "dropped": []}
+            behind = max(first - 1, last - RECENT_DROPS)
+            return {"epoch": boot, "last": behind, "all": True, "dropped": []}
         named = [key for at, key in drops if after < at <= last and KEY.fullmatch(key)]
         return {"epoch": boot, "last": last, "all": False, "dropped": named}

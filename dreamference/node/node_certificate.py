@@ -145,6 +145,24 @@ class NodeCertificate:
             return {}
         return {"certificate": certificate, "trust": trust}
 
+    @classmethod
+    def withdraw(cls, record: dict[str, Any]) -> bool:
+        """Has a node that is being detached delete its certificate, which closes its port.
+
+        Before `unpair`: afterwards the node takes no request from here.
+
+        Returns:
+            bool: False when the node may hold a certificate still.
+        """
+        if not cls.is_primary():
+            return True
+        try:
+            cls._send(record, "", "")
+        except FAILURES:
+            noted = cls._noted(str(record["node"]))
+            return noted["not_after"] is None and noted["problem"] != PENDING
+        return True
+
     @staticmethod
     def _read(record: dict[str, Any]) -> dict[str, str]:
         answer = NodePairing.run(record, READ_OPERATION, timeout=NODE_TIMEOUT_S)

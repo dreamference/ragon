@@ -71,8 +71,8 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     Args:
         state: engine_health (``ok``/``loading``/``unhealthy``), sessions_total (the cap; None
             when the engine does not tell it),
-            sessions_busy (requests running), queue, lru_age_s, mem_available_mib, run (run.json
-            contents with ``heartbeat`` and ``kind``), gpu_lock_held,
+            sessions_busy (requests running) and queue (both None when unknown), lru_age_s,
+            mem_available_mib, run (run.json contents with ``heartbeat`` and ``kind``), gpu_lock_held,
             night_window, operator_drain, now, and the capability fields.
 
     Returns:
@@ -80,12 +80,12 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     """
     now = float(state.get("now", 0.0))
     health = state.get("engine_health", "unhealthy")
-    seats = state.get("sessions_total", 0)
+    seats, busy, queue = (state.get(key, 0) for key in ("sessions_total", "sessions_busy", "queue"))
     snap: dict[str, Any] = {
         "state": health if health in STATES else "unhealthy",
         "sessions_total": None if seats is None else int(seats),
-        "sessions_busy": int(state.get("sessions_busy", 0)),
-        "queue": int(state.get("queue", 0)),
+        "sessions_busy": None if busy is None else int(busy),
+        "queue": None if queue is None else int(queue),
         "lru_age_s": state.get("lru_age_s"),
         "mem_available_mib": state.get("mem_available_mib"),
         "hold": _hold(state, now),
@@ -112,7 +112,7 @@ def load_header(snapshot: Mapping[str, Any]) -> str:
 
     parts = [
         ("state", snapshot["state"]),
-        ("sessions", f"{snapshot['sessions_busy']}/{cell(snapshot['sessions_total'])}"),
+        ("sessions", f"{cell(snapshot['sessions_busy'])}/{cell(snapshot['sessions_total'])}"),
         ("queue", snapshot["queue"]),
         ("lru", cell(snapshot.get("lru_age_s"))),
         ("mem", cell(snapshot.get("mem_available_mib"))),
