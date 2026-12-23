@@ -414,3 +414,33 @@ def test_windows_node_install_keeps_legacy_ssh_and_consent_paths_exclusive() -> 
     assert "if (-not $PairingV2 -and $SshdConfig -and (Set-NodeSshdBlock" in install
     assert "if (-not $HasJobUser -and (-not $PairingV2 -or $SshPrior))" in install
     assert "if ($SshPrior) {\n            Invoke-NodeSshConsent" in install
+
+
+def test_the_node_installer_asks_the_question_of_every_installer_in_the_same_words() -> None:
+    # The branches run in tests/windows/install-node.tests.ps1 (Test-InstallKind) on Windows.
+    words = json.loads((ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
+    body = INSTALL.split("function Get-NodeKindWords {", 1)[1].split("\n}", 1)[0]
+    shown = {
+        key: text.replace("''", "'")
+        for key, text in re.findall(r"^\s+(\w+) = '(.*)'\r?$", body, re.MULTILINE)
+    }
+    assert set(words) - set(shown) == {
+        "first_note",
+        "grow_note",
+    }  # a primary with nodes: Linux only
+    assert shown == {key: words[key] for key in shown}
+
+
+def test_the_question_comes_after_the_checks_and_its_command_after_the_install() -> None:
+    order = [
+        "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl",
+        "$NodeKind = Invoke-NodeJoin $NodeHooks.SshControl {",
+        "Save-NodeInstallKind $NodeKindFile $NodeKind",
+    ]
+    places = [INSTALL.find(step) for step in order]
+    assert -1 not in places and places == sorted(places)
+    assert (
+        INSTALL.index("if ($Uninstall) {")
+        < places[0]
+        < INSTALL.index("Get-WslReleaseEnabled $Tag\n")
+    )

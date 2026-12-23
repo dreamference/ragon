@@ -4,6 +4,7 @@ Every Mac tool is a stand-in in the test's own HOME (sysctl, sw_vers, sudo that 
 on the test's own folders): nothing is read from or written to the machine running the tests.
 """
 
+import gzip
 import hashlib
 import io
 import json
@@ -451,7 +452,12 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, terminal_input=None, **env):
+def installed(
+    tmp_path, release_server, *args, release=None, terminal_input=None, kind="1\n", **env
+):
+    # A Mac that was not set up before is asked first what it is; `kind` answers.
+    if terminal_input is not None and not (tmp_path / "mac/lib/engine").exists():
+        terminal_input = kind + terminal_input
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
@@ -970,3 +976,118 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     result = undo_remote_login(tmp_path, release_server, "y\n")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no Remote Login (SSH) change to undo" in result.stdout
+
+
+WORDS = json.loads((REPO_ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
+OFFICE = {"id": "11111111-aaaa", "name": "office", "inUse": False, "version": "0.9.12"}
+
+
+def primaries(home, *nodes, code=0):
+    """The release's ragon, answering `node list --json` with these nodes and this Mac itself."""
+    away = {"name": "gone", "id": "99999999-ffff"}
+    listed = {"hint": None, "nodes": list(nodes), "rememberedAway": away, "thisMachine": "client"}
+    (home / "node-list.json").write_text(
+        json.dumps(listed, separators=(",", ":")), encoding="utf-8"
+    )
+    script = f"""#!/bin/sh
+[ "$1 $2 $3" = "node list --json" ] || exit 0
+own="$(cat "$RAGON_MAC_STATE/.config/dreamference/node-id")"
+echo "Note: a notice comes first."
+sed "s/THIS-MAC/$own/" "$HOME/node-list.json"
+exit {code}
+"""
+    release = mac_release()
+    archive = gzip.compress(script.encode())
+    release[f"ragon-{MAC_TARGET}.gz"] = archive
+    sums = release[f"ragon-{MAC_TARGET}.sha256sums"].decode().splitlines()
+    sums = [f"{sha(archive)}  ragon-{MAC_TARGET}.gz" if " ragon-aarch" in x else x for x in sums]
+    release[f"ragon-{MAC_TARGET}.sha256sums"] = ("\n".join(sums) + "\n").encode()
+    unsigned = {k: v for k, v in release.items() if not k.startswith("SHA256SUMS")}
+    return sign(unsigned)
+
+
+def saved_kind(home):
+    file = home / ".config/dreamference/install-kind"
+    return file.read_text() if file.exists() else None
+
+
+def test_a_mac_is_asked_in_the_words_of_every_installer(tmp_path, release_server):
+    """FRONTDOOR R2, OP25: a first Mac works alone, as before, and is told that it does."""
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="")
+    assert result.returncode == 0, result.stdout + result.stderr
+    shown = result.stdout
+    for key in ("question", "first", "alone_note", "join", "join_note"):
+        assert WORDS[key] in shown, key
+    # Not true of a Mac: it keeps no accounts for others, and no machine can be added to it.
+    assert WORDS["first_note"] not in shown and WORDS["grow_note"] not in shown
+    assert WORDS["found"] not in shown and "node add" not in shown
+    assert saved_kind(tmp_path) == "first\n"
+    script = INSTALL_SH.read_text(encoding="utf-8")
+    for key in ("alone_note", "found", "none_found", "offer_first", "pick", "finish"):
+        assert f'\nASK_{key.upper()}="{WORDS[key]}"\n' in script
+
+
+@pytest.mark.parametrize("login", ["on", "off"])
+def test_a_mac_added_to_a_cluster_lists_the_primaries_and_names_the_command(
+    tmp_path, release_server, remote_login, login
+):
+    state, calls = remote_login
+    state.write_text(f"{login}\n")
+    this_mac = {"id": "THIS-MAC", "name": "desk-mac", "inUse": False}
+    odd = {"id": "22222222-bbbb", "name": 'a"b\x1b', "inUse": False}
+    lab = {"name": "lab & co", "id": "33333333-cccc", "inUse": False}
+    release = primaries(tmp_path, OFFICE, this_mac, odd, lab)
+    result = installed(
+        tmp_path, release_server, "--no-model", release=release, kind="2\n", terminal_input="7\n2\n"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    own = (tmp_path / "mac/state-root/.config/dreamference/node-id").read_text().strip()
+    assert "   1. office\n   2. lab & co\n" in result.stdout.replace("\r", "")
+    assert "desk-mac" not in result.stdout and "gone" not in result.stdout
+    assert "\x1b" not in result.stdout
+    (line,) = [x for x in result.stdout.splitlines() if "node add" in x]
+    assert line.startswith("  👉 To finish, run this on lab & co: ragon-admin node add " + own)
+    assert " --user " in line
+    assert "This Mac works alone until it is added to the cluster" in result.stdout
+    # Nothing was paired, and nothing says so; the login the primary needs is named, not changed.
+    assert "paired" not in result.stdout.lower()
+    assert ("switch Remote Login on first" in result.stdout) == (login == "off")
+    assert not calls.exists()
+    assert saved_kind(tmp_path) == "join\n"
+
+
+@pytest.mark.parametrize(("answer", "kind"), [("\n", "first\n"), ("n\n", "join\n")])
+def test_a_mac_that_finds_no_primary_can_be_a_first_machine(tmp_path, release_server, answer, kind):
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=primaries(tmp_path, {"id": "THIS-MAC", "name": "desk-mac", "inUse": False}),
+        kind="2\n",
+        terminal_input=answer,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert WORDS["none_found"] in result.stdout and WORDS["offer_first"] in result.stdout
+    assert ("run this on the primary: ragon-admin node add" in result.stdout) == (kind == "join\n")
+    assert saved_kind(tmp_path) == kind
+
+
+def test_a_search_that_fails_is_said_and_the_mac_stays_installed(tmp_path, release_server):
+    release = primaries(tmp_path, code=3)
+    result = installed(
+        tmp_path, release_server, "--no-model", release=release, kind="2\n", terminal_input="\n"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "`ragon node list` failed" in result.stdout
+    assert "✅ node daemon" in result.stdout
+
+
+def test_a_mac_is_asked_once_and_never_without_a_terminal(tmp_path, release_server):
+    unattended = installed(tmp_path, release_server, "--no-model")
+    assert unattended.returncode == 0, unattended.stdout + unattended.stderr
+    assert WORDS["question"] not in unattended.stdout
+    # Not answered: the desktop app asks at its first start.
+    assert saved_kind(tmp_path) is None
+    again = installed(tmp_path, release_server, "--no-model", terminal_input="2\n")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and saved_kind(tmp_path) is None

@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -162,6 +162,68 @@ function Test-SshConsent {
         Remove-NodeSshConsent $Record $Control
         Check "partial rollback restores original service and config" ("$($State.Status) $($State.Startup)" -eq "Stopped Manual" -and [IO.File]::ReadAllText($Config) -eq $Original) $true
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
+}
+
+# The installer's question (FRONTDOOR R2, OP25), through a recording adapter: nothing is read from the
+# network or the console.
+function Test-InstallKind {
+    $Said = New-Object Collections.Generic.List[string]
+    $Answers = New-Object Collections.Generic.Queue[string]
+    $State = @{ CanAsk = $true }
+    $Control = @{
+        CanAsk = { $State.CanAsk }.GetNewClosure()
+        Tell = { param($Text) $Said.Add($Text) }.GetNewClosure()
+        Ask = { param($Text) $Said.Add("ask $Text"); if ($Answers.Count -eq 0) { throw "no more answers" }; $Answers.Dequeue() }.GetNewClosure()
+    }
+    $Reply = { param([string[]]$Lines) $Said.Clear(); $Answers.Clear(); foreach ($Line in $Lines) { $Answers.Enqueue($Line) } }.GetNewClosure()
+    $Contract = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\..\contracts\install-question.json")) | ConvertFrom-Json
+    $Words = Get-NodeKindWords
+    foreach ($Key in $Words.Keys) { Check "the words of every installer: $Key" $Words[$Key] $Contract.$Key }
+
+    & $Reply @("")
+    Check "Enter is a first machine" (Get-NodeInstallKind $Control) "first"
+    Check "the question comes first" $Said[0] $Contract.question
+    Check "a first Windows machine is told it works alone" $Said[1] "  1. $($Contract.first): $($Contract.alone_note)"
+    & $Reply @("what", "2")
+    Check "another answer is asked again" (Get-NodeInstallKind $Control) "join"
+    & $Reply @()
+    Check "a closed console is no answer" ($null -eq (Get-NodeInstallKind $Control)) $true
+    $State.CanAsk = $false; & $Reply @("2")
+    Check "nobody to ask: no question" ($null -eq (Get-NodeInstallKind $Control)) $true
+    Check "and nothing is said" $Said.Count 0
+    $State.CanAsk = $true
+
+    $Bad = [string][char]92 + "u001b"
+    $Json = '{"hint":null,"nodes":[{"name":"this-pc","id":"self-1"},{"name":"office","id":"a-1"},{"name":"x' + $Bad + '","id":"b-1"},{"name":"lab & co","id":"c-1"}],"rememberedAway":{"name":"gone","id":"d-1"}}'
+    $List = { "Note: a notice comes first."; $Json }.GetNewClosure()
+    & $Reply @("9", "2")
+    Check "the join answer stays join" (Invoke-NodeJoin $Control $List "self-1" "PC" "RagonJob") "join"
+    $Text = $Said -join "|"
+    Check "lists the primaries without this PC" $Text.Contains("$($Contract.found)|  1. office|  2. lab & co|ask") $true
+    Check "names the chosen primary and the command" $Text.Contains("To finish, run this on lab & co:|  ragon-admin node add self-1 --user RagonJob") $true
+    Check "never says it is paired" ($Text -match "paired") $false
+    $Empty = { '{"nodes":[{"name":"this-pc","id":"self-1"}]}' }
+    & $Reply @("")
+    Check "none found: a first machine instead" (Invoke-NodeJoin $Control $Empty "self-1" "PC" "RagonJob") "first"
+    Check "and it says so" ($Said -contains $Contract.none_found) $true
+    & $Reply @("n")
+    Check "none found, kept as join" (Invoke-NodeJoin $Control $Empty "" "PC" "RagonJob") "join"
+    Check "names the PC when it has no id" ($Said -contains "  ragon-admin node add PC --user RagonJob") $true
+    & $Reply @("")
+    Check "a failed search does not end the install" (Invoke-NodeJoin $Control { throw "no network" } "self-1" "PC" "RagonJob") "first"
+    Check "and says why" ($Said -contains "Could not look for primaries: no network") $true
+
+    $File = Join-Path ([IO.Path]::GetTempPath()) ("ragon-kind-" + [Guid]::NewGuid().ToString("N") + "\sub\install-kind")
+    try {
+        Save-NodeInstallKind $File "join"
+        Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
+    } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
+}
+Test-InstallKind
+if ($KindOnly) {
+    if ($Failures) { throw "$Failures of $Count install question checks failed" }
+    Write-Host "All $Count install question checks passed."
+    return
 }
 
 Test-SshConsent
