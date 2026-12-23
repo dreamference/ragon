@@ -47,6 +47,11 @@ class PublicWebAdmin:
             return EXIT_OK
         current = self._current()
         if current is None:
+            if self.switch.tunnel.enabled():
+                print(
+                    "The route's tunnel is still installed and may run: "
+                    "`ragon-admin web public disable` stops and removes it."
+                )
             if self.switch.closed_marker.is_file():
                 print("`/airgapped on` closed the public page.")
             print("The public page is off. `ragon-admin web public enable --name N` turns it on.")

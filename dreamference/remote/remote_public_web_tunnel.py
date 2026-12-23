@@ -39,6 +39,11 @@ class PublicWebTunnel:
         return Path.home() / ".config" / "systemd" / "user" / PUBLIC_TUNNEL_UNIT
 
     @classmethod
+    def login_link(cls) -> Path:
+        """The link `systemctl --user enable` makes: with it, the tunnel starts at every login."""
+        return cls.unit_path().parent / "default.target.wants" / PUBLIC_TUNNEL_UNIT
+
+    @classmethod
     def render_unit(cls, dns_name: str) -> str:
         """The unit: the same ssh options as the control tunnel, the public forwards only."""
         words = [
@@ -106,10 +111,17 @@ class PublicWebTunnel:
 
     @classmethod
     def remove(cls) -> bool:
-        """Stops, disables and deletes the unit; True when the route is certainly closed."""
+        """Stops, disables and deletes the unit; True when the route is certainly closed.
+
+        A unit that could not be stopped keeps its file, so the next `disable`, the renewal timer and the
+        egress audit still know of the tunnel. It does not come back at the next login.
+        """
         stopped = cls.stop()
         cls._run(["systemctl", "--user", "disable", PUBLIC_TUNNEL_UNIT])
-        cls.unit_path().unlink(missing_ok=True)
+        # Without a user bus `disable` fails as `stop` does: take the login link away here.
+        cls.login_link().unlink(missing_ok=True)
+        if stopped:
+            cls.unit_path().unlink(missing_ok=True)
         cls._run(["systemctl", "--user", "daemon-reload"])
         return stopped
 
@@ -123,5 +135,5 @@ class PublicWebTunnel:
 
     @classmethod
     def enabled(cls) -> bool:
-        """Whether the unit file is there (the route can come up at boot)."""
+        """Whether the unit file is there: the route is open, or could not be stopped for certain."""
         return cls.unit_path().is_file()
