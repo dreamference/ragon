@@ -15,7 +15,7 @@
 //   RAGON_GATE_RESULT        where the JSON result goes (optional)
 //   RAGON_GATE_APP           the packaged executable (default: the installed app)
 import { expect, test, type Page } from "@playwright/test";
-import { appVersionLine, closeDriven, credentials, launchOverCdp, nodesTableInUseProblem, packagedApp, servingProblem, type Assertion, type DrivenApp, writeResult } from "./debug-port";
+import { appVersionLine, closeDriven, credentials, expectSignedInAs, launchOverCdp, nodesTableInUseProblem, packagedApp, servingProblem, welcomed, type Assertion, type DrivenApp, writeResult } from "./debug-port";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir || process.env.RAGON_GATE_PIECES !== "1", "the Windows node's desktop row only (RAGON_GATE_E7_DIR and RAGON_GATE_PIECES=1)");
@@ -25,8 +25,7 @@ async function signIn(page: Page, user: string, password: string): Promise<void>
   await page.locator("#account-username").fill(user);
   await page.locator("#account-password").fill(password);
   await page.locator(".account-gate button[type=submit]").click();
-  await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
-  await expect(page.locator(".account-gate")).toHaveCount(0);
+  await expectSignedInAs(page, user);
 }
 
 test("W19: the packaged app signs in, sees the Windows node serving, and signs out", async () => {
@@ -58,7 +57,7 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
   try {
     await step("version", async () => expect(appVersionLine(exe)).toBe(`Ragon ${version}`));
     await step("debug port", async () => {
-      app = await launchOverCdp(exe, { RAGON_NODE: node });
+      app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, welcomed);
     }, true);
     const page = app!.page;
     await step("sign in", () => signIn(page, user, password), true);
@@ -76,7 +75,8 @@ test("W19: the packaged app signs in, sees the Windows node serving, and signs o
       await page.keyboard.press("Escape");
     });
     await step("sign out", async () => {
-      await page.locator(".account-chip button").click();
+      await page.getByRole("button", { name: "Account", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
       await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
     });
   } finally {
