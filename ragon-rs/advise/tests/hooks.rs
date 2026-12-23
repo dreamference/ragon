@@ -332,6 +332,43 @@ fn adv_t2_the_skip_key_ends_the_wait_at_once() {
     assert!(session_log(&b)[0].contains("skipped by the user"));
 }
 
+/// The hook finds the node, writes the ledger and runs git before it asks. A skip pressed in that
+/// time counts, and then nothing is sent. The file is made by the step itself: no clock decides.
+#[test]
+fn adv_t2_a_skip_pressed_before_the_request_counts() {
+    for pressed_in in ["the search", "the ledger"] {
+        let stub = Stub::start(Mode::Never, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_secs(5);
+        std::fs::create_dir_all(b.env.skip_file.parent().unwrap()).unwrap();
+        let skip = b.env.skip_file.clone();
+        let press = |step: &str| if step == pressed_in { std::fs::write(&skip, "").unwrap() };
+        let path = b.dir.join("rollout.jsonl");
+        std::fs::write(&path, failing_rollout(3).join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+        let find = |_: &mut Env| press("the search");
+        let ledger = |_: &str, _: &Path| { press("the ledger"); String::new() };
+        assert_eq!(run_hook_finding(Event::PostToolUse, &input, &b.env, &find, &ledger), None);
+        let log = session_log(&b);
+        assert!(log.len() == 1 && log[0].contains("skipped by the user"), "pressed in {pressed_in}: {log:?}");
+        assert!(stub.requests().is_empty(), "pressed in {pressed_in}: nothing is asked any more");
+        assert!(!b.env.skip_file.exists(), "a used skip does not end the next consult");
+    }
+}
+
+/// A skip left over from before this hook (pressed as the last consult ended) is not this one's.
+#[test]
+fn adv_t2_a_skip_from_before_the_hook_does_not_end_the_consult() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let mut b = session_box(&stub);
+    b.env.wait = Duration::from_secs(60);
+    b.env.probe_timeout = Duration::from_secs(30);
+    std::fs::create_dir_all(b.env.skip_file.parent().unwrap()).unwrap();
+    std::fs::write(&b.env.skip_file, "").unwrap();
+    assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
+    assert!(!b.env.skip_file.exists(), "the old skip is cleared");
+}
+
 #[test]
 fn adv_t2_an_invalid_answer_is_retried_once_and_the_raw_answer_is_logged() {
     let stub = Stub::start(Mode::Normal, vec!["not json at all".into(), "still {broken".into()]);
