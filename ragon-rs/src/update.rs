@@ -3943,6 +3943,8 @@ mod tests {
             .env("USERPROFILE", home.path())
             .env("RAGON_MAC_PREFIX", home.path())
             .env("RAGON_NODE_PROGRAM_FILES", home.path())
+            // Always set on Windows; the updater looks for its rollback record there.
+            .env("ProgramFiles", home.path())
             .env("RAGON_RELEASE_API", &proxy)
             .env("RAGON_RELEASE_REPO", "fixture/ragon")
             .env("GH_TOKEN", "synthetic-release-credential")
