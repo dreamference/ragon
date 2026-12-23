@@ -794,9 +794,10 @@ try {
     foreach ($Case in $JobTable.cases) {
         $Has = @($Case.PSObject.Properties.Name)
         $CaseService = if ($Has -contains "service") { $Case.service } else { "ragon-node" }
+        $CaseProgram = if ($Has -contains "program") { $Case.program } else { "C:\Program Files\Ragon\current\bin\ragon.exe" }
         $CaseLine = if ($Has -contains "line") { $Case.line } else { $JobTable.cases[0].line }
         $CaseAccount = if ($Has -contains "account") { $Case.account } else { "NT SERVICE\ragon-node-jobs" }
-        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService "C:\Program Files\Ragon" $CaseLine $CaseAccount) $Case.ours
+        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService $CaseProgram $CaseLine $CaseAccount) $Case.ours
     }
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
     Check "and removes the five firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true

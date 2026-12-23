@@ -585,17 +585,20 @@ function Get-NodeBusyProcesses {
     return $Found
 }
 
-# Whether a registered service is the one that runs this node's jobs: the supervisor's own command
-# line, with ragon.exe below the install folder, and the virtual account. The rule of job_service.rs
+# Whether a registered service is the one that runs the jobs of the node whose program is $Program:
+# the supervisor's own command line, with that program or one of its name below the same install
+# folder (never the root of a drive or share), and the virtual account. The rule of job_service.rs
 # (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
-function Test-NodeJobService([string]$Service, [string]$Root, [string]$Line, [string]$Account) {
-    $Own = [regex]::Escape("$Service-jobs")
+function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account) {
     if ($Account -ne "NT SERVICE\$Service-jobs") { return $false }
-    $Words = '^\s*(?:"([^"]+)"|([^\s"]+))\s+"?server"?\s+"?job"?\s+"?runner"?\s+"?--service"?\s+"?' + $Own + '"?\s+"?--jobs-dir"?\s+(?:"[^"]*"|[^\s"]+)\s*$'
+    $Fixed = @("server", "job", "runner", "--service", "$Service-jobs", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
+    $Words = '^\s*(?:"([^"]+)"|([^\s"]+))' + (-join $Fixed) + '\s+(?:"[^"]*"|[^\s"]+)\s*$'
     if ($Line -notmatch $Words) { return $false }
     $Exe = "$($Matches[1])$($Matches[2])"
     if (@($Exe -split '[\\/]') -contains "..") { return $false }
-    return $Exe.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase) -and ($Exe -split '\\')[-1] -eq "ragon.exe"
+    if ($Exe -eq $Program) { return $true }
+    if ($Program -notmatch '^((?:\\\\[^\\]+\\[^\\]+|[^\\]+)\\.+)\\current\\bin\\([^\\]+)$') { return $false }
+    return $Exe.StartsWith("$($Matches[1])\", [StringComparison]::OrdinalIgnoreCase) -and ($Exe -split '\\')[-1] -eq $Matches[2]
 }
 
 # Why a folder that exists already may not be adopted, judged on its access list, because an owner
@@ -1123,7 +1126,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         # The service that runs the jobs (ragon-rs/supervisor/src/job_service.rs), after the one that
         # starts it, and only when it is that one: another program's service of the name stays.
         $JobService = & $Hooks.JobService "$NodeServiceName-jobs"
-        if ($JobService -and (Test-NodeJobService $NodeServiceName $Paths.Root $JobService.Line $JobService.Account)) {
+        if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account)) {
             Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-jobs") | Out-Null
             Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-jobs") | Out-Null
         }

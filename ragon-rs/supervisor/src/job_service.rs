@@ -79,21 +79,29 @@ fn split_command_line(line: &str) -> Vec<String> {
 }
 
 /// Whether an installed service is the job service of `service`, whose own program is `program`:
-/// exactly the command line [`command_line`] writes, with a program of that name below the same
-/// install folder (an older version of it too), and the virtual account. Capitals make no difference
-/// to Windows, in a path or in a service's name. install.ps1 (`Test-NodeJobService`) has the same
-/// rule; tests/job-service-cases.json holds the cases of both.
+/// exactly the command line [`command_line`] writes, with that program, and the virtual account. For
+/// a program in `current\bin` of an install folder, one of its name anywhere below that folder is
+/// ours too (an older version). Any other folder, the root of a drive or of a share may hold other
+/// programs. Capitals make no difference to Windows, in a path or in a service's name. install.ps1
+/// (`Test-NodeJobService`) has the same rule; tests/job-service-cases.json holds the cases of both.
 pub fn is_ours(service: &str, program: &str, line: &str, account: &str) -> bool {
-    let words: Vec<String> = split_command_line(line).iter().map(|word| word.to_lowercase()).collect();
+    let line = line.trim_start().to_lowercase();
+    let words = split_command_line(&line);
     let [exe, server, job, runner, flag, named, dir, _] = words.as_slice() else { return false };
     let own = name(service).to_lowercase();
     let program = program.to_lowercase();
-    let Some((folder, file)) = program.rsplit_once('\\') else { return false };
-    let root = folder.strip_suffix(r"\current\bin").unwrap_or(folder);
+    // `\\server\share` and `C:` are roots, not folders.
+    let is_folder = |path: &str| path.split('\\').filter(|part| !part.is_empty()).count() > if path.starts_with(r"\\") { 2 } else { 1 };
+    let same_install = || {
+        let (folder, file) = program.rsplit_once('\\')?;
+        let root = folder.strip_suffix(r"\current\bin").filter(|root| is_folder(root))?;
+        Some(exe.strip_prefix(root)?.starts_with('\\') && exe.rsplit('\\').next() == Some(file))
+    };
     [server.as_str(), job, runner, flag, named, dir] == ["server", "job", "runner", "--service", own.as_str(), "--jobs-dir"]
         && account.to_lowercase() == format!(r"nt service\{own}")
-        && exe.strip_prefix(root).is_some_and(|below| below.starts_with('\\'))
-        && exe.rsplit('\\').next() == Some(file)
+        && (*exe == program || same_install() == Some(true))
+        // Quotes that end inside the path make Windows start another program.
+        && (line.starts_with(&format!("\"{exe}\" ")) || line.starts_with(&format!("{exe} ")))
         && !exe.split(['\\', '/']).any(|part| part == "..")
 }
 
@@ -326,13 +334,18 @@ mod tests {
         let made = text(&cases[0], "line").unwrap();
         let program = r"C:\Program Files\Ragon\current\bin\ragon.exe";
         assert_eq!(made, command_line("ragon-node", Path::new(program), Path::new(r"C:\ProgramData\Ragon\jobs")));
+        let mut wrong = Vec::new();
         for case in cases {
             let service = text(case, "service").unwrap_or("ragon-node".into());
+            let program = text(case, "program").unwrap_or(program.into());
             let line = text(case, "line").unwrap_or(made.clone());
             let account = text(case, "account").unwrap_or(r"NT SERVICE\ragon-node-jobs".into());
             let ours = case.get("ours").is_some_and(|ours| matches!(ours, Value::Bool(true)));
-            assert_eq!(is_ours(&service, program, &line, &account), ours, "{}", case.to_json());
+            if is_ours(&service, &program, &line, &account) != ours {
+                wrong.push(case.to_json());
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         // A program outside an installed tree: its own folder.
         let line = command_line("n", Path::new(r"C:\drill\ragon.exe"), Path::new("jobs"));
         assert!(is_ours("n", r"C:\drill\ragon.exe", &line, r"NT SERVICE\n-jobs"));

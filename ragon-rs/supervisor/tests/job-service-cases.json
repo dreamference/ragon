@@ -1,5 +1,5 @@
 {
-  "about": "Which registered service is the job service of a node (tracker #1463, #1480). Read by src/job_service.rs and tests/windows/install-node.tests.ps1. Without `service`, `line` or `account`: ragon-node, the first line, its account. The node's program is C:\\Program Files\\Ragon\\current\\bin\\ragon.exe.",
+  "about": "Which registered service is the job service of a node (tracker #1463, #1480). Read by src/job_service.rs and tests/windows/install-node.tests.ps1. Without `service`, `program`, `line` or `account`: ragon-node, C:\\Program Files\\Ragon\\current\\bin\\ragon.exe (the node's program), the first line, its account.",
   "cases": [
     {"case": "as installed", "ours": true, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
     {"case": "asked for in other capitals", "ours": true, "service": "RAGON-Node"},
@@ -17,6 +17,16 @@
     {"case": "no account", "ours": false, "account": ""},
     {"case": "another node's service", "ours": false, "service": "ragon-node-2"},
     {"case": "another program with the name", "ours": false, "line": "\"C:\\Program Files\\Other\\agent.exe\" --service ragon-node-jobs"},
-    {"case": "no command line", "ours": false, "line": ""}
+    {"case": "no command line", "ours": false, "line": ""},
+    {"case": "the same program in the root of a drive", "ours": true, "program": "C:\\ragon.exe", "line": "c:\\Ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "a program in a folder of the drive whose root holds ours", "ours": false, "program": "C:\\ragon.exe", "line": "C:\\Other\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "the same, with ours in current\\bin of the root", "ours": false, "program": "C:\\current\\bin\\ragon.exe", "line": "C:\\Other\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "a program below the folder of ours, which is not an installed one", "ours": false, "program": "C:\\Ragon\\ragon.exe", "line": "C:\\Ragon\\other\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "a folder whose name begins with that of ours", "ours": false, "program": "C:\\Ragon\\ragon.exe", "line": "C:\\RagonOther\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "the previous version of an install on a share", "ours": true, "program": "\\\\server\\tools\\Ragon\\current\\bin\\ragon.exe", "line": "\\\\server\\tools\\Ragon\\previous\\bin\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "a program in a folder of the share whose root holds ours", "ours": false, "program": "\\\\server\\tools\\current\\bin\\ragon.exe", "line": "\\\\server\\tools\\Other\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "a backslash after the program", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\\\\\" server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "quotes that end inside the path: Windows starts C:\\Program Files\\Ragon.exe", "ours": false, "line": "\"C:\\Program Files\\Ragon\"\\current\\bin\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "two of our words as one", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" \"server job\" runner --service ragon-node-jobs --jobs-dir C:\\jobs"}
   ]
 }
