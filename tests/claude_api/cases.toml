@@ -371,7 +371,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.cache_control(\..*)?'
 target = "not supported"
 expect = ["ignored"]
-block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "cache_control": {"type": "x"}}]}}'
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}, "cache_control": {"type": "x"}}]}}'
 name = "cache_control"
 
 [[rule]]
@@ -380,7 +380,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.transformations(\..*)?'
 target = "partly"
 expect = ["ignored"]
-block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "transformations": {"oversized_image": "error"}}]}}'
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}, "transformations": {"oversized_image": "error"}}]}}'
 name = "transformations"
 
 [[rule]]
@@ -407,7 +407,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
 expect = ["served", "mapped"]
-block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}]}}'
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}}]}}'
 name = "document"
 
 [[rule]]
@@ -461,7 +461,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.(?P<name>cache_control)(\..*)?'
 target = "not supported"
 expect = ["ignored"]
-block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "$name": {"type": "x"}}'
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}, "$name": {"type": "x"}}'
 name = "$name"
 
 [[rule]]
@@ -470,7 +470,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.transformations(\..*)?'
 target = "partly"
 expect = ["ignored"]
-block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}, "transformations": {"oversized_image": "error"}}'
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}, "transformations": {"oversized_image": "error"}}'
 name = "transformations"
 
 [[rule]]
@@ -479,7 +479,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<Base64ImageSource>\.media_type\.=(?P<value>.*)'
 target = "partly"
 expect = ["served"]
-block = '{"type": "image", "source": {"type": "base64", "media_type": "$value", "data": "eA=="}}'
+block = '{"type": "image", "source": {"type": "base64", "media_type": "$value", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -487,7 +487,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>(\.(type|source))?(\.<Base64ImageSource>(\.\w+)?)?'
 target = "partly"
 expect = ["served"]
-block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}'
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -512,7 +512,7 @@ kind = "body"
 case = 'messages\.<(?P<turn>Assistant)MessageParam>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly|not supported"
 expect = ["refused"]
-block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}'
+block = '{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}}'
 says = "an image block is not supported in this turn"
 
 [[rule]]
@@ -623,7 +623,7 @@ kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
 expect = ["served", "mapped"]
-send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}]}}]}]}]}'
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}}]}}]}]}]}'
 name = "document"
 
 [[rule]]
@@ -672,7 +672,7 @@ kind = "body"
 case = 'messages\.<UserMessageParam>\.content\.<ToolResultBlockParam>\.content\.<ImageBlockParam>(\..*)?'
 target = "partly"
 expect = ["served"]
-send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}}]}]}]}'
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAAAFklEQVR42mNoIAAYRhWMKhhVMFIVAABCAAAfN5c2AAAAAABJRU5ErkJggg=="}}]}]}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "n", "input": {"a": 1}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": []}]}]}'
 
 [[rule]]
