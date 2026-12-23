@@ -1745,8 +1745,8 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         fi
         say ""
         install_door || door=$?
-        # 3: another machine has the name (FRONTDOOR OP20). Ask for another one, if somebody is there.
-        while [ "$door" = 3 ] && [ "$joins" != 1 ] && have_terminal; do
+        # 3: another machine has the name (FRONTDOOR OP20). Ask only when the question can be seen.
+        while [ "$door" = 3 ] && [ "$joins" != 1 ] && [ ! -f /dev/stdout ] && have_terminal; do
             printf '   Another name for this cluster, for example office (Enter if this machine joins the one that has it): '
             name=""
             if [ -t 0 ]; then read -r name || true; else read -r name < /dev/tty || true; fi
