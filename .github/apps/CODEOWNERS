@@ -246,6 +246,13 @@
 /.github/workflows/engine-ctest.yml             @dreamference/release @dreamference/engine
 /scripts/engine_host_ctest.sh                   @dreamference/engine @dreamference/release
 /tests/test_engine_chat_workflow.py             @dreamference/release @dreamference/engine
+/tests/test_engine_host_ctest.py                @dreamference/release @dreamference/engine
+/scripts/engine_hand_run.py                     @dreamference/engine @dreamference/release
+/scripts/engine_server_build.sh                 @dreamference/engine @dreamference/release
+/scripts/engine_ctest_classes.py                @dreamference/engine @dreamference/release
+/scripts/engine_ctest_classes/                  @dreamference/engine @dreamference/release
+/.github/engine-hand-runs/                      @dreamference/engine @dreamference/release
+/docs/dev/engine-hand-run.md                    @dreamference/docs @dreamference/engine
 /tests/test_engine_ctest_workflow.py            @dreamference/release @dreamference/engine
 /.github/workflows/jetbrains-core.yml           @dreamference/release @dreamference/quality
 /.github/workflows/forge-mac.yml                  @dreamference/release @dreamference/security
