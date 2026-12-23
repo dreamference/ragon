@@ -100,6 +100,7 @@ def test_row4_probe_dry_run_lists_its_probes_and_runs_nothing(tmp_path, platform
             "net-outside",
             "net-model-port",
             "ragon-runs",
+            "keychain-secret",
         } <= names
         assert "sandbox-exec" in done.stdout and str(Path.home()) not in done.stdout
     else:
@@ -153,6 +154,30 @@ def test_row4_probe_counts_only_exit_3_as_refused_and_needs_a_control(
     probe.expect("p", ["sandboxed"], allowed=allowed, control=["bare"], refusal=refusal)
     assert probe.lines[-1].split()[1] == verdict
     assert probe.close() == (0 if verdict == "PASS" else 1)
+
+
+def test_row4_probe_starts_a_sandboxed_child_where_a_job_starts_it(tmp_path, monkeypatch):
+    """From the checkout, under the user's home, Python failed before the probe itself (#1245)."""
+    module, probe = _probe(tmp_path, ())
+    del probe.run
+    calls = []
+
+    def ran(argv, **options):
+        calls.append(options)
+        return subprocess.CompletedProcess(argv, 1, b"", b"Traceback\nPermissionError: denied\n")
+
+    monkeypatch.setattr(module.subprocess, "run", ran)
+    try:
+        probe.expect("p", [module.plat.SANDBOX_EXEC, "x"], allowed=False, control=["bare"])
+        probe.expect("q", [module.plat.SANDBOX_EXEC, "x"], allowed=True)
+    finally:
+        probe.close()
+    control, boxed, _ = calls
+    assert control["cwd"] is None and control["env"] is None
+    assert boxed["cwd"] == probe.space.work
+    assert boxed["env"]["HOME"] == boxed["env"]["TMPDIR"] == str(probe.space.home)
+    # A failed line says why.
+    assert probe.lines[1] == "ROW4 FAIL q error (exit 1); PermissionError: denied"
 
 
 def _fake_ssh(tmp_path, failing):

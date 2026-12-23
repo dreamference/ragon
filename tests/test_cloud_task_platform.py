@@ -268,9 +268,20 @@ def test_seatbelt_keeps_homebrew_data_and_the_keychain_out_of_reach(tmp_path):
     argv = plat.seatbelt_argv(space(tmp_path), ["x"], port=None, tools="/usr", exists=YES)
     profile = argv[argv.index("-p") + 1]
     assert "com.apple.SecurityServer" not in profile
+    # `security` lists the user's keychains without that service (#1245).
+    tool = profile.index('(deny process-exec (literal "/usr/bin/security"))')
+    assert tool > profile.index("(allow process-exec")
     # Seatbelt takes the last rule that matches: the deny comes after the read allowance.
     deny = profile.index('(deny file-read* (subpath "/opt/homebrew/var"))')
     assert deny > profile.index("(allow file-read*\n") and '(subpath "/opt/homebrew")' in profile
+
+
+def test_seatbelt_opens_the_root_folder_itself_and_nothing_below(tmp_path):
+    argv = plat.seatbelt_argv(space(tmp_path), ["x"], port=None, tools="/usr", exists=YES)
+    profile = argv[argv.index("-p") + 1]
+    # From macOS 27 every program aborts at its start without this (#1245).
+    assert '(allow file-read* (literal "/"))' in profile
+    assert '(subpath "/")' not in profile and "(allow file-read*)" not in profile
 
 
 def test_seatbelt_has_no_bare_mach_lookup_or_process_exec(tmp_path):

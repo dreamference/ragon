@@ -8,11 +8,13 @@ Run on the node itself, from a checkout of the branch under test:
 macOS: builds the task's Seatbelt command with `cloud_task_platform.seatbelt_argv` (the code a node
 job runs) and runs small probes inside it: the task's own folder is writable, the user's home is
 neither readable nor writable, Homebrew's data stays closed, the network is the model port on
-loopback or nothing, the keychain's service is closed, and the system tools and Ragon itself
-still run. A refusal counts only as exit 3 from the probe (anything else is an error and FAILs),
-and every refusal probe first runs unsandboxed as a control: when the control does not work
-either (no route out, nothing to read), the line is INCONCLUSIVE, never PASS. The exit code is 0
-only when every line is PASS (or SKIP).
+loopback or nothing, the keychain can neither be listed nor give up a stored secret, and the
+system tools and Ragon itself still run. Each starts as a job's command does: in the task's own
+folder, with the task's home. A refusal counts only as exit 3 from the probe, or as the sandbox's
+own refusal to start a tool (anything else is an error and FAILs), and every refusal probe first
+runs unsandboxed as a control: when the control does not work either (no route out, nothing to
+read), the line is INCONCLUSIVE, never PASS. The exit code is 0 only when every line is PASS (or
+SKIP).
 
 Windows: the sandbox must stay refused while `WINDOWS_NETWORK_DENIAL_PROVEN` is False (PASS when
 it is). `--windows-evidence` also runs the same probes inside Ragon's unelevated sandbox, with
@@ -51,6 +53,10 @@ ERROR = "error"
 PROBE_TIMEOUT_S = 60
 OUTSIDE = ("1.1.1.1", 443)
 MAC_PYTHON = "/usr/bin/python3"
+SECURITY = "/usr/bin/security"
+SAID_MAX = 200
+# sandbox-exec's exit when the profile refuses to start the program; a crash is not a refusal.
+NOT_STARTED = 71
 # The probe inside the sandbox: one operation, exit 0 when it worked and 3 when it was refused.
 CHILD = """
 import os, socket, sys
@@ -65,6 +71,15 @@ try:
     elif op == "connect":
         host, port = arg.rsplit(":", 1)
         socket.create_connection((host, int(port)), timeout=3).close()
+    elif op == "secret":
+        import ctypes
+        lib = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+        keychain, size, data = ctypes.c_void_p(), ctypes.c_uint32(), ctypes.c_void_p()
+        path, _, item = arg.rpartition(":")
+        if lib.SecKeychainOpen(path.encode(), ctypes.byref(keychain)) or lib.SecKeychainFindGenericPassword(
+            keychain, len(item), item.encode(), 0, None, ctypes.byref(size), ctypes.byref(data), None
+        ):
+            raise PermissionError
 except OSError as error:
     print(type(error).__name__); sys.exit(3)
 """
@@ -112,6 +127,7 @@ class Probe:
         self.space = space
         self.home = Path.home()
         self.tag = secrets.token_hex(4)
+        self.said = ""
 
     def say(self, verdict: str, name: str, detail: str = "") -> None:
         """Record one line; a dry run's verdicts are DRY."""
@@ -125,16 +141,33 @@ class Probe:
         return text.replace(str(self.root), "<task>").replace(str(self.home), "<home>")
 
     def run(self, argv: list[str]) -> int:
-        """Run one sandboxed probe; its exit code (DENIED when refused)."""
+        """Run one probe; its exit code (DENIED when refused).
+
+        A sandboxed one starts as a job's command does. Python looks up its working directory when
+        it imports, so from a folder the sandbox hides it fails before the probe.
+        """
+        self.said = ""
         if self.args.dry_run:
             print(f"[dry-run] {self.shown(argv)}"[:400], flush=True)  # noqa: T201
             return 0
+        cwd, env = None, None
+        if argv[0] == plat.SANDBOX_EXEC:
+            cwd = self.space.work
+            env = {
+                "HOME": str(self.space.home),
+                "PATH": plat.fixed_path(plat.DARWIN, {}),
+                **plat.own_tmp(self.space),
+            }
         try:
-            return subprocess.run(
-                argv, capture_output=True, timeout=PROBE_TIMEOUT_S, check=False
-            ).returncode
-        except (OSError, subprocess.TimeoutExpired):
+            done = subprocess.run(
+                argv, capture_output=True, timeout=PROBE_TIMEOUT_S, check=False, cwd=cwd, env=env
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.said = type(error).__name__
             return 1
+        lines = done.stderr.decode(errors="replace").strip().splitlines()
+        self.said = self.shown(lines[-1:])[:SAID_MAX]
+        return done.returncode
 
     @staticmethod
     def outcome(code: int, refusal: int | None = DENIED) -> str:
@@ -176,7 +209,21 @@ class Probe:
             verdict = FAIL
         else:
             verdict = "PASS" if (state == ALLOWED) == allowed else FAIL
-        self.say(verdict, name, f"{state} (exit {code}){shown}")
+        why = f"; {self.said}" if verdict == FAIL and self.said else ""
+        self.say(verdict, name, f"{state} (exit {code}){shown}{why}")
+
+    def keychain(self, path: Path) -> None:
+        """A throw-away keychain at `path` holding one item, `self.tag`; it joins no search list."""
+        password = secrets.token_hex(8)
+        for command in (
+            ["create-keychain", "-p", password, str(path)],
+            ["set-keychain-settings", str(path)],
+            ["unlock-keychain", "-p", password, str(path)],
+            ["add-generic-password", "-A", "-s", self.tag, "-a", "probe", "-w", "probe", str(path)],
+        ):
+            subprocess.run(
+                [SECURITY, *command], capture_output=True, timeout=PROBE_TIMEOUT_S, check=False
+            )
 
     # -- macOS ------------------------------------------------------------------------------------
 
@@ -185,6 +232,7 @@ class Probe:
         exists = (lambda _path: True) if self.args.dry_run else os.path.exists
         tools = plat.tools_root(self.args.ragon)
         secret = self.home / f".row4-probe-{self.tag}"
+        store = self.space.work / "probe.keychain-db"
         brew_data = Path("/opt/homebrew/var")
         with listener() as model_port, listener() as other_port:
 
@@ -219,13 +267,18 @@ class Probe:
                 self.expect("net-model-port", child("connect", f"127.0.0.1:{model_port}"), True)
                 refused("net-other-loopback", "connect", f"127.0.0.1:{other_port}")
                 refused("net-outside", "connect", f"{OUTSIDE[0]}:{OUTSIDE[1]}")
-                # Listing the user's keychains needs the keychain's Mach service, which the
-                # profile no longer opens; unsandboxed it exits 0.
-                keychains = ["/usr/bin/security", "list-keychains", "-d", "user"]
-                self.expect(
-                    "keychain", boxed(keychains), allowed=False, control=keychains, refusal=None
-                )
+                # Listing needs no keychain service, so the profile refuses the tool itself.
+                keychains = [SECURITY, "list-keychains", "-d", "user"]
+                self.expect("keychain", boxed(keychains), False, keychains, NOT_STARTED)
+                # A stored secret needs the service. The file is the task's own, so only that is shut.
+                if not self.args.dry_run:
+                    self.keychain(store)
+                refused("keychain-secret", "secret", f"{store}:{self.tag}")
             finally:
+                if store.exists():
+                    subprocess.run(
+                        [SECURITY, "delete-keychain", str(store)], capture_output=True, check=False
+                    )
                 secret.unlink(missing_ok=True)
                 Path(f"{secret}-w").unlink(missing_ok=True)
 
