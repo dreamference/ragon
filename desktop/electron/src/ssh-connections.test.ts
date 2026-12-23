@@ -29,5 +29,10 @@ test("a mixed-case Host alias keeps its case for OpenSSH and for the saved choic
   expect(saved).toEqual({ MyBox: "enabled" });
   expect(await connections.list()).toEqual([{ alias: "MyBox", enabled: true, endpoint }]);
   connections.update("MyBox", "removed");
-  expect(await connections.list()).toEqual([]);
+  // Removed, it is named and nothing more, and comes back as a host nobody enabled.
+  expect(saved).toEqual({ MyBox: "removed" });
+  expect(await connections.list()).toEqual([{ alias: "MyBox", enabled: false, removed: true, endpoint: null }]);
+  connections.update("MyBox", "listed");
+  expect(saved).toEqual({});
+  expect(await connections.list()).toEqual([{ alias: "MyBox", enabled: false, endpoint }]);
 });

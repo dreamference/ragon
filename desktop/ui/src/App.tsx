@@ -681,6 +681,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     listQueue(client, threadId).then((items) => dispatch({ type: "queue", threadId, items })).catch(() => {});
   }, [client]);
 
+  /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
+  const linkFollowed = useRef(false);
   const connect = useCallback(async () => {
     dispatch({ type: "server", status: "starting" });
     try {
@@ -696,7 +698,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       configRead.current = null;
       const configured = readUserConfig();
       dispatch({ type: "server", status: "ready" });
-      const [list, permissions, level, target, stored] = await Promise.all([
+      const [list, permissions, level, launchTarget, stored] = await Promise.all([
         client.request("thread/list", { limit: 200 }),
         client.request("permissionProfile/list", {}),
         bridge.airgapped(null),
@@ -736,6 +738,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // The catalog the launcher wrote: one served model, with the efforts it allows.
       client.request("model/list", {}).then((answer) => setModels((answer as { data?: Model[] }).data ?? [])).catch(() => setModels([]));
       // A browser has no launch target: `ragon web` answers null.
+      const target = linkFollowed.current ? null : launchTarget;
       if (target?.cwd) setNewCwd(target.cwd);
       if (target?.page === "settings") linkRef.current(target);
       // Several windows (§13): who holds which composer, and every terminal tab of the app.
@@ -748,7 +751,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
-      const deepLink = bridge.openTarget();
+      const deepLink = linkFollowed.current ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
         openRepos,
@@ -767,6 +770,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (POPOUT) setView(isAskThread(resumed.thread, started.ask_root ?? null) ? "ask" : "work");
         else if (deepLinkThread) setView("work");
       }
+      linkFollowed.current = true;
     } catch (error) {
       notice(error);
     }

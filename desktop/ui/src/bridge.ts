@@ -664,7 +664,7 @@ export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awa
 export type { SshConnection };
 export const sshConnections = {
   list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
-  update: (alias: string, choice: "enabled" | "removed") => send<void>({ type: "ssh/update", alias, choice }),
+  update: (alias: string, choice: "enabled" | "removed" | "listed") => send<void>({ type: "ssh/update", alias, choice }),
 };
 
 /** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
