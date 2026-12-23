@@ -328,7 +328,8 @@ fn counters_are_forgotten_after_24_hours_and_stay_bounded() {
     assert_eq!(s.counter_subjects(), 20, "a request counter and a refusal counter per address");
     s.sweep(NOW + 86_401);
     assert_eq!(s.counter_subjects(), 0, "nothing about those addresses is kept");
-    // The table has a ceiling: a new address past it is refused, not tracked.
+    // The table has a ceiling: at it the oldest request logs make room (a throttle, not a record),
+    // and what still has no slot is refused.
     let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
     s.cfg.limits.max_subjects = 2;
     let mut busy = 0;
@@ -336,7 +337,8 @@ fn counters_are_forgotten_after_24_hours_and_stay_bounded() {
         let r = post(&mut s, i, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
         busy += (r.status == 503) as usize;
     }
-    assert!(busy > 0 && s.counter_subjects() <= 2, "busy={busy}");
+    assert!(s.counter_subjects() <= 2, "busy={busy}");
+    assert!(busy > 0 && s.store.is_empty(), "a claim with no slot for its counters is not granted");
 }
 
 #[test]
@@ -687,4 +689,100 @@ fn releasing_a_name_the_service_already_forgot_clears_the_local_hold() {
     let n = NodeNames { dir, transport: &gone, airgapped_on: false };
     assert!(n.release(NOW).is_ok());
     assert!(n.held().is_none());
+}
+
+// The table is full of disposable request logs; a valid
+// claim must still be counted (key and claim counters) and published.
+#[test]
+fn a_valid_claim_at_the_counter_capacity_boundary_is_counted_and_stored() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 3;
+    for i in [50u8, 51] {
+        let r = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(i) }, NOW);
+        assert_eq!(r.status, 200);
+    }
+    assert_eq!(s.counter_subjects(), 2);
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(s.claims_today(peer(1), NOW), 1);
+    assert_eq!(s.store.get("alpha").unwrap().address, A1);
+    assert!(s.counter_subjects() <= 3);
+}
+
+// When no disposable entry is left to evict the claim is refused and nothing is published.
+#[test]
+fn a_claim_that_cannot_be_counted_is_not_published() {
+    let z = MemoryZone::new();
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), z.clone());
+    s.cfg.limits.max_subjects = 1; // the key counter takes the only slot; the claim counter has none
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
+    assert_eq!((r.status, code(&r).as_str()), (503, "busy"), "{}", r.body);
+    assert!(s.store.is_empty());
+    assert_eq!(s.claims_today(peer(1), NOW), 0);
+    assert!(s.counter_subjects() <= 1);
+}
+
+// Protected counters never take the last slot, so a refused claim
+// leaves request accounting working and the table bounded.
+#[test]
+fn a_refused_claim_leaves_health_working_and_the_table_bounded() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 1;
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
+    assert_eq!(r.status, 503, "{}", r.body);
+    for i in [1u8, 2, 3] {
+        let h = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(i) }, NOW + 1);
+        assert_eq!(h.status, 200, "health after a refused claim, peer {i}");
+        assert!(s.counter_subjects() <= 1);
+    }
+}
+
+#[test]
+fn many_claimants_cannot_fill_the_table_with_protected_counters() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 8;
+    for i in 1..=30u8 {
+        let _ = post(&mut s, i, "/v1/claim", claim_req(&key(i), &format!("n{i}"), A1, NOW), NOW);
+        assert!(s.counter_subjects() <= 8);
+        let h = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(200) }, NOW);
+        assert_eq!(h.status, 200, "health after claimant {i}");
+    }
+}
+
+// At saturation an address whose refusals cannot be counted is
+// not served; an address that already has a failure counter still reaches its budget; health works.
+#[test]
+fn saturation_does_not_let_a_new_address_probe_without_a_failure_budget() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 16;
+    let bad = |s: &mut Service<MemoryZone>, from: u8, now: u64| {
+        s.handle(&Request { method: "GET".into(), path: "/v1/nope".into(), body: String::new(), peer: peer(from) }, now)
+    };
+    // The healthy peer's failure counter exists before saturation.
+    assert_eq!(bad(&mut s, 1, NOW).status, 405);
+    // Fill the protected slots with failure counters of other addresses until a new one is refused.
+    let mut refused_at = None;
+    for i in 10..120u8 {
+        let r = bad(&mut s, i, NOW);
+        if r.status == 503 {
+            refused_at = Some(i);
+            break;
+        }
+        assert_eq!(r.status, 405);
+        assert!(s.counter_subjects() <= 16);
+    }
+    let i = refused_at.expect("the table saturates and a new address is refused, not served unaccounted");
+    assert_eq!(code(&bad(&mut s, i, NOW)), "busy");
+    // Health keeps working for everyone.
+    for p in [1u8, i, 250] {
+        let h = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(p) }, NOW);
+        assert_eq!(h.status, 200, "health, peer {p}");
+    }
+    // The address that has a counter still accrues its per-address failure budget (10 a day).
+    let mut last = 0;
+    for _ in 0..12 {
+        last = bad(&mut s, 1, NOW).status;
+    }
+    assert_eq!(last, 429, "the per-address limit holds under saturation");
+    assert!(s.counter_subjects() <= 16);
 }
