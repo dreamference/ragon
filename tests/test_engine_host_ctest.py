@@ -1,6 +1,8 @@
 """The hosted engine gate runs every host test of an engine and refuses a test nobody classified."""
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +12,19 @@ import pytest
 from scripts import engine_ctest_classes as classes
 
 SCRIPT = Path(classes.__file__)
+GATE = SCRIPT.with_name("engine_host_ctest.sh")
+# Stands in for the downloads and build tools of the gate; CTest reports what FIXTURE holds.
+TOOL = """#!/bin/bash
+case "$(basename "$0") $*" in
+  "ctest "*--show-only*) cat "$FIXTURE/registered.json" ;;
+  "ctest "*)
+    while [[ $1 != -R ]]; do shift; done
+    echo "$2" > "$FIXTURE/ran"
+    while [[ $1 != --output-junit ]]; do shift; done
+    cp "$FIXTURE/report.xml" "$2" ;;
+  "cmake -S "*) mkdir -p "$FIXTURE/out/build"; : > "$FIXTURE/out/build/CTestTestfile.cmake" ;;
+esac
+"""
 
 
 def engine_with(tmp_path: Path, listing: str | None) -> Path:
@@ -102,3 +117,39 @@ def test_build_targets_come_from_the_registered_commands(tmp_path: Path) -> None
         "ragon-pair-tests",
         "ragon-win",
     ]
+
+
+@pytest.mark.parametrize(
+    ("listing", "status", "error"),
+    [
+        ("host advisor_new\nhost api\ngpu kernels\n", "run", None),
+        ("host api\ngpu kernels\n", "run", "Unclassified CTests .*: advisor_new"),
+        ("host advisor_new\nhost api\ngpu kernels\n", "notrun", "missing or skipped: advisor_new"),
+    ],
+)
+def test_the_gate_runs_the_engines_host_class_and_nothing_unclassified(
+    tmp_path: Path, listing: str, status: str, error: str | None
+) -> None:
+    engine = engine_with(tmp_path, listing)
+    (engine / "scripts").mkdir()
+    (engine / "scripts/build_xgrammar.sh").touch()
+    inventory(tmp_path, "advisor_new", "api", "kernels")
+    (tmp_path / "report.xml").write_text(
+        f'<testsuite><testcase name="advisor_new" status="{status}"/>'
+        '<testcase name="api" status="run"/></testsuite>',
+        encoding="utf-8",
+    )
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("cmake", "ctest", "curl", "ninja", "sha256sum"):
+        (tools / name).write_text(TOOL, encoding="utf-8")
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FIXTURE": str(tmp_path)}
+    command = ["bash", str(GATE), str(engine), str(tmp_path / "out")]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    if error is None:
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "ran").read_text() == "^(advisor_new|api)$\n"
+    else:
+        assert result.returncode != 0
+        assert re.search(error, result.stderr)
