@@ -453,11 +453,11 @@ fn import_certificate(pem: &str, _node_id: &str) -> anyhow::Result<()> {
 #[cfg(not(windows))]
 fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    import_by_command(std::env::consts::OS, &home, &std::env::temp_dir(), pem, node_id, &mut |program, args| {
+    import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args, certificate| {
         use std::process::Stdio;
         let status = std::process::Command::new(program)
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(certificate)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -468,62 +468,32 @@ fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
 }
 
 /// [`import_certificate`] by the commands of `os`, each given to `run`, which returns when it has
-/// ended. They read a file that holds `pem`, in a folder that is gone afterwards and that only this
-/// account can enter or move ([`private_folder`]). It is in `temporary`: Ragon's home may be on a
-/// volume that keeps no rights.
+/// ended. Each reads `pem` as its standard input, from a file without a name: there is no path that
+/// another account, a changed pin or a changed temporary folder could lead elsewhere.
 #[cfg(not(windows))]
 fn import_by_command(
     os: &str,
     home: &Path,
-    temporary: &Path,
     pem: &str,
     node_id: &str,
-    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString]) -> anyhow::Result<()>,
+    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString], std::fs::File) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::PermissionsExt;
     anyhow::ensure!(is_certificate(pem), NOT_A_CERTIFICATE);
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let copied = if os == "linux" { write_private(&user_certificate_copy(home, &name), pem.as_bytes()) } else { Ok(()) };
-    let cache = home.join(if os == "macos" { "Library/Caches" } else { ".cache" });
-    let folder = private_folder(&[temporary, &cache])?;
-    let file = folder.path().join("authority.pem");
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(pem.as_bytes())?;
-    for command in trust_commands(os, home, &file, &name) {
+    let mut file = tempfile::tempfile().context("no temporary file for it")?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(pem.as_bytes())?;
+    for command in trust_commands(os, home, Path::new("/dev/stdin"), &name) {
         if let Some((program, args)) = command.split_first() {
-            run(program, args)?;
+            // The copy shares its position with the file: the command before left it at the end.
+            file.rewind()?;
+            run(program, args, file.try_clone()?)?;
         }
     }
     copied
-}
-
-/// A new folder with mode 0700 in the first of `places` where no other account can put another in
-/// its place: that folder and every one above it is this user's or root's, and others cannot write
-/// in it unless it keeps each user's entries apart (the sticky bit). One that cannot be read counts
-/// as unsafe.
-#[cfg(not(windows))]
-fn private_folder(places: &[&Path]) -> anyhow::Result<tempfile::TempDir> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    // SAFETY: always succeeds and touches no memory.
-    let user = unsafe { libc::geteuid() };
-    let safe = |folder: &Path| {
-        std::fs::symlink_metadata(folder).is_ok_and(|about| {
-            let kept_apart = about.mode() & 0o022 == 0 || about.mode() & 0o1000 != 0;
-            about.is_dir() && (about.uid() == user || about.uid() == 0) && kept_apart
-        })
-    };
-    places
-        .iter()
-        .filter_map(|place| {
-            // The place itself, not a link to it that could lead elsewhere later.
-            let place = place.canonicalize().ok()?;
-            if !place.ancestors().all(safe) {
-                return None;
-            }
-            tempfile::Builder::new().prefix("ragon-trust-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(place).ok()
-        })
-        .next()
-        .context("neither the temporary folder nor the cache folder is safe from other accounts")
 }
 
 /// The current user's own Root store, in this process: the certificate goes from memory into the
@@ -712,133 +682,59 @@ mod bundle_tests {
 
     const CHECKED: &str = "-----BEGIN CERTIFICATE-----\nQ0hFQ0tFRA==\n-----END CERTIFICATE-----\n";
 
-    #[cfg(not(windows))]
-    fn set_mode(path: &Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    #[cfg(not(windows))]
-    fn mode(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
-    }
-
-    /// Every command reads the certificate it was given, whole, from a file of its own that is not
-    /// the pin and does not stay behind.
+    /// Every command reads the certificate it was given, whole, from a file that has no name.
     #[cfg(not(windows))]
     #[test]
     fn an_import_reads_the_checked_certificate_on_every_system() {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
         for os in ["linux", "macos"] {
             let home = tempfile::tempdir().unwrap();
-            set_mode(home.path(), 0o700);
-            let pin = path(home.path(), "id");
-            check_or_pin(home.path(), "id", CHECKED).unwrap();
             let mut read = Vec::new();
-            import_by_command(os, home.path(), home.path(), CHECKED, "id", &mut |_, args| {
-                std::fs::write(&pin, "another").unwrap();
-                let file = PathBuf::from(args.last().unwrap());
-                assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
-                read.push((std::fs::read_to_string(&file).unwrap(), file));
+            import_by_command(os, home.path(), CHECKED, "id", &mut |_, args, mut file| {
+                assert_eq!(args.last().unwrap(), "/dev/stdin");
+                let about = file.metadata().unwrap();
+                assert_eq!((about.nlink(), about.mode() & 0o777), (0, 0o600));
+                let mut given = String::new();
+                file.read_to_string(&mut given)?;
+                read.push(given);
                 Ok(())
             })
             .unwrap();
-            let [(given, file)] = read.as_slice() else { panic!("{os}: {read:?}") };
-            assert_eq!(given, CHECKED, "{os}");
-            assert!(*file != pin && !file.parent().unwrap().exists(), "{os}");
+            assert_eq!(read, [CHECKED], "{os}");
             let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
             assert_eq!(copy.as_deref(), (os == "linux").then_some(CHECKED), "{os}");
-            let error = import_by_command(os, home.path(), home.path(), CHECKED, "id", &mut |_, _| anyhow::bail!("refused")).unwrap_err();
+            let error = import_by_command(os, home.path(), CHECKED, "id", &mut |_, _, _| anyhow::bail!("refused")).unwrap_err();
             assert_eq!(error.to_string(), "refused", "{os}");
         }
     }
 
-    /// What is not one whole certificate reaches no store, no command and no folder.
+    /// What is not one whole certificate reaches no store, no command and no file.
     #[cfg(not(windows))]
     #[test]
     fn only_a_whole_certificate_is_imported() {
         let home = tempfile::tempdir().unwrap();
         let cut = CHECKED.replace("-----END CERTIFICATE-----\n", "");
-        let error = import_by_command("linux", home.path(), home.path(), &cut, "id", &mut |_, _| panic!("a command ran")).unwrap_err();
+        let error = import_by_command("linux", home.path(), &cut, "id", &mut |_, _, _| panic!("a command ran")).unwrap_err();
         assert_eq!(error.to_string(), NOT_A_CERTIFICATE);
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
-    /// A temporary folder where another account can move entries is not used: the cache folder is,
-    /// by the same rule, or nothing is imported.
-    #[cfg(not(windows))]
-    #[test]
-    fn a_folder_others_can_change_never_holds_the_certificate() {
-        let home = tempfile::tempdir().unwrap();
-        set_mode(home.path(), 0o700);
-        let shared = home.path().join("shared");
-        let cache = home.path().join(".cache");
-        for folder in [&shared, &cache] {
-            std::fs::create_dir(folder).unwrap();
-        }
-        let import = || {
-            let mut used = None;
-            import_by_command("linux", home.path(), &shared, CHECKED, "id", &mut |_, args| {
-                used = PathBuf::from(args.last().unwrap()).ancestors().nth(2).map(Path::to_path_buf);
-                Ok(())
-            })
-            .map(|()| used.unwrap())
-        };
-        let [shared_place, cache_place] = [&shared, &cache].map(|folder| folder.canonicalize().unwrap());
-        for (in_shared, in_cache, want) in [
-            (0o1777, 0o700, Some(&shared_place)),
-            (0o755, 0o700, Some(&shared_place)),
-            (0o777, 0o700, Some(&cache_place)),
-            (0o770, 0o700, Some(&cache_place)),
-            (0o777, 0o777, None),
-        ] {
-            set_mode(&shared, in_shared);
-            set_mode(&cache, in_cache);
-            assert_eq!(import().ok().as_ref(), want, "{in_shared:o} {in_cache:o}");
-        }
-        assert!(import().unwrap_err().to_string().contains("safe from other accounts"));
-        for folder in [&shared, &cache] {
-            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
-        }
-    }
-
-    /// Nor is a folder of the user's own that others can move, because they can write above it.
-    #[cfg(not(windows))]
-    #[test]
-    fn a_private_folder_below_one_others_can_change_never_holds_the_certificate() {
-        let home = tempfile::tempdir().unwrap();
-        set_mode(home.path(), 0o700);
-        let above = home.path().join("above");
-        let own = above.join("between").join("own");
-        std::fs::create_dir_all(&own).unwrap();
-        set_mode(&above.join("between"), 0o755);
-        set_mode(&own, 0o700);
-        for (mode_above, taken) in [(0o1777, true), (0o755, true), (0o777, false), (0o775, false)] {
-            set_mode(&above, mode_above);
-            let folder = private_folder(&[&own]);
-            assert_eq!(folder.is_ok(), taken, "{mode_above:o}");
-            // The cache folder keeps the same rule.
-            assert_eq!(private_folder(&[&home.path().join("none"), &own]).is_ok(), taken, "{mode_above:o}");
-        }
-    }
-
     /// The trust store waits for a window nobody answers: the start goes on, the command still
-    /// finds its file when the answer comes, and a no is said then, once.
+    /// finds the certificate when the answer comes, and a no is said then, once.
     #[cfg(not(windows))]
     #[test]
     fn a_trust_store_question_nobody_answers_does_not_hold_the_start() {
         let home = tempfile::tempdir().unwrap();
-        set_mode(home.path(), 0o700);
         let root = home.path().to_path_buf();
         let (answer, answered) = std::sync::mpsc::channel::<()>();
         let (tell, told) = std::sync::mpsc::channel();
         let (say, said) = std::sync::mpsc::channel();
         let started = std::time::Instant::now();
         let work = move || {
-            import_by_command("macos", &root, &root, CHECKED, "id", &mut |_, args| {
+            import_by_command("macos", &root, CHECKED, "id", &mut |_, _, file| {
                 answered.recv().unwrap();
-                let file = PathBuf::from(args.last().unwrap());
-                tell.send((std::fs::read_to_string(&file).ok(), file)).unwrap();
+                tell.send(std::io::read_to_string(file).unwrap()).unwrap();
                 anyhow::bail!("the user said no")
             })
         };
@@ -846,11 +742,9 @@ mod bundle_tests {
         assert!(!in_time && started.elapsed() < std::time::Duration::from_secs(10));
         assert!(said.try_recv().is_err());
         answer.send(()).unwrap();
-        let (given, file) = told.recv().unwrap();
-        assert_eq!(given.as_deref(), Some(CHECKED));
+        assert_eq!(told.recv().as_deref(), Ok(CHECKED));
         assert_eq!(said.recv().as_deref(), Ok("the user said no"));
-        // The folder went before the word, and the thread ends without another.
-        assert!(!file.parent().unwrap().exists());
+        // The thread ends without another word.
         assert!(said.recv().is_err());
     }
 
