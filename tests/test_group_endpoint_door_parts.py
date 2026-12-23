@@ -69,6 +69,23 @@ def test_the_list_of_the_nodes(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "speed,known",
+    [
+        (41.5, 41.5),
+        (40, 40.0),
+        *((wrong, None) for wrong in (None, 0, -1, True, "41", [], 10**400, float("nan"))),
+        (float("inf"), None),
+    ],
+)
+def test_a_speed_that_cannot_be_used_does_not_hold_a_node_out(tmp_path, speed, known):
+    (tmp_path / SERVED_FILE).write_text('{"version": "1", "build": "p"}', encoding="utf-8")
+    rows = {NODE: {**ROW, **PASSED, "speed": speed}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
+    listed = DoorNode("192.0.2.7", 18200, True, "", ("1", "b"), known)
+    assert read_door_nodes(tmp_path) == {NODE: listed}
+
+
+@pytest.mark.parametrize(
     "row,served,problem",
     [
         ({}, {"version": "1", "build": "other"}, "model"),

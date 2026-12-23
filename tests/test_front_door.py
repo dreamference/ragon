@@ -130,11 +130,13 @@ class Cluster:
             node.hold.set()
             node.server.close()
 
-    def write(self, *listed, tested=True):
+    def write(self, *listed, tested=True, speeds=()):
         served = {"version": "1", "build": "b"}
         (self.folder / SERVED_FILE).write_text(json.dumps(served), encoding="utf-8")
         passed = {"tested": tested, **served, "primary": "b"}
         rows = {n.node_id: {"host": "127.0.0.1", "port": n.port, **passed} for n in listed}
+        for node_id, speed in dict(speeds).items():
+            rows[node_id]["speed"] = speed
         text = json.dumps({"version": 1, "nodes": rows})
         (self.folder / NODES_FILE).write_text(text, encoding="utf-8")
 
@@ -236,6 +238,21 @@ def test_a_session_stays_a_new_one_goes_to_the_least_loaded_and_the_primary_is_l
             assert await made.where("s6") != PRIMARY, "nothing is known of before"
             assert await made.where("s1") in (NODE, OTHER)
             assert len(made.door._placement._table) == 2
+
+    run(scenario())
+
+
+def test_the_faster_of_two_free_nodes_gets_a_new_session(cluster):
+    """The door weights a node's load with the speed its self-test left in the list."""
+
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            for fast, slow in ((made.a, made.b), (made.b, made.a)):
+                made.write(made.a, made.b, speeds={fast.node_id: 50.0, slow.node_id: 20.0})
+                made.door._read()
+                went = [await made.where(f"{fast.node_id}-{n}") for n in range(3)]
+                assert went == [fast.node_id] * 3
 
     run(scenario())
 
