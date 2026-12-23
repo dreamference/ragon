@@ -345,6 +345,8 @@
 /tests/test_install_node_upgrade_e2e.py          @dreamference/release
 /ragon-rs/src/update_rollback.rs                 @dreamference/release
 /ragon-rs/update-rollback/                       @dreamference/release
+/dreamference/cli/installed_version.py            @dreamference/release
+/tests/test_installed_version.py                 @dreamference/release
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
