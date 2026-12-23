@@ -5,6 +5,7 @@ pub mod alert;
 pub mod console;
 mod ledger;
 mod policy;
+pub mod rollback;
 pub mod service;
 pub mod status;
 
