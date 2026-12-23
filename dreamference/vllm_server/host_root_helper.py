@@ -377,13 +377,15 @@ ca_openssl() {
 ca_open() {
     command -v openssl > /dev/null || die "openssl is not installed"
     umask 077
-    work=$(mktemp -d)
     install -d -m 0700 -o root -g root @STATE_DIR@
     [ ! -L @CLUSTER_CA_DIR@ ] || die "@CLUSTER_CA_DIR@ is a symbolic link"
     install -d -m 0700 -o root -g root @CLUSTER_CA_DIR@
     cd @CLUSTER_CA_DIR@
     exec 7>> lock
     flock 7
+    # Here and not in /tmp: what a crash or a power cut left, a key too, goes at the next call.
+    rm -rf work.* import.new
+    work=$(mktemp -d "$PWD/work.XXXXXX")
     [ ! -d import.due ] || ca_import_finish
     install -d -m 0700 -o root -g root issued
     # Without its database the authority would forget what it revoked.

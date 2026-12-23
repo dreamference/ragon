@@ -8,6 +8,7 @@ passphrase and nothing stored here opens a sealed authority. A restore derives t
 again and hands it to the helper on standard input.
 """
 
+import base64
 import hashlib
 import os
 from datetime import UTC, datetime, timedelta
@@ -45,11 +46,12 @@ class BackupAuthority:
     """Seals the authority into a backup and puts it back from one."""
 
     @classmethod
-    def seal_with(cls, passphrase: str) -> str:
+    def seal_with(cls, passphrase: str) -> tuple[str, str]:
         """Makes this passphrase the one that opens the authority in this primary's backups.
 
         Returns:
-            str: Empty, or why the authority will be missing from the backups.
+            tuple[str, str]: The name of the backup key, for `sealed`, and an empty text; or an
+            empty name and why the authority is left out of the backups.
         """
         try:
             held = ClusterAuthority.backup_key()
@@ -58,20 +60,34 @@ class BackupAuthority:
                 held = ClusterAuthority.backup_key(certificate)
             cls._private_key(passphrase, held[1])
         except BackupError:
-            return OTHER_PASSPHRASE
+            return "", OTHER_PASSPHRASE
         except ClusterAuthorityError as error:
-            return cls._left_out(error)
-        return ""
+            return "", cls._left_out(error)
+        return cls._name(held[1]), ""
 
     @classmethod
-    def sealed(cls) -> tuple[bytes, str]:
-        """Returns the sealed authority, and why it is missing when it is empty."""
+    def sealed(cls, name: str) -> tuple[bytes, str]:
+        """Returns the sealed authority, and why it is missing when it is empty.
+
+        Args:
+            name: The backup key's name from `seal_with`. An authority that is sealed with another
+                one is left out: the passphrase of this backup would not open it.
+        """
         try:
-            if len(ClusterAuthority.backup_key()) < CERTIFICATES:
+            held = ClusterAuthority.backup_key()
+            if len(held) < CERTIFICATES or cls._name(held[1]) != name:
                 return b"", NOT_SET
             return ClusterAuthority.export().encode("ascii"), ""
         except ClusterAuthorityError as error:
             return b"", cls._left_out(error)
+
+    @staticmethod
+    def _name(certificate: str) -> str:
+        key = x509.load_pem_x509_certificate(certificate.encode("ascii")).public_key()
+        shown = key.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        return base64.b32encode(hashlib.sha256(shown).digest()[:15]).decode("ascii")
 
     @staticmethod
     def _left_out(error: Exception) -> str:
@@ -113,7 +129,8 @@ class BackupAuthority:
         """Puts the authority on this machine and gives the primary a new certificate from it.
 
         The certificate of the machine the backup came from is revoked: two primaries must not
-        both be able to command the nodes.
+        both be able to command the nodes. The nodes get new certificates too, which this
+        authority knows and can revoke.
 
         Returns:
             list[str]: The nodes that have not got the new revocation list yet, as `renew_all`.
@@ -122,7 +139,7 @@ class BackupAuthority:
 
         try:
             ClusterAuthority.restore(opener, sealed.decode("ascii"))
-            return NodeCertificate.replace_primary()
+            return NodeCertificate.replace_primary(nodes_too=True)
         except (ClusterAuthorityError, OSError, ValueError) as error:
             raise BackupError(
                 f"The certificate authority could not be restored: {error}"

@@ -21,6 +21,7 @@ from dreamference.admin.sealed_file import CHUNK, DAMAGED, SealedFile
 SUFFIX: Final[str] = ".folders"
 HOME: Final[str] = ".ragon"
 NAMES: Final[tuple[str, ...]] = ("ask", "sessions", "archived_sessions", "session_index.jsonl")
+OTHER_HOMES: Final[str] = "/var/lib/ragon-accounts"  # as accounts_home.HOMES
 PARENT: Final[str] = ".."
 RESERVE_BYTES: Final[int] = 2 * 1024**3
 
@@ -56,6 +57,11 @@ class BackupFolders:
             for path in sorted(found):
                 if path.is_file() and not path.is_symlink():
                     yield path.relative_to(self.root).as_posix(), path
+
+    @staticmethod
+    def others() -> int:
+        """Returns how many users have a Linux account and a home of their own on this machine."""
+        return sum(1 for path in Path(OTHER_HOMES).glob("*") if path.is_dir())
 
     def size(self) -> int:
         """Returns how many bytes there are to back up."""
@@ -131,10 +137,11 @@ class BackupFolders:
                 with os.fdopen(handle, "wb") as out:
                     shutil.copyfileobj(source, out, CHUNK)
                 os.utime(staged, (entry.mtime, entry.mtime))
-                Path(staged).replace(target)
-            except BaseException:
+                os.link(staged, target)  # never over a file that was made meanwhile
+            except FileExistsError:
+                kept += 1
+            finally:
                 Path(staged).unlink(missing_ok=True)
-                raise
         return kept
 
     @classmethod

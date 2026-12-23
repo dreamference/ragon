@@ -26,6 +26,7 @@ import base64
 import contextlib
 import errno
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -136,6 +137,10 @@ BACKUP_ACTIONS: Final[tuple[str, ...]] = (
 MEMBER_BACKUP_ACTIONS: Final[frozenset[str]] = frozenset({"backup.destinations", "backup.now"})
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
+OTHER_HOMES_LEFT_OUT: Final[str] = (
+    "the folders of {count} users with a Linux account of their own; copy those homes yourself"
+)
+
 MESSAGES: Final[dict[str, str]] = {
     "backup.passphrase_short": "The backup passphrase must be at least 8 characters.",
     "backup.not_listed": "That place is not one of the backup destinations.",
@@ -164,6 +169,12 @@ MESSAGES: Final[dict[str, str]] = {
     "backup.left_out": " Not in this backup: {why}.",
     "backup.not_restored": " Not restored: {why}.",
     "backup.folders_kept": " {count} files in the users' folders were there already and were kept.",
+    "backup.set_aside": " The identity files this machine had were moved to {folder}.",
+    "backup.later_certificates": (
+        " The old primary's certificate is revoked. One that it was given after this backup was"
+        " made is not known here and stays valid until it ends: keep the old machine off and"
+        " erase it."
+    ),
     "backup.nodes_missed": " These nodes have not got the new revocation list yet: {why}.",
     "backup.failed": "The backup failed: {why}",
 }
@@ -1053,7 +1064,8 @@ class AdminBackups:
         if self._is_primary():
             from dreamference.admin.backup_authority import BackupAuthority
 
-            problem = BackupAuthority.seal_with(passphrase)
+            sealed_with, problem = BackupAuthority.seal_with(passphrase)
+            self._note_authority(sealed_with, problem)
             if problem:
                 summary += MESSAGES["backup.left_out"].format(why=problem)
         return {"summary": summary, "fields": {"destination": choice, "fingerprint": fp}}
@@ -1481,19 +1493,30 @@ class AdminBackups:
 
         return self.home == Path.home().resolve() and NodeCertificate.is_primary()
 
+    def _note_authority(self, name: str, problem: str) -> None:
+        """Keep which backup key the authority is sealed with, or why it is left out."""
+        with self._run_lock():
+            self._save_state({**self._state(), AUTHORITY: {"key": name, "problem": problem}})
+
     def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
 
         Returns:
             The sections, and what had to be left out with the reason ("" when nothing).
         """
-        from dreamference.admin.backup_authority import BackupAuthority
+        from dreamference.admin.backup_authority import NOT_SET, OTHER_PASSPHRASE, BackupAuthority
         from dreamference.admin.backup_folders import SUFFIX, BackupFolders
         from dreamference.admin.backup_identity import BackupIdentity
 
         sections = {IDENTITY: BackupIdentity(self.home, self._write_private).collect()}
-        authority, missing = BackupAuthority.sealed()
+        noted = self._state().get(AUTHORITY) or {}
+        authority, missing = BackupAuthority.sealed(str(noted.get("key") or ""))
+        if missing == NOT_SET and noted.get("problem") == OTHER_PASSPHRASE:
+            missing = OTHER_PASSPHRASE
         left_out = [missing] if missing else []
+        others = BackupFolders.others()
+        if others:
+            left_out.append(OTHER_HOMES_LEFT_OUT.format(count=others))
         if authority:
             sections[AUTHORITY] = authority
         name = Path(self.file_name_for(stamped, self._new_file_suffix())).stem + SUFFIX
@@ -1931,6 +1954,8 @@ class AdminBackups:
                 state["destination"] = destination
                 state["destination_mount"] = self._mount_info(folder)
                 self._save_state(state)
+        if AUTHORITY in done and passphrase:
+            self._note_restored_authority(passphrase)
         summary = MESSAGES["backup.restored"].format(file=name, created_at=created_at)
         own = [SECTION_NAMES[section] for section in done if section in SECTION_NAMES]
         if own:
@@ -1947,6 +1972,18 @@ class AdminBackups:
                 "keyKept": key_kept,
             },
         }
+
+    def _note_restored_authority(self, passphrase: str) -> None:
+        """The next backups hold the authority only when their passphrase is the one it has."""
+        from dreamference.admin.backup_authority import OTHER_PASSPHRASE, BackupAuthority
+
+        held = self.held_key()
+        same = held is not None and hmac.compare_digest(
+            held[0], self._derive(passphrase, held[1], SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        )
+        self._note_authority(
+            *(BackupAuthority.seal_with(passphrase) if same else ("", OTHER_PASSPHRASE))
+        )
 
     def _primary_appliers(
         self,
@@ -1972,7 +2009,14 @@ class AdminBackups:
             why = f"{SECTION_NAMES[IDENTITY]} and the {SECTION_NAMES[AUTHORITY]}: {foreign}"
             notes.append(MESSAGES["backup.not_restored"].format(why=why))
             return writers
-        writers[IDENTITY] = lambda _data: identity.restore(found)
+
+        def put_identity(_data: bytes) -> None:
+            stamp = self.clock().astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+            aside = self.state_dir.parent.parent / "replaced" / f"{stamp}-{secrets.token_hex(4)}"
+            if identity.restore(found, aside):
+                notes.append(MESSAGES["backup.set_aside"].format(folder=aside))
+
+        writers[IDENTITY] = put_identity
         authority = self._authority_applier(sections.get(AUTHORITY), passphrase, notes)
         if authority is not None:
             writers[AUTHORITY] = authority
@@ -2010,6 +2054,7 @@ class AdminBackups:
 
         def apply(data: bytes) -> None:
             missed = BackupAuthority.restore(data, opener)
+            notes.append(MESSAGES["backup.later_certificates"])
             if missed:
                 notes.append(MESSAGES["backup.nodes_missed"].format(why="; ".join(missed)))
 

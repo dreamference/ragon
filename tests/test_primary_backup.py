@@ -151,6 +151,7 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     lose(first)
 
     second.use()
+    own_id = NodeIdentity.read()
     assert port.call(ClusterTls.primary_client_context())[0] is None, "a stranger to the node"
     done = second.backups.restore(name, PASS, destination="nas")
     assert done["fields"]["restored"] == [
@@ -179,6 +180,15 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     context.load_cert_chain(second.home / "old-primary.pem")
     read, said = port.call(context)
     assert read is None and "revoked" in said.lower()
+    # What that machine was given after the backup cannot be revoked, and the result says so.
+    assert "stays valid until it ends: keep the old machine off" in done["summary"]
+    # Nothing this machine had was deleted.
+    (aside,) = (second.home / ".local/share/dreamference/replaced").iterdir()
+    assert (aside / ".config/dreamference/node-id").read_text().strip() == own_id
+    assert str(aside) in done["summary"]
+    # The node's certificate is one the restored authority knows, so it can be revoked.
+    ClusterAuthority.revoke_node(NODE)
+    assert port.call(ClusterTls.primary_client_context())[0] is None
     # And its own next backup needs no passphrase.
     assert "Not in this backup" not in second.backups.run()["summary"]
 
@@ -210,6 +220,20 @@ def test_the_helper_seals_to_no_other_key_than_the_first(first):
     # So a changed passphrase is said, and the authority is not in a backup it would not open.
     said = first.backups.set_destination("nas", OTHER_PASS)["summary"]
     assert OTHER_PASSPHRASE in said
+    done = first.backups.run()
+    assert OTHER_PASSPHRASE in done["summary"]
+    blob = (first.share / "nas" / done["fields"]["file"]).read_bytes()
+    assert "authority" not in first.backups.open(blob, OTHER_PASS)
+    assert "Not in this backup" not in first.backups.set_destination("nas", PASS)["summary"]
+    assert "Not in this backup" not in first.backups.run()["summary"]
+    # Real root removes the first key; from then on the new passphrase counts.
+    (first.root.ca / "backup.pem").unlink()
+    assert NOT_SET in first.backups.run()["summary"]
+    assert "Not in this backup" not in first.backups.set_destination("nas", OTHER_PASS)["summary"]
+    done = first.backups.run()
+    blob = (first.share / "nas" / done["fields"]["file"]).read_bytes()
+    sealed = first.backups.open(blob, OTHER_PASS)["authority"]
+    assert BackupAuthority.check(sealed, OTHER_PASS)
 
 
 def test_a_wrong_or_missing_passphrase_changes_nothing(first, second):
@@ -265,6 +289,90 @@ def test_a_restore_on_the_same_machine_keeps_later_revocations_and_files(first):
     assert (first.root.ca / "index.txt").read_bytes() == index
     assert session.read_text() == "one session, and more since\n"
     assert "2 files in the users' folders were there already" in done["summary"]
+
+
+def test_a_restore_on_the_same_machine_keeps_its_keys_and_its_nodes(first, nodes):  # noqa: F811
+    accounts = first.backups.accounts_path.parent
+    key, coming = accounts / "signing-key.pem", accounts / "signing-key-next.pem"
+    known = first.home / ".ssh/ragon-node_ed25519"
+    lost = first.home / ".config/dreamference/service-key"
+    lost.write_text("the service key")
+    assert key.is_file()
+    name, _ = back_up(first)
+    key.write_text("a key made after the backup")
+    coming.write_text("the next key, made after the backup")
+    known.write_text("a pairing key made after the backup")
+    lost.unlink()
+    NodePairing.record_path(OTHER).unlink()  # this node was removed after the backup
+    done = first.backups.restore(name, PASS)
+    assert "identity" in done["fields"]["restored"] and "were moved" not in done["summary"]
+    assert key.read_text() == "a key made after the backup"
+    assert coming.read_text() == "the next key, made after the backup"
+    assert known.read_text() == "a pairing key made after the backup"
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    assert lost.read_text() == "the service key"
+
+
+def test_the_documented_steps_on_a_fresh_machine(first, second):
+    """Both files copied into the new machine's own backup folder, then Admin's own actions."""
+    name, _ = back_up(first)
+    second.use()
+    act = {name: call for name, call in second.backups.handlers().items()}
+    assert act["backup.status"]({})["fields"]["backups"] == []
+    folder = second.backups.own_folder
+    shutil.copytree(first.share / "nas", folder)
+    set_to = {"destination": "this-node", "passphrase": PASS}
+    assert "Not in this backup" not in act["backup.destination"](set_to)["summary"]
+    (offered,) = act["backup.status"]({})["fields"]["backups"]
+    assert offered["file"] == name and offered["needsPassphrase"]
+    done = act["backup.restore"]({"backup": name, "passphrase": PASS})
+    assert done["fields"]["restored"][-1] == "authority", done
+    assert act["backup.now"]({})["ok"]
+    assert "Not in this backup" not in act["backup.status"]({})["summary"]
+
+
+def test_a_session_that_starts_during_the_restore_is_kept(tmp_path, monkeypatch):
+    source, target, place = (
+        BackupFolders(tmp_path / "a"),
+        tmp_path / "b/.ragon/ask/x",
+        tmp_path / "p",
+    )
+    place.mkdir()
+    (tmp_path / "a/.ragon/ask").mkdir(parents=True)
+    (tmp_path / "a/.ragon/ask/x").write_text("from the backup")
+    key = os.urandom(32)
+    source.write(place, "one.folders", key)
+    copy = shutil.copyfileobj
+
+    def slow(*arguments):
+        copy(*arguments)
+        target.write_text("made meanwhile")
+
+    monkeypatch.setattr(shutil, "copyfileobj", slow)
+    assert BackupFolders(tmp_path / "b").restore(place, "one.folders", key) == 1
+    assert target.read_text() == "made meanwhile"
+    assert [path.name for path in target.parent.iterdir()] == ["x"]
+
+
+def test_users_with_a_home_of_their_own_are_named_as_left_out(first, tmp_path, monkeypatch):
+    for name in ("u1", "u2"):
+        (tmp_path / "homes" / name).mkdir(parents=True)
+    monkeypatch.setattr(backup_folders, "OTHER_HOMES", str(tmp_path / "homes"))
+    assert "the folders of 2 users with a Linux account of their own" in back_up(first)[1]
+
+
+def test_what_a_killed_helper_left_is_gone_after_the_next_call(first):
+    back_up(first)
+    text = first.root.script.read_text()
+    stop = "ca_openssl cms -encrypt"
+    assert text.count(stop) == 1
+    first.root.script.write_text(text.replace(stop, "kill -9 $$\n    " + stop))
+    assert first.root.run("export").returncode == -9
+    (left,) = first.root.ca.glob("work.*")
+    assert (left / "authority.tar").is_file()
+    first.root.script.write_text(text)
+    assert first.root.run("trust").returncode == 0
+    assert not list(first.root.ca.glob("work.*"))
 
 
 def test_promote_takes_the_accounts_and_not_the_identity(first, second):

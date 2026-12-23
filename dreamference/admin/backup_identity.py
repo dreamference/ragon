@@ -9,6 +9,7 @@ import base64
 import binascii
 import json
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -20,20 +21,22 @@ CONFIG: Final[str] = ".config/dreamference"
 ACCOUNTS: Final[str] = ".local/share/dreamference/accounts"
 NODES: Final[str] = f"{CONFIG}/nodes"
 NODE_ID: Final[str] = f"{CONFIG}/node-id"
-FILES: Final[tuple[str, ...]] = (
-    NODE_ID,
-    f"{CONFIG}/node-advertise.json",
-    f"{CONFIG}/service-key",
-    ".ssh/ragon-node_ed25519",
-    ".ssh/ragon-node_ed25519.pub",
-    f"{ACCOUNTS}/signing-key.pem",
-    f"{ACCOUNTS}/signing-key-next.pem",
-    f"{ACCOUNTS}/signing-key-retiring.pem",
-    f"{ACCOUNTS}/signing-keys.json",
-    f"{ACCOUNTS}/admin-envelope-key.pem",
-    f"{ACCOUNTS}/admin-ticket",
-    f"{ACCOUNTS}/admin-ticket.pub",
+# Files that belong together: the first one tells whether the others are of any use.
+GROUPS: Final[tuple[tuple[str, ...], ...]] = (
+    (NODE_ID,),
+    (f"{CONFIG}/node-advertise.json",),
+    (f"{CONFIG}/service-key",),
+    (".ssh/ragon-node_ed25519", ".ssh/ragon-node_ed25519.pub"),
+    (
+        f"{ACCOUNTS}/signing-key.pem",
+        f"{ACCOUNTS}/signing-key-next.pem",
+        f"{ACCOUNTS}/signing-key-retiring.pem",
+        f"{ACCOUNTS}/signing-keys.json",
+    ),
+    (f"{ACCOUNTS}/admin-envelope-key.pem",),
+    (f"{ACCOUNTS}/admin-ticket", f"{ACCOUNTS}/admin-ticket.pub"),
 )
+FILES: Final[tuple[str, ...]] = tuple(name for group in GROUPS for name in group)
 NODE_FILE: Final[re.Pattern[str]] = re.compile(
     re.escape(NODES) + r"/(?:known_hosts|[A-Za-z0-9][A-Za-z0-9-]{0,63}\.json)"
 )
@@ -86,11 +89,7 @@ class BackupIdentity:
 
         It may when it is that primary, or has no part in any cluster yet.
         """
-        try:
-            own = (self.home / NODE_ID).read_bytes().strip()
-        except OSError:
-            own = b""
-        if own and own == found[NODE_ID].strip():
+        if self.is_same(found):
             return ""
         if NodeSettings.pinned_primary():
             return "this machine follows another primary"
@@ -98,13 +97,46 @@ class BackupIdentity:
             return "this machine has paired nodes of its own"
         return ""
 
-    def restore(self, found: dict[str, bytes]) -> None:
-        """Writes the files; a key that the backup does not have is not left beside them."""
-        for name in FILES:
-            if name not in found and name.startswith(ACCOUNTS):
-                (self.home / name).unlink(missing_ok=True)
-        for name, data in found.items():
-            self.write(self.home / name, data)
+    def is_same(self, found: dict[str, bytes]) -> bool:
+        """Tells whether this machine is the backed-up primary itself."""
+        try:
+            return (self.home / NODE_ID).read_bytes().strip() == found[NODE_ID].strip()
+        except OSError:
+            return False
+
+    def restore(self, found: dict[str, bytes], aside: Path) -> bool:
+        """Writes the files; one that is there is never overwritten and never deleted.
+
+        On the backed-up primary itself only what is missing is written: a key made since the
+        backup, or a node paired or removed since, stays as it is. Another machine becomes that
+        primary, so the files of its own that would be in the way are moved to `aside` first.
+
+        Args:
+            found: The files from `read`.
+            aside: A folder that does not exist yet.
+
+        Returns:
+            bool: Whether anything was moved to `aside`.
+        """
+        nodes = tuple(sorted(name for name in found if name not in FILES))
+        groups = [*GROUPS, nodes]
+        if self.is_same(found):
+            groups = [group for group in groups if group and not self._is_here(group)]
+        there = [name for group in groups for name in group if (self.home / name).exists()]
+        if not self.is_same(found):
+            there += [f"{NODES}/{path.name}" for path in (self.home / NODES).glob("known_hosts")]
+        for name in dict.fromkeys(there):
+            target = aside / name
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.move(self.home / name, target)
+        for name in (name for group in groups for name in group if name in found):
+            self.write(self.home / name, found[name])
+        return bool(there)
+
+    def _is_here(self, group: tuple[str, ...]) -> bool:
+        """A group goes by its first file, the nodes' records by their folder."""
+        first = self.home / group[0]
+        return first.parent.is_dir() if group[0] not in FILES else first.exists()
 
 
 __all__ = ["BackupIdentity"]

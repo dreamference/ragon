@@ -212,22 +212,28 @@ The primary's backup holds the accounts, the settings, the users' folders (Ask a
 pairing with its nodes and the certificate authority. Restored on another machine, it makes that
 machine the primary. The nodes accept it without being paired again.
 
-1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose a mounted share as
-   the destination, set the passphrase and back up now. The result names anything that is not in
-   the backup. A primary that was updated from an older version needs its passphrase set once more.
+1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose the destination, set
+   the passphrase and back up now. The result names anything that is not in the backup. A primary
+   that was updated from an older version needs its passphrase set once more.
 2. **Turn the old primary off.** Two machines must not both be the primary.
-3. **On the new machine** (Linux), install Ragon and mount the same share. Do not pair any node
-   with it. Then run:
+3. **On the new machine** (Linux), install Ragon. Do not pair any node with it. Then run:
 
     ```bash
     sudo ragon-admin host root-helper install
     ragon-admin node primary --self
     ```
 
-4. Sign in there, open Backups, pick the backup, enter the passphrase and restore.
-5. **Restart the new machine** so that every service reads what was restored.
-6. Check the nodes: `ragon-admin node certificates --renew`. A node that was off gets the new
+4. Copy the newest `.bak` file and the `.folders` file made with it into
+   `~/.local/share/dreamference/backups/` on the new machine. The primary's own backups are in the
+   same folder there, or on the share you chose.
+5. Sign in on the new machine and open Backups. Set the destination `this-node` with the
+   **same passphrase**: only then does the list show the backup. Pick it, enter the passphrase and
+   restore. This revokes the old primary's certificate: the nodes no longer accept the old machine.
+6. **Restart the new machine** so that every service reads what was restored.
+7. Check the nodes: `ragon-admin node certificates --renew`. A node that was off gets the new
    revocation list on the next daily run.
+8. Erase the old machine. A certificate it was given after the backup is not known to the new
+   primary, cannot be revoked and stays valid until it ends.
 
 What to know:
 
@@ -236,11 +242,14 @@ What to know:
 - **After a change of passphrase** the authority is still sealed with the earlier one and is left
   out of new backups. The result says so, with the command that lets you set the new one.
 - **A file that is already there is kept.** A restore never overwrites a session or an Ask result.
+  On the same primary, its keys and its list of nodes stay too. On a new machine, the identity files it
+  had are moved to `~/.local/share/dreamference/replaced/`.
 - **Later changes are lost:** a node paired after the backup has to be paired again, and a node
   removed after it has to be removed again.
 - **A machine that follows another primary, or has nodes of its own,** gets only the accounts, the
   settings and the folders.
-- **Users with their own Linux account** (`node user home`): their folders are not in the backup.
+- **Users with their own Linux account** (`node user home`): their folders are not in the backup,
+  and its result says so. Copy their homes yourself.
 - **Space:** each backup has its own copy of the users' folders, compressed, in a `.folders` file beside
   the `.bak` file. Both are needed for a restore. Ragon does not delete old backups.
 
