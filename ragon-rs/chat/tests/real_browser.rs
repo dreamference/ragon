@@ -41,6 +41,7 @@ use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -56,6 +57,7 @@ const WAIT: Duration = Duration::from_secs(30);
 #[derive(Clone, Default)]
 struct Model {
     page: String,
+    hold_final_answer: Option<Arc<Notify>>,
     /// Per request about [`PRESS`]: the tool outputs so far.
     seen: Arc<Mutex<Vec<Vec<String>>>>,
 }
@@ -80,7 +82,12 @@ async fn respond(State(model): State<Model>, Json(body): Json<Value>) -> impl In
                     Some(reference) => called("browser_click", json!({ "ref": reference, "element": "Delete everything" })),
                     None => said("there is no such page"),
                 },
-                _ => said("that is all"),
+                _ => {
+                    if let Some(release) = &model.hold_final_answer {
+                        release.notified().await;
+                    }
+                    said("that is all")
+                }
             }
         }
     };
@@ -223,7 +230,7 @@ impl Drop for Node {
 }
 
 /// The node with `[features] remote_browser_approvals` at `on`; None without the built parts.
-async fn node(tag: &str, on: bool) -> Option<Node> {
+async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Option<Node> {
     let (Some(ragon), Some(chromium)) = (std::env::var_os("RAGON_BIN"), std::env::var_os("RAGON_BROWSER_EXECUTABLE")) else {
         eprintln!("skipped: RAGON_BIN and RAGON_BROWSER_EXECUTABLE are not both set");
         return None;
@@ -252,7 +259,7 @@ async fn node(tag: &str, on: bool) -> Option<Node> {
             }),
         )
         .with_state(pressed.clone());
-    let model = Model { page: format!("http://127.0.0.1:{}/", listen(page).await), ..Model::default() };
+    let model = Model { page: format!("http://127.0.0.1:{}/", listen(page).await), hold_final_answer, ..Model::default() };
     let seen = model.seen.clone();
     let model = listen(Router::new().route("/v1/models", get(models)).route("/v1/responses", post(respond)).with_state(model)).await;
 
@@ -388,7 +395,7 @@ impl Node {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phones_turn_browses_and_only_the_phone_can_say_yes() {
-    let Some(mut node) = node("on", true).await else { return };
+    let Some(mut node) = node("on", true, None).await else { return };
     node.say("Say hello");
     assert_eq!(node.answered().await, "hello");
     // The owner's page and a client on the socket itself follow the phone's conversation.
@@ -445,11 +452,49 @@ async fn a_phones_turn_browses_and_only_the_phone_can_say_yes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_switch_off_a_phones_turn_has_no_browser() {
-    let Some(mut node) = node("off", false).await else { return };
+    let Some(mut node) = node("off", false, None).await else { return };
     node.say(PRESS);
     assert_eq!(node.answered().await, "there is no such page");
     let told = node.last();
     assert!(told.len() == 1 && told[0].contains(NO_TOOL), "{told:?}");
     assert_eq!(node.pressed(), 0);
+    node.server.app_server.stop_child().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_timeout_closes_the_phone_question_before_the_turn_finishes() {
+    let release = Arc::new(Notify::new());
+    let Some(mut node) = node("timeout", true, Some(release.clone())).await else { return };
+    node.say(PRESS);
+    let (id, options) = node.asked().await;
+    assert_eq!(options.first().map(String::as_str), Some("Allow once"));
+
+    // Keep the turn open after the tool reports refusal so turn cleanup cannot mask this bug.
+    let closed = tokio::time::timeout(Duration::from_secs(330), async {
+        while let Some(out) = node.telegram.recv().await {
+            if let Outbound::ApprovalClosed { id: closed, outcome, .. } = out {
+                assert_eq!(closed, id);
+                return outcome;
+            }
+        }
+        panic!("phone disconnected while the question was open");
+    })
+    .await
+    .expect("the phone kept the question open after the browser timed out");
+    assert_eq!(closed, "Declined: no answer in time.");
+
+    node.press(id, 0);
+    let notice = node.shown("the expired request notice", |out| match out {
+        Outbound::Notice { text, .. } => Some(text.clone()),
+        Outbound::ApprovalClosed { outcome, .. } => panic!("a late answer closed the request again: {outcome}"),
+        _ => None,
+    }).await;
+    assert_eq!(notice, "That request is no longer open.");
+
+    let told = node.told(0, 2).await;
+    assert!(told[1].contains("needs approval; nothing was sent"), "{told:?}");
+    assert_eq!(node.pressed(), 0);
+    release.notify_one();
+    assert_eq!(node.answered().await, "that is all");
     node.server.app_server.stop_child().await;
 }
