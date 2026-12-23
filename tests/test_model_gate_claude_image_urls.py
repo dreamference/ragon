@@ -255,6 +255,8 @@ INSIDE = [
     "::",
     "fe80::1%eth0",
     "fd00::1",
+    "fec0::1",
+    "4000::1",
     "ff0e::1",
     "::ffff:127.0.0.1",
     "::ffff:10.0.0.5",
@@ -277,7 +279,9 @@ def test_an_address_inside_is_never_asked(node, web, address):
     assert web.dialed == [(PUBLIC, 80, None)]
 
 
-@pytest.mark.parametrize("address", [PUBLIC, "2606:4700::1111", "64:ff9b::808:808"])
+@pytest.mark.parametrize(
+    "address", [PUBLIC, "2606:4700::1111", "64:ff9b::808:808", "::ffff:8.8.8.8"]
+)
 def test_a_public_address_is_one(address):
     assert Images.is_public(address) is True
 
@@ -346,12 +350,17 @@ def test_an_image_of_the_whole_limit_is_taken(node, web):
 
 def test_the_whole_request_keeps_its_limit(node, web, monkeypatch):
     """Every place counts, also where one URL is in many: the engine is sent them all."""
-    size = len(seen()["image_url"]["url"])
+    data = PNG + bytes(20_000)
+    web.pages["/a.png"] = (200, {}, data)
+    size = len(seen(data)["image_url"]["url"])
     monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", 3 * size)
-    assert content(node, *[image()] * 3) == [seen()] * 3
+    assert content(node, *[image()] * 3) == [seen(data)] * 3
     before = len(node.engine.generated)
-    status, _, body = node.ask(messages=[user(*[image()] * 4)])
+    web.seen.clear()
+    late = image("http://pictures.example/late.png")
+    status, _, body = node.ask(messages=[user(*[image()] * 4, late)])
     assert (status, body["error"]["type"]) == (413, "request_too_large")
+    assert web.seen == [("pictures.example", "/a.png")]  # nothing more is fetched
     assert len(node.engine.generated) == before
 
 
