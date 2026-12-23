@@ -1,0 +1,17 @@
+diff --git a/codex-rs/app-server/tests/suite/v2/thread_fork.rs b/codex-rs/app-server/tests/suite/v2/thread_fork.rs
+--- a/codex-rs/app-server/tests/suite/v2/thread_fork.rs
++++ b/codex-rs/app-server/tests/suite/v2/thread_fork.rs
+@@ -787,5 +787,3 @@
+     assert_eq!(forked_thread.forked_from_id, Some(source_thread_id.clone()));
+-    if history_mode == ThreadHistoryMode::Legacy {
+-        assert_eq!(forked_thread.preview, "first");
+-    }
++    assert_eq!(forked_thread.preview, "first");
+     assert_eq!(
+@@ -1564,2 +1562,6 @@
+     let forked_thread_id = forked_thread.id.clone();
++    // Listed before it has a message of its own.
++    assert_eq!(forked_thread.preview, "Saved user message");
++    let listed = list_threads(&mut mcp).await?.data;
++    assert!(listed.iter().any(|thread| thread.id == forked_thread_id));
+     let forked_path = forked_thread.path.expect("forked rollout path");
