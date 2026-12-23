@@ -236,6 +236,7 @@
 /scripts/amd_linux_release_check.ids            @dreamference/release
 /tests/test_amd_linux_ci.py                    @dreamference/release
 /tests/test_ci_path_selection.py               @dreamference/release
+/tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
@@ -317,6 +318,8 @@
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
 /ragon-rs/web/src/admin/ask/typed.rs              @dreamference/web
+/ragon-rs/web/tests/fixtures/emergency_browser.mjs @dreamference/web
+/ragon-rs/web/tests/fixtures/emergency_secondary.py @dreamference/web
 /ragon-rs/web/static/locked-form.html            @dreamference/web
 /ragon-rs/web/vectors/signed-out-web.json         @dreamference/web
 /ragon-rs/web/static/device-session.js           @dreamference/web
@@ -1048,6 +1051,7 @@
 /dreamference/vllm_server/model_gate_exec_harness.py  @dreamference/models @dreamference/nodes
 /dreamference/vllm_server/model_gate_exec_registry.py @dreamference/models @dreamference/nodes
 /tests/test_model_gate_exec_registry.py          @dreamference/models @dreamference/nodes
+/tests/test_model_gate_managed.py                @dreamference/models @dreamference/nodes
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_link_nan.py                  @dreamference/nodes
@@ -1103,6 +1107,7 @@
 /scripts/required_ci_jobs.py                 @dreamference/release
 /tests/test_required_ci_jobs.py              @dreamference/release
 /scripts/release_check_suites.py              @dreamference/release
+/scripts/name_red_steps.py                    @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /.github/workflows/managed-browser.yml        @dreamference/quality @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release

@@ -582,6 +582,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
   const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
+  const [cloudTasks, setCloudTasks] = useState<bridge.CloudTaskRow[]>([]);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
@@ -3297,16 +3299,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const findNodes = () => {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
-    bridge.cloud
-      .environments()
-      .then((answer) => {
-        const list = answer.enabled ? answer.environments : [];
-        setCloudEnvs(list);
-        if (!answer.enabled) {
-          setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
-        }
-      })
-      .catch(() => setCloudEnvs([]));
+    const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    void Promise.all([
+      bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
+      bridge.cloud.tasks().catch((error) => ({ enabled: true, tasks: [], error: reason(error) })),
+    ]).then(([envs, tasks]) => {
+      setCloudEnvs(envs.enabled ? envs.environments : []);
+      setCloudTasks(tasks.enabled ? tasks.tasks : []);
+      setCloudError(
+        envs.enabled && envs.error ? `Cloud is not available: ${envs.error}` : tasks.enabled && tasks.error ? `Earlier cloud tasks could not be read: ${tasks.error}` : null,
+      );
+      if (!envs.enabled) {
+        setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
+      }
+    });
+  };
+  /** Opens an earlier cloud task: read first, so the view never shows an empty answer for a finished one. */
+  const openCloudTask = (row: bridge.CloudTaskRow) => {
+    bridge.cloud.task({ id: row.id, environmentId: "", environmentLabel: row.environmentLabel, branch: "", prompt: row.title }).then(setActiveCloudTask).catch(notice);
   };
   if (adminOpen && webSignInRequired) {
     return <main className="startup">
@@ -4042,6 +4052,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
             cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
             cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
+            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks : []}
+            onCloudTask={openCloudTask}
+            cloudError={view === "work" && HOST === "electron" ? cloudError : null}
             onCloudEnvironment={(env) =>
               setNewChoice((current) => ({
                 ...current,

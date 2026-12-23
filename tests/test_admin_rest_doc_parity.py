@@ -42,6 +42,7 @@ def test_the_pairing_request_publishes_the_chat_kind():
     schema = published["content"]["application/json"]["schema"]
     assert schema["required"] == ["kind"]
     assert schema["properties"]["kind"]["type"] == "string"
+    assert schema["properties"]["password"] == {"type": "string", "writeOnly": True}
     assert schema["additionalProperties"] is False
     source = json.loads((DOCS.parent / "ragon-rs" / "web" / "admin-rest.json").read_text())
     operation = next(op for op in source if op["id"] == "newBinding")

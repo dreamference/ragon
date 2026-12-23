@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -46,7 +47,7 @@ class Models(BaseHTTPRequestHandler):
 
 
 def wait_for_web(web: subprocess.Popen[bytes], url: str, ca: Path) -> None:
-    """Require the child to answer a health probe with its own certificate."""
+    """Require the child to answer its first page with its own certificate."""
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(ca))),
@@ -56,11 +57,14 @@ def wait_for_web(web: subprocess.Popen[bytes], url: str, ca: Path) -> None:
         if web.poll() is not None:
             raise RuntimeError(f"ragon web exited with status {web.returncode}")
         try:
-            with opener.open(f"{url}/healthz", timeout=1) as response:
+            with opener.open(f"{url}/", timeout=1) as response:
                 status = response.status
+        except urllib.error.HTTPError as answer:
+            # With accounts on, the primary refuses a caller who is not signed in: it is up.
+            status = answer.code
         except OSError:
             status = None
-        if status == HTTPStatus.OK and web.poll() is None:
+        if status in (HTTPStatus.OK, HTTPStatus.UNAUTHORIZED) and web.poll() is None:
             return
         time.sleep(0.1)
     raise RuntimeError("the disposable primary did not serve pinned HTTPS")
@@ -241,6 +245,8 @@ def main() -> int:
         admin_bin = Path(sys.executable).absolute().with_name("ragon-admin")
         if not admin_bin.is_file():
             raise RuntimeError("install ragon-admin in the fixture's Python environment")
+        # `ragon` refuses a CODEX_HOME that is not there.
+        (home / ".ragon").mkdir()
         os.environ.clear()
         os.environ.update(
             {

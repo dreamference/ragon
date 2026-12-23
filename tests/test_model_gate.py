@@ -688,6 +688,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         "model_gate_router.py",
         "model_gate_control.py",
         "model_gate_pause.py",
+        "model_gate_managed.py",
         "model_gate_cloud.py",
     ):
         (tmp_path / helper).write_text(
@@ -781,6 +782,7 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
         "model_gate_placement.py",
         "model_gate_router.py",
         "model_gate_pause.py",
+        "model_gate_managed.py",
         "model_gate_cloud.py",
     ):
         assert (model_gate.GATE_DIR / rules).read_text() == SERVICE.with_name(rules).read_text()

@@ -20,6 +20,9 @@ A run stops after 30 minutes; `--max-minutes` sets 1 to 90.
 In the [desktop app](../apps/desktop/use.md), **Scheduled** in the sidebar shows the same tasks and
 their results.
 
+Scheduled tasks cannot open web pages unless
+[you allow it](../apps/desktop/browser.md#let-scheduled-tasks-read-web-pages).
+
 ## Manage them
 
 ```bash

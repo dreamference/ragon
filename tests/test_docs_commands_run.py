@@ -255,7 +255,9 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
             tail = re.sub(rf"^{re.escape(w)}(?![\w-])\s*", "", tail)
         gaps += [f"the usage for `{shown}` {g}" for g in _extra_gaps(tail, path[depth:])]
         break
-    flags = {w.split("=")[0] for w in argv if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
+    # What follows a bare `--` belongs to the command it hands over (`ragon mcp add x -- server --stdio`).
+    own = takewhile(lambda word: word != "--", argv)
+    flags = {w.split("=")[0] for w in own if re.fullmatch(r"--[a-z][a-z0-9-]*(=.*)?", w)}
     shown = f"ragon {' '.join(path)}"
     gaps += [
         f"the launcher's usage for `{shown}` has no {f}"
@@ -455,6 +457,24 @@ def test_a_word_can_start_several_alternatives(monkeypatch: pytest.MonkeyPatch) 
         ("a.md", 6, ["chat", "telegram", "remove", "7"]),
     ]
     assert [item.split(":")[1] for item in refusals("ragon", commands)] == ["3", "4", "5"]
+
+
+def test_flags_after_a_bare_double_dash_belong_to_the_other_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    family = "Usage: ragon mcp <COMMAND>\n\nCommands:\n  add  Add a server\n"
+    add = (
+        "Usage: ragon mcp add [OPTIONS] <NAME>\n\nOptions:\n      --env <KEY=VALUE>  Environment\n"
+    )
+    monkeypatch.setattr(
+        sys.modules[__name__], "usage", lambda _binary, words: add if words[1:] else family
+    )
+    argv = ["mcp", "add", "my-server", "--env", "A=b", "--", "my-command", "--stdio"]
+    assert not refusals("ragon", [("a.md", 1, argv)])
+    argv = ["mcp", "add", "my-server", "--stdio", "--", "my-command"]
+    bad = refusals("ragon", [("a.md", 1, argv)])
+    assert len(bad) == 1, bad
+    assert "has no --stdio" in bad[0]
 
 
 def test_remote_help_lists_commands_after_prose(monkeypatch: pytest.MonkeyPatch) -> None:

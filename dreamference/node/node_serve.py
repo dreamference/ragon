@@ -302,7 +302,8 @@ class NodeServe:
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        The key line and the token go only after the wipe succeeded, so a failed one can be retried.
+        Remove the key before deleting data. If replacing authorized_keys fails, the
+        installation and the token are available for retry.
 
         Args:
             token: What the caller sent.
@@ -316,10 +317,17 @@ class NodeServe:
         if not cls.consume_wipe_token(key_tag, token, spend=False):
             _say("not wiped: this key holds no valid wipe token")
             return 1
-        wiped = NodeRemove.wipe_here()
-        if wiped:
-            cls.consume_wipe_token(key_tag, token)
+        try:
             cls.unauthorize(key_tag)
+        except OSError:
+            _say("not wiped: could not update authorized_keys; retry wipe")
+            return 1
+        try:
+            wiped = NodeRemove.wipe_here()
+            if wiped:
+                cls.consume_wipe_token(key_tag, token)
+        except OSError:
+            wiped = False
         _say("wiped" if wiped else "not wiped")
         return 0 if wiped else 1
 
@@ -383,11 +391,12 @@ class NodeServe:
             bool: True if a line was removed.
         """
         path = cls.authorized_keys()
-        if not path.is_file() or not re.fullmatch(
-            rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""
-        ):
+        if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
             return False
-        lines = path.read_text(encoding="utf-8").splitlines()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return False
         kept = [
             entry
             for entry in lines
@@ -476,8 +485,13 @@ class NodeServe:
             # The token comes on standard input, never in the argument list (spec §10.5).
             return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
-            removed = cls.unauthorize(key_tag or "")
-            _say("unpaired" if removed else "no such key")
+            try:
+                removed = cls.unauthorize(key_tag or "")
+            except (OSError, UnicodeError):
+                _say("Could not update authorized_keys; retry unpair.", stream=sys.stderr)
+                removed = False
+            else:
+                _say("unpaired" if removed else "no such key")
             return 0 if removed else 1
         return None
 
