@@ -1,11 +1,11 @@
 """The one way out of a cloud task's worker: its model calls, passed to the gate on loopback.
 
-The worker's namespace has no network of its own. A task's fence lets it reach one address and port,
-where this relay listens; the relay runs beside the namespace, on the host, and connects to the
-primary's gate. It passes a fixed list of requests by exact method and path, one per connection, and
-builds the forwarded head itself, so a task can neither reach another route of the gate nor hide a
-second request behind the first. Without it a task would call the gate from the machine's own
-address, which the gate treats as a caller on the node (it may create the first account).
+A task's container has no network. One socket is mounted into it, where this relay listens; the relay
+runs outside the container and connects to the primary's gate. It passes a fixed list of requests by
+exact method and path, one per connection, and builds the forwarded head itself, so a task can
+neither reach another route of the gate nor hide a second request behind the first. Without it a
+task would call the gate from the machine's own address, which the gate treats as a caller on the
+node (it may create the first account).
 
 A model call carries the task's own token (`model_gate_cloud`). A call with another credential is
 refused; one with none gets the task's, so it still counts for the sender and ends with the task.
@@ -49,13 +49,13 @@ KEPT: Final[frozenset[str]] = frozenset(
 
 
 class ModelRelay:
-    """Serves one task's worker from a listening socket made inside its namespace."""
+    """Serves one task's container from a listening socket."""
 
     def __init__(self, listener: socket.socket, gate: tuple[str, int]) -> None:
         """Set up.
 
         Args:
-            listener: The socket the task's fence leads to.
+            listener: The socket the task's container can reach.
             gate: The primary's gate, on this machine's loopback.
         """
         self.listener = listener
