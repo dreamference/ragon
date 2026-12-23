@@ -13,7 +13,7 @@ use crate::net::Net;
 use crate::otlp::{Item, Metrics, bodies};
 use crate::policy::{Policy, Stamp};
 use crate::settings::Settings;
-use crate::wire::{Guard, post, tls_config};
+use crate::wire::{Guard, MOVED, post, tls_config};
 
 /// How often the policy is read while a generation runs.
 pub const WATCH: Duration = Duration::from_millis(100);
@@ -216,6 +216,10 @@ impl Generation {
                 if result.is_err() {
                     break;
                 }
+            }
+            if result == Err(Refusal::Moved) {
+                policy.moved(&self.settings);
+                self.cut(MOVED);
             }
             let mut state = self.state();
             if state.ended.is_some() {

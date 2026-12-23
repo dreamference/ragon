@@ -75,6 +75,12 @@ impl Home {
         find(self.0.path(), "settings.json")
     }
 
+    /// Changes the stored settings as nobody but a test does.
+    fn edit_settings(&self, change: impl Fn(String) -> String) {
+        let file = self.settings().unwrap();
+        std::fs::write(&file, change(std::fs::read_to_string(&file).unwrap())).unwrap();
+    }
+
     fn status(&self) -> serde_json::Value {
         let out = self.command("status").output().unwrap();
         serde_json::from_slice(&out.stdout).unwrap()
@@ -157,16 +163,16 @@ fn error(out: &Output) -> String {
 #[test]
 fn enable_writes_private_settings_and_disable_leaves_nothing() {
     let home = Home::new();
-    let out = home.enable("https://otel.example.org:4318");
+    let out = home.enable("https://192.0.2.7:4318");
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.stdout, b"otel.example.org:4318\n");
+    assert_eq!(out.stdout, b"192.0.2.7:4318\n");
     let status = home.status();
     assert_eq!(status["allowed"], true);
-    assert_eq!(status["collector"], "otel.example.org:4318");
+    assert_eq!(status["collector"], "192.0.2.7:4318");
     assert!(!status.to_string().contains("0123456789abcdef"));
     #[cfg(unix)]
     {
@@ -185,7 +191,7 @@ fn enable_writes_private_settings_and_disable_leaves_nothing() {
 #[test]
 fn enable_is_refused_on_air_gap_an_unreadable_policy_and_a_switch_that_is_off() {
     let home = Home::new();
-    let url = "https://otel.example.org:4318";
+    let url = "https://192.0.2.7:4318";
     for (policy, why) in [
         ("ragon_airgapped = \"on\"\n", "air-gapped"),
         ("ragon_airgapped = \"of\"\n", "air-gap"),
@@ -213,7 +219,7 @@ fn enable_is_refused_on_air_gap_an_unreadable_policy_and_a_switch_that_is_off() 
 #[test]
 fn with_the_switch_off_run_leaves_at_once() {
     let home = Home::new();
-    assert!(home.enable("https://otel.example.org").status.success());
+    assert!(home.enable("https://192.0.2.7").status.success());
     home.config("[features]\ntelemetry = true\n");
     let out = home.command("run").stdin(Stdio::null()).output().unwrap();
     assert_eq!(error(&out), "[features] telemetry_export is off");
@@ -223,7 +229,7 @@ fn with_the_switch_off_run_leaves_at_once() {
 #[test]
 fn air_gap_on_ends_the_run_and_the_next_one_waits_without_a_socket() {
     let home = Home::new();
-    assert!(home.enable("https://otel.example.org").status.success());
+    assert!(home.enable("https://192.0.2.7").status.success());
     let mut run = Running::of(&mut home.command("run"));
     assert_eq!(run.says(), "ready");
     run.has_no_socket();
@@ -257,7 +263,7 @@ fn ended_returns_only_when_no_export_runs() {
     let home = Home::new();
     let ended = || home.command("ended").output().unwrap();
     assert!(ended().status.success(), "there never was an export");
-    assert!(home.enable("https://otel.example.org").status.success());
+    assert!(home.enable("https://192.0.2.7").status.success());
     assert!(ended().status.success(), "no export was started");
 
     let mut run = Running::of(&mut home.command("run"));
@@ -298,6 +304,29 @@ fn disable_returns_only_when_no_export_runs() {
     assert!(disable.wait().unwrap().success());
 }
 
+/// O7: a name that leads elsewhere than its owner approved holds the export, also the next one, until
+/// the collector is set again.
+#[test]
+fn a_changed_address_holds_the_export_until_the_collector_is_set_again() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    assert_eq!(home.status()["approved"], serde_json::json!(["192.0.2.7"]));
+    home.edit_settings(|text| text.replace("[\"192.0.2.7\"]", "[\"192.0.2.8\"]"));
+    let changed = "the collector's name leads to another address than the approved one; \
+        set the collector again to approve it";
+    let mut run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "ready");
+    writeln!(run.child.stdin.as_mut().unwrap(), "{}", event()).unwrap();
+    assert_eq!(run.says(), format!("ended: {changed}"));
+    run.leaves();
+
+    let run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), format!("held: {changed}"));
+    assert_eq!(home.status()["why_not"], changed);
+    assert!(home.enable("https://192.0.2.7").status.success());
+    assert_eq!(run.says(), "ready");
+}
+
 /// Ruling 5 of #185: the reader waits for a line before the generation is there, and that line may
 /// be the only one for hours.
 #[test]
@@ -333,7 +362,10 @@ fn proxies_and_sdk_variables_change_nothing() {
     elsewhere.set_nonblocking(true).unwrap();
     let home = Home::new();
     // The real resolver answers this name with a loopback address, so nothing is connected to.
-    assert!(home.enable("https://localhost:9").status.success());
+    // `enable` would refuse it for the same reason.
+    assert!(error(&home.enable("https://localhost:9")).contains("a loopback address"));
+    assert!(home.enable("https://192.0.2.7:9").status.success());
+    home.edit_settings(|text| text.replace("https://192.0.2.7:9", "https://localhost:9"));
     let mut command = home.command("run");
     for name in [
         "HTTPS_PROXY",
