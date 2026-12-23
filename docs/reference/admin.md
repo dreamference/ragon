@@ -187,6 +187,15 @@ Tail the model server Docker container logs.
 | `target` | server: model server container logs. mcp: the agent's MCP server lifecycle, read from ~/.ragon/logs_2.sqlite, or $CODEX_HOME (the TUI logs there, not to a file) One of: `server`, `mcp`. |
 | `--port` | Port of the server to tail logs for. |
 
+### `ragon-admin diag`
+
+Write a support bundle on this machine: versions, host checks, settings and logs, with secrets removed. Nothing is sent.
+
+| Option | Description |
+|---|---|
+| `--out` | File to write, new (default: ~/.local/state/dreamference/diag/ragon-diag-<UTC>.tar.gz) |
+| `--content-record` | Also add this record of `ragon content-debug`: what you asked and the answers, as text. Give it once for each record. Without it the bundle has none. |
+
 ### `ragon-admin codex`
 
 Build ragon and manage its app-server daemon.
