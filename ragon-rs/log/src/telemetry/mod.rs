@@ -10,11 +10,13 @@
 //! be put in one, and the writer stores its own rendering of what it accepted, never the bytes it was sent.
 
 mod context;
+pub mod instrument;
 mod ipc;
 mod producer;
 mod record;
 mod storage;
 mod turns;
+pub mod view;
 mod writer;
 
 pub use context::TraceContext;

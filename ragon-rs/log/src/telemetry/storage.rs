@@ -81,10 +81,7 @@ impl Store {
     pub fn open(dir: &Path, limits: Limits, now_ms: u64) -> io::Result<Store> {
         let traces = dir.join(TRACES);
         fs::create_dir_all(&traces)?;
-        let mut closed: Vec<Segment> = fs::read_dir(&traces)?
-            .filter_map(|entry| Segment::read(&entry.ok()?))
-            .collect();
-        closed.sort();
+        let closed = list(&traces)?;
         let (written, dropped) = read_counters(&dir.join(COUNTERS_FILE));
         let mut store = Store {
             dir: dir.to_path_buf(),
@@ -244,7 +241,23 @@ impl Store {
     }
 }
 
-fn read_counters(path: &Path) -> (u64, Drops) {
+/// The segments in `traces`, oldest first.
+fn list(traces: &Path) -> io::Result<Vec<Segment>> {
+    let mut found: Vec<Segment> = fs::read_dir(traces)?
+        .filter_map(|entry| Segment::read(&entry.ok()?))
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// The segments of the store in `dir` for a reader: the time of the first record in milliseconds
+/// and the file, oldest first. None when there is no store.
+pub(super) fn segments(dir: &Path) -> Vec<(u64, PathBuf)> {
+    let found = list(&dir.join(TRACES)).unwrap_or_default();
+    found.iter().map(|s| (s.first_ms, s.path(dir))).collect()
+}
+
+pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
     let text = fs::read(path).unwrap_or_default();
     let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
     let count = |reason: &'static str| Some((reason, saved["dropped"][reason].as_u64()?));

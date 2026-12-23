@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::{ErrorKind, Operation, Outcome, Producer, Record, TraceContext};
+use super::{ErrorKind, Operation, Outcome, Producer, Record, Severity, TraceContext};
 
 /// Turns followed at once on one connection; the oldest is let go beyond it.
 const OPEN_MAX: usize = 256;
@@ -49,6 +49,12 @@ impl Channel {
 
     pub fn component(&self) -> &'static str {
         self.component
+    }
+
+    /// The writer's folder, while telemetry is on.
+    pub fn store(&self) -> Option<PathBuf> {
+        let on = self.config.as_deref().is_some_and(super::enabled_in);
+        on.then(|| self.dir.get().cloned().or_else(super::default_dir))?
     }
 
     /// What follows one connection's turns, if telemetry is on now. `root` and `child` are this
@@ -93,6 +99,8 @@ struct Turn {
     /// The request's id until it is answered, then the turn's.
     request: Option<String>,
     id: Option<String>,
+    /// Whether the first word of its answer was seen.
+    spoken: bool,
 }
 
 /// Follows the turns one connection passes on, to their end.
@@ -149,6 +157,7 @@ impl TurnTraces {
             thread: text(message.pointer("/params/threadId")),
             request: Some(request),
             id: None,
+            spoken: false,
         });
         if self.open.len() > OPEN_MAX {
             self.open.pop_front();
@@ -208,8 +217,48 @@ impl TurnTraces {
         self.answered(id, (Outcome::Refused, None), None);
     }
 
+    /// The first piece of an answer's text: an event of the root span says how long it took. Of the
+    /// text only whether there is any is read.
+    fn first_word(&mut self, params: &Value) {
+        let any = |delta: &Value| delta.as_str().is_some_and(|delta| !delta.is_empty());
+        if self.open.iter().all(|turn| turn.spoken) || !params.get("delta").is_some_and(any) {
+            return;
+        }
+        let (thread, id) = (text(params.get("threadId")), text(params.get("turnId")));
+        // The words may come before the answer that names the turn.
+        let named = self
+            .open
+            .iter()
+            .position(|turn| turn.id.is_some() && turn.id == id);
+        let at = named.or_else(|| {
+            let waits = |turn: &Turn| turn.id.is_none() && turn.thread.is_some();
+            self.open
+                .iter()
+                .position(|turn| waits(turn) && turn.thread == thread)
+        });
+        let Some(turn) = at.map(|at| &mut self.open[at]).filter(|t| !t.spoken) else {
+            return;
+        };
+        turn.spoken = true;
+        // The service that made the root tells; it sees the same words later.
+        if turn.inherited {
+            return;
+        }
+        let elapsed = (turn.before + turn.at.elapsed()).as_nanos() as u64;
+        let now = (turn.ts + turn.at.elapsed()).as_nanos() as u64;
+        let event = Record::event(self.root, Severity::Info, now)
+            .in_span(&turn.parent)
+            .duration_ns(elapsed);
+        self.producer.emit(&event);
+    }
+
     /// A notification of the app-server: `turn/completed` ends a turn.
     pub fn notification(&mut self, method: &str, params: Option<&Value>) {
+        if let (Some(params), "item/agentMessage/delta", false) =
+            (params, method, self.open.is_empty())
+        {
+            return self.first_word(params);
+        }
         let (Some(params), "turn/completed", false) = (params, method, self.open.is_empty()) else {
             return;
         };

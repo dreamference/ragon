@@ -1,0 +1,12 @@
+[
+  {
+    "schema_version": 1,
+    "ts": 1800000000420000000,
+    "component": "app",
+    "operation": "desktop.send",
+    "trace_id": "01010101010101010101010101010101",
+    "span_id": "0202020202020202",
+    "duration_ns": 425000000,
+    "severity": "info"
+  }
+]
