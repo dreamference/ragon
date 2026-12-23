@@ -21,7 +21,8 @@ from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.vllm_server.model_gate_placement import (
-    DEFAULT_CAPACITY,
+    GENERATED_BY,
+    GENERATED_KEY,
     MAINTENANCE_FILE,
     PLACEMENT_FILE,
     PRIMARY,
@@ -39,9 +40,6 @@ SET_ASIDE_SUFFIX: Final[str] = ".set-aside"
 UNREADABLE_SUFFIX: Final[str] = ".unreadable"
 PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_FILE_MODE: Final[int] = 0o600
-# Marks the `placement.json` a restriction created, so clearing the last one removes it again.
-GENERATED_KEY: Final[str] = "generated_by"
-GENERATED_BY: Final[str] = "admin-rules"
 
 
 class GateSettings:
@@ -152,6 +150,7 @@ class GateSettings:
         caps: Mapping[str, int] | None = None,
         user_cap: int | None = None,
         own_id: str = PRIMARY,
+        clear_user_cap: bool = False,
     ) -> None:
         """Replaces every rule (a fleet file's restore); drains stay as they are.
 
@@ -159,6 +158,7 @@ class GateSettings:
             rules: Node id to rule.
             caps: Node id to lowered cap; None leaves the saved caps.
             user_cap: The per-user cap; None leaves the saved one.
+            clear_user_cap: Removes the saved per-user cap.
             own_id: This node's id, for a `placement.json` a restriction needs.
         """
 
@@ -173,7 +173,7 @@ class GateSettings:
                 nodes.setdefault(nid, {}).update(rule)
             for nid, cap in (caps or {}).items():
                 nodes.setdefault(nid, {})["cap"] = cap
-            if user_cap is not None:
+            if user_cap is not None or clear_user_cap:
                 doc["user_cap"] = user_cap
 
         self._update(change, own_id)
@@ -245,8 +245,12 @@ class GateSettings:
         """What an old file asked for; None when it asked for nothing."""
         if name == MAINTENANCE_FILE:
             expires = data.get("expiresAt")
-            timed = isinstance(expires, int | float) and not isinstance(expires, bool)
-            if data.get("active") is not True or (timed and time.time() >= float(expires)):
+            over = (
+                isinstance(expires, int | float)
+                and not isinstance(expires, bool)
+                and time.time() >= expires
+            )
+            if data.get("active") is not True or over:
                 return None
             return (
                 f"Set aside, not applied: a maintenance drain saved by an older release "
@@ -303,8 +307,8 @@ class GateSettings:
 
     @staticmethod
     def _generated(node_id: object) -> dict[str, Any]:
-        """The `placement.json` of a box that had none and got a restriction."""
-        doc = {"node_id": node_id, "role": PRIMARY, "capacity": DEFAULT_CAPACITY, "peers": []}
+        """The `placement.json` of a box that had none and got a restriction (no capacity)."""
+        doc = {"node_id": node_id, "role": PRIMARY, "peers": []}
         return {**doc, GENERATED_KEY: GENERATED_BY}
 
     def _drop_generated_placement(self) -> None:
@@ -323,8 +327,8 @@ class GateSettings:
         """Changes the settings; `own_id` says rules changed, so `placement.json` follows.
 
         The gate applies no rule without that file: a box with none gets one with its first
-        restriction and loses it with its last, so it has no session limit afterwards. An
-        existing file is otherwise left as it is.
+        restriction and loses it with its last. That file sets no session limit. An existing
+        file is otherwise left as it is.
         """
         with self._locked():
             doc = self.read()

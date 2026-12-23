@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "ఒకేసారి గరిష్ఠంగా {max} ఫైళ్లు జోడించవచ్చు.",
   "app.projectText.notAdded": "ప్రాజెక్ట్ సృష్టించబడింది, కానీ {count, plural, one {# ఫైల్ జోడించబడలేదు} other {# ఫైళ్లు జోడించబడలేదు}}.",
   "admin.shell.en.serverResidentSessions": "మెమొరీలో ఉన్న సెషన్లు",
-  "admin.shell.en.serverActiveRequests": "చురుకైన అభ్యర్థనలు"
+  "admin.shell.en.serverActiveRequests": "చురుకైన అభ్యర్థనలు",
+  "admin.placement.placementText.admin.placement.setAside": "పాత వెర్షన్ సేవ్ చేసిన నోడ్ నియమాలు పక్కన పెట్టబడ్డాయి, అవి వర్తించవు."
 }

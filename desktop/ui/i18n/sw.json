@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "Unaweza kuongeza faili {max} tu kwa wakati mmoja.",
   "app.projectText.notAdded": "Mradi umeundwa, lakini {count, plural, one {faili # haikuongezwa} other {faili # hazikuongezwa}}.",
   "admin.shell.en.serverResidentSessions": "Vipindi vilivyo kwenye kumbukumbu",
-  "admin.shell.en.serverActiveRequests": "Maombi yanayoendelea"
+  "admin.shell.en.serverActiveRequests": "Maombi yanayoendelea",
+  "admin.placement.placementText.admin.placement.setAside": "Kanuni za nodi zilizohifadhiwa na toleo la zamani zimewekwa kando na hazitumiki."
 }

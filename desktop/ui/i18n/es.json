@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "Se pueden añadir como máximo {max} archivos a la vez.",
   "app.projectText.notAdded": "El proyecto se ha creado, pero {count, plural, one {# archivo no se ha añadido} other {# archivos no se han añadido}}.",
   "admin.shell.en.serverResidentSessions": "Sesiones en memoria",
-  "admin.shell.en.serverActiveRequests": "Solicitudes activas"
+  "admin.shell.en.serverActiveRequests": "Solicitudes activas",
+  "admin.placement.placementText.admin.placement.setAside": "Las reglas de nodos guardadas por una versión anterior se han apartado y no se aplican."
 }

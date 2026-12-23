@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "一次最多可添加 {max} 个文件。",
   "app.projectText.notAdded": "项目已创建，但有 {count, plural, other {# 个文件}}未添加。",
   "admin.shell.en.serverResidentSessions": "内存中的会话",
-  "admin.shell.en.serverActiveRequests": "活动请求"
+  "admin.shell.en.serverActiveRequests": "活动请求",
+  "admin.placement.placementText.admin.placement.setAside": "旧版本保存的节点规则已被搁置，不再生效。"
 }

@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "一度に追加できるファイルは最大 {max} 個です。",
   "app.projectText.notAdded": "プロジェクトは作成されましたが、{count, plural, other {# 個のファイル}}を追加できませんでした。",
   "admin.shell.en.serverResidentSessions": "メモリ内のセッション",
-  "admin.shell.en.serverActiveRequests": "処理中のリクエスト"
+  "admin.shell.en.serverActiveRequests": "処理中のリクエスト",
+  "admin.placement.placementText.admin.placement.setAside": "以前のバージョンで保存されたノードのルールは退避され、適用されていません。"
 }
