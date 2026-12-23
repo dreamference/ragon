@@ -1266,6 +1266,10 @@ fn fixture_cli(h: &Harness) -> std::process::Command {
         .env("RAGON_AUTOMATIONS_NODE", &h.env.machine)
         .env("RAGON_AUTOMATIONS_TZ", "UTC")
         .current_dir(&h.env.cwd);
+    // Windows opens no socket for a process without it.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
     command
 }
 
