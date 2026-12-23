@@ -458,6 +458,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and not _throwaway_sshd(request, argv)
                 and not _throwaway_remote(request, argv)
                 and not _throwaway_update_container(request, argv)
+                and not _throwaway_matrix(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -613,8 +614,82 @@ def _throwaway_forge(request, argv) -> bool:
 # The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
 # `keycloak_container`, run only when RAGON_KEYCLOAK_CONTAINER_TESTS=1, may start, remove and exec into
 # containers (and make networks) of its own name, never pulling.
+MATRIX_CONTAINER_MARK: str = "matrix_container"
+THROWAWAY_MATRIX_PREFIX: str = "ragon-matrix-live-"
 KEYCLOAK_CONTAINER_MARK: str = "keycloak_container"
 THROWAWAY_KEYCLOAK_PREFIX: str = "ragon-keycloak-test-"
+
+
+_MATRIX_CONTAINER = pytest.StashKey[tuple[str, int]]()
+
+
+@pytest.fixture
+def matrix_container(request):
+    """Allocate this test's container name and loopback port for the Docker guard."""
+    import secrets
+    import socket
+    from ipaddress import IPv4Address
+
+    with socket.socket() as probe:
+        probe.bind((str(IPv4Address(socket.INADDR_LOOPBACK)), 0))
+        port = probe.getsockname()[1]
+    container = (THROWAWAY_MATRIX_PREFIX + secrets.token_hex(8), port)
+    request.node.stash[_MATRIX_CONTAINER] = container
+    return container
+
+
+def _throwaway_matrix(request, argv) -> bool:
+    """Allow only the fixture's single-container commands, checked independently of run_command."""
+    from ipaddress import IPv4Address
+    from socket import INADDR_LOOPBACK
+
+    from dreamference.chat import matrix_homeserver as mh
+    from dreamference.config.container_log_options import ContainerLogOptions
+
+    scope = request.node.stash.get(_MATRIX_CONTAINER, None)
+    if os.environ.get("RAGON_MATRIX_LIVE") != "1" or scope is None:
+        return False
+    if not request.node.get_closest_marker(MATRIX_CONTAINER_MARK):
+        return False
+    if not isinstance(argv, (list, tuple)):
+        return False
+    name, port = scope
+    words = list(argv)
+    if words == ["docker", "rm", "-f", name]:
+        return True
+    return words == [
+        "docker",
+        "run",
+        "-d",
+        *ContainerLogOptions.args("matrix"),
+        "--name",
+        name,
+        f"--memory={mh.MEMORY_LIMIT}",
+        f"--memory-swap={mh.MEMORY_LIMIT}",
+        "--stop-timeout",
+        "600",
+        "-e",
+        "TUWUNEL_SERVER_NAME=matrix.test",
+        "-e",
+        "TUWUNEL_DATABASE_PATH=/var/lib/tuwunel",
+        "-e",
+        f"TUWUNEL_ADDRESS={IPv4Address(0)}",
+        "-e",
+        f"TUWUNEL_PORT={mh.MATRIX_PORT}",
+        "-e",
+        "TUWUNEL_ALLOW_FEDERATION=false",
+        "-e",
+        "TUWUNEL_ALLOW_REGISTRATION=true",
+        "-e",
+        "TUWUNEL_TRUSTED_SERVERS=[]",
+        "-e",
+        "TUWUNEL_URL_PREVIEW_DOMAIN_EXPLICIT_ALLOWLIST=[]",
+        "-e",
+        mh.TOKEN_ENV,
+        "-p",
+        f"{IPv4Address(INADDR_LOOPBACK)}:{port}:{mh.MATRIX_PORT}",
+        mh.MATRIX_IMAGE,
+    ]
 
 
 def _throwaway_keycloak(request, argv) -> bool:

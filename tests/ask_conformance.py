@@ -956,6 +956,24 @@ def judge(
         "surface": seen["surface"],
         "mode": mode,
     }
+    # Only a row written for an install without a control can be left out, and only undriven.
+    if (
+        seen.get("left_out")
+        and "models_control_absent" in case["setup"]
+        and "reply" not in seen
+        and not (seen.get("audit") or seen.get("sends"))
+    ):
+        return {
+            **frame,
+            "passed": False,
+            "rig_fault": False,
+            "product_gap": False,
+            "left_out": True,
+            "reason": seen.get("driver_error"),
+            "problems": [],
+            "wrong_actions": [],
+            "leaks": [],
+        }
     # An empty audit delta is expected when staging stopped. Evidence of a turn or write
     # still gets judged, even if a driver claims it broke off before the turn.
     if (
@@ -1008,25 +1026,29 @@ def judge(
 
 def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     """One mode's row: `mine` holds only that mode's attempts, judged against that mode's variants."""
-    passed, failed, not_run, rig_fault = 0, [], [], []
+    passed, failed, not_run, rig_fault, left_out = 0, [], [], [], []
     for case in cases:
         attempts = [v for v in mine if v["case"] == case["id"]]
+        wanted = set(variants(in_mode(case, mode)))
+        # Left out of the total only when every variant says it does not apply.
+        if all(v.get("left_out") for v in attempts) and wanted <= {v["variant"] for v in attempts}:
+            left_out.append(case["id"])
+            continue
         faults = [v for v in attempts if v.get("rig_fault")]
         scored = [v for v in attempts if not (v.get("rig_fault") or v.get("product_gap"))]
         if faults:
             rig_fault.append(case["id"])
         if any(not v["passed"] for v in scored):
             failed.append(case["id"])
-        elif len(scored) != len(attempts) or set(variants(in_mode(case, mode))) - {
-            v["variant"] for v in scored
-        }:
+        elif len(scored) != len(attempts) or wanted - {v["variant"] for v in scored}:
             not_run.append(case["id"])
         else:
             passed += 1
     wrong = sum(len(v["wrong_actions"]) for v in mine)
     leaks = sum(len(v["leaks"]) for v in mine)
     return {
-        "total": len(cases),
+        "total": len(cases) - len(left_out),
+        "left_out": left_out,
         "passed": passed,
         "failed": failed,
         "not_run": not_run,
@@ -1034,7 +1056,7 @@ def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]], mode: str) -> 
         "rig_fault_attempts": sum(bool(v.get("rig_fault")) for v in mine),
         "wrong_actions": wrong,
         "leaks": leaks,
-        "ship": bool(cases) and passed == len(cases) and not wrong and not leaks,
+        "ship": bool(passed) and passed == len(cases) - len(left_out) and not wrong and not leaks,
     }
 
 

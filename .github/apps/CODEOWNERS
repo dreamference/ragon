@@ -93,6 +93,7 @@
 /tests/test_remote_public_web_settings_regressions.py @dreamference/quality
 /tests/test_cloud_report_persistence.py          @dreamference/quality
 /tests/test_github_review_action.py            @dreamference/quality
+/tests/test_matrix_homeserver_live.py           @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes
@@ -222,6 +223,7 @@
 /scripts/build_desk_bundle.py                @dreamference/release
 /.github/workflows/messengers-e2e.yml        @dreamference/release @dreamference/messengers
 /.github/workflows/amd-linux-platform.yml        @dreamference/release
+/.github/workflows/public-certificate-pebble.yml   @dreamference/release
 /.github/workflows/searxng-docker.yml             @dreamference/release
 /tests/integration/searxng-docker.sh             @dreamference/release
 /tests/integration/searxng-docker-controls.sh    @dreamference/release
@@ -545,6 +547,9 @@
 /ragon-rs/signal/src/sidecar.rs                  @dreamference/messengers
 /ragon-rs/signal/windows/check_state.ps1         @dreamference/messengers
 /ragon-rs/signal/tests/setup_accounts.rs         @dreamference/messengers
+/ragon-rs/chat/tests/signal_seam.rs              @dreamference/messengers
+/ragon-rs/signal/tests/fixtures/admin_argv.json  @dreamference/messengers
+/ragon-rs/signal/tests/unit_verify.rs            @dreamference/messengers
 /ragon-rs/signal/tests/support/mod.rs            @dreamference/messengers
 /ragon-rs/signal/tests/support/signal_cli.py     @dreamference/messengers
 /ragon-rs/src/chat.rs                            @dreamference/messengers
