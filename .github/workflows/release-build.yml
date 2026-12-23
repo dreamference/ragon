@@ -1029,6 +1029,17 @@ jobs:
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done
+      # A test written for an open bug is marked `#[ignore = "bug #N"]` (tests/known_bugs.txt). Each is
+      # run here and must still fail: a pass means the bug is fixed and the mark has to go.
+      - name: Known bugs still fail (ragon-rs)
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+        run: |
+          export RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          export RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE"
+          PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            python scripts/known_bugs_rust.py --standalone-target-dir "$HOME/.cache/dreamference/ragon-codex/target-standalone"
       - name: Test Night Shift CLI against the Rust automation store
         run: |
           src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"

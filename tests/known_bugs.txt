@@ -1,0 +1,4 @@
+# Open bugs that have a failing test on this line, marked expected-to-fail (docs/dev/testing.md).
+# One line per marked test:   <issue number> <repo path>::<test name>
+# Example:                    123 tests/test_example.py::test_the_reported_error
+# The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
