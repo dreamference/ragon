@@ -176,6 +176,8 @@ The runner takes `runner.lock` and then checks, in order, stopping with a reason
    - `MemoryMax=8G` and `MemorySwapMax=0`, so a runaway test build is killed without reaching vLLM;
    - `CPUQuota=400%`, so the test commands of several tasks cannot starve vLLM's host threads.
 
+   A node that goes away during the turn does not end it: `ragon exec` gets `DREAMFERENCE_RAGON_NETWORK_WAIT=0`, waits until the node is back or the window closes, and is then resumed the next night. The variable in the runner's own environment outranks that.
+
    The prompt is the task text plus a fixed preamble: work only in this repository, make the change rather than describing it, run the test command, and end by listing the files changed.
 3. **Stall check.** Once `exec` returns, `git status --porcelain` in the worktree decides. With no change, and a last message that announces work ("I'll now…", "Next I will…"):
    - the runner nudges with `ragon exec resume <session> "Go ahead and make the change now."`;
