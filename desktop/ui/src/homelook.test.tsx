@@ -129,9 +129,9 @@ describe("a page's sidebar", () => {
     expect(names()).toEqual(["Tidy the parser"]);
     await pick("repeating");
     expect(names()).toEqual(["Check the links"]);
-    // Scheduled is a place on the rail, marked there, with no button that closes it.
+    // Scheduled is a place on the rail, marked there; its Close button is for windows with no rail (styles.test.ts).
     expect(host.querySelector('.rail-button[aria-current="page"]')!.getAttribute("aria-label")).toBe("Scheduled");
-    expect(host.querySelector(".scheduled-page .page-close")).toBeNull();
+    expect(host.querySelector(".scheduled-page > .page-close")).not.toBeNull();
     expect(host.querySelector(".page-hero-icon .clock-face")).not.toBeNull();
     await click(".page-side .nav-row", "New task");
     expect(host.querySelector('[role="dialog"][aria-label="Schedule a task"]')).not.toBeNull();
