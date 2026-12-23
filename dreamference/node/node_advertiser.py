@@ -122,7 +122,7 @@ class NodeAdvertiser:
         port = cls.model_port()
         state = "ready" if cls.model_answers(port) else "stopped"
         auth_primary = NodeSettings.auth_primary()
-        role, cluster = NodeServiceFile.place(NodeServiceFile.read(), state, auth_primary)
+        role, cluster, primary = NodeServiceFile.place(NodeServiceFile.read(), state, auth_primary)
         text = NodeServiceFile.render(
             port=port,
             node_id=node_id,
@@ -138,6 +138,7 @@ class NodeAdvertiser:
             display_name=NodeSettings.display_name(),
             role=role,
             cluster=cluster,
+            primary=primary,
         )
         # The advertisement first, the binds only once it is in place: a node whose web UI is on
         # the LAN but which nobody can find is the worst of both states.
