@@ -141,10 +141,8 @@ def test_an_agent_that_does_not_end_is_never_called_closed(mac: Mac, capsys) -> 
 # What `launchctl print` answers for a user who is not signed in at the screen: 125 "Domain does not
 # support specified action" after a start without a sign-in, 112 "Could not find domain".
 NO_DOMAIN = pytest.mark.parametrize("code", [112, 125])
-BUG_1299 = pytest.mark.xfail(strict=True, reason="bug #1299: only exit 113 counts as absent")
 
 
-@BUG_1299
 @NO_DOMAIN
 def test_with_nobody_signed_in_no_route_is_reported_and_disable_ends_at_once(
     mac: Mac, monkeypatch, capsys, code: int
@@ -158,7 +156,6 @@ def test_with_nobody_signed_in_no_route_is_reported_and_disable_ends_at_once(
     assert "could not be stopped" not in capsys.readouterr().out
 
 
-@BUG_1299
 @NO_DOMAIN
 def test_with_nobody_signed_in_the_agents_file_is_still_a_route_until_disable(
     mac: Mac, code: int
@@ -170,7 +167,6 @@ def test_with_nobody_signed_in_the_agents_file_is_still_a_route_until_disable(
     assert PublicWebTunnel.remove() and not PublicWebTunnel.enabled()
 
 
-@BUG_1299
 def test_an_agent_that_ends_with_its_users_session_is_gone(mac: Mac, monkeypatch) -> None:
     assert PublicWebTunnel.install(BOX)
 
