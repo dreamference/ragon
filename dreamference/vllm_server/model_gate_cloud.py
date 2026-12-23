@@ -116,6 +116,9 @@ SPOOL_DIR: Final[str] = "cloud-jobs"
 # Where the primary's own runner leaves its results, inside the store folder: the only part of the
 # gate's state a container may empty (`cloud_job_consumer.py` writes it).
 LOCAL_REPORTS_DIR: Final[str] = "cloud-reports"
+# Beside it, what the runner has claimed, and a result it could not put in the folder above yet.
+LOCAL_CLAIMS_DIR: Final[str] = "cloud-claims"
+HELD_RESULT: Final[str] = ".result"
 # The id of the primary's own runner while the machine has no placement file.
 LOCAL_NODE: Final[str] = "primary"
 NODE_REFUSED: Final[str] = (
@@ -948,7 +951,10 @@ class CloudTasks:
         """Whether this machine's runner has left a result that the store could not take yet."""
         name = f"{identifier}.json"
         folders = {self.store_dir(), self.state_dir}
-        return any((folder / LOCAL_REPORTS_DIR / name).is_file() for folder in folders)
+        held = self.state_dir / LOCAL_CLAIMS_DIR / (identifier + HELD_RESULT)
+        return held.is_file() or any(
+            (folder / LOCAL_REPORTS_DIR / name).is_file() for folder in folders
+        )
 
     def expire(self, state: dict[str, Any]) -> None:
         """End every unpaused task that has run past its limit as an error (saved on change).

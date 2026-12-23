@@ -23,7 +23,7 @@ class Isolation:
         self,
         root: str,
         make_namespace: Callable[[str], bool],
-        drop_namespace: Callable[[str], None],
+        drop_namespace: Callable[[str], bool | None],
     ) -> None:
         """Set up.
 
@@ -31,7 +31,7 @@ class Isolation:
             root: The node's jobs folder (made 0700 when absent; a symlink or a foreign owner is refused).
             make_namespace: Opens the task's isolation by name (on Linux its container's relay); False when it
                 could not.
-            drop_namespace: Ends it, with the container of that name.
+            drop_namespace: Ends it, with the container of that name; False when it may still run.
         """
         self.root = Path(root)
         self.make_namespace = make_namespace
@@ -117,13 +117,19 @@ class Isolation:
                 if not inner.is_symlink():
                     inner.chmod(stat.S_IRWXU)
 
-    def end(self, space: Space) -> None:
-        """End the space's isolation, with its container, and keep its folders."""
+    def end(self, space: Space) -> bool:
+        """End the space's isolation, with its container, and keep its folders.
+
+        Returns:
+            bool: False when the container may still run; the next call tries again.
+        """
         record = self.live.get(space.task_id)
         if record is None or record[0] is not space or space.task_id in self.ended:
-            return
+            return True
+        if self.drop_namespace(space.netns) is False:
+            return False
         self.ended.add(space.task_id)
-        self.drop_namespace(space.netns)
+        return True
 
     def clear(self, task_id: str) -> bool:
         """Remove the folders a worker that is gone left of a task; True when none is left.
@@ -146,14 +152,17 @@ class Isolation:
         return True
 
     def release(self, space: Space) -> None:
-        """End the space's isolation and remove its folders."""
+        """End the space's isolation and remove its folders, which stay while its container may run."""
         record = self.live.get(space.task_id)
         if record is None or record[0] is not space:
             return
+        ended = True
         try:
-            self.end(space)
+            ended = self.end(space)
         finally:
             del self.live[space.task_id]
             self.ended.discard(space.task_id)
+        if not ended:
+            return  # the node's next pass tries again (`CloudJobConsumer.recover`)
         folder = self.root / space.task_id
         self.remove_owned_folder(folder, record[1])

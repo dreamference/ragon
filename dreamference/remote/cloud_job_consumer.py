@@ -38,10 +38,12 @@ from dreamference.remote.cloud_private_files import (
     open_private_dir,
     read_json_at,
     unlink_at,
+    write_at,
 )
 from dreamference.remote.cloud_task_check import before_claim
 from dreamference.remote.cloud_task_claim import Claim
 from dreamference.remote.cloud_task_claims import TaskClaims
+from dreamference.remote.cloud_task_diffs import KeptDiffs
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_rules import ID_RE
 from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, TASK_ENDPOINT, Sandbox
@@ -72,7 +74,8 @@ JSON_SUFFIX: Final[str] = ".json"
 POST_METHOD: Final[str] = "POST"
 HTTP_OK: Final[int] = 200
 REPORTS_MAX: Final[int] = 64
-REPORT_KEEP_S: Final[float] = 7 * 86400.0
+KEEP_DAYS: Final[int] = 7
+REPORT_KEEP_S: Final[float] = KEEP_DAYS * 86400.0
 JOB_DOC_LIMIT: Final[int] = 256 * 1024
 TERMINAL_STATUSES: Final[frozenset[int]] = frozenset({200, 400, 404, 409})
 SYSTEM_ADMIN: Final[dict[str, str]] = {"id": "system", "username": "cloud-task"}
@@ -84,7 +87,6 @@ WORKER_DIED: Final[str] = (
     "The task's worker stopped before it finished: the primary restarted, or the task reached its "
     "memory or time limit. Start the task again."
 )
-TOO_LARGE: Final[str] = "The task's result is too large to be stored."
 ENVELOPE_KEYS: Final[frozenset[str]] = frozenset({"task_id", "secret", "report", "created_at"})
 
 ReportSender = Callable[[Path, dict[str, Any]], int]
@@ -123,12 +125,13 @@ def _gate_address(state_dir: Path) -> tuple[str, int] | None:
     return (LOOPBACK, DEFAULT_MODEL_PORT) if _placement(state_dir)[0] == PRIMARY else None
 
 
-def default_node_job(state_dir: Path, jobs_root: Path) -> NodeJob:
+def default_node_job(state_dir: Path, jobs_root: Path, runtime: str = "") -> NodeJob:
     """Construct the node's isolated `NodeJob` runner for `state_dir` and `jobs_root`.
 
     Args:
         state_dir: The gate's state folder (`placement.json`).
         jobs_root: Root directory where per-task spaces are created.
+        runtime: The container runtime the task was claimed with; empty for any.
 
     Returns:
         NodeJob: Isolated runner failing closed where network or host isolation is missing.
@@ -140,7 +143,7 @@ def default_node_job(state_dir: Path, jobs_root: Path) -> NodeJob:
     if gate is None:
         nowhere = Isolation(str(jobs_root), lambda _name: False, lambda _name: None)
         return NodeJob(nowhere, Sandbox(), subprocess_step)
-    worker = TaskWorker(gate, jobs_root)
+    worker = TaskWorker(gate, jobs_root, runtime)
     sandbox = Sandbox(model_env={MODEL_ENDPOINT: TASK_ENDPOINT}, worker=worker)
     isolation = Isolation(str(jobs_root), worker.start, worker.stop)
     return NodeJob(isolation, sandbox, subprocess_step)
@@ -233,7 +236,7 @@ def persist_report(
 ) -> bool:
     """Persist a finished task's signed report (mode 0600) so it survives a primary outage.
 
-    It goes into the blocks its claim kept for it, if there are any, so a full disk does not lose it.
+    On a full disk the result its worker holds is moved here, which needs no room (`TaskClaims`).
 
     Args:
         state_dir: The secondary gate's state folder.
@@ -262,27 +265,19 @@ def persist_report(
         ).encode()
         if len(payload) > REPORT_BODY_LIMIT:
             return False
-        source = TaskClaims.reserve_name(task_id)
-        try:
-            fd = os.open(source, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dfd)
-        except OSError:
-            source = temp
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=dfd)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-                handle.truncate()
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(source, target, src_dir_fd=dfd, dst_dir_fd=dfd)
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(temp, dir_fd=dfd)
+        saved = False
+        with contextlib.suppress(OSError):
+            write_at(dfd, temp, payload)
+            os.replace(temp, target, src_dir_fd=dfd, dst_dir_fd=dfd)
+            saved = True
+        if not saved:
+            unlink_at(dfd, temp)
+            saved = TaskClaims(state_dir).move_result(task_id, payload, dfd)
     except OSError:
         return False
     finally:
         os.close(dfd)
-    return True
+    return saved
 
 
 def _delete_report(state_dir: Path, task_id: str) -> None:
@@ -345,26 +340,43 @@ def failed_report(error: str) -> dict[str, Any]:
     return {"status": FAILED, "turns": [], "diff": "", "error": error}
 
 
-def hand_over_report(state_dir: Path, task_id: str, secret: str, report: dict[str, Any]) -> bool:
+def hand_over_report(
+    state_dir: Path, task_id: str, secret: str, report: dict[str, Any]
+) -> dict[str, Any] | None:
     """Hold a finished task's report until it is stored here or taken by the primary.
+
+    Meanwhile it is on the disk beside the task's claim as well, for the timer's pass to go on with
+    if this worker ends first.
 
     Args:
         state_dir: The gate's state folder.
         task_id: Checked task identifier.
         secret: The task's report secret.
-        report: The report payload; one that could never be stored is replaced by a failure.
+        report: The report payload. The diff of one too large to be stored is kept as a file, and a
+            failure that says where is reported.
 
     Returns:
-        bool: True when it is safe; False when it was not until the task's own time was over.
+        dict[str, Any] | None: The report that is safe; None when none was until the task's own time
+            was over.
     """
-    if len(json.dumps(report).encode()) > REPORT_BODY_LIMIT - JOB_DOC_LIMIT:
-        report = failed_report(TOO_LARGE)
+    claims = TaskClaims(state_dir)
+    claims.begin_result(task_id)
+    stamp = time.time()
+    fits = len(json.dumps(report).encode()) <= REPORT_BODY_LIMIT - JOB_DOC_LIMIT
+    held = False
     end = time.monotonic() + HANDOVER_LIMIT_S
-    while not _keep_and_send(state_dir, task_id, secret, report, None, None)[0]:
+    while True:
+        if not fits and KeptDiffs(state_dir).keep(task_id, str(report["diff"])):
+            report, fits = failed_report(KeptDiffs.said(task_id, KEEP_DAYS)), True
+        if fits:
+            envelope = {"task_id": task_id, "secret": secret, "report": report, "created_at": stamp}
+            held = held or claims.hold(task_id, envelope)
+            if _keep_and_send(state_dir, task_id, secret, report, None, stamp)[0]:
+                claims.forget_result(task_id)
+                return report
         if time.monotonic() >= end:
-            return False
+            return None
         time.sleep(HANDOVER_RETRY_S)
-    return True
 
 
 def run_unit_job(
@@ -398,21 +410,28 @@ def run_unit_job(
         return {"ok": False, "status": FAILED}
     state_dir = Path(raw_state)
     jobs_root = Path(raw_root)
-    factory = _UNIT_JOB_FACTORY or default_node_job
-    runner = factory(state_dir, jobs_root)
     task_id = str(job["task_id"])
     secret = str(job["report_secret"])
-    safe = False
+    claims = TaskClaims(state_dir)
+    if _UNIT_JOB_FACTORY is not None:
+        runner = _UNIT_JOB_FACTORY(state_dir, jobs_root)
+    else:
+        claim = claims.one(task_id)
+        runner = default_node_job(state_dir, jobs_root, "" if claim is None else claim.runtime)
+    reported: dict[str, Any] | None = None
 
     def send(report: dict[str, Any]) -> bool:
-        nonlocal safe
-        safe = hand_over_report(state_dir, task_id, secret, report)
-        return safe
+        nonlocal reported
+        reported = hand_over_report(state_dir, task_id, secret, report)
+        return reported is not None
 
-    outcome = runner.run(job, send)
-    if safe and not (jobs_root / task_id).exists():
-        TaskClaims(state_dir).drop(task_id)
-    return {"ok": outcome.status == COMPLETED, "status": outcome.status}
+    runner.run(job, send)
+    # The folders only go once the runtime has confirmed that the container is gone (`Isolation`).
+    if reported is not None and not (jobs_root / task_id).exists():
+        claims.drop(task_id)
+    # What the primary was told, which is not always what the task came to.
+    status = FAILED if reported is None else str(reported["status"])
+    return {"ok": status == COMPLETED, "status": status}
 
 
 class CloudJobConsumer:
@@ -519,23 +538,69 @@ class CloudJobConsumer:
             return False  # no job has such an id
         return record is not None and record.get("state") not in FINAL_STATES
 
+    def _settle(self, claim: Claim) -> bool:
+        """Bring a dead worker's task to its end; True when its checkout is not needed any more.
+
+        A result the worker did come to is stored or delivered as it is, never replaced. One for a
+        task the primary has ended already is refused there and dropped.
+        """
+        task_id, oldest = claim.task_id, self.clock() - REPORT_KEEP_S
+        since = self.claims.kept_since(task_id)
+        if since is not None:
+            return since < oldest
+        if self._result_waits(task_id):
+            self.claims.forget_result(task_id)
+            return True
+        if not self.claims.has_result(task_id):
+            if not self.claims.unfinished(task_id):
+                return True  # stored or delivered before
+            died = {
+                "task_id": task_id,
+                "secret": claim.secret,
+                "report": failed_report(WORKER_DIED),
+            }
+            if not self.claims.hold(task_id, {**died, "created_at": self.clock()}):
+                return False
+        held = self.claims.held(task_id)
+        if held is None or not _envelope_ok(held):
+            self.claims.keep_checkout(task_id)
+            if not self._fail(task_id, claim.secret, self._checkout_kept(task_id)):
+                self.claims.keep_checkout(task_id, told=False)
+            return False
+        stamp = float(held["created_at"])
+        safe = (
+            stamp < oldest
+            or (
+                _keep_and_send(
+                    self.state_dir, task_id, claim.secret, held["report"], self.sender, stamp
+                )[0]
+            )
+        )
+        if safe:
+            self.claims.forget_result(task_id)
+        return safe
+
+    def _checkout_kept(self, task_id: str) -> str:
+        """What is reported of a result that could not be written anywhere."""
+        return (
+            "The task finished, but its result could not be stored. Its checkout stays on the primary "
+            f"for {KEEP_DAYS} days in the gate's state folder, as {self.jobs_root.name}/{task_id}."
+        )
+
     def recover(self) -> int:
         """Clear up after every task whose unit has ended and left something; return how many.
 
-        A claim stays, for the next pass, until the report is safe, the container has ended and the
-        folders are gone. A report the worker did leave is never replaced, and one for a task the
-        primary has ended already is refused there and dropped.
+        A claim stays, for the next pass, until the runtime has confirmed that the container is gone,
+        nothing is left that only this machine has, and the folders are removed, in that order.
         """
         cleared = 0
         folders = Isolation(str(self.jobs_root), lambda _name: False, lambda _name: None)
         for claim in self.claims.all():
             if self._alive(claim):
                 continue
-            safe = self._result_waits(claim.task_id) or self._fail(
-                claim.task_id, claim.secret, WORKER_DIED
-            )
             ended = clear_containers(claim.task_id, claim.runtime)
-            if ended and folders.clear(claim.task_id) and safe:
+            settled = self._settle(claim)
+            if ended and settled and folders.clear(claim.task_id):
                 self.claims.drop(claim.task_id)
                 cleared += 1
         return cleared
@@ -631,5 +696,6 @@ class CloudJobConsumer:
                 return {"started": 0, "delivered": 0}
             delivered = self.flush_reports()
             self.recover()
+            KeptDiffs(self.state_dir).prune(self.clock() - REPORT_KEEP_S)
             started = self.claim_spool()
             return {"started": started, "delivered": delivered}

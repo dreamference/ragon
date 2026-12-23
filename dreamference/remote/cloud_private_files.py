@@ -58,6 +58,28 @@ def read_json_at(dfd: int, name: str, limit: int) -> Any | None:  # noqa: ANN401
         return None
 
 
+def write_at(dfd: int, name: str, payload: bytes, *, new: bool = True) -> None:
+    """Write a whole file inside `dfd` and wait until it is on the disk.
+
+    Args:
+        dfd: The open folder.
+        name: The file. With `new` it must not exist; otherwise it must, and keeps its blocks for
+            what it is given.
+        payload: What it holds afterwards.
+        new: Whether to make it.
+
+    Raises:
+        OSError: When it could not be written; a part of it may be there.
+    """
+    how = os.O_CREAT | os.O_EXCL if new else getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(name, os.O_WRONLY | how, 0o600, dir_fd=dfd)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(payload)
+        handle.truncate()
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def dir_names(dfd: int) -> list[str]:
     """List sorted entry names from an open directory descriptor (`os.scandir`)."""
     with os.scandir(dfd) as entries:

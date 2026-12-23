@@ -90,38 +90,49 @@ def ask(command: list[str]) -> tuple[int, str]:
     return done.returncode, " ".join(done.stderr.split())[-ERROR_LIMIT:]
 
 
+def end_containers(runtime: str, wanted: str) -> bool:
+    """End every container a filter finds; True only when the runtime then says that none is left.
+
+    Args:
+        runtime: The runtime's program. One that is missing or does not answer confirms nothing.
+        wanted: The filter, by label or name.
+    """
+    asked = [runtime, "ps", "--all", "--quiet", "--filter", wanted]
+    listed = run_short(asked)
+    if listed.returncode == 0 and listed.stdout.split():
+        for name in listed.stdout.split():
+            ask([runtime, "rm", "--force", "--volumes", name])
+        listed = run_short(asked)
+    return listed.returncode == 0 and not listed.stdout.split()
+
+
 def clear_containers(task_id: str, runtime: str) -> bool:
     """End the containers of a task whose worker is gone, by the task's label.
 
     Args:
         task_id: The task.
-        runtime: The one it was claimed with: only when that one has answered is nothing left.
+        runtime: The one it was claimed with, the only one it can have run in; empty for a task that
+            runs in no container.
 
     Returns:
-        bool: True when no container of the task is left.
+        bool: True when that runtime has confirmed that no container of the task is left.
     """
-    cleared = True
-    for program in filter(shutil.which, RUNTIMES):
-        wanted = f"label={TASK_LABEL}={task_id}"
-        listed = run_short([program, "ps", "--all", "--quiet", "--filter", wanted])
-        if listed.returncode:
-            cleared = cleared and program != runtime
-        for name in listed.stdout.split() if listed.returncode == 0 else ():
-            cleared = ask([program, "rm", "--force", "--volumes", name])[0] == 0 and cleared
-    return cleared
+    return not runtime or end_containers(runtime, f"label={TASK_LABEL}={task_id}")
 
 
 def find_runtime(
     which: Callable[[str], str | None] = shutil.which,
+    only: str = "",
 ) -> tuple[str | None, dict[str, str]]:
     """The runtime this user can use, or None with what each installed one said.
 
-    Root is refused: docker would then run a task as the machine's root.
+    Root is refused: docker would then run a task as the machine's root. `only` names the one runtime
+    that may be used.
     """
     if os.getuid() == 0:
         return None, {ROOT: "Cloud tasks do not run as root."}
     said = {}
-    for program in RUNTIMES:
+    for program in (only,) if only else RUNTIMES:
         if which(program) is None:
             continue
         code, error = ask([program, "ps", "--quiet"])
@@ -134,15 +145,17 @@ def find_runtime(
 class TaskWorker:
     """One task's runtime and relay, from `start` to `stop`."""
 
-    def __init__(self, gate: tuple[str, int], folder: Path) -> None:
+    def __init__(self, gate: tuple[str, int], folder: Path, only: str = "") -> None:
         """Set up.
 
         Args:
             gate: The primary's gate on this machine's loopback, for the relay.
             folder: A private folder of this user, where the relay's own folder is made.
+            only: The runtime the task was claimed with: who clears up later asks that one.
         """
         self.gate = gate
         self.folder = folder
+        self.only = only
         self.runtime: str | None = None
         self.relay: ModelRelay | None = None
         self.relay_folder: Path | None = None
@@ -159,7 +172,7 @@ class TaskWorker:
         Args:
             name: The task's container, by which the relay's folder is found if this worker dies.
         """
-        self.runtime, _ = find_runtime()
+        self.runtime, _ = find_runtime(only=self.only)
         if self.runtime is None:
             return False
         try:
@@ -207,12 +220,16 @@ class TaskWorker:
             raise ValueError("The worker has not started.")
         return self.runtime, self.relay_folder
 
-    def stop(self, name: str) -> None:
-        """Close the task's way out and end its container, if a step left one."""
-        runtime, self.runtime = self.runtime, None
+    def stop(self, name: str) -> bool:
+        """Close the task's way out and end its container, if a step left one.
+
+        Returns:
+            bool: True when the runtime has confirmed that the container is gone.
+        """
         self._close()
+        runtime = self.runtime
         if runtime is None:
-            return
+            return True
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(
                 [runtime, "rm", "--force", "--volumes", name],
@@ -223,6 +240,10 @@ class TaskWorker:
                 timeout=STOP_TIMEOUT_S,
                 check=False,
             )
+        if not end_containers(runtime, f"name=^{name}$"):
+            return False
+        self.runtime = None
+        return True
 
     def _close(self) -> None:
         relay, self.relay = self.relay, None

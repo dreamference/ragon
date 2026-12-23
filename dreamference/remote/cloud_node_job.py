@@ -145,7 +145,7 @@ class NodeJob:
             send: Stores the report document or delivers it to the primary; True when it is safe.
 
         Returns:
-            Outcome: What was reported (a failure outcome when the job was refused or a step failed).
+            Outcome: What the task came to (a failure when the job was refused or a step failed).
         """
         reason = self.valid(job)
         if reason is None and not self.sandbox.ready():

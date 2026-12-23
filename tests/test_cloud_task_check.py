@@ -77,7 +77,9 @@ case $1 in image) exit {inspect};; run) {run};; esac"""
     assert check.problems() == ["The task image is not built. " + check.BUILD_HINT]
     answers("exit 0")
     assert check.problems() == []
-    assert "rm --force --volumes " + check.CHECK_NAME in log.read_text().splitlines()[-1]
+    *_, removed, asked = log.read_text().splitlines()
+    assert "rm --force --volumes " + check.CHECK_NAME in removed
+    assert asked.startswith("ps ") and check.CHECK_NAME in asked  # that it is gone
     answers('echo "GLIBC_2.39 not found" >&2; exit 41')
     (said,) = check.problems()
     assert "GLIBC_2.39 not found" in said and check.BUILD_HINT in said
