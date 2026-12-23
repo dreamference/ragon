@@ -331,6 +331,9 @@
 /docker/ragon-serve/                             @dreamference/models
 /docker/ragon-serve-hip/                         @dreamference/models
 /scripts/decode_speed.py                        @dreamference/models
+/scripts/measure_seats.py                       @dreamference/models
+/docs/dev/seats/                                @dreamference/models
+/tests/test_seat_caps.py                        @dreamference/models
 /scripts/loop_guard_corpus.py                   @dreamference/models
 /ragon-rs/src/vision.rs                          @dreamference/models
 
