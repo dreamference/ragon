@@ -3,7 +3,7 @@
 // welcome page, and its states on their own.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import contract from "../../../contracts/install-question.json";
 import type { InstallKind, NodeEntry, NodeList } from "./bridge";
@@ -132,8 +132,13 @@ describe("the app's first start", () => {
     const { App } = await import("./App");
     await act(async () => root.render(<App />));
   };
-  // Reading the whole app takes longer than a wait below may.
-  beforeAll(async () => { await import("./App"); }, 60_000);
+  // Reading the whole app takes longer than a wait below may. It decides once, as it is read, whether
+  // it runs in the desktop app.
+  beforeAll(async () => {
+    window.ragonWindowType = "electron";
+    await import("./App");
+  }, 60_000);
+  afterAll(() => { delete window.ragonWindowType; });
   const dialog = (name: string) => host.querySelector(`[role="dialog"][aria-label="${name}"]`);
 
   it("asks a new node before the welcome page, saves the answer and goes on to it", async () => {
