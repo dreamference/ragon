@@ -132,18 +132,22 @@ fn run(files: Files) -> Result<(), String> {
     let (line, lines) = std::sync::mpsc::sync_channel::<Arc<Generation>>(1);
     std::thread::spawn(move || read(&lines));
     let mut said = String::new();
-    let running = settings::running(&files.dir).map_err(|e| e.to_string())?;
+    // Held while an export may connect. Opened once there are settings, and so a folder for it.
+    let mut running = None;
     let (settings, stamp) = loop {
         // Asked again under the lock: see `ended`.
         let permission = files.read().and_then(|_| {
-            running.lock().map_err(|e| Closed::Off(e.to_string()))?;
+            let off = |e: std::io::Error| Closed::Off(e.to_string());
+            let lock = settings::running(&files.dir).map_err(off)?;
+            lock.lock().map_err(off)?;
+            running = Some(lock);
             files.read()
         });
         match permission {
             Ok(permission) => break permission,
             Err(Closed::Off(why)) => return Err(why),
             Err(held) => {
-                let _ = running.unlock();
+                running = None;
                 let held = format!("held: {held}");
                 if said != held {
                     note(&files.dir, &held, None);

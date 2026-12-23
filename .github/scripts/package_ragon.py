@@ -20,11 +20,8 @@ REQUIRED = ("ragon", "codex-code-mode-host")
 OPTIONAL = ("ragon-search", "ragon-fetch", "ragon-code")
 # The update rollback cannot be set up without it.
 WINDOWS_REQUIRED = ("ragon-rescue",)
-WINDOWS_ONLY = (
-    "codex-windows-sandbox-setup",
-    "codex-command-runner",
-    "ragon-telemetry-export",
-)
+WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
+WINDOWS_OPTIONAL = ("ragon-telemetry-export",)
 
 
 def main() -> None:
@@ -33,7 +30,7 @@ def main() -> None:
     target = CodexBrandedBuilder.host_target()
     bin_dir = os.path.dirname(CodexBrandedBuilder.executable_path())
     required = REQUIRED + (WINDOWS_REQUIRED if IS_WINDOWS else ())
-    names = required + OPTIONAL + (WINDOWS_ONLY if IS_WINDOWS else ())
+    names = required + OPTIONAL + (WINDOWS_ONLY + WINDOWS_OPTIONAL if IS_WINDOWS else ())
     packaged = []
     for name in names:
         binary = os.path.join(bin_dir, name + EXE_SUFFIX)
