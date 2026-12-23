@@ -461,10 +461,12 @@ def test_the_domain_lists_hold_for_a_fetch_and_for_where_it_leads(node):
 
     assert fetched(allowed_domains=["example.com"]) is None
     assert fetched(blocked_domains=["other.test", "b.test"]) is None
+    assert fetched(allowed_domains=["example.com/"]) is None
     # The program gets the lists, for it alone sees where each redirect leads.
     assert [line[2:-4] for line in node.ran("ragon-fetch")] == [
         ["--allow-domain=example.com"],
         ["--block-domain=other.test", "--block-domain=b.test"],
+        ["--allow-domain=example.com/"],
     ]
     runs = len(node.ran("ragon-fetch"))
     assert fetched(allowed_domains=["other.test"]) == "url_not_allowed"
