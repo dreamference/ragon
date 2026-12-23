@@ -606,6 +606,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
+    # has its own allowance, so it gives the rest of the series no extra room.
+    assert sizes.pop("0057-fork-in-thread-list.patch") <= 4_074
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
