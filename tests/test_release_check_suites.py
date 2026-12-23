@@ -500,3 +500,10 @@ def test_a_suite_does_not_start_without_its_submodule(
     assert "submodule not fetched: codex" in (rcs.run(suite, {}) or "")
     (tmp_path / "codex" / "codex-rs").mkdir()
     assert rcs.run(suite, {}) == "no test files matched"
+
+
+def test_the_forge_suite_runs_the_backup_round_trip() -> None:
+    # No push to a release line starts forge-container.yml, so this suite is what runs it (#150).
+    suite = next(s for s in rcs.SUITES if s.name == "forge-private")
+    assert "tests/test_forge_backup.py" in suite.targets
+    assert suite.sets == {"RAGON_FORGE_CONTAINER_TESTS": "1"}

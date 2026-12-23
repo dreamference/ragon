@@ -243,3 +243,17 @@ def test_the_home_test_ignores_default_ports(primary, monkeypatch, redirect, hos
     primary.first("lee")
     monkeypatch.setattr(primary.flow, "redirect_uri", lambda *_a: redirect)
     assert primary.flow.is_home(host) is expected
+
+
+def test_a_home_page_is_opened_only_for_the_person_its_home_serves(primary):
+    tokens = primary.first("dana")
+    dana = primary.user_id(tokens)
+    for home, wanted in ((dana, 200), (primary.admin["user_id"], 403)):
+        handle, started = opened(primary)
+        as_json(primary, APPROVE, {"user_code": started["user_code"]}, tokens["access_token"])
+        status, answer = internal(primary, TAKE, handle=handle, origin=ORIGIN, browser_home=home)
+        assert status == wanted, answer
+        if status == 200:
+            assert primary.store.browser_account(answer["browser_cookie"]) == dana
+        else:
+            assert answer["error"] == "wrong-account" and "access_token" not in answer

@@ -1,16 +1,17 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
+import { reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
 import { settingsEn } from "./pages/settings/strings";
-import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
+import { tableText } from "./pages/nodes/table/text";
 import { pairingApi } from "./pages/nodes/pairing/api";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
@@ -354,6 +355,17 @@ function decodeBase64Bytes(encoded: string): Uint8Array {
   return bytes;
 }
 
+// The page's own server names the address its certificate covers; the address the page was opened
+// with (a relay's, a forward's) is never used for it.
+export async function webAuthority(): Promise<Authority> {
+  const reply = await fetch("/ragon/v1/ca.pem", { cache: "no-store", redirect: "error" });
+  if (reply.status !== 200 && reply.status !== 404) throw new Error(en.failed);
+  return {
+    pem: reply.status === 200 ? await reply.text() : null,
+    web: reported(reply.headers.get(WEB_HEADER)),
+  };
+}
+
 async function webDownloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
   if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
   const token = await accountToken();
@@ -467,6 +479,8 @@ async function encodeInputs(inputs: Inputs, declaredInputs?: Record<string, stri
   })));
 }
 
+const HOST_NAME_RE = /^(?=.{1,253}$)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+
 function nodesFrom(answer: ObjectValue): NodeInfo[] {
   if (!Array.isArray(answer.nodes)) throw new Error(en.failed);
   return answer.nodes.map(raw => {
@@ -479,6 +493,7 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
       name: node.name,
       ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
         ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
+      ...(typeof answer.publicPage === "string" && HOST_NAME_RE.test(answer.publicPage) ? { publicPage: answer.publicPage } : {}),
       state,
       ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
     };
@@ -513,6 +528,11 @@ const settingsActions: Action[] = [
 
 const nodePages: Action[] = [
   { id: "node.primary", area: "nodes", label: moveText.title, risk: "danger", inputs: {}, cuts: true, effect: () => moveText.title, command: () => "" },
+  { id: "fleet.nodes", area: "nodes", label: tableText.title, risk: "read", inputs: {}, effect: () => tableText.title, command: () => "" },
+  { id: "fleet.cap.set", area: "nodes", label: tableText.cap, risk: "change", inputs: { node: { label: en.node, kind: "pick:node.list" }, cap: { label: tableText.cap, kind: "int:1..100000?" } },
+    effect: (node, inputs) => tableText.capNode(String(inputs.node ?? node)), command: () => "" },
+  { id: "fleet.user-cap.set", area: "nodes", label: tableText.userCap, risk: "change", inputs: { cap: { label: tableText.userCap, kind: "int:1..100000?" } },
+    effect: () => tableText.userCap, command: () => "" },
   { id: "placement.show", area: "nodes", label: placementText["admin.placement.nodes"], risk: "read", inputs: {},
     effect: () => placementText["admin.placement.title"], command: () => "" },
   { id: "placement.set", area: "nodes", label: placementText["admin.placement.save"], risk: "change", inputs: {},
@@ -565,7 +585,7 @@ const backupActions: Action[] = [
   { id: "backup.restore", area: "backups", label: backupsText.restoreButton, risk: "danger",
     inputs: { backup: { label: backupsText.restore, kind: "pick:backup.list" },
       passphrase: { label: backupsText.restorePassphrase, kind: "secret?" } },
-    effect: (node, inputs) => backupsText.restoreEffect(String(inputs.backup), node), command: () => "" },
+    effect: (node, inputs) => `${backupsText.restoreEffect(String(inputs.backup), node)} ${backupsText.restorePrimary}`, command: () => "" },
 ];
 
 const accountsActions: Action[] = [
@@ -855,6 +875,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // Ask's mode on the node (`askMode` on the nodes answer): read at connect and before a review card sends;
   // any `ask_advisor` refusal also says the node is an advisor. Unknown is `advisor` (fail closed).
   let askMode: AskMode = "advisor";
+  // The browser reads the public files and downloads itself; the app asks its bridge.
+  const inBrowser = sendRaw === webAdminMessage;
   const askModeListeners = new Set<() => void>();
   const setAskMode = (next: AskMode) => {
     if (askMode === next) return;
@@ -1206,8 +1228,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
-      && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
+    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
+      && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
       if (route.binding !== "catalogue" || !route.scope || !Object.hasOwn(actions, id)) return false;
@@ -1517,11 +1539,17 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const body = successful(reply);
       return parseOperationStatus(body.job ?? body);
     },
+    async authority(): Promise<Authority> {
+      if (inBrowser) return webAuthority();
+      const body = successful(await send({ type: "admin/public/authority" }));
+      if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
+      return { pem: body.pem, web: reported(body.web) };
+    },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
       // The page's own send, not the wrapper above: the browser downloads over its own route.
-      if (sendRaw === webAdminMessage) {
+      if (inBrowser) {
         return webDownloadBundle(node, jobId);
       }
       const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));

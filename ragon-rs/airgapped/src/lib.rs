@@ -22,6 +22,7 @@
 //! Standard library only: this file is compiled into Codex's sandbox helper, the launcher and the
 //! web commands.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -927,6 +928,18 @@ pub fn resolve_automation_in(cwd: &Path) -> Resolved {
     resolve_in_with(&[], None, cwd, read_automation_file)
 }
 
+/// [`resolve_automation_in`] for a scheduled turn inside an existing chat: the chat's own level is
+/// the first tier, read by the same bounded reader. An invalid environment value counts as On.
+#[cfg(feature = "automation-reader")]
+pub fn resolve_automation_thread_in(thread: &str, cwd: &Path) -> Resolved {
+    let environment = match std::env::var(ENV_VAR) {
+        Err(std::env::VarError::NotPresent) => None,
+        Ok(value) if value.len() <= 256 => Some(value),
+        _ => Some("invalid".to_string()),
+    };
+    resolve_in_with(&[thread], environment, cwd, read_automation_file)
+}
+
 /// Resolves the level for the first of `ids` that has a session file, reading every tier and the
 /// seals.
 pub fn resolve(ids: &[&str]) -> Resolved {
@@ -971,6 +984,11 @@ fn resolve_in_with(
     )
 }
 
+/// Whether a session that works in `cwd` must have no network.
+pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
+    resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
+}
+
 /// Resolves the level for a command the agent runs, from the ids Codex puts in its environment:
 /// the thread's own, then the root session's, so a subagent without a file of its own takes its
 /// parent's.
@@ -992,10 +1010,16 @@ pub fn sealed_for_command() -> bool {
 /// §7.3). `get` looks a variable up in that map; the level variable falls back to this process's,
 /// which the command inherits.
 pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    sealed_for_env_in(get, &cwd)
+}
+
+/// Resolves the command's air-gap level before spawn, relative to its sandbox policy directory.
+pub fn sealed_for_env_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     let thread = get("CODEX_THREAD_ID").unwrap_or_default();
     let session = get("CODEX_SESSION_ID").unwrap_or_default();
     let environment = get(ENV_VAR).or_else(|| std::env::var(ENV_VAR).ok());
-    resolve_with(&[thread.as_str(), session.as_str()], environment).level == Level::On
+    resolve_in(&[thread.as_str(), session.as_str()], environment, cwd).level == Level::On
 }
 
 /// Whether a command Codex would run in its read-only sandbox gets the network. Sandboxed commands
@@ -1005,8 +1029,14 @@ pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
 /// the command's environment as `get`, as [`sealed_for_env`] takes it. Not at `on`, and not when the
 /// user said no network ([`READ_ONLY_NETWORK_ENV_VAR`] in this process's environment).
 pub fn read_only_network(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    read_only_network_in(get, &cwd)
+}
+
+/// [`read_only_network`] for a command whose sandbox policy directory is `cwd`.
+pub fn read_only_network_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     read_only_network_allowed(std::env::var(READ_ONLY_NETWORK_ENV_VAR).ok().as_deref())
-        && !sealed_for_env(get)
+        && !sealed_for_env_in(get, cwd)
 }
 
 /// Whether [`READ_ONLY_NETWORK_ENV_VAR`]'s value leaves the read-only sandbox its network: anything
@@ -1255,6 +1285,21 @@ pub fn validate_cloud_tasks_base_url(input: &str) -> Result<String, &'static str
         "{scheme}://{}{clean_path}",
         authority.to_ascii_lowercase()
     )))
+}
+
+/// Whether an address is the user's own network: loopback, a private range, link-local, the
+/// overlay's carrier-grade range (100.64/10) or an IPv6 unique-local one.
+pub fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (b & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(|v4| private_ip(IpAddr::V4(v4)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2255,5 +2300,16 @@ mod tests {
         // the thread-only reader the CLI used before this fix would have read off for the first case
         assert!(level(child, "").contains("level=off"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_own_network_is_loopback_private_link_local_and_the_overlay() {
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.50.105", "169.254.1.1", "100.64.0.1", "100.101.102.103", "::1", "fd12::1", "fe80::1"] {
+            assert!(private_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(private_ip("::ffff:192.168.1.1".parse().unwrap()), "an IPv4-mapped address is its IPv4 one");
+        for ip in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:4860::8888", "1.1.1.1", "::ffff:8.8.8.8", "fec0::1", "ff02::1"] {
+            assert!(!private_ip(ip.parse().unwrap()), "{ip}");
+        }
     }
 }

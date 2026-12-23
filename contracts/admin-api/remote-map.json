@@ -54,11 +54,14 @@
    "backup.status": "no-cli",
    "diag.bundle": "no-cli",
    "energy.show": "no-cli",
+   "fleet.cap.set": "no-cli",
    "fleet.export": "no-cli",
    "fleet.import": "no-cli",
+   "fleet.nodes": "no-cli",
    "fleet.run": "no-cli",
    "fleet.tag.remove": "no-cli",
    "fleet.tag.set": "no-cli",
+   "fleet.user-cap.set": "no-cli",
    "forge.archive": "local",
    "forge.backup": [
     "forge-backup-receive"
@@ -122,12 +125,15 @@
     "info"
    ],
    "node.admin-hop": "local",
+   "node.archive.export": "local",
+   "node.archive.list": "local",
    "node.askpass": "bootstrap",
    "node.authorize": "bootstrap",
    "node.balancer.add": "no-cli",
    "node.balancer.remove": "no-cli",
    "node.balancer.sessions": "no-cli",
    "node.balancer.status": "no-cli",
+   "node.become-primary": "local",
    "node.cancel": [
     "job-cancel"
    ],
@@ -163,6 +169,7 @@
    "node.jobs": [
     "job-list"
    ],
+   "node.join": "local",
    "node.list": [
     "info"
    ],
@@ -284,6 +291,7 @@
    "node.user.unbind": "local",
    "node.user.unlock": "no-cli",
    "node.user.usage": "local",
+   "node.wait": "local",
    "peer.info": "local",
    "peer.job-list": "local",
    "peer.night-status": "local",
@@ -970,6 +978,7 @@
    "authorize": "bootstrap",
    "unauthorize": "local",
    "id": "local",
+   "request": "local",
    "serve-job": "serving side"
   }
  },
@@ -990,6 +999,7 @@
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._bring_back": 1,
+   "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._ask_holder": 1,
    "dreamference/node/move_primary.py::MovePrimary.Wire.carry": 1,
    "dreamference/node/node_adapter_sync.py::NodeAdapterSync.send": 1,
    "dreamference/node/node_admin_runtime.py::NodeAdminRuntime.resolve": 1,

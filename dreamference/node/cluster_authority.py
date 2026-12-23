@@ -86,14 +86,60 @@ class ClusterAuthority:
         return cls._trust("revoke-primary")
 
     @classmethod
-    def _trust(cls, *arguments: str) -> str:
+    def backup_key(cls, certificate: str = "") -> list[str]:
+        """Sets the key the authority is sealed to in a backup; the first one set stays.
+
+        Args:
+            certificate: A certificate (PEM) of that key's public half; empty only asks.
+
+        Returns:
+            list[str]: The authority's certificate, then the backup key's when one is set.
+        """
+        answer = cls._ask("backup-key", request=certificate)
+        return [BEGIN + part for part in answer.split(BEGIN)[1:]]
+
+    @classmethod
+    def export(cls) -> str:
+        """Returns the authority for a backup: two certificates, and all of it sealed (PEM).
+
+        Only the backup passphrase opens the sealed part, so this account cannot read it.
+        """
+        return cls._ask("export")
+
+    @classmethod
+    def check_import(cls, opener: str, sealed: str) -> str:
+        """Checks that a backed-up authority opens and may be put here; changes nothing.
+
+        Args:
+            opener: The backup key's private half (PEM), handed over on standard input only.
+            sealed: What `export` returned.
+
+        Returns:
+            str: The certificate of the authority in the backup (PEM).
+        """
+        return cls._ask("check-import", request=opener + sealed)
+
+    @classmethod
+    def restore(cls, opener: str, sealed: str) -> str:
+        """Puts a backed-up authority on this machine; arguments as `check_import`.
+
+        The same authority is left as it is, since it knows later revocations. One that has
+        given certificates to nodes is never replaced.
+
+        Returns:
+            str: The new trust (PEM), already written on this machine.
+        """
+        return cls._trust("import", request=opener + sealed)
+
+    @classmethod
+    def _trust(cls, *arguments: str, request: str | None = None) -> str:
         path = ClusterTls.directory() / TRUST_FILE
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             # Asked and written under one lock: an older list never replaces a newer one.
             with path.with_suffix(".lock").open("a+b") as lock:
                 FileLock.lock(lock)
-                trust = cls._ask(*arguments)
+                trust = cls._ask(*arguments, request=request)
                 data = trust.encode("ascii")
                 if not path.is_file() or path.read_bytes() != data:
                     ClusterTls.write(path, data)

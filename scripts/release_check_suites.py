@@ -108,6 +108,12 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite(
+        "company-signin-page",
+        ("tests/test_accounts_signin_company_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
         "web-user-service",
         ("tests/test_web_user_service.py",),
         needs=("RAGON_E2E_RAGON",),
@@ -127,12 +133,23 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite(
+        "admin-placement-browser",
+        ("tests/test_admin_placement_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
         "work-composer-browser",
         ("tests/test_work_composer_browser.py",),
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
-    Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
+    # The throwaway Forgejo: private repositories, then a backup restored elsewhere and compared (#150).
+    Suite(
+        "forge-private",
+        ("tests/test_forge_private.py", "tests/test_forge_backup.py"),
+        sets={"RAGON_FORGE_CONTAINER_TESTS": "1"},
+    ),
     Suite(
         "forge-signin-browser",
         ("tests/test_forge_signin_browser.py",),

@@ -8,6 +8,7 @@ import pytest
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.accounts.accounts_secondary import AccountsSecondary
+from dreamference.node.cluster_name import ClusterName
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
 
@@ -179,6 +180,13 @@ def test_pinning_by_name_stores_the_node_id_and_its_ca(wanted):
     assert NodeSettings.pinned_primary() == PRIMARY_ID
     assert fetch.seen == [("192.0.2.7", None, PRIMARY_ID)]
     assert AccountsSecondary.ca_path(PRIMARY_ID).read_bytes() == PEMS["primary"]
+
+
+def test_pinning_keeps_the_name_of_the_cluster():
+    """A node whose primary is gone becomes a primary of that name (`node become-primary`)."""
+    named = {**PRIMARY, "cluster": "lab"}
+    assert AccountsMigrate.run_primary(_args(primary_id="alpha"), _browse(named), _fetch()) == 0
+    assert ClusterName.remembered() == "lab"
 
 
 def test_pinning_a_node_not_advertised_changes_nothing(capsys):

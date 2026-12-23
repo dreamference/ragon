@@ -33,7 +33,8 @@ from dreamference.node.node_pairing import (
     WIPE_TOKEN_PREFIX,
     NodePairing,
 )
-from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from dreamference.node.node_settings import NodeSettings
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 
 if TYPE_CHECKING:
     from dreamference.advisor.own_stage import OwnStage
@@ -493,6 +494,27 @@ class NodeServe:
         return True
 
     @classmethod
+    def revoke_all(cls) -> int:
+        """Removes every pairing key of this node, staged ones included; the user's own lines stay.
+
+        Returns:
+            int: How many were removed.
+        """
+        try:
+            lines = cls.authorized_keys().read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return 0
+        tags = {
+            found[1]
+            for line in lines
+            if line.startswith('command="') and line.rstrip().endswith(KEY_COMMENT)
+            if (found := re.search(rf"--key ((?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}})\b", line))
+        }
+        for tag in tags:
+            cls.revoke_push(tag) if PAIRING_PROBE_PREFIX not in tag else cls.unauthorize(tag)
+        return len(tags)
+
+    @classmethod
     def revoke_push(cls, tag: str) -> bool:
         """Carries out `node authorize --revoke-push`; says why the key stays when its stage does."""
         from dreamference.advisor.stage_stop_error import StageStopError
@@ -545,7 +567,7 @@ class NodeServe:
             int: The exit code sent back over SSH.
         """
         if key_tag and key_tag.startswith(PAIRING_PROBE_PREFIX):
-            if request == INFO_OPERATION and NodeSettings.features()[NODE_PAIRING_V2]:
+            if request == INFO_OPERATION and SecondaryPairingRecord.wanted(NodeIdentity.read()):
                 _say(json.dumps({"node": NodeIdentity.read()}))
                 return 0
             if request == UNPAIR_OPERATION:
@@ -597,6 +619,11 @@ class NodeServe:
         if operation in ADMIN_COMMANDS and not arguments:
             return cls.run_admin(ADMIN_COMMANDS[operation])
         if operation == INFO_OPERATION and not arguments:
+            if key_tag:
+                # The primary checks its new key with this request: only now is the node paired.
+                from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+                NodeAdminRuntime.end_waiting()
             _say(json.dumps(cls.info()))
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:

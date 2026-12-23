@@ -23,16 +23,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.avahi_bus import AvahiBus
 from dreamference.node.cluster_door import ClusterDoor
-from dreamference.node.cluster_name import ClusterName
+from dreamference.node.cluster_name import DOMAIN, ClusterName
 from dreamference.node.cluster_name_publisher import PUBLISHED, TAKEN, ClusterNamePublisher
 from dreamference.node.cluster_tls import TRUST_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.kept_model_gate import KeptModelGate
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate import LOCAL_ONLY_SETTING, ModelGate
 from dreamference.vllm_server.model_gate_service import CA_PATH, INFO_PATH
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 try:  # POSIX only: the door is a Linux service, so on Windows its account lookups fail there, not at import
     import pwd
@@ -255,6 +257,7 @@ class ClusterDoorSetup:
         if name is not None:
             try:
                 ClusterName.set(name)
+                cls._tell_nodes()
             except ValueError as error:
                 cls._say(f"❌ {error}")
                 return NAME_NEEDED
@@ -270,6 +273,14 @@ class ClusterDoorSetup:
         elif not NodeAdvertiser.run_privileged(cls.command(), "open the cluster's door", yes=yes):
             return 1
         return cls.opened()
+
+    @staticmethod
+    def _tell_nodes() -> None:
+        """Puts the new name where a machine that joins reads it (`/ragon/v1/info`)."""
+        from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
+
+        if GATE_DIR.is_dir():
+            ModelGate.write_node_info()
 
     @classmethod
     def opened(cls) -> int:
@@ -491,6 +502,37 @@ class ClusterDoorSetup:
     def state(cls, unit: str) -> str:
         """Returns `active`, `failed`, `inactive` or what else systemd says of a unit."""
         return (cls.systemctl("is-active", unit).stdout or "").strip()
+
+    @classmethod
+    def client_address(cls) -> tuple[str | None, str | None]:
+        """Tells where other computers reach this machine's API, without `/v1` (R14).
+
+        That is the cluster's name while the door listens. A machine without a door, such as a Mac
+        or one not prepared yet, still serves clients on its model port.
+
+        Returns:
+            tuple[str | None, str | None]: The address and None; or None and the reason, while it
+                is not confirmed that the name leads to this machine: whoever followed it could
+                trust another machine and send it their key.
+        """
+        if ClusterDoor.open_here() and cls.state(SOCKET_UNIT) == ACTIVE:
+            lost = cls.taken() or cls.name_problem()
+            return (None, lost) if lost else (f"https://{ClusterName.host()}", None)
+        return f"https://{socket.gethostname()}{DOMAIN}:{DEFAULT_MODEL_PORT}", None
+
+    @classmethod
+    def client_authority(cls, address: str) -> bytes | None:
+        """Returns the authority other computers trust at `client_address`, as `CA_PATH` serves it.
+
+        It is read from this machine's own files, so a client can tell it from the authority of
+        another machine that answers at the same name. None when this machine has none.
+        """
+        try:
+            if address == f"https://{ClusterName.host()}":
+                return ClusterTls.authority_pem().encode()
+            return (ModelGateTls.directory() / CA_CERT).read_bytes()
+        except (ClusterTlsError, OSError):
+            return None
 
     @staticmethod
     def _say(text: str) -> None:

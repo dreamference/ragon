@@ -403,12 +403,16 @@ mac_ssh_consent() (
 )
 
 # Serialize installer changes and re-read the service after the user answers. Record the known
-# prior state before running systemsetup so an interrupted enable still has an undo path.
+# prior state before running systemsetup so an interrupted enable still has an undo path. The lock
+# is the kernel's, on an open file: it ends with this process, so a crash or a power loss leaves
+# nothing that blocks the undo. The file itself stays.
 mac_change_remote_login() (
-    local target="$1" lock="$MAC_PREFIX/remote-login.lock" state
-    mac_root mkdir "$lock" || return 1
-    trap 'mac_root rmdir "$lock"' EXIT
-    trap 'exit 1' HUP INT TERM
+    local target="$1" lock="$MAC_PREFIX/remote-login.flock" state
+    { mac_root touch "$lock" && mac_root chmod 0644 "$lock"; } || return 1
+    { exec 9< "$lock"; } 2>> "$LOG" || return 1
+    lockf -s -t 0 9 2>> "$LOG" || { echo "another installer is changing Remote Login" >> "$LOG"; return 1; }
+    # The lock of earlier installers was a folder, which outlived a power loss.
+    [ ! -d "$MAC_PREFIX/remote-login.lock" ] || mac_root rmdir "$MAC_PREFIX/remote-login.lock" || return 1
     state="$(mac_remote_login_state)" || return 1
     if [ "$target" = on ]; then
         [ "$state" = off ] || return 1
@@ -445,6 +449,20 @@ mac_offer_remote_login() {
             step todo "Remote Login (SSH) could not be confirmed as switched on. To pair this Mac, switch it on in $MAC_SSH_SETTINGS (details: $LOG)."
         fi
     fi
+}
+
+# Lets the person here ask an existing primary to take this Mac in (`ragon node request`), as the
+# Linux node's install does. The questions and the comparison code go to the terminal only, never
+# into the install log, and whatever comes of it the node stays installed.
+mac_offer_pairing() {
+    [ "$HOST_SETUP" = 1 ] || return 0
+    mac_pairing_enabled || return 0
+    ( : < /dev/tty ) 2>/dev/null || return 0 # nobody to ask
+    if [ "$(mac_remote_login_state)" != on ]; then
+        step todo "pairing: a primary reaches this Mac over Remote Login (SSH). To ask one, switch it on in $MAC_SSH_SETTINGS, then run \`ragon node request\`."
+        return 0
+    fi
+    "$MAC_PREFIX/bin/ragon" node request --installer < /dev/tty > /dev/tty 2>&1 || true
 }
 
 mac_undo_remote_login() {
@@ -1118,6 +1136,8 @@ say "$SIGNATURE_NOTE"
 REQUIRED="ragon codex-code-mode-host"
 OPTIONAL="ragon-search ragon-fetch ragon-code"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+# The update rollback's program, which `ragon update --set-up-rollback` copies to its fixed path.
+[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-rescue"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1289,7 +1309,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1818,7 +1838,8 @@ if [ "$MAC_NODE" = 1 ]; then
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
-        *) mac_offer_remote_login ;;
+        *) mac_offer_remote_login
+           mac_offer_pairing ;;
     esac
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this

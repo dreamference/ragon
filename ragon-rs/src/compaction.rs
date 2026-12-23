@@ -444,21 +444,24 @@ pub(crate) fn powershell_literal(text: &str) -> String {
 const WINDOWS_HOOK_INVOKE: &str = "$ErrorActionPreference='Stop'; & ";
 const WINDOWS_HOOK_EXIT: &str = "; exit $LASTEXITCODE";
 const WINDOWS_POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
-const WINDOWS_HOOK_PREFIX: &str =
-    r#" -NoProfile -Command ". ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"#;
+const WINDOWS_HOOK_COMMAND: &str = r#" -NoProfile -Command ""#;
+const WINDOWS_HOOK_DECODE: &str =
+    r#". ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"#;
+// Patch 0032 matches the guard command even when PowerShell never starts.
+const WINDOWS_HOOK_GUARD_COMMENT: &str = "<# ragon compat guard #> ";
 const WINDOWS_HOOK_SUFFIX: &str = r#"'))))" ; exit $LASTEXITCODE"#;
 
 /// Run Ragon directly in the inner shell so it inherits the hook's streams. Arguments are
 /// fixed words or hex supplied by the caller.
 pub(crate) fn windows_hook_command(exe: &Path, args: &str) -> String {
     let program = powershell_literal(&exe.to_string_lossy());
-    windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"))
+    windows_hook_script_command(&format!("{WINDOWS_HOOK_INVOKE}{program} {args}{WINDOWS_HOOK_EXIT}"), false)
 }
 
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
 /// sees it. In PowerShell, the outer exit forwards the inner exit status through `-Command`. In
 /// cmd, the suffix is passed to the inner PowerShell as more script text, after the script's exit.
-pub(crate) fn windows_hook_script_command(script: &str) -> String {
+pub(crate) fn windows_hook_script_command(script: &str, is_permission_guard: bool) -> String {
     // Resolve the system executable before running in the workspace. In particular, cmd searches
     // the working directory for a bare program name, including for a trusted hook.
     let system_root = std::env::var("SystemRoot").ok().filter(|root| {
@@ -469,15 +472,20 @@ pub(crate) fn windows_hook_script_command(script: &str) -> String {
     });
     let root = system_root.as_deref().unwrap_or(r"C:\Windows").trim_end_matches('\\');
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    format!(r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_PREFIX}{}{WINDOWS_HOOK_SUFFIX}", STANDARD.encode(bytes))
+    let comment = if is_permission_guard { WINDOWS_HOOK_GUARD_COMMENT } else { "" };
+    format!(
+        r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_COMMAND}{comment}{WINDOWS_HOOK_DECODE}{}{WINDOWS_HOOK_SUFFIX}",
+        STANDARD.encode(bytes)
+    )
 }
 
 pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
-    let (program, script) = command.split_once(WINDOWS_HOOK_PREFIX)?;
+    let (program, script) = command.split_once(WINDOWS_HOOK_COMMAND)?;
     if !program.ends_with(WINDOWS_POWERSHELL) {
         return None;
     }
-    let encoded = script.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
+    let script = script.strip_prefix(WINDOWS_HOOK_GUARD_COMMENT).unwrap_or(script);
+    let encoded = script.strip_prefix(WINDOWS_HOOK_DECODE)?.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
     let bytes = STANDARD.decode(encoded).ok()?;
     let (words, remainder) = bytes.as_chunks::<2>();
     if !remainder.is_empty() {

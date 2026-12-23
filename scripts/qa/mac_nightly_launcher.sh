@@ -5,7 +5,8 @@
 #
 # What it does: updates a clean clone to origin/main, makes the Codex export (the builder's
 # prepare_source and the prebuilt V8, as launcher-macos.yml does), then runs the workflow's own
-# command, `cargo test --release -p ragon-launcher -p ragon-supervisor`, under a time limit.
+# command, `cargo test --release -p ragon-launcher -p ragon-supervisor`, and the launcher's ignored
+# Mac tests (`macos_qa.sh --box-proofs`), under a time limit.
 #
 # It skips itself (rc 3) when another run is going, or when mac-hold refuses a shared hold because a
 # timing hold lives (a speed measurement owns the CPU). The hold is shared: it lets other shared work
@@ -75,6 +76,11 @@ PY
     echo "cargo test --release -p ragon-launcher -p ragon-supervisor -j $JOBS in $RAGON_EXPORT"
     # --no-fail-fast: every failing test is listed, not only the first binary's.
     nice -n 10 cargo test --release -p ragon-launcher -p ragon-supervisor -j "$JOBS" --no-fail-fast
+    local tests=$?
+    # Then the ignored tests that read the real Mac, by pinned name; a red suite does not hide them.
+    # The venv's Python first: the system's is 3.9.
+    PATH="$DIR/venv/bin:$PATH" CARGO_BUILD_JOBS="$JOBS" nice -n 10 bash "$DIR/clone/scripts/qa/macos_qa.sh" --box-proofs "$RAGON_EXPORT" || return 1
+    return "$tests"
 }
 
 case "${1:-}" in
@@ -121,7 +127,11 @@ fi
 COMMIT="$(grep -m1 '^commit ' "$LOG" | cut -d' ' -f2)"; COMMIT="${COMMIT:--}"
 
 irc="$(grep -a -m1 '^INNER-RC=' "$LOG" | cut -d= -f2)"
-if [ "${irc:-}" = "0" ] && ! grep -a -q '^test result: FAILED' "$LOG" && grep -a -q '^test result: ok' "$LOG"; then
+# The box proofs' own last line is asked for: a macos_qa.sh from before --box-proofs ignores the option,
+# runs the old Mac's daily checks instead and exits 0.
+proved=1
+grep -a -q '^box proofs (mac): all passed$' "$LOG" || proved=0
+if [ "${irc:-}" = "0" ] && [ "$proved" = 1 ] && ! grep -a -q '^test result: FAILED' "$LOG" && grep -a -q '^test result: ok' "$LOG"; then
     passed=$(grep -a '^test result: ok' "$LOG" | sed -E 's/.* ([0-9]+) passed.*/\1/' | paste -sd+ - | bc)
     result pass "$passed tests passed"
     exit 0
@@ -131,6 +141,7 @@ first="$(grep -a -m1 -E '^test .* \.\.\. FAILED' "$LOG" | sed -E 's/^test (.*) \
 [ -n "$first" ] && first="test $first"
 [ -z "$first" ] && first="$(grep -a -m1 -E '^error(\[E[0-9]+\])?:' "$LOG" | cut -c1-160)"
 [ -z "$first" ] && first="$(grep -a -m1 -E 'git .* failed|export failed|V8 failed|submodule failed' "$LOG" | cut -c1-120)"
+[ -z "$first" ] && [ "${irc:-}" = "0" ] && [ "$proved" = 0 ] && first="the box proofs did not run"
 [ -z "$first" ] && first="rc ${irc:-?}, see the log"
 result fail "$first"
 exit 1

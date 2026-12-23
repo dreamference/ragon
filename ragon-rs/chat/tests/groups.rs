@@ -166,6 +166,7 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
                     let _ = if answer == "none" { reply.send(Err("no answer".to_string())) } else { reply.send(Ok(json!({ "level": answer, "thread": thread }))) };
                 }
                 AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                AgentCommand::MadeFiles { thread, .. } => log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread }))),
                 _ => {}
             }
         }
@@ -841,6 +842,23 @@ async fn what_reaches_outside_the_groups_folder_is_declined_and_never_shown() {
 }
 
 #[tokio::test]
+async fn a_question_or_an_unknown_request_of_a_groups_task_is_declined_and_never_shown() {
+    let mut rig = rig("question", false);
+    rig.allow(&["42"]);
+    rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    let question = json!({ "id": "q", "header": "Pick", "question": "Which one?", "options": [{ "label": "Red", "description": "" }] });
+    for (id, method, params) in [
+        (6, "item/tool/requestUserInput", json!({ "threadId": "th1", "questions": [question] })),
+        (7, "item/somethingNew/request", json!({ "threadId": "th1" })),
+    ] {
+        rig.hub.on_event(json!({ "id": id, "method": method, "params": params })).await;
+    }
+    assert_eq!(rig.answered().await, vec![(json!(6), json!({ "answers": {} })), (json!(7), json!("decline"))]);
+    assert!(rig.shown().is_empty());
+}
+
+#[tokio::test]
 async fn an_open_request_closes_when_the_group_loses_its_folder() {
     let mut rig = rig("lost", true);
     rig.allow(&["42"]);
@@ -906,6 +924,9 @@ async fn a_groups_task_shows_its_changes_in_the_group_and_offers_no_file() {
     assert!(diff.contains("--- a.rs\n-teh\n+the") && diff.contains("1 of them outside the group's folder"), "{diff}");
     assert!(!diff.contains(&folder) && !diff.contains("secret") && !diff.contains("never"), "{diff}");
     assert_eq!(diff.matches("```").count(), 2, "a change cannot close its own fence");
+    // A one-to-one chat looks for files it could offer; a group never does.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(rig.params("made_files").is_empty(), "nothing is offered into a group");
     // Over the caps the changes are named, not shown.
     rig.say("42", true, "more").await;
     let many: Vec<Value> = (0..33).map(|n| json!({ "path": format!("{folder}/{n}"), "diff": "+x" })).collect();
@@ -942,6 +963,9 @@ async fn the_folder_command_takes_a_repository_of_an_allowed_group_and_is_audite
         let (code, line) = set_folder(&rig.dir, messenger, "g1", "team/site", odd).await;
         assert!(code == 2 && line.contains("no code"), "{messenger}: {line}");
     }
+    let (code, line) = set_folder(&rig.dir, "signal", "g1", "team/site", odd).await;
+    assert!(code == 2 && line.contains("ragon signal group"), "{line}");
+    assert_eq!(run_command(&rig.dir, "signal", &words("folder show g1")), (2, line));
     assert_eq!(run_command(&rig.dir, "matrix", &words("folder show !room:node")), (0, format!("team/site {path}")));
     assert_eq!(run_command(&rig.dir, "matrix", &words("list")), (0, "matrix:!room:node Project room".to_string()), "the list Admin reads is unchanged");
     assert_eq!(run_command(&rig.dir, "matrix", &words("folder clear !room:node")).0, 0);

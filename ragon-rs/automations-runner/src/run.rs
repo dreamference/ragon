@@ -40,6 +40,8 @@ pub const TOOL_NAME: &str = "automation_update";
 pub trait Host {
     /// Whether `/airgapped` is `on` for a run in `cwd`. Unknown counts as on (fail closed).
     fn airgapped_on(&self, cwd: &Path) -> bool;
+    /// Whether `/airgapped` is `on` for a turn in the chat `thread`, whose own level comes first.
+    fn airgapped_in_thread(&self, thread: &str, cwd: &Path) -> bool;
     /// Whether scheduled desk work is enabled on this node.
     fn desk_work_enabled(&self) -> bool { false }
     /// The clock, in epoch milliseconds.
@@ -99,6 +101,10 @@ impl Host for SystemHost {
         // The one reader (`ragon-airgapped`), asked in process, for the folder the run works in.
         let resolved = ragon_airgapped::resolve_automation_in(cwd);
         level_counts_as_on(&resolved)
+    }
+
+    fn airgapped_in_thread(&self, thread: &str, cwd: &Path) -> bool {
+        level_counts_as_on(&ragon_airgapped::resolve_automation_thread_in(thread, cwd))
     }
 
     fn desk_work_enabled(&self) -> bool {
@@ -171,6 +177,8 @@ struct Ctx<'a> {
     host: &'a dyn Host,
     rec: RunRecord,
     browser_report: Option<BrowserReport>,
+    /// The approval policy a chat goes on with after a heartbeat that runs at `never`.
+    chat_policy: Option<Value>,
 }
 
 impl Ctx<'_> {
@@ -221,7 +229,7 @@ where
         now,
         input.machine.clone(),
     );
-    let mut ctx = Ctx { input, host, rec, browser_report: None };
+    let mut ctx = Ctx { input, host, rec, browser_report: None, chat_policy: None };
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -638,7 +646,10 @@ where
         let _ = std::fs::create_dir_all(codex_home);
         codex_home.to_path_buf()
     };
-    let initial_airgapped = ctx.host.airgapped_on(&initial_cwd);
+    // The strictest of the folder's level and the chat's own: a chat at `off` lifts nothing here.
+    let host = ctx.host;
+    let airgapped_at = |cwd: &Path| host.airgapped_on(cwd) || host.airgapped_in_thread(tid, cwd);
+    let initial_airgapped = airgapped_at(&initial_cwd);
     let mut client = match connect(&initial_cwd, initial_airgapped) {
         Ok(c) => c,
         Err(e) if e == SKIP_NO_LIVE_APP_SERVER => return ctx.skip(SKIP_NO_LIVE_APP_SERVER),
@@ -780,7 +791,7 @@ where
         None => initial_cwd,
     };
 
-    let airgapped = initial_airgapped || ctx.host.airgapped_on(&thread_cwd);
+    let airgapped = initial_airgapped || airgapped_at(&thread_cwd);
     let config = match client.request(
         "config/read",
         json!({"cwd": thread_cwd.to_string_lossy()}),
@@ -803,7 +814,16 @@ where
     } else if !default_mode.is_empty() {
         ctx.rec.sandbox = Some(default_mode.to_owned());
     }
-    if let Some(policy) = resumed.get("approvalPolicy") {
+    // Nobody is there to answer: the turn runs at `never` where the requirements allow it. The chat
+    // keeps its own policy, which `turn/start` would change for its later turns as well.
+    ctx.chat_policy = resumed
+        .get("approvalPolicy")
+        .filter(|policy| !policy.is_null() && policy.as_str() != Some("never"))
+        .filter(|_| requirements.allows_never())
+        .cloned();
+    if ctx.chat_policy.is_some() {
+        ctx.rec.approval_policy = Some("never".to_owned());
+    } else if let Some(policy) = resumed.get("approvalPolicy") {
         ctx.rec.approval_policy = Some(describe_approval(policy));
     } else {
         ctx.rec.approval_policy =
@@ -855,18 +875,29 @@ where
     if let Some(effort) = &file.reasoning_effort {
         turn["effort"] = json!(effort);
     }
-    let turn_id = match client.request("turn/start", turn, SETUP_WAIT) {
+    if ctx.chat_policy.is_some() {
+        turn["approvalPolicy"] = json!("never");
+    }
+    let started = client.submit("turn/start", turn);
+    // Sent right behind it, before its answer: the app-server handles a thread's requests in order and
+    // a running turn keeps the settings it started with, so the open chat has its own policy back at
+    // once, also when this runner dies. `restore_chat_policy` writes it again after the turn.
+    if let Some(policy) = &ctx.chat_policy {
+        let _ = client.fire("thread/settings/update", json!({"threadId": tid, "approvalPolicy": policy}));
+    }
+    let turn_id = match started.and_then(|id| client.answer(id, SETUP_WAIT)) {
         Ok(v) => v.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned),
-        Err(e) => return ctx.fail(format!("turn/start: {e}")),
+        Err(e) => {
+            let note = restore_chat_policy(&ctx, &mut client, tid);
+            return ctx.fail(join_errors(Some(format!("turn/start: {e}")), note).unwrap_or_default());
+        }
     };
     ctx.rec.turn_id = turn_id.clone();
     ctx.rec.state = RunState::Running;
     ctx.save();
 
-    let effective_never = resumed
-        .get("approvalPolicy")
-        .and_then(Value::as_str)
-        .map_or_else(|| requirements.allows_never(), |p| p == "never");
+    let effective_never = requirements.allows_never()
+        || resumed.get("approvalPolicy").and_then(Value::as_str) == Some("never");
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let deadline = started_at + limit;
     let end = wait_for_turn(
@@ -878,6 +909,7 @@ where
         effective_never,
         true,
     );
+    let policy_note = restore_chat_policy(&ctx, &mut client, tid);
 
     let snapshot_changed = match &before {
         BeforeSnapshot::Git(b) => match (b, worktree::snapshot(&thread_cwd)) {
@@ -900,11 +932,30 @@ where
     let final_text = end.final_message.trim().to_owned();
     ctx.rec.final_message = (!final_text.is_empty()).then(|| final_text.clone());
     ctx.rec.findings = match end.state {
-        RunState::Done => has_findings(changed, &final_text),
+        RunState::Done => policy_note.is_some() || has_findings(changed, &final_text),
         _ => true,
     };
     ctx.rec.archived = !ctx.rec.findings;
-    ctx.end(end.state, end.error)
+    ctx.end(end.state, join_errors(end.error, policy_note))
+}
+
+/// Puts the chat's own approval policy back once the turn is over, asked once more when refused. A
+/// chat opened later goes on with the last settings in its file, and the turn wrote `never` there
+/// after the first request. Returns what to tell the user when the chat was left at `never`.
+fn restore_chat_policy<T: Transport>(ctx: &Ctx<'_>, client: &mut Client<T>, tid: &str) -> Option<String> {
+    let params = json!({"threadId": tid, "approvalPolicy": ctx.chat_policy.as_ref()?});
+    client
+        .request("thread/settings/update", params.clone(), SETUP_WAIT)
+        .or_else(|_| client.request("thread/settings/update", params, SETUP_WAIT))
+        .err()
+        .map(|e| format!("this chat may no longer ask for approval ({e}): choose its permissions again"))
+}
+
+fn join_errors(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
 }
 
 fn has_rollout_for_thread(dir: &Path, thread_id: &str, depth: usize) -> bool {
@@ -1370,6 +1421,17 @@ fn wait_for_turn<T: Transport>(
                                 }
                             }
                             _ => {}
+                        }
+                    }
+                    // Someone chose another policy for the chat meanwhile: that one stays. `never` is
+                    // taken for this turn's own.
+                    "thread/settings/updated" if ctx.chat_policy.is_some()
+                        && params.get("threadId").and_then(Value::as_str) == Some(thread_id) => {
+                        if let Some(policy) = params.pointer("/threadSettings/approvalPolicy")
+                            && !policy.is_null()
+                            && policy.as_str() != Some("never")
+                        {
+                            ctx.chat_policy = Some(policy.clone());
                         }
                     }
                     "turn/completed" if params.get("threadId").and_then(Value::as_str) == Some(thread_id)

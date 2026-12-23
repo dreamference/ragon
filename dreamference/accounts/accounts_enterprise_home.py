@@ -63,7 +63,7 @@ class AccountsEnterpriseHome:
         }
 
     def take_route(self, headers: dict[str, str], fields: dict[str, Any]) -> tuple[int, dict]:
-        """`POST /internal/enterprise/home/take {handle, origin}`: pending, refused, or the token set once."""
+        """`POST /internal/enterprise/home/take {handle, origin, browser_home?}`: pending, refused, or the token set."""
         handle, origin = self.flow.text(fields, "handle"), self.flow.text(fields, "origin")
         try:
             self.flow.limited(LIMIT_HOME_TAKE, self.flow.source_of(headers))
@@ -81,6 +81,5 @@ class AccountsEnterpriseHome:
             return 400, {"error": "invalid_grant", "error_description": "Sign in again."}
         # Approved from a company session: recorded as one, so an unlink ends it like any other.
         # Approved from a password session (Optional, or an admin): a password session (§5).
-        return 200, (
-            self.flow.company_session(user) if entry.company else self.flow.open_session(user)
-        )
+        home = self.flow.text(fields, "browser_home")
+        return self.flow.web_session(user, home, company=entry.company)

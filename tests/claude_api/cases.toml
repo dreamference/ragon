@@ -15,8 +15,9 @@
 #
 # A gap has `today`, what the node does until it is closed, and `why`: the number of the tracker
 # issue that closes it. Both verdicts pass, so closing a gap breaks nothing. A row that is wrong is
-# corrected in the table's builder instead. The two web result rules have it for what the branch of
-# 912 does today.
+# corrected in the table's builder instead. The gaps of 912 in the answers are this suite's
+# own: it asks for no search, which needs the node's web service. `test_model_gate_claude_web.py`
+# has those blocks, their usage and `pause_turn`.
 #
 # `name` is what `ragon-compat` must call it, or one of several with `|` between.
 #
@@ -720,8 +721,6 @@ expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "x"}}, {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result", "url": "https://example.com/", "title": "T", "encrypted_content": "x"}], "cache_control": {"type": "ephemeral"}}]}, {"role": "user", "content": "end"}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
 name = "cache_control|web_search_tool_result"
-today = "served"
-why = "912"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -732,8 +731,6 @@ expect = ["served", "mapped"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "x"}}, {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result", "url": "https://example.com/", "title": "T", "encrypted_content": "x"}]}]}, {"role": "user", "content": "end"}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
 name = "web_search_tool_result"
-today = "ignored"
-why = "912"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -744,8 +741,6 @@ expect = ["ignored"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_fetch", "input": {"url": "https://example.com/"}}, {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": {"type": "web_fetch_result", "url": "https://example.com/", "content": {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "x"}}}, "cache_control": {"type": "ephemeral"}}]}, {"role": "user", "content": "end"}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
 name = "cache_control|web_fetch_tool_result"
-today = "served"
-why = "912"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -756,8 +751,15 @@ expect = ["served", "mapped"]
 send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_fetch", "input": {"url": "https://example.com/"}}, {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": {"type": "web_fetch_result", "url": "https://example.com/", "content": {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "x"}}}}]}, {"role": "user", "content": "end"}]}'
 without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
 name = "web_fetch_tool_result"
-today = "ignored"
-why = "912"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = 'messages\.<AssistantMessageParam>\.content\.<ServerToolUseBlockParam>(\..*)?'
+target = "partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "x"}}, {"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}]}, {"role": "user", "content": "end"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": [{"type": "text", "text": "x"}]}, {"role": "user", "content": "end"}]}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -968,8 +970,6 @@ target = "partly"
 expect = ["served", "mapped"]
 send = '{"tools": [{"type": "$type", "name": "web_search"}]}'
 name = "$type"
-today = "ignored"
-why = "912"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -988,8 +988,6 @@ target = "partly"
 expect = ["served", "mapped"]
 send = '{"tools": [{"type": "$type", "name": "web_fetch"}]}'
 name = "$type"
-today = "ignored"
-why = "912"
 
 [[rule]]
 scope = "(messages|count_tokens)"

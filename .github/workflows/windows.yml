@@ -120,6 +120,17 @@ jobs:
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
           done
+      # Log rotation and the telemetry writer take a file lock, which Windows grants on other terms.
+      - name: Test the log crate's files and locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/log-crate"
+          rm -rf "$tree"
+          mkdir -p "$tree/ragon-rs" "$tree/specs"
+          cp -r ragon-rs/log ragon-rs/vectors "$tree/ragon-rs/"
+          cp specs/DREAMFERENCE_OBSERVABILITY.md "$tree/specs/"
+          cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -220,6 +231,8 @@ jobs:
           "$bin/ragon.exe" --help > /dev/null
           "$bin/ragon-search.exe" --help > /dev/null
           "$bin/ragon-code.exe" --help > /dev/null
+          # It has no installation to act on here, and says so.
+          { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
@@ -438,6 +451,7 @@ jobs:
       # and every user set up before must get them too. A stand-in second profile holds a passwords
       # file from before; after this user's setup it must hold the new one, and this user's sandbox runs.
       - name: Sandbox setup on a PC with two users
+        if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -464,6 +478,7 @@ jobs:
       # permission profile denies cannot be read. The same commands with the sandbox off must do
       # both, or the refusals would prove nothing.
       - name: The sandbox refuses writes outside and protected reads
+        if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"

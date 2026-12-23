@@ -13293,6 +13293,7 @@ dependencies = [
  "pgp",
  "qrcodegen",
  "ragon-log",
+ "ragon-node-locator",
  "rand 0.9.3",
  "serde_json",
  "sha2 0.10.9",
@@ -13367,6 +13368,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "toml 0.9.11+spec-1.1.0",
  "windows-sys 0.52.0",
 ]
 

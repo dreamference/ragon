@@ -102,6 +102,8 @@ pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
+pub mod node_request;
+mod node_silence;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
@@ -374,6 +376,8 @@ pub fn require_runner_ready_for_client_scheduler(
 /// `T::parse()`; taking `T` lets the launcher read Codex's own option definitions (see
 /// [`first_positional`]) instead of keeping a copy of them.
 pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
+    // Before anything is read or written: this may be the program of another version (update_rollback.rs).
+    update_rollback::hand_over_at_start();
     let mut command = T::command();
     command.build();
     let args = prepare_args(&command, std::env::args_os().collect()).await?;
@@ -424,12 +428,13 @@ fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> 
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
-    daemon_env::note();
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // The environment as the terminal gave it, before anything below changes it (#885).
+    daemon_env::note();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
     let args = refine::without_flags(args);
     // `--compat` is the launcher's too (compat.rs): already turned into its variable, checked below.
@@ -570,7 +575,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` and its set-up answer from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
         && let Some(code) = update_rollback::run(&user_args[index + 1..])
@@ -1286,6 +1291,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         loop_guard::Process::Exec => turn_trace::configure("cli.exec"),
         loop_guard::Process::Tui => turn_trace::configure("cli.turn"),
     }
+    node_silence::configure(process);
     loop_guard::configure(process, &codex_home, model.reads_workload_hint());
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
@@ -1397,7 +1403,12 @@ async fn with_browser_server(
     let Some(binary) = binary else { return args };
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
-            compat_tui::with_settings(args, &browser_declaration(binary, false))
+            // The chat that `@Browser` switches on has the browser's tools from its first message.
+            let mut settings = browser_declaration(binary, false);
+            if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+                settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+            }
+            compat_tui::with_settings(args, &settings)
         } else {
             args
         };
@@ -2027,7 +2038,7 @@ fn server_down_advice(host: &str, waited: Duration) -> String {
 fn remote_down_advice(host: &str, waited: Duration) -> String {
     format!(
         "❌ The node at {host} did not answer within {} seconds, so `ragon --remote` cannot attach.\n\
-         💡 Check that the primary is up and on your network, or name another node with `--node <node>`, then run `ragon --remote` again.",
+         💡 Check that the primary is up and on your network, then run `ragon --remote` again.",
         waited.as_secs()
     )
 }
@@ -2801,6 +2812,7 @@ mod tests {
         let switchable = declare(&app, false, true).await;
         assert_eq!(switchable[2], command.as_str());
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
         assert!(marker.exists(), "a terminal leaves the desktop state alone");

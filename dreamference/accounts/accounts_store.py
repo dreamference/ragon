@@ -231,8 +231,13 @@ class AccountsStore:
             primary_name: The node's name for messages; defaults to the host name.
             audit_sink: Receives each audit line; defaults to the journal.
             throttle_clock: Wall-clock seconds for password throttling; defaults to system time.
+
+        Raises:
+            AccountsError: When this node's accounts are aside for a change of its cluster.
         """
         self.path = path or self.default_path()
+        if self.path == self.default_path() and not self.path.exists():
+            self._refuse_while_aside()
         self.primary_name = primary_name or socket.gethostname()
         self.audit_sink = audit_sink or self._journal
         self._throttle_clock = throttle_clock or (lambda: time.time())
@@ -259,6 +264,22 @@ class AccountsStore:
                 "ALTER TABLE browser_devices ADD COLUMN last_use REAL NOT NULL DEFAULT 0"
             )
             self.db.execute("UPDATE browser_devices SET last_use = ?", (time.time(),))
+
+    @staticmethod
+    def _refuse_while_aside() -> None:
+        """Makes no empty accounts in the place of those that a stopped `node join` moved."""
+        from dreamference.node.cluster_archive import ClusterArchive
+        from dreamference.node.cluster_archive_error import ClusterArchiveError
+
+        try:
+            aside = ClusterArchive.open_archive()
+        except ClusterArchiveError as error:
+            raise AccountsError(f"the accounts may be in an archive: {error}") from error
+        if aside is not None:
+            raise AccountsError(
+                f"this node's accounts are in {aside} until the change of its cluster has ended;"
+                " run the ragon-admin command that was stopped again"
+            )
 
     @classmethod
     def default_path(cls) -> Path:

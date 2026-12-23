@@ -219,6 +219,7 @@ _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
+_ARG_WAIT: Final[str] = "wait"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
@@ -2733,6 +2734,7 @@ class DreamferenceCLIController:
         from dreamference.accounts import AccountsAdmin, AccountsMigrate
         from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
         from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+        from dreamference.node.cluster_role import ClusterRole
 
         AccountsAdmin.add_unlock_parser(subparsers)
         node_parser = subparsers.add_parser(
@@ -2776,6 +2778,7 @@ class DreamferenceCLIController:
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
+        ClusterRole.add_parser(node_subparsers)
         EmergencyCommand.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
@@ -3123,6 +3126,10 @@ class DreamferenceCLIController:
             help="(On the primary) give the cluster this name, for example office, and open the door",
         )
         node_door.add_argument("--yes", action="store_true", help="Never wait for a password")
+        node_subparsers.add_parser(
+            _ARG_WAIT,
+            help="Make this machine a node that waits for a primary: it serves nothing until paired",
+        )
         node_check = node_subparsers.add_parser(
             _ARG_CHECK,
             help="(On the primary) find the paired nodes, test those that are due, and show their state",
@@ -5360,7 +5367,10 @@ class DreamferenceCLIController:
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if args.command == _ARG_SERVER and args.server_command == _ARG_START:
             # Before the log makes its files, and the sandbox check below may ask for sudo.
+            from dreamference.node.unpaired_node import UnpairedNode
+
             try:
+                UnpairedNode.refuse_start()
                 VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
             except Exception:
                 # The refusal is a SystemExit; a check that fails itself is logged like any run.
@@ -5837,6 +5847,8 @@ class DreamferenceCLIController:
             from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
             from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
             from dreamference.node import NodeAdvertiser
+            from dreamference.node.cluster_role import COMMANDS as CLUSTER_ROLE_COMMANDS
+            from dreamference.node.cluster_role import ClusterRole
 
             if EmergencyCommand.handles(args.node_command):
                 sys.exit(EmergencyCommand.run(args))
@@ -5844,6 +5856,8 @@ class DreamferenceCLIController:
                 sys.exit(AccountsMigrate.run_primary(args))
             if args.node_command == AccountsMigrate.MIGRATE_COMMAND:
                 sys.exit(AccountsMigrate.run_migrate(args))
+            if args.node_command in CLUSTER_ROLE_COMMANDS:
+                sys.exit(ClusterRole.run(args))
             if args.node_command == _ARG_USER:
                 sys.exit(AccountsAdmin.run(args))
             if args.node_command == SIGNING_KEY_COMMAND:
@@ -5896,6 +5910,10 @@ class DreamferenceCLIController:
                 sys.exit(
                     NodeCertificate.run(renew=args.renew, replace_primary=args.replace_primary)
                 )
+            if args.node_command == _ARG_WAIT:
+                from dreamference.node.unpaired_node import UnpairedNode
+
+                sys.exit(UnpairedNode.wait())
             if args.node_command == _ARG_DOOR:
                 if not sys.platform.startswith("linux"):
                     print("The door needs systemd; this machine is not a Linux node.")

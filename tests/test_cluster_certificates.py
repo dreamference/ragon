@@ -189,12 +189,11 @@ def pytest_generate_tests(metafunc):
 
 
 @pytest.fixture
-def nodes(request, primary, tmp_path, monkeypatch):
+def nodes(request, primary, tmp_path, monkeypatch, built_example):
     """Two nodes that follow this primary; `NodePairing.run` reaches them as sshd would."""
-    made = {
-        node_id: Node(tmp_path / node_id, node_id, getattr(request, "param", ""))
-        for node_id in (NODE, OTHER)
-    }
+    program = getattr(request, "param", "")
+    program = program and built_example(program)
+    made = {node_id: Node(tmp_path / node_id, node_id, program) for node_id in (NODE, OTHER)}
     for node in made.values():
         node.follow()
     made["offline"] = set()

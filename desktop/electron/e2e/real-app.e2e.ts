@@ -13,7 +13,7 @@
 //                        so the sandbox is the one the user's install has.
 // Sign-in and Admin mode stay with the gate's specs (gate-signin.e2e.ts, node-pieces.e2e.ts), which run
 // the same packaged app against a real node; this build has no accounts service to sign in to.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -22,7 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { appVersionLine, closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
 import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
-import { startStub, type Stub } from "./real-stub";
+import { startStub, userTexts, type Stub } from "./real-stub";
 
 const out = path.join(__dirname, "..", "out");
 /** The packaged executable: RAGON_GATE_APP, else the Linux build `npm run package` left. */
@@ -375,6 +375,9 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
   });
 });
 
+const languagePicker = (page: Page) =>
+  page.locator(".settings-page select").filter({ has: page.locator('option[value="pt"]') });
+
 test.describe("packaged desktop languages", () => {
   let app: DrivenApp | null = null;
   let stub: Stub;
@@ -426,7 +429,8 @@ test.describe("packaged desktop languages", () => {
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
     await appearance(page);
-    const languages = page.locator(".settings-page select").first();
+    const languages = languagePicker(page);
+    await expect(languages).toHaveCount(1);
     await expect(languages.locator("option")).toHaveCount(21, { timeout: 5_000 });
     expect(await languages.locator("option").evaluateAll(options =>
       options.slice(0, 3).map(option => (option as HTMLOptionElement).value))).toEqual(["", "en", "pt"]);
@@ -473,6 +477,55 @@ test.describe("packaged desktop languages", () => {
     }
   });
 
+  test("translates the start screens of Ask and Work with their menus and tooltips", async () => {
+    const running = await start(true);
+    const { page } = running;
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const work = await openWork(running);
+    await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
+
+    for (const window of [page, work]) {
+      await expect(window.locator(".sidebar-toggle")).toHaveAttribute("title", /^Ocultar barra lateral \(/);
+      await expect(window.locator(".nav-button").first()).toHaveAttribute("title", /^Voltar \(/);
+      const steps = window.getByRole("region", { name: "Primeiros passos" });
+      await expect(steps).toContainText("0 de 3");
+      await expect(steps).toContainText("Deixe o Ragon trabalhar numa pasta");
+      await expect(window.locator(".sidebar-foot")).toHaveAttribute("aria-label", "Estado do nó");
+      await window.locator(".add-button").click();
+      await expect(window.getByRole("menuitem", { name: "Arquivos e pastas" })).toBeVisible();
+      await window.keyboard.press("Escape");
+      await window.locator(".model-chip").click();
+      await expect(window.getByRole("menu", { name: "Modelo e esforço" })).toContainText("Selecionar modelo");
+      await window.keyboard.press("Escape");
+    }
+
+    await expect(page.locator(".quick-ask")).toHaveAttribute("title", /^Perguntar sem guardar a conversa \(/);
+    await expect(work.locator(".new-tab > button")).toHaveAttribute("title", "Nova aba");
+    await expect(work.locator(".quick-ask")).toHaveAttribute("title", /^Pergunta rápida \(/);
+    await work.locator(".project-chip").click();
+    await expect(work.getByRole("searchbox", { name: "Pesquisar projetos" })).toBeVisible();
+    await expect(work.getByRole("menuitem", { name: "Novo projeto" })).toBeVisible();
+    await work.keyboard.press("Escape");
+    await expect(work.locator(".project-chip")).toHaveText("Escolher projeto");
+    await work.locator(".location-chip").click();
+    await expect(work.getByRole("menu", { name: "Trabalhar em" })).toContainText("Este computador");
+    await work.keyboard.press("Escape");
+    await expect(work.locator(".permission-chip")).toHaveText("Pedir aprovação");
+    await work.locator(".permission-chip").click();
+    const permissions = work.getByRole("menu", { name: "Alterar permissões" });
+    await expect(permissions).toContainText("O que o agente pode fazer?");
+    await expect(permissions.getByRole("menuitemradio")).toHaveText([/^Pedir aprovação/, /^Acesso total/, /^Somente leitura/]);
+    await work.keyboard.press("Escape");
+
+    const english = /Hide sidebar|First steps|Choose project|Ask for approval|Add files|Quick question|Node status|Model and effort|Change permissions/;
+    for (const window of [page, work]) {
+      const shown = await window.locator("body").evaluate((body) => (body as HTMLElement).innerText + [...body.querySelectorAll("[title], [aria-label]")].map((node) => `\n${node.getAttribute("title")}\n${node.getAttribute("aria-label")}`).join(""));
+      expect(shown).not.toMatch(english);
+    }
+  });
+
   test("keeps English and hides the picker with the switch omitted", async () => {
     const running = await start(false);
     const { page } = running;
@@ -481,7 +534,9 @@ test.describe("packaged desktop languages", () => {
     await page.reload();
     await expect(page.locator(".new-question")).toHaveText("New question");
     await appearance(page);
-    await expect(page.locator(".settings-page select")).toHaveCount(0);
+    // The page is drawn, and none of its lists (the two fonts have one each) offers a language.
+    await expect(page.locator(".settings-page select").first()).toBeVisible();
+    await expect(languagePicker(page)).toHaveCount(0);
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
   });
@@ -494,6 +549,7 @@ const approvalReviewSwitch = (enabled: boolean) => async () => {
   const reviewRequests: string[] = [];
   let requestNumber = 0;
   let nextCommand: string | null = safeCommand;
+  let asked = "";
   const responder = await startStub((body) => {
     const id = `approval-fixture-${++requestNumber}`;
     const input = JSON.stringify(body.input ?? []);
@@ -504,7 +560,9 @@ const approvalReviewSwitch = (enabled: boolean) => async () => {
       reviewRequests.push(input);
       return message(JSON.stringify({ risk_level: "low", user_authorization: "high", outcome: "allow", rationale }));
     }
-    const command = nextCommand;
+    // Only the turn of this chat takes the command: the app's memory agent asks the same model on its own,
+    // in its own folder and never with an approval, and can come first.
+    const command = userTexts(body).at(-1) === asked ? nextCommand : null;
     if (!command) return message("The command turn finished.");
     nextCommand = null;
     const tools = body.tools as { name?: string }[] | undefined;
@@ -548,6 +606,7 @@ code_mode = false
     }
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     const send = async (prompt: string) => {
+      asked = prompt;
       await composer.fill(prompt);
       await page.keyboard.press("Enter");
     };

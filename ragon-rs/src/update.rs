@@ -55,14 +55,22 @@ pub const RAGON_VERSION: Option<&str> = match option_env!("RAGON_VERSION") {
 /// binary was built as. Cargo takes semantic versions only, so a patch release of a release
 /// (`0.9.8.1`) is stamped `0.9.8+1`; `--version`, the session header, the status card and
 /// `exec`'s banner print `0.9.8.1`, the number the release, the updater and the QA checks use.
-/// Every crate of the workspace carries the same version, so the first answer is kept (and a
-/// source build's is allocated once).
+/// A source build's text is allocated once for each version asked about; that is one, or two in a
+/// snapshot test that puts its own text in the version's place.
 pub fn shown_version(cargo: &str) -> &'static str {
-    static SHOWN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    SHOWN.get_or_init(|| match RAGON_VERSION {
-        Some(release) => release,
-        None => Box::leak(release_form(cargo).unwrap_or_else(|| cargo.to_owned()).into_boxed_str()),
-    })
+    static SHOWN: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if let Some(release) = RAGON_VERSION {
+        return release;
+    }
+    let form = release_form(cargo).unwrap_or_else(|| cargo.to_owned());
+    let mut shown = SHOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = shown.get(form.as_str()) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(form.into_boxed_str());
+    shown.insert(kept);
+    kept
 }
 
 /// The release form of Cargo's stamp for a patch release (`0.9.8+1` -> `0.9.8.1`); `None` for
@@ -115,9 +123,13 @@ pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
 /// never looking it up on PATH.
 pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
 
+/// The program of the update rollback (`ragon-rs/update-rollback/`); `ragon update --set-up-rollback`
+/// copies it to its fixed path. In the Mac and Windows releases only.
+pub const RESCUE_COMMAND: &str = "ragon-rescue";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 8] {
+pub fn optional_commands() -> [&'static str; 9] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -127,6 +139,7 @@ pub fn optional_commands() -> [&'static str; 8] {
         MONITOR_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
+        RESCUE_COMMAND,
     ]
 }
 
@@ -134,7 +147,7 @@ pub fn optional_commands() -> [&'static str; 8] {
 pub fn linked_onto_path(name: &str) -> bool {
     !matches!(
         name,
-        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | RESCUE_COMMAND
     )
 }
 
@@ -424,7 +437,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 8] {
+pub fn optional_asset_names(target: &str) -> [String; 9] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -1314,6 +1327,7 @@ where
                 | AUTOMATIONS_RUNNER_COMMAND
                 | AUTOMATIONS_CLI_COMMAND
         ) && !cfg!(target_os = "linux")
+            || name == RESCUE_COMMAND && cfg!(target_os = "linux")
         {
             continue;
         }
@@ -2375,7 +2389,10 @@ mod tests {
         let shown = shown_version("0.9.8+1");
         match RAGON_VERSION {
             Some(release) => assert_eq!(shown, release),
-            None => assert_eq!(shown, "0.9.8.1"),
+            None => {
+                assert_eq!(shown, "0.9.8.1");
+                assert_eq!(shown_version("<VERSION>"), "<VERSION>", "an earlier answer is not another version's");
+            }
         }
         assert!(!shown.contains('+'));
     }
@@ -2813,7 +2830,8 @@ mod tests {
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -2823,6 +2841,7 @@ mod tests {
         assert!(optional_commands().contains(&"ragon-automations"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
+        assert!(!linked_onto_path("ragon-rescue"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(!linked_onto_path("ragon-automations"));
@@ -3943,6 +3962,8 @@ mod tests {
             .env("USERPROFILE", home.path())
             .env("RAGON_MAC_PREFIX", home.path())
             .env("RAGON_NODE_PROGRAM_FILES", home.path())
+            // Always set on Windows; the updater looks for its rollback record there.
+            .env("ProgramFiles", home.path())
             .env("RAGON_RELEASE_API", &proxy)
             .env("RAGON_RELEASE_REPO", "fixture/ragon")
             .env("GH_TOKEN", "synthetic-release-credential")

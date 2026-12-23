@@ -47,7 +47,8 @@ jobs:
         run: |
           paths=(ragon-engine dreamference/hardware/model_matrix_registry.py .gitmodules
                  .github/release-engine-{windows,macos}.json
-                 .github/workflows/engine-ctest.yml scripts/engine_host_ctest.sh)
+                 .github/workflows/engine-ctest.yml scripts/engine_host_ctest.sh
+                 scripts/engine_ctest_classes scripts/engine_ctest_classes.py)
           range="$BASE..$HEAD_SHA"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then range="$BASE...$HEAD_SHA"; fi
           run=true
@@ -111,9 +112,12 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/cuda-keyring.deb" https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 libnvjpeg-dev-13-0 cuda-compat-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev ninja-build
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 libnvjpeg-dev-13-0 cuda-compat-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev libssl-dev ninja-build
+          # Ubuntu's numpy 1.26 turns uint64 >> int into a float, and the engine's glm53_ref_layers fails on it.
+          /usr/bin/python3 -m pip install --quiet --only-binary=:all: --target "$RUNNER_TEMP/numpy" numpy==2.5.5
       - name: Build and run the pinned host tests
         run: |
+          export PYTHONPATH="$RUNNER_TEMP/numpy"
           while IFS= read -r revision; do
             git -C ragon-engine checkout --detach "$revision"
             bash scripts/engine_host_ctest.sh ragon-engine "$RUNNER_TEMP/engine-$revision" < /dev/null

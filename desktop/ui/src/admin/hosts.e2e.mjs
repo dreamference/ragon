@@ -96,6 +96,8 @@ async function answerWeb(fixture, request) {
   // The Jobs dialog polls one job after its test has finished; the fixture knows no such job, and an
   // assertion thrown here would surface after the test ended (Node 22 fails the whole file for it).
   if (request.method() === "GET" && /^\/nodes\/[^/]+\/operations(\/[^/]+)?$/.test(path)) return refused(404, "not_found");
+  // The fixture's primary has pairing off (tracker #369): no such page, and Nodes shows no queue.
+  if (request.method() === "GET" && /^\/nodes\/[^/]+\/pairing-requests$/.test(path)) return refused(404, "unknown_url");
   const { ADMIN_ROUTES } = await server.ssrLoadModule("/src/admin/generated/routes.ts");
   const node = decodeURIComponent(path.split("/")[2]);
   const [action, route] = Object.entries(ADMIN_ROUTES).find(([, found]) => found.binding === "catalogue"
@@ -203,8 +205,8 @@ for (const host of ["web", "electron"]) {
       await dialog.getByText("Stop the model server on port 9000 on Primary. Running sessions will end.").waitFor();
       await dialog.getByText("Your connection to Primary will drop. The page reconnects when it is back.").waitFor();
       const box = await dialog.boundingBox();
-      assert.equal(box.width, 390);
-      assert.equal(box.height, 800);
+      assert.equal(Math.round(box.width), 390);
+      assert.equal(Math.round(box.height), 800);
       await dialog.getByRole("button", { name: "Stop server on Primary" }).click();
       await dialog.getByText("Stopping the sample server.").waitFor();
       await button("Cancel job").click();

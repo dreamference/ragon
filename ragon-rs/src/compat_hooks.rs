@@ -524,7 +524,8 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
     let argv: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     let mut command = None;
     let mut browser_args = None;
-    let mut enabled = true;
+    // A server declared switched off gets its channel too: the desktop's `@Browser` switches it on for
+    // one chat, and the app-server drops a browser server that has none (browser_turns.rs).
     for setting in crate::option_values(&argv, &["-c", "--config"]) {
         let Some((key, raw)) = setting.split_once('=') else { continue };
         match key.trim() {
@@ -536,7 +537,6 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
                 browser_args = toml::from_str::<toml::Table>(&format!("value = {raw}"))
                     .ok().and_then(|mut table| table.remove("value"));
             }
-            "mcp_servers.ragon_browser.enabled" => enabled = raw.trim() != "false",
             _ => {}
         }
     }
@@ -544,7 +544,7 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
         args.first().and_then(toml::Value::as_str) == Some("browser")
             && args.get(1).and_then(toml::Value::as_str) == Some("serve")
     });
-    if !enabled || command.as_deref() != exe.to_str() || !serves_browser {
+    if command.as_deref() != exe.to_str() || !serves_browser {
         return None;
     }
     let command = format!("{} browser turn-ended {}", shell_word(exe.to_str()?), shell_word(channel));
@@ -877,8 +877,10 @@ mod tests {
         ].into_iter().map(Into::into).collect();
         assert_eq!(add_browser_hooks(&args[..1], &mut plan, exe, channel), None);
         args.extend(["-c", "mcp_servers.ragon_browser.enabled=false"].map(std::ffi::OsString::from));
-        assert_eq!(add_browser_hooks(&args, &mut plan, exe, channel), None);
-        assert!(plan.groups.is_empty());
+        // Switched off for the session, on for one chat by `@Browser`: that chat's server needs the channel.
+        let switched_off = add_browser_hooks(&args, &mut plan, exe, channel);
+        assert!(plan.groups.len() == 1 && switched_off.is_some_and(|setting| setting.contains(channel)));
+        plan = Plan::default();
         args.truncate(args.len() - 2);
 
         plan.groups.push(Group {

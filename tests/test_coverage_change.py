@@ -1,6 +1,7 @@
 """The coverage check of a change: which files it measures, what counts as a drop, and a real run."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -142,10 +143,38 @@ def test_only_the_functions_with_a_changed_line_are_mutated(change):
 
 def test_a_lower_share_of_killed_mutants_warns_and_an_unmeasured_side_does_not(change):
     lower = {"base": [9, 10], "head": [8, 10]}
-    summary, warnings = change.render({}, {"py:accounts": lower}, [])
+    summary, lowered = change.render({}, {"py:accounts": lower}, [], {})
     assert "mutation score dropped" in summary
-    assert "9/10 (90.0%25) before, 8/10 (80.0%25) now" in warnings[0]
-    assert not change.render({}, {"py:accounts": {"head": [0, 10]}}, [])[1]
+    assert "9/10 (90.0%) before, 8/10 (80.0%) now" in lowered[0].text
+    assert not change.render({}, {"py:accounts": {"head": [0, 10]}}, [], {})[1]
+
+
+def test_added_code_is_held_to_the_floor_of_its_class(change):
+    # No drop: the component had less before.
+    tallies = {"py:accounts": change.Tally(base=[5, 10], head=[12, 20], added=[7, 10])}
+    assert not change.render(tallies, {}, [], {"py:accounts": 70})[1]
+    lowered = change.render(tallies, {}, [], {"py:accounts": 75})[1]
+    assert [item.text for item in lowered] == ["added code 7/10 (70.0%), its floor is 75%"]
+
+
+def test_a_mutation_score_blocks_safety_code_only_and_an_exception_covers_one_rule(change):
+    kinds = {"py:accounts": "S", "py:admin": "P", "py:scripts": "T"}
+    lowered = [
+        change.Lowered(name, rule, rule)
+        for name in kinds
+        for rule in ("coverage", "mutation", "not measured")
+    ]
+    rules = change.gate.Gate({}, True, change.gate.today(), {})
+    assert change.blockers(lowered, kinds, rules) == [
+        "py:accounts: coverage",
+        "py:accounts: mutation",
+        "py:accounts: not measured",
+        "py:admin: coverage",
+        "py:admin: not measured",
+        "py:scripts: coverage",
+    ]
+    rules.exceptions["py:accounts", "coverage"] = "#1: x"
+    assert change.blockers(lowered[:3], kinds, rules) == ["py:accounts: mutation"]
 
 
 def test_a_path_cannot_write_its_own_workflow_command(change):
@@ -163,19 +192,33 @@ def commit(repo, message, files):
     subprocess.run(["git", "commit", "-qm", message], cwd=repo, check=True)
 
 
-def compare_last_commit(repo):
+def compare_last_commit(repo, *options, code=0):
     """Run the check on the last commit as the workflow does."""
     page = repo.parent / "summary.md"
     page.unlink(missing_ok=True)
+    env = os.environ | {"GITHUB_STEP_SUMMARY": str(page)}
+    # In a run that is itself measured, the package would be loaded before scripts/coverage.py.
+    env.pop("COVERAGE_PROCESS_START", None)
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--base", "HEAD^1", "--head", "HEAD", "--budget", "50"],
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--base",
+            "HEAD^1",
+            "--head",
+            "HEAD",
+            "--budget",
+            "50",
+            "--gate",
+            *options,
+        ],
         cwd=repo,
-        env=os.environ | {"GITHUB_STEP_SUMMARY": str(page)},
+        env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == code, result.stdout + result.stderr
     return result.stdout, page.read_text(encoding="utf-8")
 
 
@@ -219,3 +262,28 @@ def test_only_the_change_that_lowers_coverage_warns(tmp_path, monkeypatch):
         ["git", "worktree", "list"], cwd=repo, check=True, capture_output=True, text=True
     )
     assert len(listed.stdout.splitlines()) == 1
+
+    # The same drop once blocking has started: red, unless an exception names it.
+    floors, exceptions = tmp_path / "floors.toml", tmp_path / "exceptions.toml"
+    recorded = (ROOT / "tests/coverage/floors.toml").read_text(encoding="utf-8")
+    started = re.sub(r"(?m)^approved = .*$", "approved = true", recorded)
+    started = re.sub(r"(?m)^blocks_from = .*$", "blocks_from = 2026-01-01", started)
+    floors.write_text(started, encoding="utf-8")
+    printed, page = compare_last_commit(repo, "--floors", str(floors), code=1)
+    assert "Blocks the change now: py:accounts: coverage dropped" in page
+    exceptions.write_text(
+        '[[exception]]\ncomponent = "py:accounts"\nrule = "coverage"\nissue = 63\n'
+        'reason = "moved to the weekly run"\napproved = "release-lead"\nexpires = 2999-01-01\n',
+        encoding="utf-8",
+    )
+    printed, page = compare_last_commit(
+        repo, "--floors", str(floors), "--exceptions", str(exceptions)
+    )
+    assert "Excepted, py:accounts: #63: moved to the weekly run" in page
+    assert "Blocks the change" not in page
+
+    # Changed code no test names cannot pass for held once blocking has started.
+    commit(repo, "the tests go", {tests: ""})
+    commit(repo, "a change without any", {source: SOURCE})
+    _, page = compare_last_commit(repo, "--floors", str(floors), code=1)
+    assert "py:accounts: coverage not measured: no test file names the changed code" in page

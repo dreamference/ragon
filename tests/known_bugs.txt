@@ -2,3 +2,8 @@
 # One line per marked test:   <issue number> <repo path>::<test name>
 # Example:                    123 tests/test_example.py::test_the_reported_error
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
+1313 tests/test_model_gate_claude_image_urls.py::test_a_redirect_to_a_malformed_address_is_refused
+1313 tests/test_model_gate_claude_image_urls.py::test_a_redirect_with_utf8_bytes_is_asked_for_at_those_bytes
+1322 tests/test_coverage_full.py::test_a_dead_run_does_not_read_an_earlier_report
+65 tests/test_ask_pilot_checkpoint_paths.py::test_capture_reads_raw_utf8_jsonl_with_utf8_mode_disabled
+53 tests/test_siglip_onnx_backend.py::test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text

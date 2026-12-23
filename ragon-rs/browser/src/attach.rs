@@ -1070,11 +1070,7 @@ mod tests {
 
     #[test]
     fn a_stale_endpoint_falls_through_to_the_next_browser() {
-        let stale = {
-            let (listener, port) = server::listen();
-            drop(listener);
-            port
-        };
+        let (_held, stale) = server::refusing();
         let (port, handle) = mock_browser(Duration::ZERO, true);
         let (first, second) = (browser_dir(stale), browser_dir(port));
         let mut both = options(first.path(), Duration::from_secs(10));

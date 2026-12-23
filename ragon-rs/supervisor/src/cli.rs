@@ -1840,9 +1840,10 @@ mod tests {
         assert!(text.contains("server run: panic in thread loop-under-test:"), "{text}");
         assert!(text.contains("first; second") && !text.contains("first\nsecond"), "{text}");
         drop(guard);
-        let before = std::fs::read_to_string(&log).unwrap();
         let _ = std::thread::spawn(|| panic!("after the guard")).join();
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), before, "a dropped guard stops logging");
+        // Only this panic counts: another test's panic that began under the guard may still be on its way into the file.
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(!text.contains("after the guard"), "a dropped guard stops logging: {text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

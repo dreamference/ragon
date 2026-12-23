@@ -932,6 +932,59 @@ fn fetch_uses_the_environment_proxy_except_for_no_proxy_hosts() {
     assert_eq!(proxy.requests().len(), 1);
 }
 
+#[test]
+fn a_public_only_fetch_never_reaches_this_machine() {
+    let server = Server::start(|_| response("200 OK", "text/plain", b"inside", ""));
+    let port = server.base.rsplit_once(':').unwrap().1;
+    let urls = [
+        server.base.clone(),
+        format!("http://localhost:{port}/"),
+        format!("http://2130706433:{port}/"),
+        format!("http://[::ffff:127.0.0.1]:{port}/"),
+    ];
+    for url in &urls {
+        let output = fetch(&["--public-only", "--json", url], &[]);
+        assert_eq!(output.status.code(), Some(1), "{url}");
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["refused"], "not_public", "{url}: {answer}");
+        assert!(answer["error"].is_string());
+    }
+    assert!(server.requests().is_empty());
+    // The user's own fetch still may, and a failure of another kind is not called a refusal.
+    assert_eq!(stdout(&fetch(&[&server.base], &[])), "inside\n");
+    let other = fetch(&["--public-only", "--json", "http://nowhere.invalid/"], &[]);
+    let answer: serde_json::Value = serde_json::from_slice(&other.stdout).unwrap();
+    assert!(answer["error"].is_string() && answer["refused"].is_null());
+}
+
+#[test]
+fn a_public_only_fetch_does_not_go_through_a_proxy() {
+    let proxy = Server::start(|_| response("200 OK", "text/plain", b"a page", ""));
+    let env = [("http_proxy", proxy.base.as_str())];
+    let refused = |arguments: &[&str]| {
+        let output = fetch(&[&["--public-only", "--json"], arguments].concat(), &env);
+        assert_eq!(output.status.code(), Some(1));
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        answer["refused"].as_str().unwrap_or_default().to_string()
+    };
+    let url = "http://example.invalid/page";
+    assert_eq!(refused(&[url]), "proxied");
+    assert_eq!(
+        refused(&["--allow-domain", "other.invalid", url]),
+        "not_allowed"
+    );
+    assert_eq!(
+        refused(&["--block-domain", "example.invalid", url]),
+        "not_allowed"
+    );
+    assert!(proxy.requests().is_empty());
+    // The user's own fetch goes through it as before.
+    assert_eq!(stdout(&fetch(&[url], &env)), "a page\n");
+    // The lists mean nothing without the guard, so they are not taken quietly.
+    let alone = fetch(&["--allow-domain", "example.invalid", url], &[]);
+    assert_eq!(alone.status.code(), Some(2));
+}
+
 /// A page server and a SearXNG whose results point at it.
 fn read_fixture() -> (Server, Server) {
     let pages = Server::start(|line| {

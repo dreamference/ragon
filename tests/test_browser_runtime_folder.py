@@ -71,6 +71,7 @@ def test_no_browser_test_serves_its_page_in_the_callers_runtime_folder(tmp_path)
             "pytest",
             "-q",
             "--tb=line",
+            "-rs",
             "-p",
             "no:cacheprovider",
             *(f"{suite}::{test}" for suite, test in first.items()),
@@ -83,7 +84,11 @@ def test_no_browser_test_serves_its_page_in_the_callers_runtime_folder(tmp_path)
         check=False,
     )
     served = [json.loads(line) for line in log.read_text().splitlines()]
+    # A suite may leave this system out by its own marker (some need Linux's systemctl and sudo). A
+    # missing browser is no skip here: RAGON_E2E_REQUIRE makes it a failure, and the suite is silent.
+    skipped = set(re.findall(r"^SKIPPED \[\d+\] (tests/\w+\.py):", done.stdout, re.MULTILINE))
+    assert not (skipped and sys.platform == "linux"), done.stdout[-3000:]
     # The developer page's node needs the codex submodule, which most checkouts leave out.
-    silent = set(first) - {suite for suite, _ in served}
+    silent = set(first) - {suite for suite, _ in served} - skipped
     assert silent <= {"tests/test_admin_developer_browser.py"}, done.stdout[-3000:]
     assert [entry for entry in served if entry[1] == str(callers)] == []

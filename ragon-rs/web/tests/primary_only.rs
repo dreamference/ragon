@@ -135,7 +135,7 @@ impl Node {
         let record = auth::state_dir(&self.home.join(".ragon")).join("server.json");
         self.wait("serving", |node| {
             let said = node.output();
-            record.exists() && (said.contains("Ragon web server on") || said.contains("This node is not the primary"))
+            record.exists() && (said.contains("Ragon web server on") || said.contains("This node is not the primary") || said.contains("is not paired"))
         });
         let port = self.port;
         self.wait("listening", |_| TcpStream::connect(("127.0.0.1", port)).is_ok());
@@ -282,5 +282,62 @@ fn a_single_node_serves_its_own_page_as_before() {
         let (code, out, err) = single.run("open --print-url", "");
         assert!(code == 0 && out.contains(&format!("127.0.0.1:{}", single.port)), "{name}: {out}{err}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unpaired_node_serves_nothing_and_says_how_to_pair_until_it_is_paired() {
+    let dir = scratch("unpaired");
+    let pages = format!("{PRIMARY_ID}=http://192.0.2.7:3100");
+    let mut node = Node::new(&dir, "node", Some(r#"{"advertise": true, "unpaired": true}"#));
+    node.serve(&pages);
+    node.wait_serving();
+    assert!(!node.output().contains("Ragon web server on"), "{}", node.output());
+    for (method, path) in [("GET", "/"), ("GET", "/healthz"), ("POST", "/api/threads"), ("GET", "/bridge.js"), ("GET", "/api/automations"), ("POST", "/pair")] {
+        let answer = request(node.port, method, path);
+        assert_eq!(answer.status, 503, "{method} {path}: {}", answer.body);
+        assert_eq!(answer.body.trim().lines().count(), 1, "{}", answer.body);
+        assert!(answer.body.contains("not paired") && answer.body.contains("`ragon-admin node add "), "{}", answer.body);
+        assert!(answer.header("location").is_none() && answer.header("set-cookie").is_none(), "{method} {path}");
+    }
+    for command in ["open --print-url", "pair", "status"] {
+        let (code, _, err) = node.run(command, &pages);
+        assert!(code == 1 && err.contains("not paired"), "{command}: {err}");
+    }
+    // With the switch for requests from the node, it names that command (Linux has it).
+    std::fs::write(node.home.join(".config/dreamference/config.toml"), "[features]\nnode_pairing_v2 = true\n").unwrap();
+    let named = request(node.port, "GET", "/").body;
+    assert_eq!(named.contains("`ragon-admin node request`"), cfg!(target_os = "linux"), "{named}");
+
+    // Paired: browsers go to the primary at once, without a restart. Its own primary: a restart.
+    let settings = node.home.join(".config/dreamference/node-advertise.json");
+    std::fs::write(&settings, format!(r#"{{"unpaired": true, "primary": "{PRIMARY_ID}"}}"#)).unwrap();
+    let sent = request(node.port, "GET", "/pair");
+    assert_eq!((sent.status, sent.header("location")), (307, Some("http://192.0.2.7:3100/pair")), "{}", sent.body);
+    assert_eq!(request(node.port, "GET", "/api/automations").status, 401, "the primary's work reaches its API again");
+    std::fs::write(&settings, r#"{"unpaired": true, "auth": "primary"}"#).unwrap();
+    let own = request(node.port, "GET", "/");
+    assert!(own.status == 503 && own.body.contains("Restart `ragon web`"), "{}", own.body);
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_page_that_already_runs_closes_when_its_machine_starts_to_wait() {
+    let dir = scratch("waits");
+    let mut node = Node::new(&dir, "node", None);
+    node.serve("");
+    node.wait_serving();
+    assert!(node.output().contains("Ragon web server on"), "{}", node.output());
+    assert_eq!(request(node.port, "GET", "/pair.css").status, 200);
+    let settings = node.home.join(".config/dreamference/node-advertise.json");
+    std::fs::write(&settings, r#"{"unpaired": true}"#).unwrap();
+    for (method, path) in [("GET", "/"), ("GET", "/pair.css"), ("GET", "/login"), ("GET", "/healthz"), ("GET", "/ws"), ("POST", "/api/auth/login"), ("GET", "/api/automations")] {
+        let answer = request(node.port, method, path);
+        assert!(answer.status == 503 && answer.body.contains("not paired"), "{method} {path}: {} {}", answer.status, answer.body);
+    }
+    std::fs::write(&settings, r#"{"unpaired": true, "auth": "primary"}"#).unwrap();
+    assert_eq!(request(node.port, "GET", "/pair.css").status, 200, "it is a primary now");
+    drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }

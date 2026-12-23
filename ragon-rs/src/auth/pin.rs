@@ -11,6 +11,7 @@
 //! it would be a first contact. What is pinned is the authority, so a certificate the same
 //! authority renews is no change.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -32,12 +33,14 @@ pub fn path(codex_home: &Path, node_id: &str) -> PathBuf {
     codex_home.join("nodes").join(safe.trim_matches('.')).join("ca.pem")
 }
 
+/// The largest file the pin store holds, written or read (a CA is under 4 KiB).
+const MAX_PIN: usize = 64 << 10;
+
 /// The bytes of a pin file, `None` when there is none, else why it is not read. The one reader of
-/// the pin store's files: a regular file of at most 64 KiB (a CA is under 4 KiB). A link, a pipe or
+/// the pin store's files: a regular file of at most [`MAX_PIN`]. A link, a pipe or
 /// a file that grew cannot hold a command up or fill its memory.
 pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
-    const MAX_PIN: u64 = 64 << 10;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -60,8 +63,8 @@ pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("not a regular file".into());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_PIN + 1).read_to_end(&mut bytes).map_err(unreadable)?;
-    if bytes.len() as u64 > MAX_PIN {
+    file.take(MAX_PIN as u64 + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    if bytes.len() > MAX_PIN {
         return Err("the pin exceeds the size limit".into());
     }
     Ok(Some(bytes))
@@ -72,11 +75,24 @@ fn canonical(pem: &str) -> String {
     pem.split_whitespace().collect()
 }
 
+/// Refuses what the store would not give back, before anything of it is stored: a certificate
+/// above [`read_file`]'s limit, and a blank id, whose record [`trusted_at`] calls damaged.
+fn storable(node_id: &str, pem: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(!node_id.trim().is_empty(), "The node gives no id. Nothing was stored.");
+    anyhow::ensure!(
+        pem.len() <= MAX_PIN,
+        "The certificate of {node_id} is larger than the {} KiB this computer can remember. Nothing was stored.",
+        MAX_PIN >> 10
+    );
+    Ok(())
+}
+
 /// Pins `presented` for `node_id` when none is stored; otherwise compares.
 ///
 /// # Errors
-/// The store cannot be written.
+/// The store cannot be written, or the certificate is too large for it.
 pub fn check_or_pin(codex_home: &Path, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
+    storable(node_id, presented)?;
     let target = path(codex_home, node_id);
     let _lock = lock_pins(&target)?;
     match held_matches(&target, presented)? {
@@ -151,8 +167,9 @@ impl Replaced {
     /// Remembers the presented certificate in place of the old one. Returns the pin.
     ///
     /// # Errors
-    /// The store cannot be written.
+    /// The store cannot be written, or the certificate is too large for it.
     pub fn trust(&self, codex_home: &Path) -> anyhow::Result<PathBuf> {
+        storable(&self.node_id, &self.presented)?;
         let record = name_file(codex_home, &self.host);
         let _names = lock_pins(&record)?;
         let target = path(codex_home, &self.node_id);
@@ -170,12 +187,26 @@ impl Replaced {
     }
 }
 
+/// The bytes (DER) of `pem`; `None` unless it is one whole certificate and nothing but white space
+/// around it. What is cut off, labelled as something else or more than one is never half read.
+fn der(pem: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let body = pem.trim().strip_prefix("-----BEGIN CERTIFICATE-----")?.strip_suffix("-----END CERTIFICATE-----")?;
+    if !body.starts_with(['\r', '\n']) || !body.ends_with(['\r', '\n']) {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(canonical(body)).ok().filter(|der| !der.is_empty())
+}
+
+/// Whether what a node answers as its authority is one whole certificate.
+pub(crate) fn is_certificate(pem: &str) -> bool {
+    der(pem).is_some()
+}
+
 /// The SHA-256 of a PEM certificate's bytes, in lower-case hex; of the text when it is no PEM.
 pub fn fingerprint(pem: &str) -> String {
-    use base64::Engine as _;
     use sha2::Digest as _;
-    let body: String = pem.lines().map(str::trim).skip_while(|line| !line.starts_with("-----BEGIN")).skip(1).take_while(|line| !line.starts_with("-----END")).collect();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok().filter(|der| !der.is_empty()).unwrap_or_else(|| canonical(pem).into_bytes());
+    let bytes = der(pem).unwrap_or_else(|| canonical(pem).into_bytes());
     sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -187,16 +218,23 @@ fn name_file(codex_home: &Path, host: &str) -> PathBuf {
     codex_home.join("nodes").join(".names").join(format!("{safe}.id"))
 }
 
-/// The id last trusted at `host`, if any.
-pub fn trusted_at(codex_home: &Path, host: &str) -> Option<String> {
-    name_record(codex_home, host).ok().flatten()
-}
-
-/// [`trusted_at`], or why the record is not read.
-fn name_record(codex_home: &Path, host: &str) -> std::io::Result<Option<String>> {
+/// The id last trusted at `host`; `None` only when no record of the name exists.
+///
+/// # Errors
+/// The record cannot be read, or holds no id. That is no first contact: the question about a
+/// replaced primary would be skipped.
+pub fn trusted_at(codex_home: &Path, host: &str) -> std::io::Result<Option<String>> {
     let file = name_file(codex_home, host);
-    let bytes = read_file(&file).map_err(|why| std::io::Error::other(format!("{}: {why}", file.display())))?;
-    Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok()).map(|id| id.trim().to_string()).filter(|id| !id.is_empty()))
+    let Some(bytes) = read_file(&file).map_err(|why| std::io::Error::other(format!("{}: {why}", file.display())))? else {
+        return Ok(None);
+    };
+    match std::str::from_utf8(&bytes).map(str::trim) {
+        Ok(id) if !id.is_empty() => Ok(Some(id.to_string())),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{}: the record of the node trusted at {host} is damaged. Delete this file to meet {host} as a new node.", file.display()),
+        )),
+    }
 }
 
 /// [`check_or_pin`] for a primary reached at `host`, a name or an address without its port.
@@ -207,19 +245,20 @@ fn name_record(codex_home: &Path, host: &str) -> std::io::Result<Option<String>>
 /// between two clusters of the same name asks at most once.
 ///
 /// # Errors
-/// The store cannot be read or written.
+/// The store cannot be read or written, the certificate is too large for it, or the node gives no id.
 pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
+    storable(node_id, presented)?;
     let record = name_file(codex_home, host);
     let _names = lock_pins(&record)?;
-    let former = name_record(codex_home, host)?.filter(|former| former != node_id);
+    let trusted = trusted_at(codex_home, host)?;
     if held_matches(&path(codex_home, node_id), presented)?.is_none()
-        && let Some(former) = &former
+        && let Some(former) = trusted.as_deref().filter(|former| *former != node_id)
         && held_matches(&path(codex_home, former), presented)? == Some(false)
     {
         return Ok(Outcome::Changed);
     }
     let outcome = check_or_pin(codex_home, node_id, presented)?;
-    if outcome != Outcome::Changed && trusted_at(codex_home, host).as_deref() != Some(node_id) {
+    if outcome != Outcome::Changed && trusted.as_deref() != Some(node_id) {
         write_private(&record, node_id.as_bytes())?;
     }
     Ok(outcome)
@@ -229,6 +268,8 @@ pub fn meet(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> an
 /// the missing ones before releasing it. A bundle that claims an id this computer holds under
 /// another certificate is refused, naming the node that holds it.
 fn bundle_pins_locked(home: &Path, id: &str, gate: &str, web: &str, store: bool) -> anyhow::Result<()> {
+    storable(id, gate)?;
+    storable(id, web)?;
     let target = path(home, id);
     let _lock = lock_pins(&target)?;
     let pairs = [(&target, gate), (&target.with_file_name("web-ca.pem"), web)];
@@ -318,33 +359,28 @@ pub fn restrict_to_current_user(file: &Path) {
     let _ = file;
 }
 
-/// The commands that add a CA file to the user's own trust store on `os` (`linux`, `macos`,
-/// `windows`), each as a program and arguments. Nothing is system-wide.
-pub fn trust_commands(os: &str, home: &Path, pem: &Path, name: &str) -> Vec<Vec<String>> {
-    let pem_text = pem.to_string_lossy().into_owned();
+/// The commands that add the CA they read as their standard input to the user's own trust store on
+/// `os` (`linux`, `macos`), each as a program and arguments. Nothing is system-wide. Paths stay as
+/// the system gives them: one that is not Unicode still names its file. Windows needs no command
+/// ([`root_store`]).
+pub fn trust_commands(os: &str, home: &Path, name: &str) -> Vec<Vec<OsString>> {
+    let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     match os {
-        "linux" => vec![vec![
-            "certutil".into(),
-            "-d".into(),
-            format!("sql:{}", home.join(".pki").join("nssdb").display()),
-            "-A".into(),
-            "-t".into(),
-            "C,,".into(),
-            "-n".into(),
-            format!("ragon-{name}"),
-            "-i".into(),
-            pem_text,
-        ]],
-        "macos" => vec![vec![
-            "security".into(),
-            "add-trusted-cert".into(),
-            "-r".into(),
-            "trustRoot".into(),
-            "-k".into(),
-            home.join("Library").join("Keychains").join("login.keychain-db").to_string_lossy().into_owned(),
-            pem_text,
-        ]],
-        "windows" => vec![vec!["certutil".into(), "-user".into(), "-addstore".into(), "Root".into(), pem_text]],
+        "linux" => {
+            let mut store = OsString::from("sql:");
+            store.push(home.join(".pki").join("nssdb"));
+            let mut command = words(&["certutil", "-d"]);
+            command.push(store);
+            // Without `-i` it reads its input to the end; by a name it asks for a size, and a pipe has none.
+            command.extend(words(&["-A", "-t", "C,,", "-n", &format!("ragon-{name}")]));
+            vec![command]
+        }
+        "macos" => {
+            let mut command = words(&["security", "add-trusted-cert", "-r", "trustRoot", "-k"]);
+            command.push(home.join("Library").join("Keychains").join("login.keychain-db").into());
+            command.push("/dev/stdin".into());
+            vec![command]
+        }
         _ => Vec::new(),
     }
 }
@@ -354,21 +390,224 @@ pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
     home.join(".local").join("share").join("ca-certificates").join(format!("ragon-{name}.crt"))
 }
 
-/// Adds the pinned CA to the user's trust store, best effort: a missing tool or a refusal only
-/// means a browser warns, so nothing here stops a start.
-pub fn import_into_trust_store(pem: &Path, node_id: &str) {
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return };
+/// How long a start waits for the user's trust store to take the CA.
+const TRUST_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Adds the CA `pem`, the certificate that was just checked and pinned for `node_id`, to the user's
+/// trust store, best effort: a failure is one line and only means a browser warns, so nothing here
+/// stops a start. It takes the certificate and not the pin's path: a pin that is reset or replaced
+/// meanwhile never decides what is trusted.
+///
+/// Windows and macOS first ask the user in a window of their own. A start waits
+/// [`TRUST_STORE_WAIT`] for the answer and goes on; one given later still counts.
+pub fn import_into_trust_store(pem: &str, node_id: &str) {
+    // On Windows and macOS the store is the account's own wherever HOME points: a test's
+    // certificate does not belong in it.
+    if cfg!(test) && !cfg!(target_os = "linux") {
+        return;
+    }
+    let (pem, id, node) = (pem.to_string(), node_id.to_string(), node_id.to_string());
+    let work = move || import_certificate(&pem, &id);
+    at_most(TRUST_STORE_WAIT, std::thread::Builder::new(), work, move |why| {
+        eprintln!("The certificate of {node} was not added to this account's trust store: {why}. A browser may warn about the node's page.");
+    });
+}
+
+/// Runs `work` on a `thread` of its own and waits at most `limit` for it. Work that takes longer
+/// goes on, with all it owns. A failure is told to `say` once, whenever it comes, also when the
+/// thread does not start. Returns whether the work ended in time.
+fn at_most(
+    limit: std::time::Duration,
+    thread: std::thread::Builder,
+    work: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    say: impl Fn(&str) + Clone + Send + 'static,
+) -> bool {
+    let (done, ended) = std::sync::mpsc::channel();
+    let tell = say.clone();
+    let started = thread.spawn(move || {
+        if let Err(why) = work() {
+            tell(&format!("{why:#}"));
+        }
+        let _ = done.send(());
+    });
+    if let Err(why) = started {
+        say(&format!("no thread for it: {why}"));
+        return true;
+    }
+    ended.recv_timeout(limit).is_ok()
+}
+
+/// Why no trust store is touched for what is not one whole certificate.
+const NOT_A_CERTIFICATE: &str = "it is not one whole certificate";
+
+#[cfg(windows)]
+fn import_certificate(pem: &str, _node_id: &str) -> anyhow::Result<()> {
+    let der = der(pem).context(NOT_A_CERTIFICATE)?;
+    Ok(root_store::Store::user_root()?.add(&der)?)
+}
+
+#[cfg(not(windows))]
+fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
+    import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        run_with_input(command, pem, std::io::pipe()?, cfg!(target_os = "macos"))
+    })
+}
+
+/// Runs `command` to its end with `input` as its standard input, through `pipe`.
+///
+/// `first`: the input is whole in the pipe, and the pipe closed, before the command starts. macOS's
+/// command needs that: it asks once, when it opens its input, how much there is. One that does not
+/// fit starts nothing. Otherwise the command starts first and reads while this writes, so a pipe of
+/// any size will do: Linux gives an account that holds many of them a small one.
+#[cfg(not(windows))]
+fn run_with_input(
+    command: std::process::Command,
+    input: &str,
+    (reader, mut writer): (std::io::PipeReader, std::io::PipeWriter),
+    first: bool,
+) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+    let program = command.get_program().to_os_string();
+    if first {
+        // SAFETY: the descriptor is open while `writer` lives; only the flags of this end change.
+        let set = unsafe {
+            let flags = libc::fcntl(writer.as_raw_fd(), libc::F_GETFL);
+            flags != -1 && libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+        };
+        anyhow::ensure!(set, "the pipe to {} cannot be set up: {}", program.display(), std::io::Error::last_os_error());
+        writer.write_all(input.as_bytes()).with_context(|| format!("the pipe to {} does not hold it", program.display()))?;
+    }
+    // By value: a reader kept here would let the write below wait for a command that has ended.
+    let start = |mut command: std::process::Command| command.stdin(reader).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let (mut child, written) = if first {
+        drop(writer);
+        (start(command), Ok(()))
+    } else {
+        let child = start(command);
+        let written = if child.is_ok() { writer.write_all(input.as_bytes()) } else { Ok(()) };
+        drop(writer);
+        (child, written)
+    };
+    let status = child.as_mut().map_err(|why| anyhow::anyhow!("{} did not start: {why}", program.display()))?.wait()?;
+    anyhow::ensure!(status.success(), "{} ended with {status}", program.display());
+    written.with_context(|| format!("{} did not read it whole", program.display()))
+}
+
+/// The largest certificate a command is given: less than a pipe holds on macOS (64 KiB), where it
+/// is written whole before anyone reads. A CA is under 4 KiB.
+#[cfg(not(windows))]
+const MAX_COMMAND_INPUT: usize = 16 << 10;
+
+/// [`import_certificate`] by the commands of `os`, each given to `run`, which returns when it has
+/// ended. Each reads `pem` as its standard input, from a pipe ([`run_with_input`]): no file and no
+/// name that another account, a changed pin or a changed temporary folder could lead elsewhere.
+#[cfg(not(windows))]
+fn import_by_command(
+    os: &str,
+    home: &Path,
+    pem: &str,
+    node_id: &str,
+    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(is_certificate(pem), NOT_A_CERTIFICATE);
+    anyhow::ensure!(pem.len() <= MAX_COMMAND_INPUT, "it is larger than {} KiB", MAX_COMMAND_INPUT >> 10);
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    if cfg!(target_os = "linux") {
-        let copy = user_certificate_copy(&home, &name);
-        if let Some(dir) = copy.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            let _ = std::fs::copy(pem, &copy);
+    let copied = if os == "linux" { write_private(&user_certificate_copy(home, &name), pem.as_bytes()) } else { Ok(()) };
+    for command in trust_commands(os, home, &name) {
+        if let Some((program, args)) = command.split_first() {
+            run(program, args)?;
         }
     }
-    for command in trust_commands(std::env::consts::OS, &home, pem, &name) {
-        let Some((program, args)) = command.split_first() else { continue };
-        let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
+    copied
+}
+
+/// The current user's own Root store, in this process: the certificate goes from memory into the
+/// store, with no file or command in between that another account could change.
+#[cfg(windows)]
+mod root_store {
+    use std::io::{Error, Result};
+
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT,
+        CertAddEncodedCertificateToStore, CertCloseStore, CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
+    };
+
+    /// An open certificate store, closed when dropped.
+    pub(super) struct Store(HCERTSTORE);
+
+    impl Store {
+        pub(super) fn user_root() -> Result<Self> {
+            let name: Vec<u16> = "Root".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: the provider takes a NUL-terminated wide name, which outlives the call.
+            Self::opened(unsafe {
+                CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT, name.as_ptr().cast())
+            })
+        }
+
+        fn opened(store: HCERTSTORE) -> Result<Self> {
+            if store.is_null() { Err(Error::last_os_error()) } else { Ok(Self(store)) }
+        }
+
+        /// Adds the certificate, in place of the same one. Windows asks the user first when the
+        /// store is the Root store; a no is an error.
+        pub(super) fn add(&self, der: &[u8]) -> Result<()> {
+            let length = u32::try_from(der.len()).map_err(Error::other)?;
+            // SAFETY: the store is open until `self` is dropped, `der` is readable for `length`
+            // bytes, and no context is asked back.
+            let added = unsafe {
+                CertAddEncodedCertificateToStore(self.0, X509_ASN_ENCODING, der.as_ptr(), length, CERT_STORE_ADD_REPLACE_EXISTING, std::ptr::null_mut())
+            };
+            if added == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            // SAFETY: opened by this value and closed only here.
+            unsafe { CertCloseStore(self.0, 0) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use windows_sys::Win32::Security::Cryptography::{CERT_STORE_PROV_MEMORY, CertEnumCertificatesInStore};
+
+        use super::*;
+
+        /// The bytes of every certificate in `store`.
+        fn held(store: &Store) -> Vec<Vec<u8>> {
+            let mut held = Vec::new();
+            let mut context = std::ptr::null_mut();
+            loop {
+                // SAFETY: the store is open; the call frees the context it is given and returns the
+                // next, whose bytes are copied before that.
+                unsafe {
+                    context = CertEnumCertificatesInStore(store.0, context);
+                    if context.is_null() {
+                        return held;
+                    }
+                    held.push(std::slice::from_raw_parts((*context).pbCertEncoded, (*context).cbCertEncoded as usize).to_vec());
+                }
+            }
+        }
+
+        /// In a store of memory only: the account's own is not touched.
+        #[test]
+        fn a_store_takes_the_checked_certificate_once_and_nothing_else() {
+            // SAFETY: this provider takes no name.
+            let store = Store::opened(unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, std::ptr::null()) }).unwrap();
+            let pem = rcgen::generate_simple_self_signed(vec!["ragon.local".into()]).unwrap().cert.pem();
+            let der = super::super::der(&pem).unwrap();
+            store.add(&der).unwrap();
+            store.add(&der).unwrap();
+            assert!(store.add(b"no certificate").is_err());
+            assert_eq!(held(&store), [der]);
+        }
     }
 }
 
@@ -393,7 +632,7 @@ mod name_tests {
         // Asked again, not remembered by the asking.
         assert_eq!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Changed);
         assert!(!path(home, "new").exists());
-        assert_eq!(trusted_at(home, "ragon.local").as_deref(), Some("old"));
+        assert_eq!(trusted_at(home, "ragon.local").unwrap().as_deref(), Some("old"));
         replaced("ragon.local", "new", Some("old")).trust(home).unwrap();
         assert!(matches!(meet(home, "ragon.local", "new", NEW).unwrap(), Outcome::Known(_)));
         // Two clusters of one name, both trusted: no question on the way back either.
@@ -471,6 +710,166 @@ mod bundle_tests {
         assert!(!reset(root, "id"));
     }
 
+    const CHECKED: &str = "-----BEGIN CERTIFICATE-----\nQ0hFQ0tFRA==\n-----END CERTIFICATE-----\n";
+
+    /// Every system's command is run once for the certificate, and its failure is the import's.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_import_runs_the_command_of_the_system() {
+        for (os, program, last) in [("linux", "certutil", "ragon-id"), ("macos", "security", "/dev/stdin")] {
+            let home = tempfile::tempdir().unwrap();
+            let mut ran = Vec::new();
+            import_by_command(os, home.path(), CHECKED, "id", &mut |program, args| {
+                ran.push((program.to_os_string(), args.last().unwrap().clone()));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(ran, [(program.into(), last.into())], "{os}");
+            let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
+            assert_eq!(copy.as_deref(), (os == "linux").then_some(CHECKED), "{os}");
+            let error = import_by_command(os, home.path(), CHECKED, "id", &mut |_, _| anyhow::bail!("refused")).unwrap_err();
+            assert_eq!(error.to_string(), "refused", "{os}");
+        }
+    }
+
+    /// A shell command that finds `file` as its first argument.
+    #[cfg(not(windows))]
+    fn shell(script: &str, file: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", script, "sh"]).arg(file);
+        command
+    }
+
+    /// The command gets every byte, also when it reads late, whether the pipe is filled first or not.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_command_reads_its_whole_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = dir.path().join("read");
+        let largest = "0123456789abcde\n".repeat(MAX_COMMAND_INPUT / 16);
+        for (input, first) in [(CHECKED, true), (CHECKED, false), (&largest, true), (&largest, false)] {
+            run_with_input(shell("sleep 0.2; cat > \"$1\"", &read), input, std::io::pipe().unwrap(), first).unwrap();
+            assert!(std::fs::read_to_string(&read).unwrap() == input, "{} {first}", input.len());
+        }
+        let error = run_with_input(shell("cat > \"$1\"; exit 3", &read), CHECKED, std::io::pipe().unwrap(), false).unwrap_err();
+        assert_eq!(error.to_string(), "sh ended with exit status: 3");
+        let missing = || std::process::Command::new("no-such-ragon-tool");
+        for first in [true, false] {
+            let error = run_with_input(missing(), CHECKED, std::io::pipe().unwrap(), first).unwrap_err();
+            assert!(error.to_string().starts_with("no-such-ragon-tool did not start"), "{error}");
+        }
+    }
+
+    /// An account that holds many pipes gets small ones: a command that is running reads the input
+    /// through one, one that ends without reading is a failure and no wait, and one that needs its
+    /// input beforehand is not started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_small_pipe_never_holds_an_import() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let read = dir.path().join("read");
+        let small = || {
+            let pipe = std::io::pipe().unwrap();
+            // SAFETY: the descriptor is open; the call takes a number and returns the new size.
+            let size = unsafe { libc::fcntl(pipe.1.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+            (pipe, usize::try_from(size).unwrap())
+        };
+        let input = "0123456789abcde\n".repeat(small().1 / 16 * 13 / 4);
+        let (done, ended) = std::sync::mpsc::channel();
+        let file = read.clone();
+        let sent = input.clone();
+        std::thread::spawn(move || {
+            let run = |script: &str, first: bool| run_with_input(shell(script, &file), &sent, small().0, first).map_err(|why| why.to_string());
+            done.send(run("cat > \"$1\"", true)).unwrap();
+            done.send(if file.exists() { Err("it started".into()) } else { Ok(()) }).unwrap();
+            done.send(run("sleep 0.2; cat > \"$1\"", false)).unwrap();
+            done.send(run("exit 0", false)).unwrap();
+        });
+        let next = || ended.recv_timeout(std::time::Duration::from_secs(20)).expect("the import hangs");
+        assert_eq!(next(), Err("the pipe to sh does not hold it".into()));
+        assert_eq!(next(), Ok(()));
+        assert_eq!(next(), Ok(()));
+        assert!(std::fs::read_to_string(&read).unwrap() == input);
+        assert_eq!(next(), Err("sh did not read it whole".into()));
+    }
+
+    /// What is not one whole certificate, or more than a pipe holds, reaches no command and no file.
+    #[cfg(not(windows))]
+    #[test]
+    fn only_a_whole_certificate_is_imported() {
+        let home = tempfile::tempdir().unwrap();
+        let cut = CHECKED.replace("-----END CERTIFICATE-----\n", "");
+        let large = format!("{CHECKED}{}", "\n".repeat(MAX_COMMAND_INPUT + 1 - CHECKED.len()));
+        for (pem, why) in [(cut, NOT_A_CERTIFICATE), (large, "it is larger than 16 KiB")] {
+            let error = import_by_command("linux", home.path(), &pem, "id", &mut |_, _| panic!("a command ran")).unwrap_err();
+            assert_eq!(error.to_string(), why);
+        }
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    /// The trust store waits for a window nobody answers: the start goes on, the command still runs
+    /// to its end when the answer comes, and a no is said then, once.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_trust_store_question_nobody_answers_does_not_hold_the_start() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let work = move || {
+            import_by_command("macos", &root, CHECKED, "id", &mut |_, _| {
+                answered.recv().unwrap();
+                tell.send(()).unwrap();
+                anyhow::bail!("the user said no")
+            })
+        };
+        let in_time = at_most(std::time::Duration::from_millis(300), std::thread::Builder::new(), work, move |why| say.send(why.to_string()).unwrap());
+        assert!(!in_time && started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(said.try_recv().is_err());
+        answer.send(()).unwrap();
+        assert_eq!(told.recv(), Ok(()));
+        assert_eq!(said.recv().as_deref(), Ok("the user said no"));
+        // The thread ends without another word.
+        assert!(said.recv().is_err());
+    }
+
+    /// No system gives a thread this much memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_thread_that_does_not_start_is_said() {
+        let (say, said) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().stack_size(1 << 60);
+        assert!(at_most(TRUST_STORE_WAIT, thread, || panic!("it ran"), move |why| say.send(why.to_string()).unwrap()));
+        assert!(said.recv().unwrap().starts_with("no thread for it"));
+        assert!(said.recv().is_err());
+    }
+
+    #[test]
+    fn a_certificates_bytes_are_what_its_pem_holds() {
+        let made = rcgen::generate_simple_self_signed(vec!["ragon.local".into()]).unwrap().cert;
+        let pem = made.pem();
+        assert_eq!(der(&pem).as_deref(), Some(made.der().as_ref()));
+        assert_eq!(der(&format!("\r\n {}\n", pem.replace('\n', "\r\n"))).as_deref(), Some(made.der().as_ref()));
+        for refused in [
+            String::new(),
+            "checked".into(),
+            "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n".into(),
+            pem.replace("-----END CERTIFICATE-----", ""),
+            pem.replace("-----BEGIN CERTIFICATE-----", ""),
+            pem.replace("CERTIFICATE", "PUBLIC KEY"),
+            pem.replace("BEGIN CERTIFICATE", "BEGIN TRUSTED CERTIFICATE"),
+            pem.replacen('M', "!", 1),
+            format!("{pem}{pem}"),
+            format!("a note\n{pem}"),
+            format!("{pem}a note\n"),
+        ] {
+            assert!(!is_certificate(&refused), "{refused}");
+        }
+    }
+
     /// A held pin that cannot be read whole is an error: neither a match nor a first contact.
     #[test]
     fn a_pin_larger_than_the_limit_is_neither_known_nor_replaced() {
@@ -491,11 +890,75 @@ mod bundle_tests {
     fn a_name_record_larger_than_the_limit_is_no_first_contact() {
         let home = tempfile::tempdir().unwrap();
         meet(home.path(), "mill.local", "id", "A").unwrap();
-        assert_eq!(trusted_at(home.path(), "mill.local").as_deref(), Some("id"));
+        assert_eq!(trusted_at(home.path(), "mill.local").unwrap().as_deref(), Some("id"));
         std::fs::write(name_file(home.path(), "mill.local"), format!("id{}", " ".repeat(64 << 10))).unwrap();
         let error = meet(home.path(), "mill.local", "other", "B").unwrap_err().to_string();
         assert!(error.contains("size limit"), "{error}");
         assert!(!path(home.path(), "other").exists());
+    }
+
+    /// Only a missing record is a first contact. A damaged one stops, names its file and changes
+    /// nothing, for the node it was and for another one.
+    #[test]
+    fn a_damaged_name_record_is_no_first_contact() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert_eq!(trusted_at(home, "mill.local").unwrap(), None);
+        meet(home, "mill.local", "id", "A").unwrap();
+        assert_eq!(trusted_at(home, "mill.local").unwrap().as_deref(), Some("id"));
+        let record = name_file(home, "mill.local");
+        for damaged in [&b""[..], b" \n", b"\xff\xfe", b"id\xff"] {
+            std::fs::write(&record, damaged).unwrap();
+            assert_eq!(trusted_at(home, "mill.local").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            for (id, pem) in [("other", "B"), ("id", "A")] {
+                let error = meet(home, "mill.local", id, pem).unwrap_err().to_string();
+                assert!(error.contains(&record.display().to_string()) && error.contains("damaged"), "{error}");
+            }
+            assert!(!path(home, "other").exists());
+            assert_eq!(std::fs::read(&record).unwrap(), damaged);
+        }
+        // What the message says to do works, and the pin itself was never touched.
+        std::fs::remove_file(&record).unwrap();
+        assert!(matches!(meet(home, "mill.local", "id", "A").unwrap(), Outcome::Known(_)));
+        assert_eq!(trusted_at(home, "mill.local").unwrap().as_deref(), Some("id"));
+        // A node without an id would leave such a record behind.
+        assert!(meet(home, "new.local", " ", "A").is_err());
+        let blank = Replaced { host: "new.local".into(), node_id: " ".into(), node_name: "box".into(), former: None, presented: "A".into() };
+        assert!(blank.trust(home).is_err());
+        assert_eq!(trusted_at(home, "new.local").unwrap(), None);
+    }
+
+    /// Every way into the store takes what the store can give back, and refuses the next byte
+    /// before anything is written.
+    #[test]
+    fn a_certificate_is_stored_only_when_it_can_be_read_again() {
+        let fits = "A".repeat(MAX_PIN);
+        let large = "A".repeat(MAX_PIN + 1);
+        let trust = |home: &Path, pem: &str| {
+            Replaced { host: "mill.local".into(), node_id: "id".into(), node_name: "box".into(), former: None, presented: pem.into() }.trust(home).map(drop)
+        };
+        type Entry<'a> = &'a dyn Fn(&Path, &str) -> anyhow::Result<()>;
+        let entries: [(&str, Entry, &str); 5] = [
+            ("pin", &|home, pem| check_or_pin(home, "id", pem).map(drop), "ca.pem"),
+            ("meet", &|home, pem| meet(home, "mill.local", "id", pem).map(drop), "ca.pem"),
+            ("trust", &trust, "ca.pem"),
+            ("gate", &|home, pem| bundle_pins(home, "id", pem, "B"), "ca.pem"),
+            ("web", &|home, pem| bundle_pins(home, "id", "B", pem), "web-ca.pem"),
+        ];
+        for (name, store, file) in entries {
+            let home = tempfile::tempdir().unwrap();
+            let error = store(home.path(), &large).unwrap_err().to_string();
+            assert!(error.contains("64 KiB"), "{name}: {error}");
+            assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "{name}: something was written");
+            store(home.path(), &fits).unwrap();
+            let held = read_file(&path(home.path(), "id").with_file_name(file));
+            assert_eq!(held, Ok(Some(fits.clone().into_bytes())), "{name}");
+            store(home.path(), &fits).unwrap();
+        }
+        // A join checks before it changes the network, so the refusal comes there too.
+        let home = tempfile::tempdir().unwrap();
+        assert!(check_bundle_pins(home.path(), "id", &large, "").is_err());
+        assert!(check_bundle_pins(home.path(), "id", "", &large).is_err());
     }
 
     #[cfg(unix)]

@@ -267,12 +267,13 @@ def test_the_export_builds_from_the_committed_lockfile(stand_in_codex, tmp_path,
         CodexBrandedBuilder.prepare_source(str(stand_in_codex / "export"))
 
 
-def test_experimental_protocol_snapshot_is_exported_and_keys_the_build(
-    stand_in_codex, tmp_path, monkeypatch
+@pytest.mark.parametrize("name", ["experimental", "stable"])
+def test_a_protocol_snapshot_is_exported_and_keys_the_build(
+    name, stand_in_codex, tmp_path, monkeypatch
 ):
-    snapshot = tmp_path / "app-server-exports-experimental.json.zst"
+    snapshot = tmp_path / f"app-server-exports-{name}.json.zst"
     snapshot.write_bytes(b"snapshot one")
-    monkeypatch.setattr(builder_module, "EXPERIMENTAL_PROTOCOL_EXPORT", snapshot)
+    monkeypatch.setattr(builder_module, f"{name.upper()}_PROTOCOL_EXPORT", snapshot)
     first = CodexBrandedBuilder.build_key()
 
     snapshot.write_bytes(b"snapshot two")
@@ -616,6 +617,10 @@ def test_the_patches_stay_small():
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
     # has its own allowance, so it gives the rest of the series no extra room.
     assert sizes.pop("0057-fork-in-thread-list.patch") <= 4_074
+    # Tracker #389: 0058 withholds the managed network proxy from every command started while
+    # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
+    # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

@@ -113,8 +113,8 @@ fn a_probe_reads_the_model_state_and_every_failure_is_down() {
 
 #[test]
 fn a_probe_of_a_closed_port_is_down_not_a_panic() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let ep = parse_url(&format!("http://127.0.0.1:{port}"), None).unwrap();
+    // Port 1: no test beside this one can be given it, so the connection is refused.
+    let ep = parse_url("http://127.0.0.1:1", None).unwrap();
     assert!(matches!(client::probe(&ep, Duration::from_secs(2)), Probe::Down(_)));
 }
 

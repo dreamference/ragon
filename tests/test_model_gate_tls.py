@@ -362,6 +362,17 @@ def test_https_serves_the_node_info_and_the_ca_without_credentials(tls_gate):
     assert (status, json.loads(body)) == (200, {"version": "0.9.12"})
 
 
+def test_a_node_of_a_cluster_names_the_primary_it_follows(tls_gate):
+    path = tls_gate["gate"] / "node.json"
+    before = json.loads(path.read_text(encoding="utf-8"))
+    context = client_context(tls_gate)
+    for follows in (None, "11111111-aaaa"):
+        path.write_text(json.dumps({**before, "follows": follows}), encoding="utf-8")
+        info = json.loads(ask(tls_gate["port"], "/ragon/v1/info", context=context)[1])
+        assert info.get("follows") == follows
+        assert info["primary_id"] is None
+
+
 def test_https_carries_credentials_through(tls_gate, remote, signed_in):
     status, body, _ = ask(
         tls_gate["port"],
@@ -469,7 +480,9 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
         "primary_id",
         "primary_name",
         "issuer",
+        "cluster",
         "accounts",
+        "follows",
         "secondary",
     }
     assert node["primary_id"] is None  # no account store on this machine

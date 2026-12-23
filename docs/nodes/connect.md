@@ -26,23 +26,40 @@ announced.
 
 | Command | What it does |
 |---|---|
-| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed |
-| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery |
+| `ragon node list` | Every primary on the network by its cluster's name, the model each serves, and the address to paste into other tools. The other nodes of a cluster are not listed: `ragon` uses only the primary |
+| `ragon node use <name or address>` | Use that node from now on: a cluster's name, a node's own name, or an address. An address works on networks that block discovery. For a node of a cluster, its primary is used |
 | `ragon node forget` | Forget the node; the next start looks again |
 | `RAGON_NODE=<name> ragon …` | Another node, for one command |
 
-If there are several nodes and none is remembered, each `ragon` session uses the least loaded one
-(the quickest to answer) and keeps it until the session ends; `ragon node use <name>` makes one
-node the one every session uses. If the node's model server is stopped or still loading, it says so
-instead of waiting.
+Of a cluster, `ragon` uses only the primary, and the primary shares the work among the nodes; see
+[One address for all your machines](one-address.md). If the network has several primaries and none is
+remembered, it depends on how many of them run their model:
+
+- **Several:** each `ragon` session uses the one that answers first and keeps it until the session ends.
+  `ragon node use <name>` makes one of them the one every session uses.
+- **Only one:** `ragon` uses that one and remembers it.
+- **None:** `ragon` asks you to choose one.
+
+If the model server of the one you use is stopped or still loading, `ragon`
+says so instead of waiting.
+
+When the node you use joins a cluster, `ragon` moves to that cluster's primary by itself. The same
+goes for `ragon` started on a node of a cluster. If the primary is stopped, `ragon` says so and does
+not use another node. An address saved as `vllm_host` that is a node's leads to the primary too; one
+given in `DREAMFERENCE_VLLM_HOST` is used as it is.
+
+Over remote access the same holds: if the machine you joined is now a node of a cluster, `ragon`
+uses the primary when that has remote access as well. If not, start `ragon` once on the cluster's
+network, and ask the primary's owner for remote access to it.
 
 Gmail in `ragon`, Night Shift (tasks run on the node, so `/night add` is refused on a client) and
 `ragon-admin` work only on the node. The desktop app, `ragon-app`, uses the node's model.
 
 ## A second DGX Spark
 
-Every DGX Spark is installed the same way and announces itself the same way; none is "primary". The one
-you are sitting at manages the others, with `ragon-admin`:
+Every DGX Spark is installed the same way, and works by itself until you pair it. In a cluster one of
+them is the **primary**: it keeps the accounts, all clients connect to it, and it gives the other nodes
+their work. It also manages them, with these commands on the primary:
 
 | Command | What it does |
 |---|---|
@@ -56,8 +73,8 @@ you are sitting at manages the others, with `ragon-admin`:
 | `ragon-admin node remove <node>` | Remove the node: its certificate stops working at once, its running answers move to other nodes, and the cluster's keys and certificates on it are deleted. Its projects, sessions and models stay. It asks first; `--yes` skips the question. A node that is off is removed too, and deletes them when it is back |
 | `ragon-admin node remove <node> --local-only` | Undo the pairing with a node that is gone or was reinstalled, on this primary only |
 
-Using a node (asking its model, searching) needs no pairing. Changing one, or running something
-on it, always does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
+A computer that only uses the cluster needs no pairing: it connects to the primary. Every node of the
+cluster does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
 say otherwise), cannot use the GPU, and sees nothing of the other node's home folder. Uncommitted
 changes are not sent.
 
@@ -91,7 +108,8 @@ the second, it takes the files from the first over their own network. The defaul
 ## Pairing a node: the two new ways {#pairing-by-request}
 
 There are two ways to pair a node: from the primary, or by a request from the new node. Both are
-off by default, and both are for Linux nodes in 0.9.12. To try them, set `node_pairing_v2 = true`
+off by default. The first is for Linux nodes; a [Mac or Windows node](#pairing-request-mac-windows) can
+use the second. To try them, set `node_pairing_v2 = true`
 under `[features]` in `~/.config/dreamference/config.toml` on both nodes:
 
 ```toml
@@ -158,10 +176,16 @@ expires. KakaoTalk and WeChat cannot approve requests.
 `node approve` renews an expired sign-in by itself. If it says that another `ragon` holds
 `auth.json.lock`, run it again in a moment; a lock left by a crash is cleared after 30 seconds.
 
-### SSH on a Mac or Windows node
+### A Mac or Windows node {#pairing-request-mac-windows}
 
-These nodes cannot use the two new ways yet, but with the switch on their installer can already switch
-SSH on for you. It asks first, and the answer is no
+The request works the same on these nodes, but the command is `ragon node request`. With the switch on,
+the node installer offers it at the end. To run it yourself:
+
+- **Mac:** in Terminal, as the user who installed the node: `ragon node request`.
+- **Windows:** the primary logs in as the account `RagonJob`, so that account makes the request. The
+  command asks for its password: `runas /user:RagonJob "cmd /k ragon node request --switched-on"`.
+
+The installer can also switch SSH on for you, which the pairing needs. It asks first, and the answer is no
 unless you agree; saying no leaves your SSH settings as they are.
 
 | Node | To agree | To undo it later, at the machine itself |

@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from dreamference.accounts.accounts_service import AccountsService
+from dreamference.admin import update_power_actions
 from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_power_actions import (
@@ -126,7 +127,7 @@ def test_without_force_a_reading_job_is_named_too(
 PROGRAMS = ("ragon", "codex-code-mode-host", "ragon-node-monitor")
 
 
-def program(name: str, version: str) -> str:
+def program(name: str, version: str, next_version: str = "0.9.12") -> str:
     """A stand-in: `ragon update` replaces the programs in order and stops after `ragon`.
 
     Like the real one it looks only at its own version to say it is current.
@@ -134,12 +135,17 @@ def program(name: str, version: str) -> str:
     return f"""#!/bin/sh
 if [ "$1" = update ]; then
     cd "$(dirname "$0")" || exit 1
-    [ '{version}' = 0.9.12 ] && echo 'Ragon 0.9.12 is current.' && exit 0
-    sed 's/{version}/0.9.12/' ragon > .new && chmod 755 .new && mv .new ragon
+    [ '{version}' = {next_version} ] && echo 'Ragon {next_version} is current.' && exit 0
+    sed 's/{version}/{next_version}/' ragon > .new && chmod 755 .new && mv .new ragon
     touch "$HOME/half-done"
+    case "${{FIXTURE_UPDATE_FAILURE:-}}" in
+        timeout) exec sleep 30 ;;
+        error) echo 'Fixture update failed.' >&2; exit 1 ;;
+        missing-copy) mv .ragon.rollback "$HOME/missing-copy"; exit 1 ;;
+    esac
     while [ -e "$HOME/hold" ]; do sleep 0.05; done
     for each in codex-code-mode-host ragon-node-monitor; do
-        sed 's/{version}/0.9.12/' "$each" > .new && chmod 755 .new && mv .new "$each"
+        sed 's/{version}/{next_version}/' "$each" > .new && chmod 755 .new && mv .new "$each"
     done
     exit 0
 fi
@@ -308,6 +314,65 @@ def test_an_update_that_changes_nothing_keeps_every_program_of_the_older_version
     assert run("update.run")["ok"] is True
     assert run("update.rollback", {"nodes": [NODE]})["ok"] is True
     assert versions(programs) == ["0.9.11", "0.9.11", "0.9.11"]
+
+
+def test_update_run_allows_a_slow_download(programs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    launch = subprocess.run
+
+    def download(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if argv == [str(programs / "ragon"), "update"] and kwargs["timeout"] <= 121:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return launch(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", download)
+    assert run("update.run")["ok"] is True
+    assert versions(programs) == ["0.9.12"] * len(PROGRAMS)
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [("timeout", "Ragon update timed out."), ("error", "Fixture update failed.")],
+)
+def test_failed_update_restores_programs_and_keeps_older_rollback(
+    node: Path, programs: Path, monkeypatch: pytest.MonkeyPatch, failure: str, message: str
+) -> None:
+    updated(programs)
+    (node / "half-done").unlink()
+    (programs / "ragon").write_text(program("ragon", "0.9.12", "0.9.13"), encoding="utf-8")
+    monkeypatch.setenv("FIXTURE_UPDATE_FAILURE", failure)
+    monkeypatch.setattr(update_power_actions, "CLI_TIMEOUT_S", 2)
+
+    answer = run("update.run")
+
+    assert (node / "half-done").is_file()
+    assert answer["ok"] is False
+    assert versions(programs) == ["0.9.12"] * len(PROGRAMS)
+    assert message in answer["summary"] and "undone" in answer["summary"]
+    assert answer["fields"] == {}
+    assert status(node)["state"] == "failed"
+    assert status(node)["detail"] == answer["summary"]
+    assert status(node)["version"] == "0.9.12"
+    assert not marker(node).exists()
+    assert run("update.rollback", {"nodes": [NODE]})["ok"] is True
+    assert versions(programs) == ["0.9.11"] * len(PROGRAMS)
+
+
+def test_failed_update_with_unavailable_copy_leaves_recovery_pending(
+    node: Path, programs: Path, restarted: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FIXTURE_UPDATE_FAILURE", "missing-copy")
+
+    answer = run("update.run")
+
+    assert answer["ok"] is False and "not undone yet" in answer["summary"]
+    assert status(node)["version"] == "0.9.12"
+    assert status(node)["detail"] == answer["summary"]
+    assert marker(node).is_file()
+    assert "not undone yet" in run("update.run")["summary"]
+    (node / "missing-copy").rename(programs / ".ragon.rollback")
+    AccountsService.undo_cut_off_update()
+    assert versions(programs) == ["0.9.11"] * len(PROGRAMS)
+    assert restarted and not marker(node).exists()
 
 
 @pytest.mark.parametrize("lost", ["ragon", "codex-code-mode-host"])

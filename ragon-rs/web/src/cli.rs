@@ -820,6 +820,12 @@ pub async fn run_cli_with_runner_gate(
     {
         return on_secondary(words[0], primary, words.contains(&"--no-browser") || words.contains(&"--print-url")).await;
     }
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && crate::primary_only::role(&environment.home) == crate::primary_only::Role::Unpaired
+    {
+        eprintln!("{}", crate::primary_only::unpaired_line(&environment.home));
+        return 1;
+    }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
@@ -1125,10 +1131,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // automations API the primary dispatches work through stays (credential required, as before).
     // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
     // the scheduler and the server record.
-    let secondary = match crate::primary_only::role(&environment.home) {
-        crate::primary_only::Role::Secondary(primary) => Some(primary),
-        _ => None,
-    };
+    // A node that is not paired serves less still: one line that says how to pair it.
+    let role = crate::primary_only::role(&environment.home);
+    let elsewhere = matches!(role, crate::primary_only::Role::Secondary(_) | crate::primary_only::Role::Unpaired);
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -1196,7 +1201,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     }
     // The door is the primary's; its socket is made on a machine without one too, where nothing opens it.
     #[cfg(target_os = "linux")]
-    if secondary.is_none() {
+    if !elsewhere {
         let names: Vec<String> = lan_names().into_iter().chain(lan_ipv6_names()).collect();
         match crate::door::listen(&crate::door::socket_path(&environment.home)) {
             Ok(listener) => server.open_door(listener, &environment.home, &names),
@@ -1218,7 +1223,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             "desktop_certificate": desktop_certificate,
         }).to_string(),
     );
-    if let Some(primary) = &secondary {
+    if role == crate::primary_only::Role::Unpaired {
+        eprintln!("{}", crate::primary_only::unpaired_line(&environment.home));
+    } else if let crate::primary_only::Role::Secondary(primary) = &role {
         let id = primary.clone();
         let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
         eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
@@ -1261,7 +1268,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
     // Never on a secondary: the public page is a page too.
-    let public = if secondary.is_some() {
+    let public = if elsewhere {
         None
     } else {
         // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
@@ -1306,6 +1313,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
         let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
         let _ = server.public_certificate.set((folder, running.name.clone()));
+        let _ = server.public_page.set((running.name.clone(), running.closed_flag()));
         eprintln!(
             "Public page for {} on loopback {} (TLS) and {} (port 80){}",
             running.name,
@@ -1314,9 +1322,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = match secondary {
-        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
-        None => server::serve_with(server, listeners, tls, shutdown).await,
+    let result = if elsewhere {
+        crate::primary_only::serve(listeners, tls, environment.home.clone(), Some(server), shutdown).await
+    } else {
+        server::serve_with(server, listeners, tls, shutdown).await
     };
     let mut unrecorded = false;
     if let Some(running) = public {

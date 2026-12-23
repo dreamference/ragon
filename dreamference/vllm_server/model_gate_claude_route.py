@@ -10,13 +10,14 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import functools
 import hashlib
 import importlib
 import json
 import platform
 import sys
 import urllib.parse
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -29,6 +30,7 @@ try:
     claude_thinking = importlib.import_module("dreamference.vllm_server.model_gate_claude_thinking")
     claude_betas = importlib.import_module("dreamference.vllm_server.model_gate_claude_betas")
     claude_images = importlib.import_module("dreamference.vllm_server.model_gate_claude_images")
+    claude_web = importlib.import_module("dreamference.vllm_server.model_gate_claude_web")
     gate_pdf = importlib.import_module("dreamference.vllm_server.model_gate_pdf")
     gate_compat = importlib.import_module("dreamference.vllm_server.model_gate_compat")
     gate_adapters = importlib.import_module("dreamference.vllm_server.model_gate_adapters")
@@ -41,6 +43,7 @@ except ImportError:
     claude_thinking = importlib.import_module("model_gate_claude_thinking")
     claude_betas = importlib.import_module("model_gate_claude_betas")
     claude_images = importlib.import_module("model_gate_claude_images")
+    claude_web = importlib.import_module("model_gate_claude_web")
     gate_pdf = importlib.import_module("model_gate_pdf")
     gate_compat = importlib.import_module("model_gate_compat")
     gate_adapters = importlib.import_module("model_gate_adapters")
@@ -51,6 +54,7 @@ ClaudeStream = claude_stream.ModelGateClaudeStream
 ClaudeAccess = claude_access.ModelGateClaudeAccess
 ClaudeThinking = claude_thinking.ModelGateClaudeThinking
 ClaudeBetas = claude_betas.ModelGateClaudeBetas
+ClaudeWeb = claude_web.ModelGateClaudeWeb
 
 MODEL_INFO_PATH: Final[str] = "/model_info"
 SEES_IMAGES: Final[str] = "has_image_understanding"
@@ -128,12 +132,14 @@ class ClaudeCall:
     model: str = ""
     betas: list[str] = field(default_factory=list)
     thinking: Any = None  # the `ModelGateClaudeThinking` of a request that was read
+    web: Any = None  # and its `ModelGateClaudeWeb`
     user: str = ""
     subject: str | None = None
     status: int = HTTP_OK
     body_read: bool = False
     counted: bool = False  # as one request of its key
     session: str = ""  # an opaque name of the client's session, for the cluster's nodes
+    for_nodes: bool = False  # let in, held or not, because the cluster has nodes
     adapted: bool = False  # for an adapter, which only the own engine serves
     stream: Any = None  # the `ModelGateClaudeStream` of a streamed answer
     streaming: bool = False  # its head and first event are sent
@@ -209,10 +215,7 @@ class ModelGateClaudeRoute:
         if barred := await ClaudeAccess.barred(self.gate.auth, call.peer):
             self.gate.log(f"refused {call.method} {call.path} from {call.peer} (air gap)")
             raise ClaudeError(claude.PERMISSION, barred)
-        if not self.gate.allows(call.state, call.peer, call.method, call.path):
-            sentence = self.gate.refusal(call.state)["error"]["message"]
-            self.gate.log(f"refused {call.method} {call.path} ({call.state.get('run')})")
-            raise ClaudeError(claude.PERMISSION, sentence)
+        self.let_in(call)
         if ClaudeAccess.needs_https(self.gate, call):
             self.gate.log(f"refused plain {call.method} {call.path} from {call.peer}")
             raise ClaudeError(claude.PERMISSION, claude_access.PLAIN)
@@ -229,14 +232,40 @@ class ModelGateClaudeRoute:
         if call.method != POST:
             call.status = HTTP_METHOD_NOT_ALLOWED
             raise ClaudeError(claude.INVALID, "Method Not Allowed")
-        self.refuse_in_maintenance(call)
         if call.path == claude.COUNT_PATH:
+            self.check_maintenance(call, call.state)
             return await self.count(call)
         return await self.messages(call)
 
-    def refuse_in_maintenance(self, call: ClaudeCall) -> None:
-        """Refuses a request that would run on a primary with nodes while it is in maintenance."""
-        held = self.gate.maintenance_here(call.state, call.peer, call.method)
+    def let_in(self, call: ClaudeCall) -> None:
+        """Refuses what a run stops: a hold on this machine does not stop the others."""
+        nodes = self.gate.nodes
+        if call.method == POST and call.path == claude.MESSAGES_PATH and nodes is not None:
+            call.for_nodes = nodes.has_nodes()
+        if not call.for_nodes:
+            self.check_run(call, call.state)
+
+    def check_run(self, call: ClaudeCall, state: dict[str, Any]) -> None:
+        """Refuses a request that a benchmark run keeps from this machine's engine (CL-30)."""
+        if not self.gate.allows(state, call.peer, call.method, call.path):
+            sentence = self.gate.refusal(state)["error"]["message"]
+            self.gate.log(f"refused {call.method} {call.path} ({state.get('run')})")
+            raise ClaudeError(claude.PERMISSION, sentence)
+
+    def check_own(self, call: ClaudeCall) -> None:
+        """Refuses what the nodes cannot answer while the own engine is held: `let_in` let it in.
+
+        Also when the last node left after that.
+        """
+        nodes = self.gate.nodes
+        if call.for_nodes or (nodes is not None and nodes.has_nodes()):
+            state = self.gate.state(self.gate.state_dir)
+            self.check_run(call, state)
+            self.check_maintenance(call, state)
+
+    def check_maintenance(self, call: ClaudeCall, state: dict[str, Any]) -> None:
+        """Refuses what only the engine of a primary under maintenance could answer."""
+        held = self.gate.maintenance_here(state, call.peer, call.method)
         if held is not None:
             self.gate.log(f"refused {call.method} {call.path} from {call.peer} (maintenance)")
             raise ClaudeError(claude.OVERLOADED, held.message)
@@ -311,9 +340,15 @@ class ModelGateClaudeRoute:
         found = {str(row["id"]): row for row in rows}
         return found | {name: rows[0] for name in gate_compat.ALIASES if name not in found}
 
-    async def sees_images(self) -> bool:
-        """Whether the engine says that its model takes images; one that does not say is taken not to."""
-        _, body = await self.gate.adapters.engine_call("GET", MODEL_INFO_PATH, None)
+    async def sees_images(self, *, silent: bool = False) -> bool:
+        """Whether the engine says that its model takes images; one that does not say is taken not to.
+
+        Args:
+            silent: The answer for an engine that is down: a node that takes none says so itself.
+        """
+        status, body = await self.gate.adapters.engine_call("GET", MODEL_INFO_PATH, None)
+        if not status:
+            return silent
         try:
             record = json.loads(body)
         except (ValueError, RecursionError):
@@ -385,6 +420,8 @@ class ModelGateClaudeRoute:
     async def chat(self, call: ClaudeCall, record: dict[str, Any], version: str) -> dict[str, Any]:
         """The engine's request for a Messages request; `call` learns its model and its thinking."""
         ids = await self.gate.served_ids()
+        if not ids and call.for_nodes:  # The own engine is down; the nodes serve what it served.
+            ids = self.gate.ids or self.names_for_nodes(record)
         if not ids:
             raise ClaudeError(claude.OVERLOADED, "The model server is starting or not answering.")
         served = {name: name for name in ids}
@@ -395,18 +432,38 @@ class ModelGateClaudeRoute:
             call.thinking.check(record, interleaved)
         call.thinking.settle(record, call.notes)
         await self.read_pdfs(record)
+        try:
+            call.web = ClaudeWeb.read(record)
+        except claude_web.WebRefusalError as error:
+            raise ClaudeError(claude.INVALID, str(error)) from None
         newer = await self.counts_tokens()
         continues = newer or not Claude.is_ragon_serve(self.gate.listed)
         chat = Claude.to_chat(record, version, served, call.notes, continues=continues)
         chat |= call.thinking.options(chat, call.notes, newer)
         call.model = chat["model"]
-        if Claude.shows_images(chat) and not await self.sees_images():
+        if Claude.shows_images(chat) and not await self.sees_images(silent=call.for_nodes):
             system = f"{platform.system()} {platform.machine()}"
             raise ClaudeError(
                 claude.INVALID, f"The model this node serves on {system} does not take images."
             )
-        await self.images.fill(chat)  # Last: a request that is refused fetches nothing.
+        # Last: a request that is refused fetches nothing. With calls still to run, their results
+        # come first (`with_results`), and the images are in what is made then.
+        if not call.web.pending:
+            await self.images.fill(chat)
         return chat
+
+    @classmethod
+    def names_for_nodes(cls, record: dict[str, Any]) -> list[str]:
+        """The names to serve while this gate has not seen its engine's list since it started.
+
+        A node answers to any name, so the one asked for is taken as it is, as on the OpenAI
+        routes. A name of the API stands for the default model.
+        """
+        names, asked = [gate_compat.ALIASES[0]], record.get("model")
+        known = isinstance(asked, str) and Claude.served_model(asked, {names[0]: names[0]})
+        if isinstance(asked, str) and not known and asked.isascii() and asked.isprintable():
+            names.append(asked)
+        return names
 
     async def message(
         self, call: ClaudeCall, record: dict[str, Any], version: str
@@ -417,9 +474,12 @@ class ModelGateClaudeRoute:
         """
         call.session = self.session(call.headers, record)
         chat = await self.chat(call, record, version)
+        again = functools.partial(self.with_results, record, version, chat)
         if chat["stream"]:
-            await self.stream(call, chat)
+            await self.stream(call, chat, again)
             return None
+        if call.web.tools:
+            return await self.searched(call, chat, again)
         return Claude.message(await self.generate(call, chat), chat, call.model, call.thinking)
 
     @classmethod
@@ -431,6 +491,117 @@ class ModelGateClaudeRoute:
         if not named and isinstance(user, str):
             named = user.strip().encode("utf-8", "replace")
         return hashlib.sha256(b"messages:" + named).hexdigest() if named else ""
+
+    # -- server tools --------------------------------------------------------------------------
+
+    async def with_results(
+        self, record: dict[str, Any], version: str, chat: dict[str, Any], messages: list[Any]
+    ) -> dict[str, Any]:
+        """The chat request with the results of the calls an earlier answer left to this one."""
+        made = Claude.to_chat(
+            {**record, "model": chat["model"], "messages": messages},
+            version,
+            {chat["model"]: chat["model"]},
+            claude.ClaudeNotes(),  # Named already.
+        )
+        await self.images.fill(made)
+        return chat | {"messages": made["messages"]}
+
+    async def searched(
+        self,
+        call: ClaudeCall,
+        chat: dict[str, Any],
+        again: Callable[[list[Any]], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        """The message for a request with server tools (§5.4), once it is whole."""
+        content: list[dict[str, Any]] = []
+        web = call.web
+
+        async def ask(asked: dict[str, Any]) -> tuple[list[dict[str, Any]], Any, dict[str, Any]]:
+            answer = await self.generate(call, asked)
+            message = Claude.message(answer, asked, call.model, call.thinking)
+            blocks = web.mark(message["content"])
+            content.extend(blocks)
+            stopped = (message["stop_reason"], message["stop_sequence"])
+            if stopped[0] == claude.TOOL_USE and all(b["type"] != claude.TOOL_USE for b in blocks):
+                stopped = (claude.END_TURN, None)  # The calls are the node's to run.
+            return blocks, stopped, answer.get("usage") or {}
+
+        async def show(results: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+            content.extend(blocks := await results)
+            return blocks
+
+        stopped = await self.converse(web, chat, again, (ask, show))
+        return Claude.envelope(call.model, content, stopped, self.turn_usage(web))
+
+    async def converse(
+        self,
+        web: Any,  # noqa: ANN401 - a ModelGateClaudeWeb
+        chat: dict[str, Any],
+        again: Callable[[list[Any]], Awaitable[dict[str, Any]]],
+        steps: tuple[Callable[..., Awaitable[Any]], Callable[..., Awaitable[Any]]],
+    ) -> tuple[str, str | None]:
+        """Lets the model answer, runs what it asks of the server tools, and lets it go on.
+
+        Args:
+            web: The server tools and what the turn has used of them.
+            chat: The engine's request.
+            again: Makes the request anew from the messages with the pending calls' results.
+            steps: `ask`, one answer of the engine: its blocks, why it stopped, its usage. And
+                `show`, the result blocks of some calls, put into the message.
+
+        Returns:
+            tuple[str, str | None]: Why the message ends, and the stop sequence that ended it.
+        """
+        ask, show = steps
+        state = self.gate.state_dir
+        if web.pending:
+            chat = await again(web.place(await show(web.run(state, web.pending))))
+        for left in reversed(range(claude_web.ROUNDS)):
+            try:
+                blocks, stopped, usage = await ask(chat)
+            except ClaudeError as error:
+                if web.done and error.message.startswith(claude.TOO_LONG):
+                    return claude.WINDOW_FULL, None  # The results filled it.
+                raise
+            web.count(usage)
+            uses = [block for block in blocks if web.is_call(block)]
+            if not uses or stopped[0] == claude.TOOL_USE:
+                # The client's tools go first: the node's calls run when it comes back (`pending`).
+                return stopped
+            results = await show(web.run(state, uses))
+            if stopped[0] != claude.END_TURN:
+                return stopped
+            room = chat["max_tokens"] - Claude.usage(usage)["output_tokens"]
+            if room < 1:
+                return claude.MAX_TOKENS, None
+            if not left:
+                break
+            chat = self.onward(chat, [*blocks, *results], room)
+        return claude.PAUSE_TURN, None
+
+    @classmethod
+    def onward(
+        cls, chat: dict[str, Any], blocks: list[dict[str, Any]], room: int
+    ) -> dict[str, Any]:
+        """The next request of a turn: what was said and found, and the output that is left."""
+        said = Claude.assistant_turn(blocks, "content", claude.VERSION_2023, claude.ClaudeNotes())
+        messages = list(chat["messages"])
+        out = {name: value for name, value in chat.items() if name != claude.GO_ON}
+        if chat.get(claude.GO_ON):  # The answer went on with the client's last words.
+            begun = messages.pop()["content"]
+            said[0] = {**said[0], "content": begun + said[0]["content"]}
+        # A choice that forces a call is met by the first one.
+        return out | {
+            "messages": [*messages, *said],
+            "max_tokens": room,
+            "tool_choice": claude.NO_TOOL if chat.get("tool_choice") == claude.NO_TOOL else "auto",
+        }
+
+    @classmethod
+    def turn_usage(cls, web: Any) -> dict[str, Any]:  # noqa: ANN401 - a ModelGateClaudeWeb
+        """The usage of a whole turn, its searches and fetches with it."""
+        return Claude.usage(web.usage) | {"server_tool_use": web.requests()}
 
     async def body(self, call: ClaudeCall) -> bytes:
         """The request's body, the client told to send it when it asks first."""
@@ -494,6 +665,8 @@ class ModelGateClaudeRoute:
     ) -> tuple[tuple[int, bytes] | None, bytes]:
         """The bytes of a generation request, or the adapters' refusal of it (status and body)."""
         gate = self.gate
+        if gate_adapters.ADAPTER_SEPARATOR in chat["model"]:
+            self.check_own(call)  # Before the adapter is loaded into an engine that is held.
         refusal, data = await self.adapted(call, chat)
         if refusal is not None:
             return refusal, b""
@@ -550,23 +723,34 @@ class ModelGateClaudeRoute:
 
     @contextlib.asynccontextmanager
     async def connected(self, call: ClaudeCall, wire: bytes) -> AsyncIterator[asyncio.StreamReader]:
-        """The answer to a request, from one of the cluster's nodes when it has any (CL-33)."""
+        """The answer to a request, from one of the cluster's nodes when it has any (CL-33).
+
+        An adapter's request, and a benchmark run's own, go to the own engine and take a seat there.
+
+        Raises:
+            ClaudeError: Only the own engine could answer, and it is held.
+        """
         nodes = self.gate.nodes
-        if nodes is not None and not call.adapted:
+        if nodes is not None and not call.adapted and not self.gate.is_of_run(call.peer):
             asked = nodes.asked_by_gate(wire, (call.subject, call.peer))
             if asked is not None:
                 async with nodes.opened(asked) as answer:
                     yield answer
                 return
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(*self.gate.upstream), CONNECT_TIMEOUT_S
-        )
-        try:
-            writer.write(wire)
-            await writer.drain()
-            yield reader
-        finally:
-            writer.close()
+            # The headers as the own engine gets them: they name the session as a node's would.
+            _, _, headers = self.gate.parse_head(wire.partition(b"\r\n\r\n")[0] + b"\r\n\r\n")
+            nodes.goes_direct((POST, CHAT_PATH, headers), call.subject, call.peer)
+        self.check_own(call)
+        with contextlib.nullcontext() if nodes is None else nodes.seat(POST, CHAT_PATH):
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(*self.gate.upstream), CONNECT_TIMEOUT_S
+            )
+            try:
+                writer.write(wire)
+                await writer.drain()
+                yield reader
+            finally:
+                writer.close()
 
     @classmethod
     def note_status(cls, tap: dict[str, Any] | None, status: int) -> None:
@@ -623,7 +807,12 @@ class ModelGateClaudeRoute:
 
     # -- streaming -----------------------------------------------------------------------------
 
-    async def stream(self, call: ClaudeCall, chat: dict[str, Any]) -> None:
+    async def stream(
+        self,
+        call: ClaudeCall,
+        chat: dict[str, Any],
+        again: Callable[[list[Any]], Awaitable[dict[str, Any]]],
+    ) -> None:
         """Streams the engine's answer as the API's events (§3.2).
 
         Raises:
@@ -631,13 +820,46 @@ class ModelGateClaudeRoute:
         """
         call.stream = ClaudeStream(chat, call.model, call.thinking)
         try:
-            room = await self.relay(call, chat)
-            if room is not None:
-                await self.relay(call, chat | {"max_tokens": room})
+            if call.web.tools:
+                await self.stream_searched(call, chat, again)
+            else:
+                await self.relayed(call, chat)
+                await self.send(call, call.stream.finish())
         except BROKEN:
             await self.fail(call, Claude.engine_error(0, b""))
         except ClaudeError as error:
             await self.fail(call, error)
+
+    async def relayed(self, call: ClaudeCall, chat: dict[str, Any]) -> None:
+        """One answer of the engine passed on, asked again when a smaller limit is all it needs."""
+        room = await self.relay(call, chat)
+        if room is not None:
+            await self.relay(call, chat | {"max_tokens": room})
+
+    async def stream_searched(
+        self,
+        call: ClaudeCall,
+        chat: dict[str, Any],
+        again: Callable[[list[Any]], Awaitable[dict[str, Any]]],
+    ) -> None:
+        """Streams the message of a request with server tools (§5.4)."""
+        stream, web = call.stream, call.web
+        stream.web = web
+
+        async def ask(asked: dict[str, Any]) -> tuple[list[dict[str, Any]], Any, dict[str, Any]]:
+            stream.more(asked)
+            await self.relayed(call, asked)
+            events, stopped = stream.end()
+            await self.send(call, events)
+            return stream.answered(), stopped, stream.counts
+
+        async def show(results: Awaitable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+            blocks = await self.patiently(call, results)
+            await self.send(call, [event for block in blocks for event in stream.whole(block)])
+            return blocks
+
+        stopped = await self.converse(web, chat, again, (ask, show))
+        await self.send(call, stream.last(stopped, self.turn_usage(web)))
 
     async def fail(self, call: ClaudeCall, error: Any) -> None:  # noqa: ANN401 - a ClaudeError
         """Ends a stream with an error; one that has not started is refused as any request is."""
@@ -667,24 +889,25 @@ class ModelGateClaudeRoute:
         return None
 
     async def pass_on(self, call: ClaudeCall, pieces: AsyncIterator[bytes]) -> None:
-        """Sends the events of each chunk of the engine's stream as it comes, then the last ones."""
+        """Sends the events of each chunk of the engine's stream as it comes."""
         async with contextlib.aclosing(self.lines(pieces)) as lines:
             while (line := await self.patiently(call, anext(lines, None))) is not None:
                 chunk = ClaudeStream.read_line(line)
                 events = call.stream.feed(chunk) if chunk is not None else []
                 if events:
                     await self.send(call, events)
-        await self.send(call, call.stream.finish())
 
     @classmethod
     def refused(cls, call: ClaudeCall, chat: dict[str, Any], status: int, body: bytes) -> int:
         """The room left, when a smaller `max_tokens` is all a refused request needs.
 
         Raises:
-            ClaudeError: For any other refusal, and once the client has had an event (CL-9).
+            ClaudeError: For any other refusal, and once the client has had an event (CL-9), but
+                for the answers after a search or a fetch, whose results took the room.
         """
         room = Claude.room_left(status, body)
-        if room is None or room >= chat["max_tokens"] or call.streaming:
+        late = call.streaming and not call.stream.first
+        if room is None or room >= chat["max_tokens"] or late:
             raise Claude.engine_error(status, body)
         return room
 

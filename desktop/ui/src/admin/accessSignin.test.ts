@@ -345,10 +345,10 @@ describe("access sign-in, device approval, consent & expired-link pages (S02, F1
 
 
   it.each([
-    ["company redirect", "?company=1", "/auth/enterprise/session", null],
-    ["home code", "?reauth=1", "/auth/enterprise/home/session", "do-company"],
-    ["first name", "?company=new", "/auth/enterprise/first", "do-first"],
-  ])("replaces a refused browser account after verified %s sign-in", async (flow, search, endpoint, button) => {
+    ["company redirect", "?company=1", "/auth/enterprise/session", null, true],
+    ["home code", "?reauth=1", "/auth/enterprise/home/session", "do-company", true],
+    ["first name", "?company=new", "/auth/enterprise/first", "do-first", false],
+  ])("replaces a refused browser account after verified %s sign-in", async (flow, search, endpoint, button, device) => {
     const grant = { access_token: "at-company", refresh_token: "rt-company", expires_in: 3600 };
     const env = bootLoginPage({
       pathname: "/signin",
@@ -380,7 +380,12 @@ describe("access sign-in, device approval, consent & expired-link pages (S02, F1
     expect(env.byId.get("done")?.hidden).toBe(false);
     expect(env.storage.get("ragon.account.token")).toBe(grant.access_token);
     expect(env.storage.get("ragon.account.refresh")).toBe(grant.refresh_token);
-    expect(JSON.parse(env.storage.get("ragon.session")!)).toMatchObject({ access_token: grant.access_token, refresh_token: grant.refresh_token, device: false });
+    expect(JSON.parse(env.storage.get("ragon.session")!)).toMatchObject({ access_token: grant.access_token, refresh_token: grant.refresh_token, device });
+    // A browser that holds a web account asks for the cookie that opens the web page with the grant
+    // (#1289); the choice of a first name does not.
+    const asked = env.calls.filter((call) => call.url === endpoint).map((call) => call.body as { remember_device?: boolean } | null | undefined);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((body) => (body?.remember_device ?? false) === device)).toBe(true);
 
     env.byId.get("do-logout")?.click();
     expect(env.storage.get("ragon.account.token"), "kept until the node has answered").toBe(grant.access_token);

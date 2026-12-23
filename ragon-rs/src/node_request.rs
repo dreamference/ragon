@@ -1,0 +1,273 @@
+//! `ragon node request [--installer]` on a node without Python (macOS, Windows): this machine asks a
+//! primary to pair with it, behind `[features] node_pairing_v2`. The steps are
+//! ragon_remote_node::pairing_request's; here is what they need of this machine. A Linux node has
+//! `ragon-admin node request`.
+
+use std::io::IsTerminal;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
+use ragon_remote_node::pairing_request::Console;
+use ragon_remote_node::pairing_request::Flow;
+use ragon_remote_node::pairing_request::Primary;
+use ragon_remote_node::pairing_request::ThisNode;
+use ragon_remote_node::pairing_wire::is_node_id;
+
+use crate::node::Advert;
+use crate::node::Browser;
+use crate::node_pairing;
+
+/// The account sshd lets a primary into on a Windows node (install.ps1 `$NodeJobAccount`).
+const WINDOWS_ACCOUNT: &str = "RagonJob";
+
+/// What follows `request` on the command line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Ask first, and pass by a machine that cannot ask for a pairing.
+    installer: bool,
+    /// The Windows installer read the switch in the settings of the person it runs for; the job
+    /// account this then runs as has none.
+    switched_on: bool,
+}
+
+impl Options {
+    pub fn parse(flags: &[String]) -> Option<Options> {
+        let mut options = Options::default();
+        for flag in flags {
+            match flag.as_str() {
+                "--installer" => options.installer = true,
+                "--switched-on" => options.switched_on = true,
+                _ => return None,
+            }
+        }
+        Some(options)
+    }
+}
+
+/// Runs the command; None when it is not there: unknown words, or switched off.
+pub fn run(flags: &[String]) -> Option<i32> {
+    let options = Options::parse(flags)?;
+    if !options.switched_on && !crate::auth::user_feature("node_pairing_v2") {
+        return options.installer.then_some(0);
+    }
+    let account = account();
+    if let Some(problem) = other_account(cfg!(windows), &account) {
+        println!("{problem}");
+        return Some(1);
+    }
+    let Some(home) = node_pairing::home() else {
+        eprintln!("no profile directory");
+        return Some(1);
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let machine = Machine { home, account, stop: stop.clone() };
+    let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
+    Some(Flow::new(&machine, Console { input: &mut input, out: &mut out, stop }).run(options.installer))
+}
+
+/// Why this account cannot ask on Windows, where a primary may log in as the job account only.
+fn other_account(windows: bool, account: &str) -> Option<String> {
+    (windows && !account.eq_ignore_ascii_case(WINDOWS_ACCOUNT)).then(|| {
+        format!(
+            "The primary logs in to this PC as {WINDOWS_ACCOUNT}, so the request is made as that account: \
+             runas /user:{WINDOWS_ACCOUNT} \"cmd /k ragon node request --switched-on\""
+        )
+    })
+}
+
+/// The account this runs as, whatever the environment of a Mac's shell says.
+fn account() -> String {
+    if cfg!(windows) {
+        return std::env::var("USERNAME").unwrap_or_default();
+    }
+    let answer = Command::new("id").arg("-un").stdin(Stdio::null()).output();
+    answer.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string()).unwrap_or_default()
+}
+
+struct Machine {
+    home: PathBuf,
+    account: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl ThisNode for Machine {
+    fn enabled(&self) -> bool {
+        true // `run` looked, before anything else.
+    }
+
+    fn terminal(&self) -> bool {
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
+
+    fn home(&self) -> &Path {
+        &self.home
+    }
+
+    fn node_id(&self) -> Option<String> {
+        node_pairing::own_node_id()
+    }
+
+    fn primaries(&self) -> Vec<Primary> {
+        offered(&crate::node::MdnsBrowser.browse(None), self.node_id().as_deref())
+    }
+
+    fn pinned_ca(&self, primary: &str) -> Option<Vec<u8>> {
+        std::fs::read(crate::auth::pin::path(&ragon_airgapped::codex_home()?, primary)).ok()
+    }
+
+    fn host_key(&self) -> Option<String> {
+        // Asked of the running server: a key file alone says nothing about whether one listens.
+        let scan = Command::new("ssh-keyscan")
+            .args(["-T", "5", "-t", "ed25519", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        scanned_key(&String::from_utf8_lossy(&scan.stdout))
+    }
+
+    fn no_ssh_server(&self) -> String {
+        let how = if cfg!(target_os = "macos") {
+            "switch on System Settings > General > Sharing > Remote Login"
+        } else {
+            "start OpenSSH Server (sshd)"
+        };
+        format!(
+            "The primary finishes a pairing over SSH, and no SSH server with an Ed25519 host key answers on this machine: {how}, then try again."
+        )
+    }
+
+    fn key(&self) -> Option<(String, PathBuf)> {
+        let private = node_pairing::key_path(&self.home);
+        Some((node_pairing::ensure_key(&private)?, private))
+    }
+
+    fn account(&self) -> String {
+        self.account.clone()
+    }
+
+    fn overlay_name(&self) -> Option<String> {
+        let state = ragon_remote_node::paths::RemoteDirs::here()?.state;
+        held_overlay_name(&std::fs::read_to_string(state.join("remote.json")).ok()?, &self.node_id()?)
+    }
+
+    fn key_tag(&self, key: &str) -> Result<String, String> {
+        node_pairing::key_tag(key)
+    }
+
+    fn stage(&self, key: &str) -> Result<(), String> {
+        node_pairing::stage(&node_pairing::authorized_keys_path(&self.home), key)
+    }
+
+    fn promote(&self, key: &str) -> Result<(), String> {
+        node_pairing::promote(&node_pairing::authorized_keys_path(&self.home), key)
+    }
+
+    fn unstage(&self, tag: &str) {
+        // A line that stays answers for this node's id and nothing else.
+        let _ = node_pairing::unauthorize(&node_pairing::authorized_keys_path(&self.home), tag);
+    }
+
+    /// From here on Ctrl-C withdraws the request instead of ending the program under it. Before,
+    /// at the questions, it ends the program as everywhere else.
+    fn catch_interrupts(&self) {
+        let stop = self.stop.clone();
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            while runtime.block_on(tokio::signal::ctrl_c()).is_ok() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
+/// The primaries with accounts among the machines that answered, without this one.
+fn offered(adverts: &[Advert], own: Option<&str>) -> Vec<Primary> {
+    adverts
+        .iter()
+        .filter(|advert| advert.auth_primary && is_node_id(&advert.node.node) && own != Some(advert.node.node.as_str()))
+        .map(|advert| Primary {
+            title: crate::node::title(advert),
+            address: advert.node.address.clone(),
+            port: advert.node.model_port,
+            node: advert.node.node.clone(),
+        })
+        .collect()
+}
+
+/// The type and body of the key in an `ssh-keyscan` answer.
+fn scanned_key(scan: &str) -> Option<String> {
+    scan.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        (words.len() >= 3 && words[1] == "ssh-ed25519").then(|| format!("{} {}", words[1], words[2]))
+    })
+}
+
+/// This node's own name on the overlay, when its management confirmed it (`held_overlay_name` in
+/// dreamference/remote/remote_settings.py).
+fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(record).ok()?;
+    if record.get("node_peer") != Some(&serde_json::Value::Bool(true)) {
+        return None;
+    }
+    let name = record.get("overlay_name")?.as_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let own = ragon_remote_node::control_plane::overlay_name(node_id).to_ascii_lowercase();
+    (name == own).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn advert(node: &str, auth_primary: bool) -> Advert {
+        let node = crate::node::Node { node: node.into(), name: "lab".into(), address: "192.0.2.7".into(), model_port: 8080, ..Default::default() };
+        Advert { node, auth_primary, ..Default::default() }
+    }
+
+    #[test]
+    fn only_other_primaries_with_accounts_are_offered() {
+        let adverts = [advert("primary-a", true), advert("member-b", false), advert("this-node", true), advert("no id", true)];
+        let primary = Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: "primary-a".into() };
+        assert_eq!(offered(&adverts, Some("this-node")), [primary]);
+    }
+
+    #[test]
+    fn the_switch_is_the_persons_or_the_installers_word() {
+        let parse = |flags: &[&str]| Options::parse(&flags.iter().map(|flag| flag.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&[]), Some(Options::default()));
+        assert_eq!(parse(&["--installer", "--switched-on"]), Some(Options { installer: true, switched_on: true }));
+        assert_eq!(parse(&["--yes"]), None);
+        assert_eq!(run(&["--yes".to_string()]), None, "an unknown word is Usage");
+    }
+
+    #[test]
+    fn on_windows_the_job_account_asks_and_no_other() {
+        assert_eq!(other_account(true, "ragonjob"), None);
+        assert!(other_account(true, "someone").unwrap().contains("runas /user:RagonJob"));
+        assert_eq!(other_account(false, "someone"), None);
+    }
+
+    #[test]
+    fn the_host_key_is_the_running_servers() {
+        let scan = "# 127.0.0.1:22 SSH-2.0-OpenSSH_10.2\n127.0.0.1 ssh-ed25519 AAAAhost\n";
+        assert_eq!(scanned_key(scan).as_deref(), Some("ssh-ed25519 AAAAhost"));
+        assert_eq!(scanned_key("127.0.0.1 ssh-rsa AAAAhost\n"), None);
+        assert_eq!(scanned_key(""), None);
+    }
+
+    #[test]
+    fn only_a_confirmed_overlay_name_of_this_node_is_sent() {
+        let own = ragon_remote_node::control_plane::overlay_name("node-b");
+        let record = |peer: &str, name: &str| format!(r#"{{"node_peer":{peer},"overlay_name":"{name}"}}"#);
+        assert_eq!(held_overlay_name(&record("true", &format!("{own}.")), "node-b"), Some(own.clone()));
+        assert_eq!(held_overlay_name(&record("false", &own), "node-b"), None);
+        assert_eq!(held_overlay_name(&record("\"yes\"", &own), "node-b"), None);
+        assert_eq!(held_overlay_name(&record("true", &own), "node-c"), None);
+        assert_eq!(held_overlay_name("", "node-b"), None);
+    }
+}

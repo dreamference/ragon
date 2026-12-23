@@ -119,6 +119,73 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
 
+  # The pinned forge, cross-built and laid out on Linux (forge/windows/README.md); the box has no bash.
+  forge-stage:
+    needs: select
+    if: needs.select.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Build forgejo.exe and lay out the install
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)" forge/windows/forgejo/build.sh windows-amd64 "$RUNNER_TEMP/forge-build" "$RUNNER_TEMP/forge-out"
+          MINGIT_CACHE="$RUNNER_TEMP/mingit" FORGE_SOURCE_DIR="$RUNNER_TEMP/forge-build/src" \
+            forge/windows/forgejo/stage.sh windows-amd64 "$RUNNER_TEMP/forge-stage" "$RUNNER_TEMP/forge-out/forgejo-windows-amd64.exe" -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: forge-stage-windows-amd64
+          path: ${{ runner.temp }}/forge-stage
+          if-no-files-found: error
+          retention-days: 3
+
+  # The forge row of the sidecar conformance suite (SC11, tracker #1020 row 275): the built
+  # ragon-forge.exe starts the built forgejo.exe on free ports, and the recorded web cases, the
+  # listener check and the SSH greeting run against that process. A skipped case fails the job.
+  # After the sidecar job, which installs Rust for the runner account; its failure does not hide this.
+  forge:
+    needs: [select, sidecars, forge-stage]
+    if: ${{ !cancelled() && needs.select.outputs.run == 'true' && needs.forge-stage.result == 'success' }}
+    runs-on: [self-hosted, windows, rel11-win]
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: forge-stage-windows-amd64
+          path: forge-stage
+      - name: Build ragon-forge.exe
+        shell: powershell
+        run: |
+          $env:PATH = (Join-Path $env:USERPROFILE ".cargo\bin") + ";" + $env:PATH
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_WORKSPACE '..\target-rel11'
+          cargo build --release --locked --manifest-path forge/windows/ragon-forge/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit $LASTEXITCODE" }
+          Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release\ragon-forge.exe') forge-stage\ragon-forge.exe -ErrorAction Stop
+      - name: Conformance against the running forge
+        shell: powershell
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP "forge-venv-$env:GITHUB_RUN_ID"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw "python -m venv failed with exit $LASTEXITCODE" }
+          $python = Join-Path $venv "Scripts\python.exe"
+          & $python -m pip install -q -e ".[dev]" pytest "psutil>=6"
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed with exit $LASTEXITCODE" }
+          & $python tests/forge_sidecar_live.py --stage forge-stage --platform windows
+          if ($LASTEXITCODE -ne 0) { throw "forge conformance failed with exit $LASTEXITCODE" }
+
   # b-msg-11 (tracker #32) and b-side-06 (tracker #42): the messenger bridges and the supervised
   # sidecars on Windows, as a NON-BLOCKING extra (the job above stays the gate). Its crates are not in
   # SIDECAR_CRATES yet because their tests are not known green on Windows; this job finds out.

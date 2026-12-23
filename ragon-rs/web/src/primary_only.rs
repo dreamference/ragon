@@ -13,9 +13,13 @@
 //! `ragon` binary's network browse, given with [`set_finder`]); no address is ever stored, and an
 //! answer is reused in memory for a few seconds only. A primary that cannot be found gets one plain
 //! line. A single node (neither key) is its own primary and is unchanged.
+//!
+//! A node that is not paired yet (`"unpaired": true` and neither key; FRONTDOOR R4) serves nothing at
+//! all: every request gets one plain line that says how to pair it. The role is read again for each
+//! request, so once it is paired its browsers are sent to the primary without a restart.
 
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -39,6 +43,8 @@ pub enum Role {
     Primary,
     /// The pinned primary's node id.
     Secondary(String),
+    /// To be a node, and waiting for its primary (`NodeSettings.unpaired()`).
+    Unpaired,
 }
 
 /// The role in `<home>/.config/dreamference/node-advertise.json`.
@@ -57,8 +63,32 @@ pub fn role(home: &Path) -> Role {
     if settings.get("auth").and_then(Value::as_str) == Some("primary") {
         return Role::Primary;
     }
+    let chosen = ["auth", "primary"].iter().any(|key| settings.get(*key).is_some_and(|value| !value.is_null()));
+    if !chosen && settings.get("unpaired") == Some(&Value::Bool(true)) {
+        return Role::Unpaired;
+    }
     Role::Single
 }
+
+/// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
+const WAITS: &str = "This machine is a Ragon node that is not paired with a primary, so it serves no model and accepts no client.";
+const ASK_HERE: &str = "To pair it, run `ragon-admin node request` on this machine and approve the request on the primary.";
+const ADD_THERE: &str = "To pair it, run `ragon-admin node add <this machine's name or address>` on the primary.";
+
+/// The one line an unpaired node answers with: what it is, and the command that pairs it. The
+/// request from the node needs `ragon-admin` here (Linux) and `[features] node_pairing_v2`.
+pub fn unpaired_line(home: &Path) -> String {
+    let asks = cfg!(target_os = "linux")
+        && std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+            .and_then(|table| table.get("features")?.get("node_pairing_v2")?.as_bool())
+            .unwrap_or(false);
+    format!("{WAITS} {}", if asks { ASK_HERE } else { ADD_THERE })
+}
+
+/// What a page server that started as another role says once this machine keeps its own page.
+const RESTART: &str = "This machine keeps its own Ragon web UI now. Restart `ragon web` to open it.";
 
 /// The primary's web origin, resolved by the launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,24 +176,36 @@ pub fn location(page: &PrimaryPage, path: &str) -> String {
     format!("{}{path}", page.url)
 }
 
-/// What answers a secondary's port: the primary's id and the last browse.
+/// The last browse: when, for which primary, and its page.
+type Browsed = (Instant, String, Option<PrimaryPage>);
+
+/// What a page server that started with its own page answers from the moment this machine waits for
+/// a primary; None on every other machine. `user_config` is the user's `config.toml`.
+pub fn waiting(user_config: Option<&Path>) -> Option<Response> {
+    let home = user_config?.ancestors().nth(3)?;
+    (role(home) == Role::Unpaired).then(|| plain(StatusCode::SERVICE_UNAVAILABLE, &unpaired_line(home)))
+}
+
+/// What answers the port of a node that is not the primary: its home, for the role at each request,
+/// and the last browse.
 struct Redirector {
-    primary: String,
-    last: tokio::sync::Mutex<Option<(Instant, Option<PrimaryPage>)>>,
+    home: PathBuf,
+    last: tokio::sync::Mutex<Option<Browsed>>,
 }
 
 impl Redirector {
     /// The primary's page: one browse at a time, its answer reused for [`FRESH`].
-    async fn page(&self) -> Option<PrimaryPage> {
+    async fn page(&self, primary: &str) -> Option<PrimaryPage> {
         let mut last = self.last.lock().await;
-        if let Some((at, page)) = last.as_ref()
+        if let Some((at, of, page)) = last.as_ref()
             && at.elapsed() < FRESH
+            && of == primary
         {
             return page.clone();
         }
-        let id = self.primary.clone();
+        let id = primary.to_string();
         let page = tokio::task::spawn_blocking(move || find(&id)).await.ok().flatten();
-        *last = Some((Instant::now(), page.clone()));
+        *last = Some((Instant::now(), primary.to_string(), page.clone()));
         page
     }
 }
@@ -179,13 +221,18 @@ fn plain(status: StatusCode, line: &str) -> Response {
     response
 }
 
-async fn answer(redirector: Arc<Redirector>, request: Request<Body>) -> Response {
-    let Some(page) = redirector.page().await else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(&redirector.primary));
+async fn answer(redirector: Arc<Redirector>, role: Role, request: Request<Body>) -> Response {
+    let primary = match role {
+        Role::Secondary(primary) => primary,
+        Role::Unpaired => return plain(StatusCode::SERVICE_UNAVAILABLE, &unpaired_line(&redirector.home)),
+        Role::Single | Role::Primary => return plain(StatusCode::SERVICE_UNAVAILABLE, RESTART),
+    };
+    let Some(page) = redirector.page(&primary).await else {
+        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(&primary));
     };
     let target = location(&page, request.uri().path());
     let Ok(value) = HeaderValue::from_str(&target) else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(&redirector.primary));
+        return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(&primary));
     };
     // 307: temporary, so no browser keeps this node as moved for good when the primary moves.
     let mut response = plain(StatusCode::TEMPORARY_REDIRECT, &format!("Ragon's web UI is on the primary node: {target}"));
@@ -198,31 +245,33 @@ pub fn kept(path: &str) -> bool {
     path == "/api/automations" || path.starts_with("/api/automations/")
 }
 
-/// The whole of a secondary's web server: [`kept`] paths go to `api` (the server's own router, with
-/// its credential and `Host` checks), every other method and path gets [`answer`].
+/// The whole web server of a node that is not the primary: on a secondary [`kept`] paths go to `api`
+/// (the server's own router, with its credential and `Host` checks), everything else gets [`answer`].
 fn router(redirector: Arc<Redirector>, api: Option<Router>) -> Router {
     Router::new().fallback(move |request: Request<Body>| {
         let redirector = redirector.clone();
         let api = api.clone();
         async move {
-            if let Some(api) = api.filter(|_| kept(request.uri().path())) {
+            let role = role(&redirector.home);
+            if let Some(api) = api.filter(|_| matches!(role, Role::Secondary(_)) && kept(request.uri().path())) {
                 return api.oneshot(request).await.unwrap_or_else(|never| match never {});
             }
-            answer(redirector, request).await
+            answer(redirector, role, request).await
         }
     })
 }
 
-/// Serves the redirect on `listeners` (over HTTPS too where `tls` is set, so an `https://`
-/// bookmark is sent on as well) until `shutdown`, with the [`kept`] paths answered by `server`.
+/// Serves the redirect, or an unpaired node's line, on `listeners` (over HTTPS too where `tls` is
+/// set, so an `https://` bookmark is sent on as well) until `shutdown`, with the [`kept`] paths
+/// answered by `server`.
 pub async fn serve(
     listeners: Vec<tokio::net::TcpListener>,
     tls: Option<Arc<rustls::ServerConfig>>,
-    primary: String,
+    home: PathBuf,
     server: Option<Arc<crate::server::Server>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let redirector = Arc::new(Redirector { primary, last: tokio::sync::Mutex::new(None) });
+    let redirector = Arc::new(Redirector { home, last: tokio::sync::Mutex::new(None) });
     let api = server.clone().map(crate::server::router);
     let (stop, _) = tokio::sync::broadcast::channel::<()>(1);
     let mut tasks = Vec::new();
@@ -286,6 +335,13 @@ mod tests {
         assert_eq!(role(home_with(Some(&format!(r#"{{"auth": "primary", "primary": "{id}"}}"#))).path()), Role::Secondary(id.into()));
         assert_eq!(role(home_with(Some(r#"{"auth": "primary", "primary": ""}"#)).path()), Role::Primary);
         assert_eq!(role(home_with(Some(r#"{"primary": 5}"#)).path()), Role::Single);
+        // Waiting for a primary: any role, also one that cannot be read, ends it.
+        assert_eq!(role(home_with(Some(r#"{"unpaired": true, "auth": null}"#)).path()), Role::Unpaired);
+        assert_eq!(role(home_with(Some(r#"{"unpaired": true, "auth": "primary"}"#)).path()), Role::Primary);
+        assert_eq!(role(home_with(Some(&format!(r#"{{"unpaired": true, "primary": "{id}"}}"#))).path()), Role::Secondary(id.into()));
+        for text in [r#"{"unpaired": "yes"}"#, r#"{"unpaired": false}"#, r#"{"unpaired": true, "primary": 5}"#] {
+            assert_eq!(role(home_with(Some(text)).path()), Role::Single, "{text}");
+        }
     }
 
     #[test]

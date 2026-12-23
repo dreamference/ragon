@@ -39,6 +39,7 @@ Use the relevant Admin form when a setting needs a key or password. Ask rejects 
 | --- | --- |
 | Check node health or view resource history | **Dashboard** |
 | Follow a long action and see its output | **Jobs** |
+| See the state of each node, drain one or limit sessions ([guide](../nodes/manage-cluster.md)) | **Nodes** |
 | Check the model server, or copy the command that restarts it | **Server** |
 | Invite a person or review account actions | **Accounts** or **Audit** |
 | Check web search, image search and dictation | **Sidecars** |
