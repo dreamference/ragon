@@ -440,6 +440,7 @@ How to read the tables: one row per action. **Inputs** use the kinds of §4.2; f
 | `node.balancer.add`, `node.balancer.remove` | SINGLE_ENDPOINT | `name pick:node.list` | risky | — | 1 |
 | `node.balancer.status`, `node.balancer.sessions` | SINGLE_ENDPOINT | — | read | — | 1 |
 | `node.drain`, `node.undrain` | SINGLE_ENDPOINT, used by the Placement page (answer 46) | `name pick:node.list` | risky | yes (drain waits for sessions) | 1 |
+| `node.upgrade` | `name pick:node.list` | a node paired before 0.9.12 becomes a node of this cluster and then accepts only the primary (FRONTDOOR R57); the Pair button of its row on the Nodes page | change | yes | — | — | 1 |
 | `node.service-key.rotate` | AUTH §12 | — | danger | — | 1 |
 | `node.promote` | SINGLE_ENDPOINT, release 1.0 (automatic failover); the manual "make this node the primary" of answer 25 is RQ-25.2 | `name pick:node.list` | danger, `cuts` | yes | after 0.9.10 |
 

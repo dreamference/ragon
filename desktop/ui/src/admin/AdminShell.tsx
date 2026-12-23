@@ -252,7 +252,7 @@ export function AdminPage({
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : unavailable)
     : area === "traces" ? (transport.telemetry?.() ? <TracesPage transport={transport} /> : unavailable)
     : area === "nodes" && (hasTable || hasPlacement || canMove) ? <>
-        {hasTable && <NodesTable key={paired} {...{ session, transport }} />}
+        {hasTable && <NodesTable key={paired} {...{ session, transport, openJob }} />}
         {hasTable && session.accounts && canAdmin(session) && transport.pairing &&
           <PairingPanel key={JSON.stringify([transport.primary, session.user])} api={transport.pairing} approved={() => setPaired(count => count + 1)} />}
         {hasPlacement && <NodePlacement {...{ session, transport }} drains={!hasTable} />}
@@ -260,7 +260,7 @@ export function AdminPage({
           <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
             transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
         {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
-          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id)).map(action =>
+          !["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id)).map(action =>
           <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
       </>
     : node.state === "offline" ? unavailable
