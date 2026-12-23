@@ -163,6 +163,45 @@ pub(super) fn pairing_client(
     Ok((client, url))
 }
 
+/// Why a pairing did not reach the node, and what to do about it.
+fn failed_pairing(error: &reqwest::Error, node: &str) -> String {
+    let mut nobody = error.is_timeout();
+    let mut other_certificate = false;
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        cause = error.source();
+        if let Some(error) = error.downcast_ref::<io::Error>() {
+            nobody |= matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::NetworkUnreachable
+            );
+            // An io::Error's source skips the error it wraps.
+            if let Some(inner) = error.get_ref() {
+                cause = Some(inner);
+            }
+        }
+        other_certificate |= matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::InvalidCertificate(_))
+        );
+    }
+    if other_certificate {
+        format!(
+            "This code is not from the pairing node {node} has open now. Make a new code there and copy it in full."
+        )
+    } else if nobody {
+        format!(
+            "Node {node} is not waiting for a code: on the Windows node run `ragon node remote code`, or on a Linux node run `ragon-admin remote code`."
+        )
+    } else {
+        format!(
+            "Node {node} did not answer the way this code needs. Update Ragon on the node, then make a new code there and copy it in full."
+        )
+    }
+}
+
 /// Sends one enrolment request to `address` over the connection the full code names.
 /// Returns the code's digits, the nonce and the node's answer.
 pub(super) async fn exchange(
@@ -179,12 +218,7 @@ pub(super) async fn exchange(
         .json(&json!({"nonce": nonce, "proof": client_proof(&code, &nonce), "client": client_name}))
         .send()
         .await
-        .map_err(|_| {
-            format!(
-                "Node {node_name} did not answer on the connection this code names, so the pairing stopped. \
-                 Update Ragon on the node and on this computer, then make a new code on the node and copy it in full."
-            )
-        })?;
+        .map_err(|error| failed_pairing(&error, node_name))?;
     Ok((code, nonce, answer))
 }
 
@@ -710,13 +744,21 @@ mod tests {
         let (node, full, server) = window().await;
         let (code, _) = full.split_once('.').unwrap();
         let refused = exchange(&format!("{code}.{pin}"), node, "fixture", "laptop").await;
-        assert!(refused.err().unwrap().contains("Update Ragon on the node"));
+        let refused = refused.err().unwrap();
+        assert!(refused.contains("Make a new code there"), "{refused}");
         assert!(
             !server.is_finished(),
             "the node answered a request that must not arrive"
         );
         exchange(&full, node, "fixture", "laptop").await.unwrap();
         assert!(server.await.unwrap().is_ok());
+
+        // The window is closed: the answer names the command, not an update.
+        let refused = exchange(&full, node, "fixture", "laptop")
+            .await
+            .err()
+            .unwrap();
+        assert!(refused.contains("`ragon-admin remote code`"), "{refused}");
 
         // The eight digits an older node shows: nothing connects.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
