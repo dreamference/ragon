@@ -1439,7 +1439,7 @@ async fn reach<B: Browser>(
     }
     // A name given for one command, or a machine waited for while another was remembered: the
     // session's own commands use the node it led to as well, where it was found.
-    let elsewhere = |known: &Node| !same_machine(known, &node) || (at_last_address && known.address != node.address);
+    let elsewhere = |known: &Node| !same_machine(known, &node) || (at_last_address && known.model_url() != node.model_url());
     let another = waited.is_some() && !remember && inputs.remembered_now().is_some_and(elsewhere);
     if another || inputs.pinned.as_deref().is_some_and(|name| !name.trim().is_empty()) {
         hand_on(node);
@@ -4164,12 +4164,15 @@ mod tests {
             }
         }
         // It comes back where it was: the session's own commands are told, as the saved address is dead.
-        HANDED_ON.take();
-        let old = Node { model_port: free_port(), ..new.clone() };
-        let dead = Node { address: "127.0.0.2".into(), model_port: free_port(), ..new.clone() };
-        let back = || drop(machine_at(old.model_port, says(&id, "spark-1")));
-        let (host, _) = session_between(&remembers(&old), &remembers(&dead), vec![vec![]], NOTHING, back).await;
-        assert_eq!((host.unwrap(), HANDED_ON.take()), (old.model_url(), vec![id]));
+        // The saved one differs in its address, or in its port alone (tracker #1491).
+        for address in ["127.0.0.2", "127.0.0.1"] {
+            HANDED_ON.take();
+            let old = Node { model_port: free_port(), ..new.clone() };
+            let dead = Node { address: address.into(), model_port: free_port(), ..new.clone() };
+            let back = || drop(machine_at(old.model_port, says(&id, "spark-1")));
+            let (host, _) = session_between(&remembers(&old), &remembers(&dead), vec![vec![]], NOTHING, back).await;
+            assert_eq!((host.unwrap(), HANDED_ON.take()), (old.model_url(), vec![id.clone()]), "{address}");
+        }
     }
 
     #[test]
