@@ -25,12 +25,12 @@ To see which advisor node is found and at what level, run `ragon advise --status
 
 ## When a session asks on its own
 
-When one of your [paired nodes](../nodes/connect.md) serves the advisor, a session asks it without being told to, and a line at the start names the node. Ragon looks for the node in the background, so a session never waits for the search, and an advisor you have just paired is asked from the next session on. A session asks at two moments:
+When one of your [paired nodes](../nodes/connect.md) serves the advisor, a session asks it without being told to, and a line at the start names the node. Ragon looks for the node in the background, so a session never waits for the search, and an advisor you have just paired is asked from the next session on. When a search finds no advisor, Ragon looks again at the next start after 15 minutes, or sooner once you pair another node. To look at once, run `ragon advise --status`. A session asks at two moments:
 
 - The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
 - The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
 
-To change this for every session, set the level in `~/.config/dreamference/config.toml`. With several advisor nodes, `node` names the one to ask:
+To change this for every session, set the level in `~/.config/dreamference/config.toml`. With several advisor nodes, `node` names the one to ask. Give each its own name: when two of them share the name you set, neither is asked.
 
 ```toml
 [advisor]
@@ -38,7 +38,9 @@ level = "verdict"
 node = "spark-2"
 ```
 
-For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you start `ragon`; it wins over the file. The levels are:
+A `dreamference.toml` in a project can lower the level for that project, but cannot raise it above yours.
+
+For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you start `ragon`; it wins over the files, and an empty value counts as not set. The levels are:
 
 | Value | What the session does |
 | --- | --- |
