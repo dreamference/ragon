@@ -632,6 +632,28 @@ def test_hf_refuses_metadata_over_the_manifest_budget(monkeypatch) -> None:
         HuggingFaceSource("r/m", fake_get).manifest()
 
 
+def _does_not_stop(engine: ProcessAdvisorEngine) -> None:
+    raise RuntimeError("the stage does not stop")
+
+
+def _unpair_with_retries(monkeypatch, root: Path, spawn: Spawner, record: Path, answer) -> None:
+    """Unpair `peer`: not confirmed, then with a stage that does not stop, then for real."""
+    from dreamference.node.node_pairing import NodePairing
+
+    answer[0] = 255  # not confirmed: the pairing is kept, and so is its stage
+    assert not NodePairing.remove("peer")
+    assert spawn.procs[0].poll() is None and (root / "link.key").is_file()
+    answer[0] = 0
+    unload = ProcessAdvisorEngine.unload
+    monkeypatch.setattr(ProcessAdvisorEngine, "unload", _does_not_stop)
+    assert not NodePairing.remove("peer")
+    assert record.exists() and not (root / "link.key").exists()
+    assert spawn.procs[0].poll() is None
+    monkeypatch.setattr(ProcessAdvisorEngine, "unload", unload)
+    answer[0] = 255  # it confirmed before; the retry does not ask again
+    assert NodePairing.remove("peer")
+
+
 @pytest.mark.parametrize("incoming", [False, True])
 def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     monkeypatch, tmp_path, incoming
@@ -666,7 +688,10 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
         path = NodePairing.record_path(record["node"])
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record))
-    monkeypatch.setattr(NodePairing, "run", lambda *args: subprocess.CompletedProcess(args, 255))
+    answer = [0]  # the exit code of the other node's `unpair`
+    monkeypatch.setattr(
+        NodePairing, "run", lambda *args: subprocess.CompletedProcess(args, answer[0])
+    )
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -709,8 +734,8 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
         else:
             other = NodePairing.record_path(ids[1])
             other.write_text(json.dumps(records[1]))
-            assert NodePairing.remove("peer")
-            assert other.exists()
+            _unpair_with_retries(monkeypatch, root, spawn, NodePairing.record_path(ids[0]), answer)
+            assert other.exists() and not NodePairing.record_path(ids[0]).exists()
         assert not (root / "link.peers").exists()
         assert not (root / "link.key").exists() and not (root / "link.bind").exists()
         assert service.status() == 3

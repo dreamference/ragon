@@ -33,14 +33,18 @@ class LinkAuthorization:
         """Stops the stage and clears its credentials while the caller holds the lock.
 
         Raises:
-            RuntimeError: The stage does not stop; its credentials are cleared all the same.
+            RuntimeError: The stage does not stop. Its credentials are cleared all the same; the peer
+                stays recorded, so that another unpairing stops the stage.
         """
+        stopped = False
         try:
             ProcessAdvisorEngine(root, lambda: None).unload()
+            stopped = True
         finally:
             for name in LINK_FILES:
                 (root / name).unlink(missing_ok=True)
             state = AdvisorState.read(root)
             state.forget_setup()
-            state.peer, state.peer_node, state.link = "", "", ""
+            if stopped:
+                state.peer, state.peer_node, state.link = "", "", ""
             state.write(root)
