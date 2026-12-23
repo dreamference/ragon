@@ -1234,3 +1234,56 @@ fn the_shared_rrule_vectors_match_the_runner() {
         "a listed vector now matches: take it off the list"
     );
 }
+
+/// One turn of a chat has one answerer: the heartbeat's run or a person's client, whoever claims it
+/// first (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+#[test]
+fn a_turn_is_claimed_by_the_run_or_by_a_person_never_by_both() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let fresh = |id: &str| {
+        let run = RunRecord::starting(id, "beat", 1, 1, None);
+        store.save_run(&run).unwrap();
+        run
+    };
+
+    // The person first: the run is refused, and no older copy of its record undoes that.
+    let mut run = fresh("run-1");
+    assert!(store.claim_turn_for_person("beat", "run-1", "t1").unwrap());
+    assert!(store.claim_turn_for_person("beat", "run-1", "t1").unwrap(), "a second tab");
+    run.state = RunState::Running;
+    store.save_run(&run).unwrap();
+    assert!(!store.claim_turn(&mut run, "t1").unwrap());
+    assert_eq!(run.turn_id, None);
+    let saved = store.load_run("beat", "run-1").unwrap();
+    assert_eq!((saved.turn_id, saved.state), (None, RunState::Running));
+    assert_eq!(saved.person_turns, ["t1"]);
+    // Another turn is still the run's to claim.
+    assert!(store.claim_turn(&mut run, "t2").unwrap());
+
+    // The run first: the person is refused, also after an older copy was saved.
+    let (mut run, older) = (fresh("run-2"), fresh("run-2"));
+    assert!(store.claim_turn(&mut run, "t1").unwrap());
+    store.save_run(&older).unwrap();
+    assert!(!store.claim_turn_for_person("beat", "run-2", "t1").unwrap());
+    assert!(store.claim_turn_for_person("beat", "run-2", "t9").unwrap());
+    assert_eq!(store.load_run("beat", "run-2").unwrap().turn_id.as_deref(), Some("t1"));
+
+    // Both at the same moment.
+    for n in 0..50 {
+        let id = format!("race-{n}");
+        let mut run = fresh(&id);
+        let start = std::sync::Barrier::new(2);
+        let (person, heartbeat) = std::thread::scope(|scope| {
+            let person = scope.spawn(|| {
+                start.wait();
+                store.claim_turn_for_person("beat", &id, "t1").unwrap()
+            });
+            start.wait();
+            let heartbeat = store.claim_turn(&mut run, "t1").unwrap();
+            (person.join().unwrap(), heartbeat)
+        });
+        assert!(person != heartbeat, "{id}: person {person}, heartbeat {heartbeat}");
+    }
+}
