@@ -1324,7 +1324,13 @@ class AdminRunner:
             node_id = NodeIdentity.read()
             resolved["node.list"] = [node_id] if node_id else []
         cls._apply_update_power_lists(action, lists, resolved)
-        if lists is None and action in (AUDIT_SEARCH, PLACEMENT_SET):
+        if lists is None and action in (
+            AUDIT_SEARCH,
+            PLACEMENT_SET,
+            METRICS_HISTORY,
+            FLEET_TAG_SET,
+            FLEET_TAG_REMOVE,
+        ):
             resolved["node.list"] = AdminLocalReads.known_node_ids()
             if action == PLACEMENT_SET:
                 resolved.setdefault(

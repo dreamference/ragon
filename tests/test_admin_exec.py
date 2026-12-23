@@ -731,6 +731,29 @@ def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_pat
     assert AdminRunner._read_bridges() == dict.fromkeys(summary["fields"]["bridges"], False)
 
 
+def test_tags_and_history_know_the_fleet_without_a_list_from_the_caller():
+    """The web server sends an action's inputs alone, so the runner brings the nodes itself."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    node = {"node": NodeIdentity.ensure()}
+    for action, inputs, field in (
+        ("fleet.tag.set", {**node, "tag": "canary"}, ("tags", ["canary"])),
+        ("fleet.tag.remove", {**node, "tag": "canary"}, ("tags", [])),
+        ("metrics.history", {**node, "period": "24h"}, ("series", [])),
+    ):
+        answer = AdminRunner.run(
+            {"action": action, "inputs": inputs}, platform="linux", airgapped=False
+        )
+        assert answer["ok"] is True, answer
+        assert answer["fields"][field[0]] == field[1]
+        stranger = AdminRunner.run(
+            {"action": action, "inputs": {**inputs, "node": "another-fleet"}},
+            platform="linux",
+            airgapped=False,
+        )
+        assert stranger["refused"] == "inputs", stranger
+
+
 def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
     from dreamference.hardware.hardware_manager import HardwareManager
     from dreamference.node.node_identity import NodeIdentity
