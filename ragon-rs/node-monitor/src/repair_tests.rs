@@ -742,13 +742,18 @@ fn a_cut_off_write_keeps_the_ledger_usable() {
     fake.ask(&ledger, Caller::NodeMonitor, ServiceKey::Web, "a");
     let new = std::fs::read(&file).unwrap();
     let both = format!("{} {}\n", &old_mark[..16], &mark()[..16]);
-    for (text, tries) in [(old, 0), (new, 1)] {
+    for (text, other, tries) in [(&old, &new, 0), (&new, &old, 1)] {
         std::fs::write(&file, text).unwrap();
         std::fs::write(&lock, &both).unwrap();
         let record = ledger.view().unwrap();
         assert_eq!(record.open(ServiceKey::Web).unwrap().attempts.len(), tries);
         ledger.observe(T0 + 16, &fake).unwrap();
-        assert_ne!(mark(), both, "the next write settles it");
+        // The next round settles it: the other one is not the true one any more.
+        let kept = std::fs::read(&file).unwrap();
+        std::fs::write(&file, other).unwrap();
+        assert!(ledger.observe(T0 + 17, &fake).is_err());
+        std::fs::write(&file, kept).unwrap();
+        ledger.observe(T0 + 17, &fake).unwrap();
     }
     // The very first write: there is a mark and no ledger yet.
     std::fs::remove_file(&file).unwrap();
