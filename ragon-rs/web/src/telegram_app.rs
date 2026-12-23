@@ -153,19 +153,30 @@ pub fn check_launch(init_data: &str, bot_token: &str, paired: &[i64], now: u64) 
 /// ([`home_account`]): the legacy list is not read, and a home whose account is unknown admits
 /// no one (AUTH §14.1).
 pub fn bot(codex_home: &Path) -> Option<(String, Vec<i64>)> {
-    let node_dir = std::env::var_os(crate::node_sidecars::NODE_DIR_VAR).filter(|dir| !dir.is_empty()).map(PathBuf::from);
-    bot_in(codex_home, node_dir.as_deref())
+    bot_in(codex_home, telegram_node_dir().as_deref(), std::env::home_dir().as_deref())
+}
+
+/// The node root whose supervisor owns Telegram.
+pub(crate) fn telegram_node_dir() -> Option<PathBuf> {
+    crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR))
+        .or_else(|| {
+            cfg!(windows).then(|| {
+                std::env::var_os("PROGRAMDATA").filter(|dir| !dir.is_empty())
+                    .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+                    .join("Ragon")
+            })
+        })
 }
 
 /// [`bot`] with the supervised node's folder given: there `ragon chat telegram setup` and Admin's
 /// `chat.telegram.setup` keep `telegram.json` in `<node dir>/bridge-telegram/`, not in the codex home.
-fn bot_in(codex_home: &Path, node_dir: Option<&Path>) -> Option<(String, Vec<i64>)> {
+fn bot_in(codex_home: &Path, node_dir: Option<&Path>, user_home: Option<&Path>) -> Option<(String, Vec<i64>)> {
     let supervised_chat = node_dir.map(|dir| dir.join("bridge-telegram")).filter(|dir| dir.join("telegram.json").is_file());
     let supervised = supervised_chat.is_some();
     let chat = supervised_chat.unwrap_or_else(|| codex_home.join("chat"));
     let text = std::fs::read_to_string(chat.join("telegram.json")).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
-    let token = bot_token(&value, &chat, node_dir, supervised)?;
+    let token = bot_token(&value, &chat, node_dir, user_home, supervised)?;
     if accounts_on(&chat) {
         return Some((token, home_account(codex_home).map(|owner| bound_telegram_users(&chat, &owner)).unwrap_or_default()));
     }
@@ -173,21 +184,35 @@ fn bot_in(codex_home: &Path, node_dir: Option<&Path>) -> Option<(String, Vec<i64
     Some((token, users))
 }
 
-/// The bot token: the secret store (`<chat>/secrets/telegram-bot-token`, then the node's
-/// `<node dir>/secrets/telegram-bot-token`), where `ragon chat telegram setup` under a supervisor
-/// and Admin's `chat.telegram.setup` keep it, and otherwise the inline `"token"` of `telegram.json`.
-/// A supervised node's bridge folder never falls back to the inline token (as
-/// `TelegramConfig::load_supervised`): once its secret is removed, a stale legacy token is not a bot.
-fn bot_token(value: &Value, chat: &Path, node_dir: Option<&Path>, supervised: bool) -> Option<String> {
-    let secret = |dir: &Path| {
+/// Find the token in the same stores and order as the Telegram sidecar.
+fn secret_token(chat: &Path, node_dir: Option<&Path>, user_home: Option<&Path>) -> Option<String> {
+    let store = |dir: &Path| {
         std::fs::read_to_string(dir.join("secrets").join("telegram-bot-token"))
             .ok()
             .map(|raw| raw.trim().to_string())
             .filter(|token| token.contains(':') && !token.chars().any(char::is_whitespace))
     };
-    secret(chat)
-        .or_else(|| node_dir.and_then(secret))
+    store(chat).or_else(|| {
+        node_dir.into_iter().chain(user_home).find_map(|root| {
+            store(root).or_else(|| store(&root.join(".config").join("dreamference")))
+        })
+    })
+}
+
+fn bot_token(
+    value: &Value, chat: &Path, node_dir: Option<&Path>, user_home: Option<&Path>, supervised: bool,
+) -> Option<String> {
+    secret_token(chat, node_dir, user_home)
         .or_else(|| value.get("token").filter(|_| !supervised).and_then(Value::as_str).filter(|token| !token.is_empty()).map(str::to_string))
+}
+
+/// Whether the native dashboard's supervised Telegram sidecar is configured and running.
+pub(crate) fn supervised_running(user_home: &Path) -> bool {
+    const ID: &str = "bridge-telegram";
+    telegram_node_dir().is_some_and(|node| {
+        crate::node_sidecars::find(&node, ID).is_some_and(|sidecar| sidecar.running())
+            && secret_token(&node.join(ID), Some(&node), Some(user_home)).is_some()
+    })
 }
 
 fn bindings_of(chat: &Path) -> serde_json::Map<String, Value> {
@@ -791,16 +816,16 @@ mod tests {
         std::fs::write(node.join("bridge-telegram").join("telegram.json"), r#"{"token":"1:stale","users":[5]}"#).unwrap();
         // The secret store wins while it holds the token...
         std::fs::write(node.join("secrets").join("telegram-bot-token"), "9:node\n").unwrap();
-        assert_eq!(bot_in(&home, Some(&node)), Some(("9:node".to_string(), vec![5])));
+        assert_eq!(bot_in(&home, Some(&node), None), Some(("9:node".to_string(), vec![5])));
         // ...and once it is removed the legacy inline token does not keep the bot alive.
         std::fs::remove_file(node.join("secrets").join("telegram-bot-token")).unwrap();
-        assert_eq!(bot_in(&home, Some(&node)), None);
+        assert_eq!(bot_in(&home, Some(&node), None), None);
         // An unsupervised home keeps the legacy inline token.
-        assert_eq!(bot_in(&home, None), None);
+        assert_eq!(bot_in(&home, None, None), None);
         let chat = home.join("chat");
         std::fs::create_dir_all(&chat).unwrap();
         std::fs::write(chat.join("telegram.json"), r#"{"token":"2:legacy","users":[6]}"#).unwrap();
-        assert_eq!(bot_in(&home, None), Some(("2:legacy".to_string(), vec![6])));
+        assert_eq!(bot_in(&home, None, None), Some(("2:legacy".to_string(), vec![6])));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -834,8 +859,8 @@ mod tests {
         std::fs::create_dir_all(node.join("secrets")).unwrap();
         std::fs::write(node.join("secrets").join("telegram-bot-token"), "8:node\n").unwrap();
         let value: Value = serde_json::from_str(r#"{"consented":1}"#).unwrap();
-        assert_eq!(bot_token(&value, &chat, Some(&node), false), Some("8:node".to_string()));
-        assert_eq!(bot_token(&value, &chat, None, false), None);
+        assert_eq!(bot_token(&value, &chat, Some(&node), None, false), Some("8:node".to_string()));
+        assert_eq!(bot_token(&value, &chat, None, None, false), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 

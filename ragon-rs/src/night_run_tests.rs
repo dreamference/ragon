@@ -334,3 +334,64 @@ fn judge_reply_byte_limit_applies_without_a_content_length() {
         assert_eq!(reply.as_deref().and_then(ratings), expected, "body size {size}");
     }
 }
+
+/// A model server that lists `served` (behind an adapter of it) in a body of `listing_size` bytes,
+/// framed by connection close, then rates two solutions. Returns the model each rating was asked of.
+fn model_server_stub(listing_size: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
+            let reply = if request.starts_with("GET /v1/models ") {
+                let listing = r#"{"data":[{"id":"adapter","parent":"served"},{"id":"served"}]}"#;
+                format!("{listing}{}", " ".repeat(listing_size - listing.len()))
+            } else if request.starts_with("POST /v1/chat/completions ") {
+                let sent: Value = serde_json::from_slice(&sent).unwrap();
+                asked.push(sent["model"].as_str().unwrap_or_default().to_string());
+                r#"{"choices":[{"message":{"content":"RATING_A: 3\nRATING_B: 8"}}]}"#.to_string()
+            } else {
+                return asked;
+            };
+            // A reader that stops at its limit closes the connection early.
+            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}");
+        }
+    });
+    (host, handle)
+}
+
+#[test]
+fn a_model_list_over_the_byte_limit_gives_no_judge() {
+    use std::io::Write as _;
+    let limit = 1024 * 1024;
+    let logs = scratch("model-list-limit");
+    for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
+        let (host, handle) = model_server_stub(size);
+        let judge = server_judge(&host, &logs);
+        assert_eq!(judge.is_some(), expected.is_some(), "model list of {size} bytes");
+        assert_eq!(judge.and_then(|judge| judge("issue", "a", "b")), expected, "model list of {size} bytes");
+        let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
+        stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
+        let asked = handle.join().unwrap();
+        assert_eq!(asked, expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>());
+    }
+    std::fs::remove_dir_all(logs).unwrap();
+}

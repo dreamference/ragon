@@ -51,6 +51,8 @@ class Suite:
     # run, and are counted, against the fixture upstreams.
     allowed_skips: tuple[str, ...] = ()
     explicit_only: bool = False
+    # Submodules whose files the suite reads; the workflow fetches each of them.
+    submodules: tuple[str, ...] = ()
 
 
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
@@ -94,6 +96,12 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite(
+        "admin-member-job",
+        ("tests/test_admin_member_job_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
         "admin-signin-page",
         ("tests/test_admin_signin_page_browser.py",),
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
@@ -110,8 +118,15 @@ SUITES: tuple[Suite, ...] = (
         ("tests/test_admin_developer_browser.py",),
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
+        submodules=("codex",),
     ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
+    Suite(
+        "forge-signin-browser",
+        ("tests/test_forge_signin_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1", "RAGON_FORGE_CONTAINER_TESTS": "1"},
+    ),
     Suite(
         "refine-exec",
         ("tests/test_ragon_refine_exec.py",),
@@ -180,6 +195,10 @@ def unarmed(suite: Suite, environ: dict[str, str]) -> list[str]:
     return missing
 
 
+def unfetched(suite: Suite, root: Path) -> list[str]:
+    """The submodules the suite reads that this checkout does not hold (an empty folder, or none)."""
+    return [name for name in suite.submodules if not any(root.glob(f"{name}/*"))]
+
 def junit_counts(path: Path, allowed: tuple[str, ...] = ()) -> tuple[int, int, int]:
     """(tests, skipped, failed+errors) of a pytest junit file; skips whose message contains an `allowed` text are not counted."""
     root = ET.parse(path).getroot()
@@ -244,6 +263,8 @@ def run(suite: Suite, environ: dict[str, str]) -> str | None:
     missing = unarmed(suite, environ)
     if missing:
         return verdict(suite, missing, None, None)
+    if absent := unfetched(suite, ROOT):
+        return f"submodule not fetched: {', '.join(absent)} (git submodule update --init --depth 1 NAME)"
     wrong = identity_error(suite, environ)
     if wrong:
         return wrong

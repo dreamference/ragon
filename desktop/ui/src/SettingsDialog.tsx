@@ -976,7 +976,7 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
       {removedProjects && removedProjects.length > 0 ? (
         <>
           <h3>Removed projects</h3>
-          <table className="shortcut-table archived">
+          <div className="setting-rows table-card"><table className="shortcut-table archived">
             <tbody>
               {removedProjects.map((project) => (
                 <tr key={project.id}>
@@ -986,12 +986,12 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         </>
       ) : null}
       <h3>Archived chats</h3>
-      {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <p className="empty small">No archived chats.</p> : (
-        <table className="shortcut-table archived">
+      {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <div className="setting-rows table-card"><p className="empty small">No archived chats.</p></div> : (
+        <div className="setting-rows table-card"><table className="shortcut-table archived">
           <tbody>
             {threads.map((thread) => (
               <tr key={thread.id}>
@@ -1001,7 +1001,7 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </>
   );
@@ -1131,7 +1131,7 @@ function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemor
       {bridge.memoryFiles.available() ? <MemoryFiles notice={notice} /> : null}
       <SettingCard>
         <SettingRow title="Delete the memories" note={status ? `${status.v2ConsolidatedThreads} chat${status.v2ConsolidatedThreads === 1 ? "" : "s"} remembered${status.v2Ready ? "" : "; the memories are still being made"}.` : undefined}>
-          <button className="danger-button" onClick={() => window.confirm("Delete everything the agent remembers? This cannot be undone.") && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}>Delete the memories</button>
+          <button className="danger-button" aria-label="Delete the memories" onClick={() => window.confirm("Delete everything the agent remembers? This cannot be undone.") && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}><Icon name="trash" size={14} />Delete</button>
         </SettingRow>
       </SettingCard>
     </>

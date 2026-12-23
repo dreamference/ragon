@@ -441,6 +441,8 @@
 /sidecars/voice/service.cpp                     @dreamference/web
 /sidecars/voice/vcpkg.json                      @dreamference/web
 /dreamference/web_canvas.py                     @dreamference/web
+/dreamference/toml_reader.py                    @dreamference/agent
+/tests/test_toml_reader.py                      @dreamference/agent
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
@@ -790,6 +792,7 @@
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
 /ragon-rs/src/mac_engine.rs                     @dreamference/nodes
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes
+/ragon-rs/vectors/toml-1-1.json                  @dreamference/agent
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
 /ragon-rs/vectors/model-sync-folders.json        @dreamference/nodes
@@ -1176,8 +1179,12 @@
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_support_bundle_browser.py  @dreamference/quality
 /tests/admin_bundle_driver.js  @dreamference/quality
+/tests/test_admin_member_job_browser.py  @dreamference/quality
+/tests/admin_member_job_driver.js  @dreamference/quality
 /tests/test_admin_developer_browser.py  @dreamference/quality
 /tests/admin_developer_driver.js  @dreamference/quality
+/tests/test_forge_signin_browser.py  @dreamference/quality
+/tests/forge_signin_driver.js  @dreamference/quality
 /tests/test_accounts_signin_company_browser.py  @dreamference/nodes @dreamference/security
 /tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_hooks_rehearsal_helpers.py       @dreamference/quality
@@ -1238,6 +1245,7 @@
 /tests/fixtures/first_run/                       @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/tests/coverage/rust/                       @dreamference/quality
 /tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/nodes @dreamference/security
 /tests/accounts_page_flows_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web

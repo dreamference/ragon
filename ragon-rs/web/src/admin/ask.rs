@@ -2069,6 +2069,17 @@ fn value_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Words that carry no fact: `stated_facts` skips them on both sides, so "the forge has no role here" is
+/// stated by "this forge has no role here".
+const PLAIN_WORDS: &[&str] = &["the", "a", "an", "of", "is", "are", "its", "this", "it", "to", "and", "that", "there"];
+
+/// The words of a text that can state a fact.
+fn fact_words(text: &str) -> Vec<String> {
+    let mut words = value_words(text);
+    words.retain(|word| !PLAIN_WORDS.contains(&word.as_str()));
+    words
+}
+
 /// How many other words may stand between two words of a stated value.
 const STATED_GAP: usize = 4;
 
@@ -2096,9 +2107,10 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// answer that gives the version or the GPU's state cites where it was read even when the model listed
 /// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
-/// value of one word without a digit is too plain to count as stated. An answer that names another node and
-/// not the one in view says nothing of the node in view where the two have the same value (#985).
-fn stated_facts<'a>(question: &'a Question, answer: &str, said: &[String]) -> Vec<&'a Fact> {
+/// value of one word without a digit is too plain to count as stated, and `PLAIN_WORDS` count on neither
+/// side. An answer that names another node and not the one in view says nothing of the node in view where the two have the same value (#985).
+fn stated_facts<'a>(question: &'a Question, answer: &str) -> Vec<&'a Fact> {
+    let said = fact_words(answer);
     let words = scope_words(answer);
     let named: Vec<&str> = names_in(&question.fleet, &words).collect();
     let here = named.contains(&question.node.as_str()) || words.windows(2).any(|pair| pair[0] == "this" && pair[1] == "node");
@@ -2112,8 +2124,8 @@ fn stated_facts<'a>(question: &'a Question, answer: &str, said: &[String]) -> Ve
         .iter()
         .filter(|fact| fact.node.as_deref().is_none_or(|node| node == question.node))
         .filter(|fact| {
-            let words = value_words(&fact.value);
-            (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(said, &words)
+            let words = fact_words(&fact.value);
+            (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(&said, &words)
         })
         .filter(|fact| !said_of_another(fact))
         .collect()
@@ -2369,7 +2381,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let mut citations = Vec::new();
     for fact in object.get("cite").and_then(Value::as_array).into_iter().flatten()
         .filter_map(Value::as_str).filter_map(|id| cited_fact(question, id))
-        .chain(stated_facts(question, &answer, &said))
+        .chain(stated_facts(question, &answer))
     {
         add_read_citation(&mut citations, question, &scope, &said, fact);
     }
@@ -4487,6 +4499,23 @@ mod tests {
             let out = checked(reference, &catalogue, &q, raw);
             assert_eq!(ids(&out), Vec::<(String, String)>::new(), "{raw}");
         }
+    }
+
+    /// Ask conformance rows 13 and 87: the model words a fact with its own articles.
+    #[test]
+    fn an_answer_with_other_plain_words_still_states_the_fact() {
+        let states_it = |value: &str, answer: &str| states(&fact_words(answer), &fact_words(value));
+        assert!(states_it("the forge has no role here", "This forge has no role here."));
+        assert!(!states_it("the forge has no role here", "This forge has a mirror here."));
+        assert!(states_it("0 sessions", "There are 0 sessions in use."));
+        assert!(!states_it("0 sessions", "There are 0 problems and 3 sessions."));
+
+        let mut q = question("dashboard", "What does the forge do here?");
+        let fact = q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref().is_none_or(|node| node == q.node)).unwrap();
+        fact.value = "the forge has no role here".into();
+        let cited = |answer: &str| checked_object(reference(), &catalogue(), &q, json!({"answer": answer})).body["citations"].clone();
+        assert_eq!(cited("This forge has no role here.")[0]["id"], "fact.dashboard.problems");
+        assert_eq!(cited("This forge has a mirror here."), json!([]));
     }
 
     #[test]

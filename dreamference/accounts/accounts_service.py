@@ -13,13 +13,13 @@ import json
 import shutil
 import subprocess
 import sys
-import tomllib
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.accounts.accounts_enterprise_flow import CALLBACK_PATH
 from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
 from dreamference.accounts.accounts_error import AccountsError
@@ -57,10 +57,10 @@ class AccountsService:
     def shared_throttle_enabled(cls, path: Path | None = None) -> bool:
         """Reads the default-off password throttle switch from the primary operator's config."""
         try:
-            settings = tomllib.loads(
+            settings = toml_reader.loads(
                 (path or ConfigPathResolver.user_path()).read_text(encoding="utf-8-sig")
             )
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        except (OSError, UnicodeError, toml_reader.TOMLDecodeError):
             return False
         accounts = settings.get("accounts")
         return isinstance(accounts, dict) and accounts.get("shared_throttle") is True

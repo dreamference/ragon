@@ -22,13 +22,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from dreamference import __version__
+from dreamference import __version__, toml_reader
 from dreamference.hardware.gpu_platform import current_platform
 from dreamference.hardware.support_bundle_error import SupportBundleError
 
@@ -378,7 +377,7 @@ class SupportBundle:
         redactor: LogRedactor | None = None,
         extra_secrets: Sequence[str] = (),
     ) -> tuple[str, int]:
-        """Parse TOML with `tomllib`, scrub secret keys/tables structurally, and re-emit TOML.
+        """Parse TOML, scrub secret keys/tables structurally, and re-emit TOML.
 
         Unparseable input is replaced with a single `[secret]` line so partial or broken TOML
         never leaks unparsed values.
@@ -402,7 +401,7 @@ class SupportBundle:
                 f"{SECRET_MARKER}\n", 0, is_toml=True, redactor=active, extra_secrets=extra_secrets
             )
         try:
-            parsed = tomllib.loads(text)
+            parsed = toml_reader.loads(text)
             scrubbed_tree, count = cls._scrub_structured_mapping(
                 tuple(parsed.items()),
                 under_secret=False,
@@ -412,7 +411,7 @@ class SupportBundle:
                 preserve_tables=True,
             )
             rendered = cls._dump_toml(scrubbed_tree)
-        except (tomllib.TOMLDecodeError, RecursionError, ValueError):
+        except (toml_reader.TOMLDecodeError, RecursionError, ValueError):
             return cls._finalize_grammar_text(
                 f"{SECRET_MARKER}\n", 1, is_toml=True, redactor=active, extra_secrets=extra_secrets
             )
@@ -1579,7 +1578,7 @@ class SupportBundle:
             return
         if lower_name.endswith(TOML_SUFFIX):
             try:
-                parsed_toml = tomllib.loads(text)
+                parsed_toml = toml_reader.loads(text)
                 _, pending = cls._scrub_structured_mapping(
                     tuple(parsed_toml.items()),
                     under_secret=False,
@@ -1588,7 +1587,7 @@ class SupportBundle:
                     depth=0,
                     preserve_tables=True,
                 )
-            except (tomllib.TOMLDecodeError, RecursionError, ValueError) as exc:
+            except (toml_reader.TOMLDecodeError, RecursionError, ValueError) as exc:
                 raise SupportBundleError("TOML bundle member failed grammar verification.") from exc
             if pending > 0:
                 raise SupportBundleError("Secret survived in TOML bundle member.")

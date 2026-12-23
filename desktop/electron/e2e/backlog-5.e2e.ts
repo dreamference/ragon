@@ -73,7 +73,7 @@ test("B5: Scheduled shows Night Shift timer changes from real ragon-admin", asyn
     // On Linux Scheduled reads `ragon-admin night status --json`; other systems say there is no timer (night.ts).
     // A timer that is on is told by Run now's tooltip, without a line of its own.
     if (process.platform === "linux") {
-      await expect(view.getByRole("button", { name: "Run now", exact: true })).toHaveAttribute("title", /Night Shift is on: it works through the queue every night, 01:00-07:00\.$/);
+      await expect(page.getByRole("navigation", { name: "Scheduled sidebar" }).getByRole("button", { name: "Run now", exact: true })).toHaveAttribute("title", /Night Shift is on: it works through the queue every night, 01:00-07:00\.$/);
       await expect(view.getByRole("status")).toHaveCount(0);
     } else {
       await expect(view.getByRole("status")).toHaveText("Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.");

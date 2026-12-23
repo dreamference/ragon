@@ -13,11 +13,11 @@ config names the repository; merging a pull request stays open to anyone with wr
 
 import os
 import time
-import tomllib
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import ADMIN, OWNER, ForgeSettings
@@ -51,8 +51,8 @@ class ForgePhone:
             empty when it names none or cannot be read.
         """
         try:
-            data = tomllib.loads(ForgeSettings.config_path().read_text())
-        except (OSError, tomllib.TOMLDecodeError):
+            data = toml_reader.loads(ForgeSettings.config_path().read_text())
+        except (OSError, toml_reader.TOMLDecodeError):
             return set()
         table = data.get("chat_repos")
         names = table.get("allow_main") if isinstance(table, dict) else None

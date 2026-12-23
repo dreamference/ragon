@@ -23,17 +23,20 @@
 .start-row .chip { cursor: pointer; border: none; gap: 6px; height: 28px; padding: 0 8px; background: none; color: var(--faint); font-size: 13px; }
 .start-row .chip:hover, .start-row .chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .start-row .project-menu { width: 260px; }
-.start-row .project-menu input[type="search"] { margin: 0 0 4px; width: 100%; height: 28px; padding: 4px 8px; font-size: 13px; box-sizing: border-box; }
-.start-row .project-menu .empty { margin: 4px 0; padding: 8px; border: solid var(--line); border-width: 1px 0; font-size: 13px; }
+.menu-search { display: flex; align-items: center; gap: 8px; min-height: 29px; margin: 0 -4px 4px; padding: 0 12px 4px; border-bottom: 1px solid var(--line); color: var(--faint); }
+.menu-search input[type="search"], .menu-search input[type="search"]:focus-visible { flex: 1; min-width: 0; height: 19px; padding: 0; border: none; background: none; box-shadow: none; font-size: 13px; color: var(--text); }
+.start-row .project-menu .empty { margin: 0 0 4px; padding: 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .start-row .location-menu { max-height: min(420px, 60vh); overflow-y: auto; }
 .start-row .location-menu > button { flex: none; }
 .start-row .location-menu .picker-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .start-row .location-menu .empty { margin: 4px 0 0; padding: 8px; border-top: 1px solid var(--line); font-size: 13px; }
-.start-note { color: var(--muted); font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; }
+.start-note { color: var(--muted); font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
 .add-menu { width: 260px; }
 .model-menu { width: 255px; }
 /* Wide enough for each choice's line on one row: 43px a row. */
-.permission-menu { width: 420px; }
+.permission-menu { width: 390px; }
+.permission-head { display: flex; align-items: center; justify-content: space-between; }
+.permission-menu .permission-head .link-button { min-height: 0; padding: 4px 8px; font-size: 13px; line-height: 18px; text-decoration: underline; }
 .permission-menu > button[role="menuitemradio"] { min-height: 43px; }
 @container thread (max-width: 640px) { .permission-menu { width: 300px; } }
 .permission-chip { cursor: pointer; border: none; gap: 6px; background: none; font-size: 14px; }

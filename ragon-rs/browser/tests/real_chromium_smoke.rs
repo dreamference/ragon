@@ -130,6 +130,27 @@ fn serve_one(mut stream: TcpStream, pages: &PageFn, log: &Mutex<Vec<Logged>>) ->
     stream.flush()
 }
 
+/// The last chat message the server got is `text`; unless `exact`, a space may be a no-break one.
+fn assert_payload(server: &Fixture, text: &str, exact: bool, case: &str) {
+    let requests = server.requests();
+    let path = &requests.iter().rfind(|r| r.path.starts_with("/chat-payload/")).unwrap().path;
+    let mut bytes = Vec::new();
+    let mut rest = path["/chat-payload/".len()..].as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(&tail[..2]).unwrap();
+            bytes.push(u8::from_str_radix(hex, 16).unwrap());
+            rest = &tail[2..];
+        } else {
+            bytes.push(byte);
+            rest = tail;
+        }
+    }
+    let sent = String::from_utf8(bytes).unwrap();
+    assert_eq!(sent.contains('\u{a0}'), !exact, "{case}: {sent:?}");
+    assert_eq!(sent.replace('\u{a0}', " "), text, "{case}");
+}
+
 fn html(body: String) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
     Some(("text/html; charset=utf-8".to_owned(), Vec::new(), body.into_bytes()))
 }
@@ -205,12 +226,23 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
              onkeydown=\"if(event.key==='Enter')fetch('/chat-sent')\">other draft</textarea>\
              <textarea id=\"box\" aria-label=\"Message\">hi team</textarea>{CHAT_SCRIPT}"
         )),
-        "/chat-rich" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
+        "/chat-rich" | "/chat-prewrap" | "/chat-plaintext-only" | "/chat-splits-lines" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
         | "/chat-rewrites-rich" | "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites"
         | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
         | "/chat-unsupported" => {
             let editor = match path {
                 "/chat-exact-area" | "/chat-rewrites-area" => "<textarea id=box aria-label=Message></textarea>",
+                "/chat-prewrap" => "<div id=box role=textbox aria-label=Message contenteditable style='white-space:pre-wrap'></div>",
+                "/chat-plaintext-only" => "<div id=box role=textbox aria-label=Message contenteditable=plaintext-only></div>",
+                // Keeps one paragraph in the box, as chat editors do, so that Chromium splits it
+                // for each line of one insertion.
+                "/chat-splits-lines" => "<div id=box role=textbox aria-label=Message contenteditable></div>\
+                     <script>document.getElementById('box').addEventListener('beforeinput', e => {
+                         const box = e.currentTarget;
+                         if (e.inputType !== 'insertText' || box.querySelector('p')) return;
+                         box.innerHTML = '<p><br></p>';
+                         getSelection().collapse(box.firstChild, 0);
+                     });</script>",
                 "/chat-rewrites-input" => "<input id=box aria-label=Message>",
                 "/chat-empty-paragraph" => "<div id=box role=textbox aria-label=Message contenteditable><p><br></p></div>",
                 "/chat-empty-div" => "<div id=box role=textbox aria-label=Message contenteditable><div><br></div></div>",
@@ -828,6 +860,49 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         }
     }
 
+    // 8d-2. White space that Chromium lays out in its own way still goes out in one call after one
+    // approval. An editor that collapses white space holds a space as a no-break space.
+    for (page, text, exact) in [
+        ("/chat-rich", "one\n\ntwo", true),
+        ("/chat-rich", "one\n\n\ntwo", true),
+        ("/chat-rich", "\none", true),
+        ("/chat-rich", "end ", false),
+        ("/chat-rich", "a  b", false),
+        ("/chat-rich", "if x:\n    a    b\n\n  c   d", false),
+        ("/chat-splits-lines", "one\ntwo", true),
+        ("/chat-splits-lines", "one\n\ntwo", true),
+        ("/chat-splits-lines", "a  b", false),
+        ("/chat-prewrap", "one\ntwo", true),
+        ("/chat-prewrap", "a  b \n\n  c", true),
+        ("/chat-plaintext-only", "one\n\n  two", true),
+        ("/chat-exact-area", "a  b \n\n  c", true),
+    ] {
+        let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
+        let (reference, _) = client.find_control("Message");
+        let (asked, before) = (client.prompts.len(), payloads());
+        let result = client.call(
+            "browser_type",
+            json!({"ref": reference, "text": text, "submit": true}),
+        );
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page} {text:?}: {result}");
+        assert_eq!(result["isError"], false, "{page} {text:?}: {result}");
+        assert_eq!(payloads(), before + 1, "{page} {text:?}");
+        assert_payload(&main, text, exact, page);
+    }
+
+    // The same text also goes out in two steps.
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-rich")}));
+    let (reference, _) = client.find_control("Message");
+    let result = client.call("browser_type", json!({"ref": reference, "text": "c  d"}));
+    assert_eq!(result["isError"], false, "{result}");
+    let before = payloads();
+    let result = client.call("browser_press", enter.clone());
+    settle();
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(payloads(), before + 1);
+    assert_payload(&main, "c  d", false, "/chat-rich in two steps");
+
     // 8e. Markup editors keep working even if the page wraps the draft again after typing.
     for (page, draft, encoded) in [
         ("/chat-paragraph", "hi team", "hi%20team"),
@@ -903,9 +978,10 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
 
     // A number or multiple-email field submits the exact value shown for approval.
     let submissions = || main.count("GET", "/chat-native-sent");
-    for (page, initial, entered) in [
-        ("/chat-number", "7", "42"),
-        ("/chat-email", "one@example.test,two@example.test", "new@example.test,last@example.test"),
+    for (page, initial, typed, entered) in [
+        ("/chat-number", "7", "42", "42"),
+        ("/chat-email", "one@example.test,two@example.test", "new@example.test,last@example.test", "new@example.test,last@example.test"),
+        ("/chat-email", "one@example.test,two@example.test", " new@example.test, last@example.test ", "new@example.test,last@example.test"),
     ] {
         let url = format!("{main_origin}{page}");
         let _ = client.call("browser_open", json!({"url": url}));
@@ -923,7 +999,7 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
             let _ = client.call("browser_open", json!({"url": url}));
             let (reference, _) = client.find_control("Value");
             let (asked, before) = (client.prompts.len(), submissions());
-            let result = client.call("browser_type", json!({"ref": reference, "text": entered, "submit": true}));
+            let result = client.call("browser_type", json!({"ref": reference, "text": typed, "submit": true}));
             settle();
             assert_eq!(client.prompts.len(), asked + 1, "{page} type, rewrite={rewrite}: {result}");
             assert!(client.prompts[asked].contains(&format!("value={entered}")), "{page}");

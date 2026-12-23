@@ -28,11 +28,11 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
@@ -1308,7 +1308,9 @@ class NightShiftTaskRun:
         """Reads `[night]` from `dreamference.toml` as committed at the base (empty if absent)."""
         shown = SafeGit.run(["show", f"{base}:dreamference.toml"], worktree)
         try:
-            table = tomllib.loads(shown.stdout).get("night", {}) if shown.returncode == 0 else {}
-        except tomllib.TOMLDecodeError:
+            table = (
+                toml_reader.loads(shown.stdout).get("night", {}) if shown.returncode == 0 else {}
+            )
+        except toml_reader.TOMLDecodeError:
             return {}
         return table if isinstance(table, dict) else {}
