@@ -8,11 +8,11 @@
 .composer-actions :is(.chip, button.icon, button.steer) { height: 28px; }
 .composer-actions button.icon { justify-content: center; width: 28px; border-radius: 50%; }
 .composer-actions button.icon:not(:hover) { color: var(--faint); }
-.composer-actions select { border: none; background: none; font-size: 13px; color: var(--muted); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.composer-actions select { border: none; background-color: transparent; font-size: 13px; color: var(--muted); padding-block: 4px; padding-inline-start: 6px; border-radius: 6px; cursor: pointer; }
 .composer-run-location { position: relative; font-size: 13px; }
 .composer-run-location summary { cursor: pointer; color: var(--muted); padding: 4px 6px; }
 .composer-run-location .menu { top: auto; bottom: calc(100% + 6px); left: 0; min-width: max-content; }
-.composer-actions select:hover { background: var(--hover); color: var(--text); }
+.composer-actions select:hover { background-color: var(--hover); color: var(--text); }
 button.round { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 50%; }
 button.round.primary:disabled { opacity: 0.35; }
 button.stop { background: var(--text); border-color: var(--text); color: var(--canvas); }

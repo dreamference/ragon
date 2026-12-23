@@ -12,7 +12,7 @@
 .review-bar { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px 6px 14px; user-select: none; }
 html[data-host="electron"] .review-bar { padding-right: max(10px, calc(var(--window-controls) + 12px)); -webkit-app-region: drag; }
 html[data-host="electron"] .review-bar button, html[data-host="electron"] .review-bar select { -webkit-app-region: no-drag; }
-.review-bar select, .commit-choice { font-size: 12px; padding: 3px 6px; border-radius: var(--radius-sm); }
+.review-bar select, .commit-choice { font-size: 12px; padding-block: 3px; padding-inline-start: 6px; border-radius: var(--radius-sm); }
 .commit-choice { margin: 0 14px 6px; }
 .review-scopes { display: flex; gap: 2px; padding: 0 12px 8px; flex-wrap: wrap; }
 .review-scopes button { border: none; background: none; padding: 4px 10px; border-radius: var(--radius-pill); color: var(--muted); font-size: 13px; }

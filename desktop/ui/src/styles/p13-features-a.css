@@ -41,7 +41,7 @@
 .activity-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
 .chip-toggle { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--canvas); border-radius: var(--radius-pill); padding: 3px 10px; font-size: 12px; color: var(--muted); }
 .chip-toggle.on { background: var(--accent-soft); border-color: transparent; color: var(--text); }
-.activity-filters select { margin-left: auto; font-size: 12px; padding: 3px 6px; border-radius: var(--radius-sm); }
+.activity-filters select { margin-left: auto; font-size: 12px; padding-block: 3px; padding-inline-start: 6px; border-radius: var(--radius-sm); }
 .activity-list { overflow: auto; min-height: 120px; }
 .activity-day { position: sticky; top: 0; background: var(--raised); margin: 10px 0 2px; padding: 2px 0; }
 .activity-row { display: grid; grid-template-columns: 64px 18px 1fr minmax(80px, 30%); gap: 8px; align-items: center; width: 100%; text-align: left; border: none; background: none; padding: 5px 6px; border-radius: var(--radius-sm); font-size: 13px; color: var(--text); }

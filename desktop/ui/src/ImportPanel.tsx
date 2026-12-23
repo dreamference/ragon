@@ -89,7 +89,7 @@ export function ImportPanel(props: { client: RpcClient; listen: Listen; cwd: str
         </ul>
       )}
       <div className="buttons">
-        <button className="primary" disabled={running !== null || !(items ?? []).some((item) => ticked.has(itemKey(item)))} onClick={() => void start()}>{running ? "Importing…" : "Import the ticked items"}</button>
+        <button disabled={running !== null || !(items ?? []).some((item) => ticked.has(itemKey(item)))} onClick={() => void start()}>{running ? "Importing…" : "Import the ticked items"}</button>
         <button disabled={running !== null} onClick={detect}>Look again</button>
       </div>
       {results ? (
