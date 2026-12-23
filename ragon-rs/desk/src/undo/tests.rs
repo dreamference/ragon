@@ -838,6 +838,190 @@ fn task_draft_provenance_tracks_files_made_in_task() {
 }
 
 #[test]
+fn cli_undo_restores_the_edit_after_a_later_shell_command() {
+    let fx = Fixture::new();
+    let notes = fx.folder.join("notes.txt");
+    let snapshot = |tool, input| {
+        crate::snapshot::handle_with_env(
+            &serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": tool,
+                "tool_input": input,
+                "session_id": "task",
+                "cwd": fx.folder,
+            }),
+            Some(&fx.ragon_home),
+            Some(&fx.folder),
+            Some(&fx.user_home),
+            None,
+            None,
+            Limits::default(),
+        )
+        .expect("pre-tool snapshot")
+        .snapshot
+    };
+    fs::write(&notes, "before").unwrap();
+    let original = snapshot("apply_patch", serde_json::json!({}));
+    fs::write(&notes, "after").unwrap();
+    let edited = snapshot("Bash", serde_json::json!({"command": "cat notes.txt"}));
+    assert_ne!(original.tree, edited.tree);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "after");
+
+    let (code, json, error) = fx.cli(&["--json"]);
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "before");
+    let outcome: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(outcome["restored"]["id"], original.id);
+    assert_eq!(outcome["saved_present"]["tree"], edited.tree);
+    // Without a task the command line's second undo undoes the first, as its message says.
+    snapshot("Bash", serde_json::json!({"command": "cat notes.txt"}));
+    assert_eq!(fx.cli(&["--json"]).0, 0);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "after");
+}
+
+/// The window's "Undo this change", pressed again and again, with a shell command's snapshot of the
+/// unchanged folder after every change and between the presses.
+#[test]
+fn scoped_cli_undo_goes_one_change_further_back_each_time_then_refuses() {
+    let fx = Fixture::new();
+    let notes = fx.folder.join("notes.txt");
+    let store = fx.store();
+    let looked = || store.snapshot_if_changed(Some("task")).unwrap().snapshot.id;
+    let press = || {
+        let (code, out, error) = fx.cli(&["--latest-for-task", "task", "--json"]);
+        (code, out, error, fs::read_to_string(&notes).unwrap())
+    };
+    for text in ["one", "two", "three"] {
+        fs::write(&notes, text).unwrap();
+        store.snapshot(Some("task")).unwrap();
+        looked();
+    }
+
+    let (code, out, error, text) = press();
+    assert_eq!((code, text.as_str()), (0, "two"), "{error}");
+    let outcome: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(outcome["saved_present"]["stepped_to"], outcome["restored"]["id"]);
+    let undone = outcome["saved_present"]["id"].to_string();
+    looked();
+    assert_eq!(press().3, "one");
+    let records = store.list().unwrap();
+    for _ in 0..2 {
+        let (code, out, error, text) = press();
+        assert_eq!((code, text.as_str()), (1, "one"));
+        assert!(out.is_empty());
+        assert!(error.contains("There is no saved change to undo"), "{error}");
+    }
+    assert_eq!(store.list().unwrap(), records, "a refusal records nothing");
+
+    // Brought back by its number, the change can be undone again.
+    assert_eq!(fx.cli(&["--change", &undone]).0, 0);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "three");
+    assert_eq!(press().3, "one", "back to what was there before it was brought back");
+    assert_eq!(fx.cli(&["--change", &undone]).0, 0);
+
+    // A new change after an undo is the first one undone.
+    store.snapshot(Some("task")).unwrap();
+    fs::write(&notes, "four").unwrap();
+    assert_eq!(press().3, "three");
+}
+
+#[test]
+fn scoped_cli_undo_brings_a_whole_task_undo_back() {
+    let fx = Fixture::new();
+    let notes = fx.folder.join("notes.txt");
+    let store = fx.store();
+    for text in ["one", "two", "three"] {
+        fs::write(&notes, text).unwrap();
+        store.snapshot(Some("task")).unwrap();
+    }
+    assert_eq!(fx.cli(&["--task"]).0, 0);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "one");
+    for text in ["three", "two", "one"] {
+        assert_eq!(fx.cli(&["--latest-for-task", "task"]).0, 0);
+        assert_eq!(fs::read_to_string(&notes).unwrap(), text);
+    }
+    assert_eq!(fx.cli(&["--latest-for-task", "task"]).0, 1);
+}
+
+#[test]
+fn scoped_cli_undo_refuses_unchanged_history_and_other_tasks() {
+    let fx = Fixture::new();
+    let notes = fx.folder.join("notes.txt");
+    let store = fx.store();
+    fs::write(&notes, "original").unwrap();
+    store.snapshot(Some("first")).unwrap();
+    fs::write(&notes, "edited").unwrap();
+    store.snapshot(Some("current")).unwrap();
+
+    let records = store.list().unwrap();
+    let (code, out, error) = fx.cli(&["--latest-for-task", "first", "--json"]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(error.contains("Nothing to undo"), "{error}");
+
+    let (code, out, error) = fx.cli(&["--latest-for-task", "current", "--json"]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(error.contains("There is no saved change to undo"), "{error}");
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "edited");
+    assert_eq!(fx.store().list().unwrap(), records);
+}
+
+#[test]
+fn scoped_cli_undo_detects_empty_directory_changes_even_when_trees_match() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let archive = fx.folder.join("Archive");
+    fs::create_dir(&archive).unwrap();
+    let before = store.snapshot(Some("task")).unwrap().snapshot;
+    fs::remove_dir(&archive).unwrap();
+    let after = store.snapshot(Some("task")).unwrap().snapshot;
+    assert_eq!(before.tree, after.tree);
+
+    let (code, _, error) = fx.cli(&["--latest-for-task", "task", "--json"]);
+    assert_eq!(code, 0, "{error}");
+    assert!(archive.is_dir());
+}
+
+#[test]
+fn cli_undo_reports_when_only_an_unstored_file_differs() {
+    let fx = Fixture::new();
+    let archive = fx.folder.join("Archive");
+    fs::create_dir(&archive).unwrap();
+    let store = fx.store();
+    store.snapshot(Some("task")).unwrap();
+
+    let large = archive.join("recording.mp4");
+    fs::File::create(&large).unwrap().set_len(MAX_FILE_BYTES + 1).unwrap();
+    store.snapshot(Some("task")).unwrap();
+
+    let (code, out, error) = fx.cli(&["--latest-for-task", "task", "--json"]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty());
+    assert!(error.contains("There is no saved change to undo"), "{error}");
+    assert_eq!(fs::metadata(&large).unwrap().len(), MAX_FILE_BYTES + 1);
+}
+
+#[test]
+fn an_unstored_file_does_not_hide_an_older_change_from_undo() {
+    let fx = Fixture::new();
+    let notes = fx.folder.join("notes.txt");
+    let archive = fx.folder.join("Archive");
+    fs::create_dir(&archive).unwrap();
+    let store = fx.store();
+    fs::write(&notes, "before").unwrap();
+    store.snapshot(Some("task")).unwrap();
+    fs::write(&notes, "after").unwrap();
+    store.snapshot(Some("task")).unwrap();
+    let large = fs::File::create(archive.join("recording.mp4")).unwrap();
+    large.set_len(MAX_FILE_BYTES + 1).unwrap();
+
+    let (code, _, error) = fx.cli(&["--latest-for-task", "task"]);
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "before");
+}
+
+#[test]
 fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
     let fx = Fixture::new();
 
@@ -852,6 +1036,8 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
     assert_eq!(fx.cli(&["--change", "abc"]).0, 2);
     assert_eq!(fx.cli(&["--change", "1", "--task"]).0, 2);
     assert_eq!(fx.cli(&["--list", "--task"]).0, 2);
+    assert_eq!(fx.cli(&["--latest-for-task", "--json"]).0, 2);
+    assert_eq!(fx.cli(&["--latest-for-task", "t1", "--task"]).0, 2);
     assert_eq!(fx.cli(&["--help"]).0, 0);
 
     let store = fx.store();
@@ -1176,6 +1362,24 @@ fn reopen_selects_recovery_after_a_late_blob_read_error() {
     assert!(restored.saved_present.id > recovery.id);
     assert_eq!(fs::read(doc).unwrap(), b"present");
     assert_eq!(fs::read(draft).unwrap(), b"recover me");
+}
+
+#[test]
+fn a_failed_scoped_undo_is_not_recorded_as_a_step_back() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let doc = fx.folder.join("doc");
+    fs::write(&doc, b"old").unwrap();
+    let target = store.snapshot_at(Some("t"), None, 10).unwrap().snapshot;
+    let entries = git_store::read_snapshot_tree(store.store_dir(), target.id).unwrap();
+    let blob = &entries.values().next().unwrap().oid;
+    fs::remove_file(store.store_dir().join("objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    fs::write(&doc, b"present").unwrap();
+
+    assert!(store.undo_at(UndoTarget::LatestForTask("t".into()), 11).is_err());
+    let recovery = store.list().unwrap().pop().unwrap();
+    assert_eq!(recovery.kind, SnapshotKind::BeforeUndo);
+    assert_eq!(recovery.stepped_to, None, "the window would offer to bring back what was never undone");
 }
 
 #[test]
