@@ -235,6 +235,7 @@
 /scripts/amd_linux_release_check.ids            @dreamference/release
 /tests/test_amd_linux_ci.py                    @dreamference/release
 /tests/test_ci_path_selection.py               @dreamference/release
+/tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
@@ -1105,6 +1106,7 @@
 /scripts/required_ci_jobs.py                 @dreamference/release
 /tests/test_required_ci_jobs.py              @dreamference/release
 /scripts/release_check_suites.py              @dreamference/release
+/scripts/name_red_steps.py                    @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /.github/workflows/managed-browser.yml        @dreamference/quality @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release
