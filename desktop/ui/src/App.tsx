@@ -21,7 +21,7 @@ import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerV
 import { advisorLine } from "./advisor";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
-import { revertQuestion, underDirectory } from "./diff";
+import { changeDiff, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
@@ -4553,10 +4553,10 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
       const edited = files?.ask ? item.changes.filter((change) => change.kind.type !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
-          {made.map((change) => <MadeFile key={change.path} path={change.path} diff={change.diff} onOpen={() => files?.open(at(change.path), null)} />)}
+          {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={change.diff} />
+              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
                 {files && change.kind.type !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={13} /></button>
@@ -4568,7 +4568,7 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
                   </span>
                 ) : null}
               </summary>
-              <Diff text={change.diff} />
+              <Diff text={changeDiff(change)} />
             </details>
           ))}
         </div>
