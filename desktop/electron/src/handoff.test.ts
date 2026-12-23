@@ -12,7 +12,8 @@ const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 const write = (dir: string, name: string, data: string | Buffer) => fs.writeFileSync(path.join(dir, name), data);
 
 afterEach(() => {
-  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  // macOS can still be writing under .git when the test ends: try again instead of failing on it.
+  for (const root of cleanup.splice(0)) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function setup() {
