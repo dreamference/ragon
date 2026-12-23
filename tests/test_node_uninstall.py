@@ -33,7 +33,13 @@ STATE = Path("fixture-state")
 INSTALL = Path(".local/share/dreamference/ragon")
 NODE_ID = "00000000-0000-4000-8000-000000000001"
 INSTALL_CALLS = ["node id", "docs setup", "model download", "server start"]
-UNINSTALL_CALLS = ["night disable", "node disable", "server stop", "server remove"]
+UNINSTALL_CALLS = [
+    "node door --remove --yes",
+    "night disable",
+    "node disable",
+    "server stop",
+    "server remove",
+]
 ADMIN_SCRIPT = f"""#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FAKE_ADMIN_LOG"
