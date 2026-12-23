@@ -98,7 +98,7 @@ class Cluster:
         self.used = ""
         self.front = self.machine(PRIMARY, ClusterTls.directory(), "m")
         for node_id in (NODE, OTHER):
-            assert NodeCertificate.ensure(made[node_id].record) == ""
+            assert made[node_id].certify() == ""
         NodeCertificate.ensure_primary()
         monkeypatch.setattr(model_gate, "GATE_DIR", self.front.folder)
         monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: self.front.port))
