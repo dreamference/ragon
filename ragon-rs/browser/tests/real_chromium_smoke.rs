@@ -1137,6 +1137,7 @@ fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
         next_id: 0,
         answer: "deny".into(),
         prompts: Vec::new(),
+        before_answer: None,
     };
     let refused = |result: &Value| {
         assert_eq!(result["isError"], true, "{result}");
