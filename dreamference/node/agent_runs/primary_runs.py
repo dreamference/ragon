@@ -43,10 +43,12 @@ class PrimaryRuns:
         Args:
             live: The look at the running runs, when the starter notes its launches in it.
         """
+        live = live or LiveRuns()
         return AgentRunQueue(
             cls.folder(),
             limit=cls.limit,
-            used=(live or LiveRuns()).used,
+            used=live.used,
+            launched=live.begun,
             available=lambda: cls.available(),
             others=lambda: cls.others(),
             clock=lambda: cls.clock(),

@@ -32,6 +32,8 @@ class Primary:
         self.config = tmp_path / "config.toml"
         self.free = 1000 * GIB
         self.active: list[str] = []
+        self.launched: list[str] = []
+        self.lost: set[str] = set()
         self.dies = False
         self.dies_before = False
         self.state = tmp_path / "gate"
@@ -55,7 +57,10 @@ class Primary:
             assert self.task(job) not in self.running(), "started twice"
             if self.dies_before:
                 raise KeyboardInterrupt  # the consumer is killed: a record, and no unit
-            self.active.append(job)
+            self.launched.append(self.task(job))
+            # A lost one: systemd took the start, and the unit never comes up.
+            if self.task(job) not in self.lost:
+                self.active.append(job)
             if self.dies:
                 raise KeyboardInterrupt  # the consumer is killed right after the unit started
         text = "active" if job in self.active else "inactive"
@@ -206,17 +211,93 @@ def test_a_consumer_that_dies_between_the_record_and_the_unit_loses_no_task(
     primary.dies_before = False
     assert primary.tick() == 0, "the unit may still come up"
     assert primary.file("a").exists() and primary.running() == []
-    later = AdminJobs.now() + QUEUED_GRACE + timedelta(seconds=1)
-    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda _cls: later))
+    records_go_stale(monkeypatch)
     for _ in range(3):
         primary.tick()
         for name in primary.running():
             assert not primary.file(name).exists()
             primary.end(name)
-    done = [
-        record["inputs"]["task_id"] for record in AdminJobs.records() if record["state"] == "done"
-    ]
-    assert sorted(done) == ["a", "b"], "each ran once"
+    assert primary.launched == ["a", "b"], "each ran once, the first first"
+
+
+def records_go_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    later = AdminJobs.now() + QUEUED_GRACE + timedelta(seconds=1)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda _cls: later))
+
+
+def test_a_unit_that_never_comes_up_after_its_start_costs_the_task_no_place(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+):
+    primary.limit(1)
+    primary.ask("a", "b")
+    primary.lost = {"a"}
+    primary.tick()
+    primary.lost = set()
+    assert primary.tick() == 0 and primary.launched == ["a"], "it may still come up"
+    records_go_stale(monkeypatch)
+    primary.tick()
+    assert primary.running() == ["a"] and primary.launched == ["a", "a"]
+    primary.end("a")
+    primary.tick()
+    assert primary.launched == ["a", "a", "b"]
+
+
+def test_an_automation_does_not_overtake_a_task_that_never_launched(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+):
+    primary.limit(1)
+    primary.ask("a")
+    cut_off(primary, primary.tick)
+    assert primary.tick() == 0
+    records_go_stale(monkeypatch)
+    queue = PrimaryRuns.queue()
+    assert queue.add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
+    assert queue.start(lambda _run: True, mine=lambda run: run.run_id == "auto") == []
+    assert primary.tick() == 1 and primary.running() == ["a"]
+
+
+def test_a_unit_that_comes_up_during_the_look_leaves_no_ghost_in_the_line(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+):
+    """The queue saw no unit, the consumer sees it: the task leaves the spool, so nobody asks again."""
+    primary.limit(1)
+    primary.ask("a")
+    primary.lost = {"a"}
+    begun, looks = LiveRuns.begun, []
+
+    def comes_up(live: LiveRuns, *asked: object) -> bool:
+        up = begun(live, *asked)
+        looks.append(up)
+        if looks == [False, False]:  # after the launch, and when the pass ends
+            primary.active.append(AdminJobs.records()[0]["id"])
+        return up
+
+    monkeypatch.setattr(LiveRuns, "begun", comes_up)
+    assert primary.tick() == 1 and not primary.file("a").exists()
+    assert looks == [False, False, True]
+    primary.end("a")
+    queue = PrimaryRuns.queue()
+    assert queue.add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
+    started = queue.start(lambda _run: True, mine=lambda run: run.run_id == "auto")
+    assert [run.run_id for run in started] == ["auto"]
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_unit_that_comes_up_after_its_consumer_died_runs_once(primary: Primary, seen: bool):
+    """The unit is up at the next look, or it has run and ended before anybody looked."""
+    primary.limit(1)
+    primary.ask("a", "b")
+    cut_off(primary, primary.tick)
+    assert primary.tick() == 0
+    job = next(r["id"] for r in AdminJobs.records() if r["inputs"]["task_id"] == "a")
+    primary.active.append(job)
+    if seen:
+        assert primary.tick() == 1 and primary.running() == ["a"]
+    primary.end("a")
+    primary.tick()
+    primary.tick()
+    assert primary.launched == ["b"], "a was never started again"
+    assert primary.running() == ["b"] and not primary.file("a").exists()
 
 
 def test_a_task_waits_for_an_automation_that_came_first(primary: Primary):
@@ -505,6 +586,37 @@ def test_a_claim_without_a_unit_ends_as_a_wait_when_the_day_is_over(primary: Pri
     assert shown(day.gate, "a") == mgc.FAILED
     assert day.gate.load()["tasks"]["a"]["error"] == mgc.NO_PLACE
     assert day.tick() == 0 and not primary.file("a").exists()
+
+
+def test_a_task_whose_unit_never_comes_up_holds_the_next_one_up_until_its_day_ends_at_most(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+):
+    came = mgc.time.time()
+    hours = [0]
+    clock = lambda: came + hours[0] * 3600  # noqa: E731
+    jobs_now = AdminJobs.now()
+    monkeypatch.setattr(
+        AdminJobs, "now", classmethod(lambda _cls: jobs_now + timedelta(hours=hours[0]))
+    )
+    monkeypatch.setattr(PrimaryRuns, "clock", staticmethod(clock))
+    gate = CloudTasks(str(primary.state), clock=clock)
+    placed(gate, "a", mgc.LOCAL_NODE, came)
+    placed(gate, "b", mgc.LOCAL_NODE, came + 3 * 3600)
+    primary.limit(1)
+    primary.ask("a", "b")
+    primary.lost = {"a"}
+    while "b" not in primary.launched:
+        assert hours[0] * 3600 <= mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S, "b waits for good"
+        CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=clock).tick()
+        shown(gate, "a")
+        hours[0] += 1
+    hours[0] -= 1
+    assert hours[0] * 3600 >= mgc.WAIT_LIMIT_S, "a had its whole day"
+    assert primary.launched.count("a") > 2, "it was tried again"
+    assert primary.launched[-1] == "b" and primary.running() == ["b"]
+    assert shown(gate, "a") == mgc.FAILED
+    CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=clock).tick()
+    assert not primary.file("a").exists() and primary.launched.count("b") == 1
 
 
 def test_a_node_that_dies_before_the_unit_leaves_the_task_its_day(primary: Primary, tmp_path: Path):

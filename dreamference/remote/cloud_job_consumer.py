@@ -762,8 +762,7 @@ class CloudJobConsumer:
         spooled = {task_id for task_id, _ in waiting}
         # Also the jobs that a consumer started before it died: they run, so they wait no longer. A
         # job with a record and no unit yet stays: its consumer may have died between the two.
-        held = [run.run_id for run in queue.running() if run.run_id in spooled]
-        running = [task_id for task_id in held if live.begun(task_id)]
+        running = [run.run_id for run in queue.running() if run.run_id in spooled]
         for task_id in running:
             self._note_start(dfd, task_id)
             _unlink_at(dfd, task_id + JSON_SUFFIX)

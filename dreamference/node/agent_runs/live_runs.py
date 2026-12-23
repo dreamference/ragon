@@ -38,9 +38,15 @@ class LiveRuns:
         """Note a cloud task launched in this pass, so that the job records are read once."""
         self._cloud_jobs()[task_id] = job_id
 
-    def begun(self, task_id: str) -> bool:
-        """Whether a cloud task's unit is up; a record alone does not say that it ever will be."""
-        job_id = self._cloud_jobs().get(task_id)
+    def begun(self, run: AgentRun) -> bool:
+        """Whether a run that `used` counts is really up.
+
+        A cloud task counts from its record on, which does not say that its unit ever comes up. An
+        automation counts only while its runner lives.
+        """
+        if run.kind != CLOUD:
+            return True
+        job_id = self._cloud_jobs().get(run.run_id)
         record = AdminJobs.read(job_id) if job_id else None
         if job_id is None or record is None:
             return False
