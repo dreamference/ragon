@@ -142,5 +142,5 @@ export async function expectSignedInAs(page: Page, user: string): Promise<void> 
   await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
   // The first-run welcome page lies over the avatar: open its menu by the click event, not by pointer.
   await page.getByRole("button", { name: "Account" }).dispatchEvent("click");
-  await expect(page.locator(".avatar-menu .account-line")).toContainText(user);
+  await expect(page.locator(".avatar-menu .account-name")).toHaveText(user);
 }
