@@ -22,6 +22,8 @@ rand = "0.9"
 tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.10"
+png = "0.18"
+qrcodegen = "1.8"
 ragon-airgapped = { path = "../airgapped" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-web-server = { path = "../web" }

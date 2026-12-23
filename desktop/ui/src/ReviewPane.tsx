@@ -441,7 +441,7 @@ export function ReviewPane(props: ReviewPaneProps) {
           <button className="icon" aria-label={isCollapsed ? "Expand" : "Collapse"} onClick={toggle}><Icon name={isCollapsed ? "chevronRight" : "chevronDown"} size={14} /></button>
           <button className="file-name" title={windowGit ? "Open in the editor" : file.path} onClick={() => open(file, null)} data-path={pathBase ? `${pathBase.replace(/\/+$/, "")}/${file.path}` : undefined}>{file.path}</button>
           {props.onOpenFile && pathBase && file.status !== "deleted" ? (
-            <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={13} /></button>
+            <button className="icon" title="Open in a tab" aria-label={`Open ${file.path} in a tab`} onClick={() => props.onOpenFile?.(`${pathBase.replace(/\/+$/, "")}/${file.path}`, null)}><Icon name="file" size={14} /></button>
           ) : null}
           {file.status !== "modified" ? <span className={`file-status ${file.status}`}>{file.status}</span> : null}
           <span className="diffstat"><span className="plus">+{file.added}</span> <span className="minus">−{file.removed}</span></span>

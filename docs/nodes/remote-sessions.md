@@ -47,6 +47,12 @@ Remote control links a machine to the primary so that another device can work in
 
 Only the **account that owns the host** can drive it: the terminal client, the [web UI](../apps/web.md) and the phone page all drive a linked host the same way, and a paired host becomes your first placement choice while it is linked.
 
+### Control a paired computer from the desktop app
+
+The desktop switch `[features] remote_sessions` defaults to off. To enable it, add `remote_sessions = true` under `[features]` in the agent configuration on both computers. Sign in with the same account on the same trusted primary.
+
+On the computer with the chat, open **Settings › Connections › Control this computer**, turn on **Allow remote control** and get a pairing code. Enter that code under **Control other devices** on the other computer. Show your paired devices, select the computer and choose its chat. The chat shows the computer running the turn and displays terminal output and diffs as they arrive. Use **Return to local chats** to close the connection and return to your original chat. To end hosting while the app stays open, turn **Allow remote control** off on the host, or revoke one device under **Paired devices**. The pairing belongs to the one device that entered the code.
+
 An **administrator** may *watch* another account's linked host, read-only, to help:
 
 ```bash
@@ -54,3 +60,16 @@ ragon --remote <primary address> --watch <host id>
 ```
 
 A watch is read-only: the administrator sees the account's threads and progress but cannot change anything. Each watch writes an audit line on the primary.
+
+## Using the phone page
+
+Open the primary's [web page](../apps/web.md#open-it-from-a-phone-or-another-computer) in your phone's browser
+and sign in. Use the primary's address on the local network or on your
+[private overlay](remote.md). You can open a session and respond to its approval prompts from
+the phone. For work that keeps running after you close the browser, use
+[cloud tasks on your nodes](remote.md#cloud-tasks-on-your-nodes).
+
+!!! warning "Public web sign-in"
+    Anyone who obtains a public-facing administrator's password can sign in to the node as that
+    administrator. That account can reach the admin pages and use Full Access, which can run
+    commands and access files and connected apps under the node account.

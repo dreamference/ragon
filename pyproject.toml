@@ -95,6 +95,7 @@ markers = [
     "keycloak_container: the test runs a throwaway Keycloak in Docker (tests/test_accounts_enterprise_keycloak.py); skipped unless RAGON_KEYCLOAK_CONTAINER_TESTS=1",
     "overlay_containers: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_overlay_live.py); skipped unless RAGON_OVERLAY_LIVE=1",
     "night_systemd_container: the test runs a throwaway Linux user systemd in Docker (tests/test_night_shift_timer.py, tests/test_night_shift_migrate.py); skipped unless RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS=1",
+    "own_lan_address: the test reaches a server it started at this machine's own network address (tests/test_web_signin_real.py); nothing leaves the machine",
     "sshd_container: the test runs a throwaway OpenSSH sshd in Docker on loopback (tests/test_node_pairing.py); skipped unless RAGON_SSHD_CONTAINER_TESTS=1",
     "remote_container: the test runs a throwaway NetBird overlay in Docker (tests/test_remote_revoke_wire.py); skipped unless RAGON_REMOTE_CONTAINER_TESTS=1",
 ]

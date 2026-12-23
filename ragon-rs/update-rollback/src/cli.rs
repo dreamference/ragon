@@ -1,0 +1,137 @@
+//! `ragon-rescue`, and what `ragon update --rollback` asks and prints.
+
+use crate::engine::{Engine, Outcome, Plan};
+use crate::{Host, Result};
+use std::io::{BufRead, Write};
+
+const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json]] | --resume";
+
+pub struct Io<'a> {
+    pub input: &'a mut dyn BufRead,
+    pub out: &'a mut dyn Write,
+    /// Whether a person can answer.
+    pub terminal: bool,
+}
+
+/// Run one command and return its exit code: 0 done, 1 refused or returned, 2 wrong usage.
+pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &mut Io) -> i32 {
+    let has = |flag: &str| args.contains(&flag);
+    let known = args.iter().all(|arg| {
+        matches!(
+            *arg,
+            "--rollback" | "--resume" | "--yes" | "--check" | "--json"
+        )
+    });
+    let valid = known
+        && has("--rollback") != has("--resume")
+        && !(has("--resume") && args.len() > 1)
+        && !(has("--check") && has("--yes"))
+        && (has("--check") || !has("--json"));
+    if !valid {
+        say(io, USAGE);
+        return 2;
+    }
+    if has("--check") {
+        return check(engine, has("--json"), io);
+    }
+    let result = if has("--resume") {
+        engine.resume()
+    } else {
+        rollback(engine, has("--yes"), asked_by, io)
+    };
+    let (line, code) = match result {
+        Ok(Outcome::Nothing) => ("Nothing was unfinished.".into(), 0),
+        Ok(Outcome::Done) => ("Done: the previous version is installed.".into(), 0),
+        Ok(Outcome::Returned(why)) => (
+            format!("Went back to the version that was installed: {why}."),
+            1,
+        ),
+        Ok(Outcome::Unhealthy(why)) => {
+            (format!("The previous version is installed, but {why}."), 1)
+        }
+        Err(why) => (why, 1),
+    };
+    say(io, &line);
+    code
+}
+
+fn rollback<H: Host>(
+    engine: &mut Engine<H>,
+    yes: bool,
+    asked_by: &str,
+    io: &mut Io,
+) -> Result<Outcome> {
+    let plan = engine.plan()?;
+    if !yes {
+        if !io.terminal {
+            return Err("There is no terminal to ask on. Add --yes to go back without the question. Nothing was changed.".into());
+        }
+        describe(&plan, io);
+        let _ = write!(
+            io.out,
+            "Go back to version {}? [y/N] ",
+            plan.previous.version
+        );
+        let _ = io.out.flush();
+        let mut answer = String::new();
+        let _ = io.input.read_line(&mut answer);
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err("Nothing was changed.".into());
+        }
+    }
+    engine.rollback(&plan, asked_by)
+}
+
+fn check<H: Host>(engine: &Engine<H>, json: bool, io: &mut Io) -> i32 {
+    let plan = engine.plan();
+    if json {
+        let value = match &plan {
+            Ok(plan) => serde_json::json!({
+                "possible": true,
+                "installed": plan.installed.version,
+                "previous": plan.previous.version,
+                "stops": plan.services,
+                "model_loads": plan.model_loads,
+                "needs_administrator": plan.needs_administrator,
+            }),
+            Err(why) => serde_json::json!({ "possible": false, "reason": why }),
+        };
+        say(io, &value.to_string());
+    } else {
+        match &plan {
+            Ok(plan) => describe(plan, io),
+            Err(why) => say(io, why),
+        }
+    }
+    i32::from(plan.is_err())
+}
+
+fn describe(plan: &Plan, io: &mut Io) {
+    let stops = if plan.services.is_empty() {
+        "nothing".into()
+    } else {
+        plan.services.join(", ")
+    };
+    say(
+        io,
+        &format!(
+            "Installed: {}. Previous: {}.",
+            plan.installed.version, plan.previous.version
+        ),
+    );
+    say(
+        io,
+        &format!(
+            "Stops: {stops}. The model {} load.",
+            if plan.model_loads { "will" } else { "will not" }
+        ),
+    );
+    if plan.needs_administrator {
+        say(io, "Administrator rights are needed.");
+    }
+    say(io, "Your data and accounts are not rolled back.");
+}
+
+fn say(io: &mut Io, line: &str) {
+    let _ = writeln!(io.out, "{line}");
+}

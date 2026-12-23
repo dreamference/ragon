@@ -224,6 +224,106 @@ fn a_killed_supervisor_takes_the_engine_with_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Real launchd drill, opt-in on a Mac with a login session for the test user.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "registers a temporary job in the current user's launchd domain"]
+fn user_launchagent_starts_and_removes_the_stand_in() {
+    use ragon_supervisor::macos_launchd::{Daemon, Kind, domain, parse_print_pid, plist, service_target};
+
+    fn launchctl(args: &[&str]) -> Output {
+        Command::new("/bin/launchctl").args(args).output().unwrap()
+    }
+
+    struct Job {
+        home: PathBuf,
+        target: String,
+        registered: bool,
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            if self.registered {
+                let _ = launchctl(&["bootout", &self.target]);
+            }
+            if std::thread::panicking() {
+                eprintln!("{}", std::fs::read_to_string(self.home.join("launchd.log")).unwrap_or_default());
+            }
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    let uid = Command::new("/usr/bin/id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    let uid: u32 = String::from_utf8_lossy(&uid.stdout).trim().parse().unwrap();
+    assert_ne!(uid, 0, "run the LaunchAgent drill as a regular user");
+    let kind = Kind::Agent(uid);
+    let domain = domain(kind);
+    let session = launchctl(&["print", &domain]);
+    assert!(session.status.success(), "the test user needs its own Aqua session: {session:?}");
+
+    let temp = Command::new("/usr/bin/mktemp")
+        .args(["-d", "/private/tmp/ragon-launchagent-XXXXXXXX"])
+        .output()
+        .unwrap();
+    assert!(temp.status.success(), "mktemp: {}", String::from_utf8_lossy(&temp.stderr));
+    let home = PathBuf::from(String::from_utf8_lossy(&temp.stdout).trim());
+    let name = drill_service_name(&home);
+    let launcher = std::env::var("RAGON_LAUNCHAGENT_TEST_LAUNCHER").expect("absolute path to the freshly built ragon launcher");
+    assert!(Path::new(&launcher).is_absolute());
+    let mut job = Job {
+        home,
+        target: service_target(kind, &name),
+        registered: false,
+    };
+    assert_eq!(launchctl(&["print", &job.target]).status.code(), Some(113), "test label must be absent");
+    let home = job.home.to_str().unwrap();
+    let port = free_port();
+    let port_text = port.to_string();
+    let common = ["--name", &name, "--state-dir", home, "--host", "127.0.0.1", "--port", &port_text];
+    let status = || Command::new(&launcher).env("HOME", home).args(["server", "status"]).args(common).output().unwrap();
+    let mut args = vec![launcher.clone(), "server".into(), "run".into()];
+    args.extend(common.map(String::from));
+    args.extend(engine_args(port, &[]));
+
+    let mut agent = Daemon::agent(&name, args, home);
+    agent.home = Some(home.to_string());
+    let path = job.home.join(format!("{}.plist", agent.label));
+    std::fs::write(&path, plist(&agent)).unwrap();
+    job.registered = true;
+    eprintln!("LaunchAgent test target: {}", job.target);
+    let loaded = launchctl(&["bootstrap", &domain, path.to_str().unwrap()]);
+    assert!(loaded.status.success(), "{loaded:?}");
+
+    wait_until(30, "stand-in health through server status", || status().status.code() == Some(0));
+    let healthy = status();
+    let healthy_text = String::from_utf8_lossy(&healthy.stdout);
+    assert!(healthy_text.lines().any(|line| line == "probe: ok"), "{healthy_text}");
+    let supervisor: u32 = field(&job.home, "supervisor_pid").unwrap().parse().unwrap();
+    let registration = launchctl(&["print", &job.target]);
+    assert!(registration.status.success(), "{registration:?}");
+    assert_eq!(parse_print_pid(&String::from_utf8_lossy(&registration.stdout)), Some(supervisor));
+    let first = healthy_pid(&job.home).expect("first healthy stand-in pid");
+    kill_pid(first);
+    wait_until(5, "server status exit 3 after killing the stand-in", || status().status.code() == Some(3));
+    wait_until(30, "healthy replacement stand-in", || {
+        healthy_pid(&job.home).is_some_and(|pid| pid != first) && status().status.code() == Some(0)
+    });
+    let replacement = healthy_pid(&job.home).unwrap();
+
+    let removed = launchctl(&["bootout", &job.target]);
+    assert!(removed.status.success(), "{removed:?}");
+    wait_until(15, "registration, supervisor and replacement stand-in to disappear", || {
+        launchctl(&["print", &job.target]).status.code() == Some(113)
+            && !alive(supervisor)
+            && !alive(first)
+            && !alive(replacement)
+    });
+    job.registered = false;
+    assert_eq!(status().status.code(), Some(3));
+    eprintln!("LaunchAgent registered, status 0 -> 3 -> 0; bootout removed registration and child, status 3");
+}
+
 /// Unix: SIGTERM (launchd's stop) is a clean stop: the engine first, then exit 0.
 #[cfg(unix)]
 #[test]
@@ -241,6 +341,45 @@ fn a_terminated_supervisor_stops_the_engine_and_exits_cleanly() {
     assert_eq!(field(&dir, "state").as_deref(), Some("stopped"));
     assert_eq!(field(&dir, "supervisor_pid").as_deref(), Some("none"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The local telemetry writer runs in the supervisor exactly while the switch is on: a producer's
+/// record is stored, a clean stop takes the endpoints away, and off makes nothing.
+#[cfg(unix)]
+#[test]
+fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
+    use ragon_log::telemetry::{Operation, Producer, Record, Severity};
+    for on in [true, false] {
+        let dir = state_dir(if on { "tel-on" } else { "tel-off" });
+        let port = free_port();
+        std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        let mut sup = Command::new(SUPERVISOR)
+            .args(["server", "run", "--state-dir"])
+            .arg(&dir)
+            .args(["--port", &port.to_string()])
+            .args(engine_args(port, &[]))
+            .env("CODEX_HOME", &dir)
+            .env("XDG_STATE_HOME", &dir)
+            .spawn()
+            .unwrap();
+        wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
+        let place = dir.join("dreamference/logs/telemetry");
+        assert_eq!(place.join("engine.sock").exists(), on);
+        let producer = Producer::start(on, "engine", &place).unwrap();
+        let event = Record::event(Operation::registered("engine", "engine.request").unwrap(), Severity::Info, 1);
+        assert_eq!(producer.emit(&event), on);
+        assert!(producer.flush(Duration::from_secs(10)));
+        assert!(Command::new("kill").args(["-TERM", &sup.id().to_string()]).status().unwrap().success());
+        assert!(sup.wait().unwrap().success());
+        if on {
+            assert!(!place.join("engine.sock").exists());
+            let counters = std::fs::read_to_string(place.join("counters.json")).unwrap();
+            assert!(counters.contains("\"written\":1"), "{counters}");
+        } else {
+            assert!(!dir.join("dreamference").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The node's hooks, recorded: one sidecar (a second stand-in, as `ragon web --lan` on a Mac) and

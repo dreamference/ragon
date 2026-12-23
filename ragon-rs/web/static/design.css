@@ -9,6 +9,7 @@
 
   --canvas: #ffffff;
   --panel: #f9f9f9;
+  --chrome: #f9f9f9; /* the row over the window */
   --raised: #ffffff;
   --code-bg: #f6f6f6;
   --text: #0d0d0d;
@@ -40,6 +41,13 @@
   --syn-attr: #a3366f;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.06);
   --shadow-focus: 0 1px 2px rgba(0, 0, 0, 0.05), 0 8px 24px rgba(0, 0, 0, 0.08);
+  /* A card at rest and a menu: a hairline drawn as a ring, not a border. */
+  --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 8px rgba(0, 0, 0, 0.04);
+  --shadow-menu: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.08);
+  --menu: rgba(255, 255, 255, 0.9);
+  --bubble: #0d0d0d; /* your own message */
+  --on-bubble: #ffffff;
+  --caution: #b84604; /* full access */
   --scrim: rgba(0, 0, 0, 0.25);
   --scrollbar: rgba(0, 0, 0, 0.18);
   --mark-body: #242a32;
@@ -58,7 +66,7 @@
   --motion-slow: 320ms;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --column: 736px;
-  --sidebar: 308px;
+  --sidebar: 333px;
 
   color-scheme: light;
   font-family: var(--font-ui);
@@ -72,10 +80,11 @@
    cards lighter), in Ragon's accent. The two bodies below are the same, character for
    character (styles.test.ts). */
 :root[data-theme="dark"] {
-  --canvas: #212121;
-  --panel: #181818;
+  --canvas: #181818;
+  --panel: #171717;
+  --chrome: #141414;
   --raised: #2f2f2f;
-  --code-bg: #181818;
+  --code-bg: #212121;
   --text: #ececec;
   --muted: #b4b4b4;
   --faint: #999999;
@@ -102,6 +111,12 @@
   --syn-attr: #ff9bce;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.3);
   --shadow-focus: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --shadow-menu: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --menu: rgba(43, 42, 43, 0.9);
+  --bubble: #2f2f2f;
+  --on-bubble: #ececec;
+  --caution: #ff9a5c;
   --scrim: rgba(0, 0, 0, 0.55);
   --scrollbar: rgba(255, 255, 255, 0.2);
   --mark-body: #33445b;
@@ -115,10 +130,11 @@
 }
 @media (prefers-color-scheme: dark) {
 :root:not([data-theme="light"]) {
-  --canvas: #212121;
-  --panel: #181818;
+  --canvas: #181818;
+  --panel: #171717;
+  --chrome: #141414;
   --raised: #2f2f2f;
-  --code-bg: #181818;
+  --code-bg: #212121;
   --text: #ececec;
   --muted: #b4b4b4;
   --faint: #999999;
@@ -145,6 +161,12 @@
   --syn-attr: #ff9bce;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.3);
   --shadow-focus: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --shadow-menu: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --menu: rgba(43, 42, 43, 0.9);
+  --bubble: #2f2f2f;
+  --on-bubble: #ececec;
+  --caution: #ff9a5c;
   --scrim: rgba(0, 0, 0, 0.55);
   --scrollbar: rgba(255, 255, 255, 0.2);
   --mark-body: #33445b;
@@ -164,14 +186,14 @@ html, body, #root { margin: 0; height: 100%; }
 body { background: var(--canvas); }
 ::selection { background: var(--focus-ring); }
 
-button { font: inherit; font-weight: 500; color: inherit; padding: 5px 12px; border: 1px solid var(--line); background: var(--raised); border-radius: var(--radius-sm); cursor: pointer; transition: background-color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease); }
+button { font: inherit; font-weight: 400; color: inherit; padding: 5px 12px; border: 1px solid var(--line); background: var(--raised); border-radius: var(--radius-sm); cursor: pointer; transition: background-color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), color var(--motion-fast) var(--ease); }
 button:hover:not(:disabled) { background: var(--hover); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(0.94); }
 button:disabled { opacity: 0.45; cursor: default; }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.link-button { border: none; background: none; color: var(--accent-text); padding: 0 4px; }
-.link-button:hover:not(:disabled) { background: none; text-decoration: underline; }
+.link-button { border: none; background: none; color: var(--muted); padding: 0 4px; }
+.link-button:hover:not(:disabled) { background: none; color: var(--text); text-decoration: underline; }
 button.icon { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 4px; border-radius: 6px; color: var(--muted); }
 button.icon:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .icon-svg { flex: none; display: block; }
@@ -184,10 +206,11 @@ pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
 
 :is(.dialog, .admin-dialog) { width: min(640px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; background: var(--raised); border-radius: var(--radius-lg); box-shadow: var(--shadow-focus); padding: 16px 20px 20px; }
 :is(.danger-button, .admin-shell .danger) { color: var(--danger); border-color: var(--danger); }
-.settings-nav button, .settings-nav a[href] { border: none; background: none; text-align: start; padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); }
+.settings-nav button, .settings-nav a[href] { border: none; background: none; text-align: start; padding: 6px 10px; border-radius: 12.5px; color: var(--muted); }
 .settings-nav a[href] { text-decoration: none; }
 .settings-nav a[href]:where(:hover) { background: var(--hover); }
 .settings-nav button:is(.selected, [aria-current="page"]), .settings-nav a[aria-current="page"] { background: var(--selected); color: var(--text); font-weight: 500; }
 :is(.setting-rows, .admin-node-card, .admin-tile, .admin-sidecar-card), .admin-shell :is(ul, ol) { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); }
+.setting-rows { border-radius: 20px; }
 .shortcut-table, .admin-shell table, .account-page table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .shortcut-table td, .admin-shell td, .account-page td { padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }

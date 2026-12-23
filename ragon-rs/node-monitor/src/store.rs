@@ -147,6 +147,8 @@ impl Store {
                  snapshot TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS fleet_model_reach(id INTEGER PRIMARY KEY CHECK(id = 1),
                  snapshot TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS health_pull(id INTEGER PRIMARY KEY CHECK(id = 1),
+                 snapshot TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS notice_outbox(
                  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
                  recipient TEXT NOT NULL, events TEXT NOT NULL,
@@ -161,22 +163,7 @@ impl Store {
     }
 
     pub(crate) fn load_fleet_reach(&self, max_bytes: i64) -> io::Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        let snapshot = self
-            .conn
-            .query_row(
-                "SELECT CASE WHEN length(CAST(snapshot AS BLOB)) <= ?1 THEN snapshot END
-             FROM fleet_model_reach WHERE id = 1",
-                [max_bytes],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(err)?;
-        match snapshot {
-            Some(None) => Err(io::Error::other("fleet reach checkpoint too large")),
-            Some(Some(snapshot)) => Ok(Some(snapshot)),
-            None => Ok(None),
-        }
+        self.load_checkpoint("fleet_model_reach", max_bytes)
     }
 
     /// The fleet runner owns this connection and supplies the time left for every write.
@@ -185,13 +172,58 @@ impl Store {
         snapshot: &str,
         remaining: Duration,
     ) -> io::Result<()> {
+        self.save_checkpoint("fleet_model_reach", snapshot, remaining)
+    }
+
+    /// The health pull's own row: addresses, lookup charges and the last sequence of each node.
+    pub(crate) fn load_health_pull(&self, max_bytes: i64) -> io::Result<Option<String>> {
+        self.load_checkpoint("health_pull", max_bytes)
+    }
+
+    pub(crate) fn save_health_pull(
+        &mut self,
+        snapshot: &str,
+        remaining: Duration,
+    ) -> io::Result<()> {
+        self.save_checkpoint("health_pull", snapshot, remaining)
+    }
+
+    fn load_checkpoint(&self, table: &'static str, max_bytes: i64) -> io::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let snapshot = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT CASE WHEN length(CAST(snapshot AS BLOB)) <= ?1 THEN snapshot END
+             FROM {table} WHERE id = 1"
+                ),
+                [max_bytes],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(err)?;
+        match snapshot {
+            Some(None) => Err(io::Error::other(format!("{table} checkpoint too large"))),
+            Some(Some(snapshot)) => Ok(Some(snapshot)),
+            None => Ok(None),
+        }
+    }
+
+    fn save_checkpoint(
+        &mut self,
+        table: &'static str,
+        snapshot: &str,
+        remaining: Duration,
+    ) -> io::Result<()> {
         self.conn
             .busy_timeout(remaining.min(FLEET_WRITE_BUSY_LIMIT))
             .map_err(err)?;
         self.conn
             .execute(
-                "INSERT INTO fleet_model_reach(id, snapshot) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot",
+                &format!(
+                    "INSERT INTO {table}(id, snapshot) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot"
+                ),
                 [snapshot],
             )
             .map_err(err)?;

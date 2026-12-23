@@ -15,10 +15,6 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Final
 
-from dreamference.accounts import AccountsAdmin, AccountsMigrate
-from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
-from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
-from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
@@ -182,6 +178,7 @@ _ARG_CODEX: Final[str] = "codex"
 _ARG_DISABLE: Final[str] = "disable"
 _ARG_DOCS: Final[str] = "docs"
 _ARG_EGRESS: Final[str] = "egress"
+_ARG_JSON_FLAG: Final[str] = "--json"
 _ARG_ENABLE: Final[str] = "enable"
 _ARG_ENDPOINTS: Final[str] = "endpoints"
 _ARG_FETCH: Final[str] = "fetch"
@@ -199,6 +196,7 @@ _ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_FEATURES: Final[str] = "features"
 _ARG_PUSH: Final[str] = "push"
 _PAIRING_REQUEST: Final[str] = "request"
+_ARG_PAIRING_APPROVE: Final[str] = "approve"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
     _ARG_PUSH: "Deploy and pair a secondary node from this primary",
     _PAIRING_REQUEST: "Request pairing with a primary node",
@@ -212,6 +210,7 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
+_WINDOWS: Final = "win32"
 _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
@@ -261,6 +260,7 @@ class DreamferenceCLIController:
         """Asks once, on a terminal, whether this node is the authentication primary or a secondary."""
         if not sys.stdin.isatty():
             return
+        from dreamference.accounts import AccountsMigrate
         from dreamference.node.node_browser import NodeBrowser
 
         AccountsMigrate.choose(NodeBrowser.browse)
@@ -2440,9 +2440,10 @@ class DreamferenceCLIController:
             "--window", default=None, help="HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
         )
         night_subparsers.add_parser("disable", help="Remove the Night Shift timer")
-        night_subparsers.add_parser(
+        night_status_parser = night_subparsers.add_parser(
             "status", help="Show the timer, the window and the queue of every repository"
         )
+        night_status_parser.add_argument("--json", action="store_true", help="Emit JSON output")
         night_run_parser = night_subparsers.add_parser(
             "run", help="Work through the queue now, until the window ends"
         )
@@ -2644,6 +2645,10 @@ class DreamferenceCLIController:
         audit_egress_parser.add_argument("--ragon-docs-bin", default=None, help=argparse.SUPPRESS)
 
         # Command: ragon-admin node (offer this machine to the local network as a Ragon node)
+        from dreamference.accounts import AccountsAdmin, AccountsMigrate
+        from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
+        from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+
         AccountsAdmin.add_unlock_parser(subparsers)
         node_parser = subparsers.add_parser(
             "node",
@@ -2673,6 +2678,15 @@ class DreamferenceCLIController:
                     pairing_parser.add_argument(
                         "--installer", action="store_true", help=argparse.SUPPRESS
                     )
+            approve_parser = node_subparsers.add_parser(
+                _ARG_PAIRING_APPROVE, help="List or approve pending node pairing requests"
+            )
+            approve_parser.add_argument(
+                "request_id",
+                nargs="?",
+                metavar="REQUEST_ID",
+                help="Approve this request after comparing its code on both nodes",
+            )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
@@ -3141,6 +3155,7 @@ class DreamferenceCLIController:
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
+        cls._add_windows_advisor_commands(advisor_setup_parser, advisor_subparsers)
         advisor_subparsers.add_parser("status", help="Show the Advisor's state")
         advisor_remove_parser = advisor_subparsers.add_parser(
             "remove", help="Remove the Advisor; the model stays on disk"
@@ -3473,6 +3488,17 @@ class DreamferenceCLIController:
                 "diffusion_model_command",
             )
         return parser
+
+    @staticmethod
+    def _add_windows_advisor_commands(
+        advisor_setup_parser: argparse.ArgumentParser,
+        advisor_subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    ) -> None:
+        """Register the Windows service executable option and lifecycle commands."""
+        if sys.platform == _WINDOWS:
+            advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
+            for verb in ("start", "stop", "restart"):
+                advisor_subparsers.add_parser(verb)
 
     @classmethod
     def _add_cloud_parser(
@@ -5075,6 +5101,20 @@ class DreamferenceCLIController:
                 sys.exit(2)
 
     @classmethod
+    def _exit_if_night_read_fast_path(cls, raw_argv: list[str]) -> None:
+        """Handles stdlib-only `night status --json` without full parser setup."""
+        if raw_argv[:2] == [_ARG_NIGHT, _ARG_STATUS] and _ARG_JSON_FLAG in raw_argv[2:]:
+            status_parser = argparse.ArgumentParser(prog="ragon-admin night status")
+            status_parser.add_argument(_ARG_JSON_FLAG, action="store_true", help="Emit JSON output")
+            if status_parser.parse_args(raw_argv[2:]).json:
+                import json
+
+                from dreamference.night_shift import NightShiftScheduler
+
+                print(json.dumps(NightShiftScheduler.status_json()))
+                sys.exit(0)
+
+    @classmethod
     def run_cli(
         cls,
         argv: list[str] | None = None,
@@ -5089,11 +5129,13 @@ class DreamferenceCLIController:
             args: A Namespace already built (the admin runner's); nothing is parsed then.
             log_startup: Set up admin logging after the early Matrix refusal check.
         """
-        parser = cls.build_parser()
         raw_argv = list(sys.argv[1:] if argv is None else argv)
         if _ARG_BENCHMARK_SERVER in raw_argv:
             print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
             sys.exit(2)
+        if args is None:
+            cls._exit_if_night_read_fast_path(raw_argv)
+        parser = cls.build_parser()
         parsed_on_entry = args is None
         if args is None:
             args = parser.parse_args(cls.night_every_shorthand(raw_argv))
@@ -5119,6 +5161,10 @@ class DreamferenceCLIController:
 
                 sys.exit(SecondaryPairing.run(installer=args.installer))
             parser.error(f"node {args.node_command} is not available in this build")
+        if args.command == _ARG_NODE and args.node_command == _ARG_PAIRING_APPROVE:
+            from dreamference.node.node_pairing_admin import NodePairingAdmin
+
+            sys.exit(NodePairingAdmin.run(args.request_id))
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
@@ -5156,6 +5202,17 @@ class DreamferenceCLIController:
             from dreamference.chat.image_search_mcp import ImageSearchMcp
 
             sys.exit(ImageSearchMcp.serve())
+        if (
+            args.command == _ARG_NIGHT
+            and args.night_command == _ARG_STATUS
+            and getattr(args, "json", False)
+        ):
+            import json
+
+            from dreamference.night_shift import NightShiftScheduler
+
+            print(json.dumps(NightShiftScheduler.status_json()))
+            sys.exit(0)
 
         # bubblewrap's sandbox, checked on every run: where it is missing, the user is asked to
         # fix it with sudo or to turn off what needs it (specs/DREAMFERENCE_SETUP.md §3.3).
@@ -5543,9 +5600,15 @@ class DreamferenceCLIController:
             sys.exit(SweBenchCommand.dispatch(args))
 
         elif args.command == _ARG_ACCOUNTS:
+            from dreamference.accounts import AccountsAdmin
+
             sys.exit(AccountsAdmin.run_unlock(args))
 
         elif args.command == _ARG_NODE:
+            from dreamference.accounts import AccountsAdmin, AccountsMigrate
+            from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
+            from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
+            from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
             from dreamference.node import NodeAdvertiser
 
             if EmergencyCommand.handles(args.node_command):
@@ -5912,11 +5975,19 @@ class DreamferenceCLIController:
             if words[0] == _ADVISOR_SETUP:
                 words += ["--half", str(args.half), "--peer", args.peer]
                 words += ["--keep-desktop"] if args.keep_desktop else []
+                executable = getattr(args, "service_executable", None)
+                if executable is not None:
+                    words += ["--service-executable", executable]
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:
                 words.append(args.state)
-            sys.exit(AdvisorCommand.run([w for w in words if w]))
+            advisor_args = [w for w in words if w]
+            if sys.platform == _WINDOWS:
+                sys.exit(
+                    AdvisorCommand.run(advisor_args, env=AdvisorCommand.default_env(args.config))
+                )
+            sys.exit(AdvisorCommand.run(advisor_args))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)

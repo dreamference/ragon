@@ -1,11 +1,13 @@
-// Run this in the Electron main process with the compiled remote-awake module as argv[2].
+// Run this in the Electron main process with the compiled remote-awake module as argv[2] and the
+// compiled bridge module (it reads the switch) as argv[3].
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { app, powerSaveBlocker } = require("electron");
-const { RemoteAwake, remoteSessionsEnabled } = require(process.argv[2]);
+const { RemoteAwake } = require(process.argv[2]);
+const { remoteSessionsEnabled } = require(process.argv[3]);
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "remote-awake-"));
 app.setPath("userData", home);

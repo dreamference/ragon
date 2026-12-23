@@ -267,7 +267,8 @@ class ModelGateClaudeRoute:
         None when the message was streamed.
         """
         await self.read_pdfs(record)
-        chat = Claude.to_chat(record, version, served, call.notes)
+        continues = Claude.continues(self.gate.listed)
+        chat = Claude.to_chat(record, version, served, call.notes, continues=continues)
         call.model = chat["model"]
         if Claude.shows_images(chat) and not await self.sees_images():
             system = f"{platform.system()} {platform.machine()}"

@@ -10,8 +10,9 @@ export type Exchange = (request: RestRequest) => Promise<AdminAnswer>;
 
 type Fields = Record<string, unknown>;
 
-// The old route can confirm a fleet run and knows whether a pair code is for an admin (danger).
-const NOT_ON_V1 = new Set(["fleet.run", "signal.pair-code", "chat.pair-code"]);
+// The old route can confirm a fleet run and knows whether a pair code is for an admin (danger), and
+// only its reply to a placement save says what an upgrade set aside (v1's Outcome has no fields).
+const NOT_ON_V1 = new Set(["fleet.run", "signal.pair-code", "chat.pair-code", "placement.set"]);
 // v1 takes these only when the `node` input is the node in the path.
 const OWN_NODE = new Set(["diag.bundle", "energy.show", "backup.destinations", "services.restart",
   "storage.clean", "storage.usage", "quiet-hours.set"]);

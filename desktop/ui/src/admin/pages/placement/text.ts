@@ -20,6 +20,7 @@ export const placementText = localized({
   "admin.placement.loading": "Loading the placement rules.",
   "admin.placement.failed": "The placement rules could not be read.",
   "admin.placement.setFailed": "The placement rule was not saved.",
+  "admin.placement.setAside": "Node rules saved by an older version were set aside and are not applied.",
   "admin.placement.empty": "No task has been placed yet.",
   "admin.placement.on": (node: string) => msg("Placed on {node}.", { node }),
   "admin.placement.noNode": "Not placed on any node.",

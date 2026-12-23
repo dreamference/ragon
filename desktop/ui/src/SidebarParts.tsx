@@ -4,6 +4,7 @@
 // mark). Drawn here, wired in App.tsx.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { useDesktopText } from "./i18n/desktop";
 import { STATE_LABELS, type AttentionEntry } from "./attention";
@@ -30,7 +31,7 @@ export const ACTIVITY_SECTIONS = [
 export const sectionShown = (hidden: readonly string[], id: string) => !hidden.includes(id);
 
 /** Closes a menu on a click outside it or on Escape. */
-function useDismiss(open: boolean, close: () => void) {
+export function useDismiss(open: boolean, close: () => void) {
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -46,39 +47,42 @@ function useDismiss(open: boolean, close: () => void) {
   return ref;
 }
 
-export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; scheduledBadge: number; avatar: ReactNode; homeActive: boolean }) {
+export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; scheduledBadge: number; avatar: ReactNode; homeActive: boolean; scheduledActive?: boolean; customizeActive?: boolean }) {
   const { text, shared } = useDesktopText();
   const [more, setMore] = useState(false);
   const ref = useDismiss(more, () => setMore(false));
   const onRail = props.spaces.filter((space) => props.pinned.includes(space.id));
   const button = (label: string, icon: IconName, run: () => void, extra?: { active?: boolean; badge?: number }) => (
-    <button key={label} className={`rail-button${extra?.active ? " active" : ""}`} aria-label={label} title={label} onClick={run}>
-      <Icon name={icon} size={18} strokeWidth={1.75} />
+    <button key={label} className={`rail-button${extra?.active ? " active" : ""}`} aria-label={label} aria-current={extra?.active ? "page" : undefined} onClick={run}>
+      <Icon name={icon} size={20} />
       {extra?.badge ? <span className="rail-badge" aria-label={`${extra.badge} new`}>{extra.badge}</span> : null}
+      <span role="tooltip" className="tip">{label}</span>
     </button>
   );
   return (
     <nav className="rail" aria-label={text("spaces")}>
-      {button(text("home"), "squarePen", props.onHome, { active: props.homeActive })}
-      {button(text("scheduled"), "clock", props.onScheduled, { badge: props.scheduledBadge })}
-      {button(text("customize"), "plug", props.onCustomize)}
+      {button(text("home"), "house", props.onHome, { active: props.homeActive })}
+      {button(text("scheduled"), "clock", props.onScheduled, { badge: props.scheduledBadge, active: props.scheduledActive })}
+      {button(text("customize"), "plug", props.onCustomize, { active: props.customizeActive })}
       <span className="menu-anchor rail-more" ref={ref}>
-        <button className="rail-button" aria-label={shared("admin.dashboard.dashboardText.more")} title={shared("admin.dashboard.dashboardText.more")} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={18} strokeWidth={1.75} /></button>
+        <button className="rail-button" aria-label={shared("admin.dashboard.dashboardText.more")} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={20} />{more ? null : <span role="tooltip" className="tip">{shared("admin.dashboard.dashboardText.more")}</span>}</button>
         {more ? (
           <span className="menu rail-menu" role="menu" aria-label={shared("admin.dashboard.dashboardText.more")}>
+            <span className="menu-label" role="presentation">{text("spaces")}</span>
             {props.spaces.map((space) => {
               const pinned = props.pinned.includes(space.id);
               return (
                 <span key={space.id} className="menu-row" role="presentation">
                   <button role="menuitem" onClick={() => { setMore(false); space.open(); }}><Icon name={space.icon} size={14} />{space.label}{space.badge ? <span className="count">{space.badge}</span> : null}</button>
                   <button className="icon pin-space" aria-label={text(pinned ? "unpin" : "pin")} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
-                    onClick={() => props.onPin(space.id)}><Icon name="pin" size={13} /></button>
+                    onClick={() => props.onPin(space.id)}><Icon name={pinned ? "check" : "pin"} size={16} /></button>
                 </span>
               );
             })}
           </span>
         ) : null}
       </span>
+      {onRail.length ? <span className="rail-line" role="separator" /> : null}
       {onRail.map((space) => button(space.label, space.icon, space.open, { badge: space.badge }))}
       <span className="rail-spacer" />
       {props.avatar}
@@ -113,8 +117,9 @@ export function AvatarMenu(props: {
   const done = (run: () => void) => () => { setOpen(false); setHelp(false); run(); };
   return (
     <span className="menu-anchor avatar-anchor" ref={ref}>
-      <button className="rail-button avatar-button" aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className="rail-button avatar-button" aria-label={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="avatar" aria-hidden="true">{props.initial}</span>
+        {open ? null : <span role="tooltip" className="tip">{props.label}</span>}
       </button>
       {open ? (
         <span className="menu avatar-menu" role="menu" aria-label={props.label}>
@@ -123,9 +128,11 @@ export function AvatarMenu(props: {
             <span className="account-name">{props.name}</span>
             {props.line ? <span className="account-detail">{props.line}</span> : null}
           </span>
-          <button role="menuitem" onClick={done(props.onSettings)}>{shared("admin.shell.areas.settings")}<span className="menu-key">{props.settingsKey}</span></button>
+          <button role="menuitem" onClick={done(props.onSettings)}><Icon name="settings" size={16} />{shared("admin.shell.areas.settings")}<span className="menu-key">{props.settingsKey}</span></button>
+          {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? "Light theme" : "Dark theme"}</button> : null}
+          <hr className="chat-menu-sep" />
           <span className="menu-anchor" role="presentation">
-            <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}>Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
+            <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" size={16} />Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
             {help ? (
               <span className="menu submenu" role="menu" aria-label="Help">
                 <button role="menuitem" onClick={done(props.onWhatsNew)}>What's new</button>
@@ -134,8 +141,7 @@ export function AvatarMenu(props: {
               </span>
             ) : null}
           </span>
-          {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}>{props.shownTheme === "dark" ? "Light theme" : "Dark theme"}</button> : null}
-          {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}>Log out</button> : null}
+          {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}><Icon name="logOut" size={16} />Log out</button> : null}
         </span>
       ) : null}
     </span>
@@ -152,16 +158,79 @@ export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" |
   const mode = shared("admin.signin.mode");
   const entry = (view: "ask" | "work", label: string) => (
     <button role="menuitemradio" aria-checked={props.view === view} onClick={() => { setOpen(false); props.onPick(view); }}>
-      <span className="check">{props.view === view ? <Icon name="check" size={13} /> : null}</span>{label}<span className="menu-key">{props.keys[view]}</span>
+      <span className="check">{props.view === view ? <Icon name="check" size={14} /> : null}</span>{label}<span className="menu-key">{props.keys[view]}</span>
     </button>
   );
   return (
     <span className="menu-anchor mode-switch" ref={ref}>
       <button className="mode-button" aria-label={mode} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {props.view === "ask" ? ask : work}<Icon name="chevronDown" size={13} />
+        {props.view === "ask" ? ask : work}<Icon name="chevronDown" size={14} />
       </button>
       {open ? <span className="menu" role="menu" aria-label={mode}>{entry("ask", ask)}{entry("work", work)}</span> : null}
     </span>
+  );
+}
+
+/** How long the pointer rests on a chat's row before its card opens, in milliseconds. */
+export const PREVIEW_DELAY = 400;
+
+/**
+ * The card beside a chat's row while the pointer rests on it: the whole name, how long ago the chat changed, and
+ * where it is. Drawn over the window, since the list it belongs to scrolls and cuts off what leaves it.
+ */
+export function RowPreview(props: { title: string; age: string; when: string; place: string; summary?: string | null }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const [at, setAt] = useState<{ left?: number; right?: number; top: number } | null>(null);
+  useEffect(() => {
+    const row = mark.current?.parentElement;
+    if (!row) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const enter = () => {
+      timer = setTimeout(() => {
+        const box = row.getBoundingClientRect();
+        const top = Math.max(8, Math.min(box.top, window.innerHeight - 120));
+        // Right to left the list is at the window's right edge, so the card opens to the left of the row.
+        setAt(row.closest("[dir]")?.getAttribute("dir") === "rtl" ? { right: window.innerWidth - box.left + 8, top } : { left: box.right + 8, top });
+      }, PREVIEW_DELAY);
+    };
+    const leave = () => { clearTimeout(timer); setAt(null); };
+    row.addEventListener("mouseenter", enter);
+    for (const event of ["mouseleave", "mousedown", "contextmenu"]) row.addEventListener(event, leave);
+    document.addEventListener("scroll", leave, true);
+    return () => {
+      clearTimeout(timer);
+      row.removeEventListener("mouseenter", enter);
+      for (const event of ["mouseleave", "mousedown", "contextmenu"]) row.removeEventListener(event, leave);
+      document.removeEventListener("scroll", leave, true);
+    };
+  }, []);
+  return (
+    <span ref={mark} hidden>
+      {at ? createPortal(
+        <div className="row-preview" role="tooltip" dir={at.right === undefined ? undefined : "rtl"} style={at}>
+          <div className="row-preview-title"><strong>{props.title}</strong><span title={props.when}>{props.age}</span></div>
+          <div className="row-preview-place"><Icon name="folder" size={14} />{props.place}</div>
+          {props.summary ? <p>{props.summary}</p> : null}
+        </div>, document.body) : null}
+    </span>
+  );
+}
+
+/** One thing to try first, done once the window has seen it. */
+export interface FirstStep { id: string; label: string; done: boolean; run: () => void }
+
+/** The card of a new installation above the sidebar's foot: what to try first, ticked off as it is done. */
+export function FirstSteps(props: { steps: FirstStep[]; onClose: () => void }) {
+  const done = props.steps.filter((step) => step.done).length;
+  if (done === props.steps.length) return null;
+  return (
+    <section className="first-steps" aria-label="First steps">
+      <header><strong>First steps</strong><span>{done} of {props.steps.length}</span><button className="icon" aria-label="Close First steps" title="Close" onClick={props.onClose}><Icon name="x" size={14} /></button></header>
+      <span className="meter" aria-hidden="true"><span style={{ width: `${(100 * done) / props.steps.length}%` }} /></span>
+      {props.steps.map((step) => (
+        <button key={step.id} className={`first-step${step.done ? " done" : ""}`} disabled={step.done} onClick={step.run}><span className="first-step-mark" aria-hidden="true">{step.done ? <Icon name="check" size={12} /> : null}</span>{step.label}</button>
+      ))}
+    </section>
   );
 }
 
@@ -169,7 +238,7 @@ export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" |
 export function TipButton(props: { label: string; keys: string; pressed?: boolean; icon: IconName; onClick: () => void; className?: string }) {
   return (
     <button className={`icon tip-button ${props.className ?? ""}`} aria-label={props.label} aria-pressed={props.pressed} onClick={props.onClick}>
-      <Icon name={props.icon} size={16} strokeWidth={1.75} />
+      <Icon name={props.icon} size={16} />
       <span role="tooltip" className="tip">{props.label}{props.keys ? <kbd>{props.keys}</kbd> : null}</span>
     </button>
   );
@@ -196,12 +265,12 @@ export function ActivitySidebar(props: {
       <h2 className="section-label activity-heading">
         <span>Needs you</span>
         <span className="menu-anchor" ref={ref}>
-          <button className="icon" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" size={14} /></button>
+          <button className="icon" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" size={16} /></button>
           {menu ? (
             <span className="menu" role="menu" aria-label="Activity options">
               {ACTIVITY_SECTIONS.map((section) => (
                 <button key={section.id} role="menuitemcheckbox" aria-checked={shown(section.id)} onClick={() => props.onToggleSection(section.id)}>
-                  <span className="check">{shown(section.id) ? <Icon name="check" size={13} /> : null}</span>{section.label}
+                  <span className="check">{shown(section.id) ? <Icon name="check" size={14} /> : null}</span>{section.label}
                 </button>
               ))}
               <button role="menuitem" onClick={() => { setMenu(false); props.onMarkAllRead(); }}>Mark all as read</button>
@@ -255,10 +324,10 @@ export function paletteFocusTarget(count: number, active: number, key: string, s
   return null;
 }
 
-export interface PaletteChat { id: string; title: string; key: string | null; summary?: string }
+export interface PaletteChat { id: string; title: string; key: string | null; summary?: string; /** The folder or project the chat is in. */ project?: string }
 
 /** The centred search palette (R14): chats, Quick actions, Settings. */
-export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
+export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const chats = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
@@ -282,7 +351,6 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
           items[target]?.focus();
         }}>
         <label className="palette-field">
-          <Icon name="search" size={16} />
           <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter") first(); if (event.key === "Escape") props.onClose(); }} />
         </label>
@@ -290,12 +358,12 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
           {chats.length ? <h3 className="palette-group">Chats</h3> : null}
           {chats.map((chat) => (
             <button key={chat.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onOpenChat(chat.id); }}>
-              <span className="palette-title">{chat.title}{chat.summary ? <span className="palette-summary">{chat.summary}</span> : null}</span>{chat.key ? <kbd>{chat.key}</kbd> : null}
+              <span className="palette-title">{chat.title}{chat.summary ? <span className="palette-summary">{chat.summary}</span> : null}</span>{chat.project ? <span className="palette-project">{chat.project}</span> : null}{chat.key ? <kbd>{chat.key}</kbd> : null}
             </button>
           ))}
           {actions.length ? <h3 className="palette-group">Quick actions</h3> : null}
           {actions.map((action) => (
-            <button key={action.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); action.run(); }}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span></button>
+            <button key={action.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); action.run(); }}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span>{action.key ? <kbd>{action.key}</kbd> : null}</button>
           ))}
           {settings ? (
             <>

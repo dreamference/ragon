@@ -69,7 +69,7 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
 // Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
-const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel"]);
+const ELECTRON_ONLY = new Set(["account/companyStart", "account/companyCancel", "account/replacePassword"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
@@ -87,7 +87,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
           expect(answer, testCase.name).toEqual({ [FAILED]: `Das Ragon-Panel kann ${String(message.type)} nicht senden.` });
         }
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
-        for (const key of ["username", "password", "confirm"]) {
+        for (const key of ["username", "password", "confirm", "newPassword"]) {
           const value = carried[key];
           if (typeof value === "string" && value.length > 0) expect(JSON.stringify(answer).includes(value), `${testCase.name}: the refusal names ${key}`).toBe(false);
         }
@@ -114,7 +114,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
   });
 
   it("tells the account messages from the protocol's", () => {
-    for (const type of ["account/state", "account/signIn", "account/signOut", "account/companyStart", "account/companyCancel"]) {
+    for (const type of ["account/state", "account/signIn", "account/signOut", ...ELECTRON_ONLY]) {
       expect(isAccountMessage({ type })).toBe(true);
     }
     expect(isAccountMessage({ type: "account/login/start" })).toBe(false);

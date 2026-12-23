@@ -1946,5 +1946,7 @@
   "app.projectText.tooMany": "Za a iya ƙara fayiloli {max} kawai a lokaci ɗaya.",
   "app.projectText.notAdded": "An ƙirƙiri shirin, amma ba a ƙara {count, plural, one {fayil #} other {fayiloli #}} ba.",
   "admin.shell.en.serverResidentSessions": "Zuwarawa da ke cikin memori",
-  "admin.shell.en.serverActiveRequests": "Buƙatun da ake aiki a kai"
+  "admin.shell.en.serverActiveRequests": "Buƙatun da ake aiki a kai",
+  "admin.power.powerText.onTheNode": "Sabar yanar gizo ba ta iya sake kunna na’ura ko kashe ta. Rubuta umarnin a tashar {node}; ka fara jira ayyukan da ke gudana su ƙare.",
+  "admin.placement.placementText.admin.placement.setAside": "An ajiye ƙa'idodin node da tsohuwar siga ta adana a gefe, kuma ba a aiki da su."
 }

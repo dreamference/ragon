@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import type {
@@ -14,6 +15,13 @@ import type {
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+import type { RemoteControlClientsListResponse } from "./protocol/v2/RemoteControlClientsListResponse";
+import type { RemoteControlPairingStartResponse } from "./protocol/v2/RemoteControlPairingStartResponse";
+import type { RemoteControlPairingStatusResponse } from "./protocol/v2/RemoteControlPairingStatusResponse";
+import type { RemoteControlStatusReadResponse } from "./protocol/v2/RemoteControlStatusReadResponse";
+import type { Transport } from "./rpc";
+import type { TerminalSession } from "./terminal";
+import type { WindowsState } from "./windows";
 
 export type {
   CloudCreateInput,
@@ -23,9 +31,6 @@ export type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 };
-import type { Transport } from "./rpc";
-import type { TerminalSession } from "./terminal";
-import type { WindowsState } from "./windows";
 
 export interface Started {
   served_model: string | null;
@@ -219,6 +224,30 @@ function send<T>(message: object): Promise<T> {
   return bridge.sendMessageFromView(message) as Promise<T>;
 }
 
+export const remoteSessions = {
+  status: () => send<RemoteControlStatusReadResponse | null>({ type: "remote-sessions", action: "status" }),
+  access: (enabled: boolean) => send<RemoteControlStatusReadResponse>({ type: "remote-sessions", action: enabled ? "enable" : "disable" }),
+  pair: () => send<RemoteControlPairingStartResponse>({ type: "remote-sessions", action: "pair" }),
+  pairStatus: (code: string) => send<RemoteControlPairingStatusResponse>({ type: "remote-sessions", action: "pair-status", code }),
+  clients: (environmentId: string, cursor: string | null) => send<RemoteControlClientsListResponse>({ type: "remote-sessions", action: "clients", environmentId, cursor }),
+  revoke: (environmentId: string, clientId: string) => send<Record<string, never>>({ type: "remote-sessions", action: "revoke", environmentId, clientId }),
+  controllerStatus: () => send<boolean>({ type: "remote-sessions", action: "controller-status" }),
+  claim: (code: string) => send<null>({ type: "remote-sessions", action: "claim", code }),
+  devices: () => send<{ id: string; name: string }[]>({ type: "remote-sessions", action: "devices" }),
+  open: <T>(device: string) => send<T>({ type: "remote-sessions", action: "open", device }),
+  resume: <T>(thread: string) => send<T>({ type: "remote-sessions", action: "resume", thread }),
+  send: (thread: string, turn: string | null, text: string) => send<unknown>({ type: "remote-sessions", action: "send", thread, turn, text }),
+  close: () => send<void>({ type: "remote-sessions", action: "close" }),
+};
+
+export function listenRemoteSession(listener: (event: RemoteSessionEvent) => void): () => void {
+  const receive = (event: MessageEvent) => {
+    if (event.origin === "ragon-desktop" && event.data?.channel === "remote-sessions://event") listener(event.data.payload);
+  };
+  window.addEventListener("message", receive);
+  return () => window.removeEventListener("message", receive);
+}
+
 export const adminMessage = (message: { type: string }) =>
   send<{ status: number; body: unknown; retryAfter?: number }>(message);
 
@@ -245,8 +274,8 @@ export const sshProject = {
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
-export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
-export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
+export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
+export const advise = (question: string, cwd: string | null, thread: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd, thread });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
@@ -526,6 +555,26 @@ export async function popOut(thread: string): Promise<void> {
 /** Keeps this window above the others; resolves with whether it now is. */
 export const alwaysOnTop = (on: boolean) => send<boolean>({ type: "window/always-on-top", on });
 
+/** One snapshot of a task folder's Undo store (desktop/electron/src/desk-undo.ts, DESK_WORK §7.3). */
+export interface DeskUndoRecord {
+  id: number;
+  created_at: number;
+  task_id: string;
+  kind: "before_change" | "before_undo";
+  task_start?: boolean;
+}
+
+/**
+ * "Undo this change" and "Undo the whole task" (DESK_WORK §6.2, §6.3): the app's window runs `ragon desk undo`
+ * itself, as it runs git; there is no server route, so the web page and the editor have no Undo buttons.
+ */
+export const deskUndo = {
+  available: () => host() === "electron",
+  list: (dir: string) => send<DeskUndoRecord[]>({ type: "desk/undo-list", dir }),
+  change: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "change" }),
+  task: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "task" }),
+};
+
 /**
  * Several windows (the app only; DESKTOP_ELECTRON §13): a new one, what this one shows (the main
  * process gives a thread's composer to one window), taking the composer over, and
@@ -615,7 +664,7 @@ export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awa
 export type { SshConnection };
 export const sshConnections = {
   list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
-  update: (alias: string, choice: "enabled" | "removed") => send<void>({ type: "ssh/update", alias, choice }),
+  update: (alias: string, choice: "enabled" | "removed" | "listed") => send<void>({ type: "ssh/update", alias, choice }),
 };
 
 /** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
@@ -863,6 +912,8 @@ export const account = {
   available: () => host() !== "web",
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
+  replacePassword: (username: string, password: string, newPassword: string) =>
+    send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
@@ -1084,8 +1135,8 @@ export const preview = {
   /** The recent console of a thread's previews (or of every preview), for the agent's console tool. */
   console: (thread: string | null) => send<{ url: string; lines: string[] }[]>({ type: "preview/console", thread }),
   available: () => host() === "electron",
-  open: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/open", id, url, thread }),
-  navigate: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/navigate", id, url, thread }),
+  open: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/open", id, url, thread, cwd }),
+  navigate: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/navigate", id, url, thread, cwd }),
   go: (id: string, step: "back" | "forward") => send<null>({ type: "preview/go", id, step }),
   reload: (id: string, fresh = false) => send<null>({ type: "preview/reload", id, fresh }),
   place: (id: string, bounds: { x: number; y: number; width: number; height: number }, visible: boolean) => send<null>({ type: "preview/place", id, bounds, visible }),

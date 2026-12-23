@@ -57,7 +57,11 @@ def test_d2_the_jetbrains_build_job_has_no_secret_and_no_environment():
 def test_d2_the_signing_job_holds_the_key_and_runs_no_build_tool():
     jobs = load(JETBRAINS)["jobs"]
     publish = jobs["publish"]
-    assert publish["if"] == "${{ inputs.upload }}" and publish["environment"] == "release"
+    assert publish["if"] == (
+        "${{ !cancelled() && inputs.upload && needs.build.result == 'success' "
+        "&& needs.smoke.result == 'success' }}"
+    )
+    assert publish["environment"] == "release"
     assert set(publish["needs"]) == {"build", "smoke"}
     assert not BUILD_TOOLS.search("\n".join(s.get("run", "") for s in publish["steps"]))
     holders = [n for n, j in jobs.items() if "JETBRAINS_PRIVATE_KEY" in yaml.safe_dump(j)]

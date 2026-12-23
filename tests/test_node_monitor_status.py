@@ -183,6 +183,12 @@ def test_shell_characters_in_paths_stay_data_and_run_no_command(monkeypatch, cap
         "monitor-status a b",
         "monitor-status 'unterminated",
         "monitor-status-extra",
+        "monitor-status v2",
+        "monitor-status --json",
+        "monitor-status ; id",
+        "monitor-status\nid",
+        "MONITOR-STATUS",
+        "monitor-restart web",
         "monitor-status ===",
         "monitor-status abcde",  # length % 4 == 1
         "monitor-status +/==",  # non-urlsafe alphabet
@@ -195,6 +201,17 @@ def test_bad_command_shapes_and_encodings_are_refused_without_writing(command, c
     out = capsys.readouterr()
     assert out.out == "" and out.err != ""
     assert not NodeMonitorStatus.watched_by_path().exists()
+
+
+@REQUIRES_POSIX
+def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(capsys):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    text = fixture.read_text(encoding="utf-8").strip()
+    _write_status().write_text(text, encoding="utf-8")
+    assert NodeServe.serve("monitor-status") == 0
+    out = capsys.readouterr().out
+    assert out == text + "\n"
+    assert json.loads(out)["health"]["version"] == 1
 
 
 @REQUIRES_POSIX

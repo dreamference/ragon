@@ -1946,5 +1946,7 @@
   "app.projectText.tooMany": "Es können höchstens {max} Dateien auf einmal hinzugefügt werden.",
   "app.projectText.notAdded": "Das Projekt wurde erstellt, aber {count, plural, one {# Datei wurde} other {# Dateien wurden}} nicht hinzugefügt.",
   "admin.shell.en.serverResidentSessions": "Sitzungen im Speicher",
-  "admin.shell.en.serverActiveRequests": "Aktive Anfragen"
+  "admin.shell.en.serverActiveRequests": "Aktive Anfragen",
+  "admin.power.powerText.onTheNode": "Der Webserver kann einen Rechner weder neu starten noch ausschalten. Geben Sie den Befehl in einem Terminal auf {node} ein; warten Sie zuerst laufende Aufträge ab.",
+  "admin.placement.placementText.admin.placement.setAside": "Knotenregeln, die eine ältere Version gespeichert hat, wurden beiseitegelegt und werden nicht angewendet."
 }

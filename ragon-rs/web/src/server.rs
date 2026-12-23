@@ -62,6 +62,13 @@ struct BrowserDevice(String);
 #[derive(Clone, Copy)]
 struct AppSession;
 
+#[derive(PartialEq, Eq)]
+enum BrowserDeviceStatus {
+    Alive,
+    Refused,
+    Unavailable,
+}
+
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
@@ -587,20 +594,28 @@ impl Server {
 
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
-        let Some(account) = self.served_account() else { return false };
+        self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
+    }
+
+    async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
+        use BrowserDeviceStatus::{Alive, Refused, Unavailable};
+        let Some(account) = self.served_account() else { return Refused };
         if cookie.len() != 43 || !cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-            return false;
+            return Refused;
         }
-        let alive = matches!(self.login.as_user("POST", "/oauth/browser/session", cookie, None).await,
-            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()));
+        let status = match self.login.as_user("POST", "/oauth/browser/session", cookie, None).await {
+            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()) => Alive,
+            Ok((200 | 401 | 403, _)) => Refused,
+            _ => Unavailable,
+        };
         let mut verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         verified.retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        if alive {
+        if status == Alive {
             verified.insert(auth::sha256_hex(cookie), std::time::Instant::now());
         } else {
             verified.remove(&auth::sha256_hex(cookie));
         }
-        alive
+        status
     }
 
     pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
@@ -750,6 +765,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge", any(forge_proxy))
         .route("/forge/", any(forge_proxy))
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
+        .route("/phone", get(phone_page))
+        .route("/phone.js", get(phone_js))
+        .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
@@ -794,9 +813,13 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // An account sign-in cookie is checked with the accounts service first, on every request, so
     // a device removed under the account, a removed account or a session unused for 30 days opens
     // nothing from its next request on; `owner_session` below sees this answer.
-    let browser = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
-        Some(cookie) => server.browser_device_alive(cookie).await.then(|| BrowserDevice(cookie.to_owned())),
-        None => None,
+    let (browser, browser_unavailable) = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
+        Some(cookie) => match server.browser_device_status(cookie).await {
+            BrowserDeviceStatus::Alive => (Some(BrowserDevice(cookie.to_owned())), false),
+            BrowserDeviceStatus::Refused => (None, false),
+            BrowserDeviceStatus::Unavailable => (None, true),
+        },
+        None => (None, false),
     };
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
@@ -883,6 +906,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         let mut response = if path == "/" || path == "/index.html" {
             let offered = server.served_account().is_some() && !server.config.accounts_addr.is_empty();
             html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), offered, paired_before, headers))
+        } else if path == "/ragon/v1/users/me" && browser_unavailable {
+            // The profile request lost its browser authorization before the Bearer could be checked.
+            json_response(StatusCode::UNAUTHORIZED, json!({ "error": { "code": "accounts_unavailable" } }))
         } else {
             page_refusal(StatusCode::UNAUTHORIZED, headers, path, SIGN_IN_FIRST)
         };
@@ -1089,6 +1115,74 @@ async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Pat
 
 async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
+}
+
+/// The phone page's checks, run in the handler as well as in `guard`: the credential on every
+/// route, the internet route only when switched on, a watch device never changing anything.
+fn phone_check(server: &Server, path: &str, headers: &HeaderMap, from_public: bool, changes: bool) -> Result<crate::phone::Route, Response> {
+    let route = if from_public {
+        crate::phone::Route::Internet
+    } else {
+        let overlay = server.public_host(header_str(headers, header::HOST));
+        crate::phone::route_of(
+            crate::phone::host_of(headers),
+            overlay,
+            server.through_proxy(headers) && !overlay,
+        )
+    };
+    let signed_in = server.authenticated(path, headers) && !server.machine_credential_only(headers);
+    let internet = crate::phone::internet_on(&server.config.state_dir);
+    crate::phone::decide(route, signed_in, server.watch_device(headers), internet, changes).map_err(|refusal| {
+        secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
+    })?;
+    Ok(route)
+}
+
+async fn phone_page(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone", &headers, from_public.is_some(), false) {
+        Ok(_) => html(StatusCode::OK, crate::phone::PHONE_HTML),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone.js", &headers, from_public.is_some(), false) {
+        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/api/phone/route", &headers, from_public.is_some(), false) {
+        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
+        Err(refused) => refused,
+    }
+}
+
+/// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
+/// made on loopback with the page's own fields only; the page's credential is not passed on.
+async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, body: axum::body::Body) -> Response {
+    if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, from_public.is_some(), true) {
+        return refused;
+    }
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
+    };
+    let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    };
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return fail(StatusCode::BAD_REQUEST, "Not JSON.");
+    };
+    let payload = match crate::phone::cloud_task_body(&input) {
+        Ok(payload) => payload,
+        Err(why) => return fail(StatusCode::BAD_REQUEST, why),
+    };
+    match crate::phone::post_to_primary(&authority, &payload).await {
+        Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
+        Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
 }
 
 async fn pair_css() -> Response {
@@ -2413,6 +2507,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn phone_route_uses_the_public_front_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let mut headers = HeaderMap::new();
+        let owner = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(false));
+        headers.insert(header::COOKIE, HeaderValue::from_str(&owner).unwrap());
+        let local = phone_route(State(server.clone()), headers.clone(), None).await;
+        assert_eq!(local.status(), StatusCode::OK);
+
+        let from_public = || Some(axum::Extension(crate::public::FromPublic));
+        let closed = phone_route(State(server.clone()), headers.clone(), from_public()).await;
+        assert_eq!(closed.status(), StatusCode::FORBIDDEN);
+        std::fs::write(server.config.state_dir.join(crate::phone::INTERNET_MARKER), "").unwrap();
+        let open = phone_route(State(server), headers, from_public()).await;
+        assert_eq!(open.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(open.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE})
+        );
+    }
+
+    #[tokio::test]
+    async fn phone_routes_require_a_browser_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let bridge = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(true));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&bridge).unwrap());
+        let responses = [
+            phone_page(State(server.clone()), headers.clone(), None).await,
+            phone_js(State(server.clone()), headers.clone(), None).await,
+            phone_route(State(server.clone()), headers.clone(), None).await,
+            phone_cloud_task(State(server), headers, None, axum::body::Body::empty()).await,
+        ];
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
 
     #[test]
     fn file_names_are_made_safe() {

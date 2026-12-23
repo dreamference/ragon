@@ -8818,6 +8818,73 @@ mod tests {
     }
 
     #[test]
+    fn the_clean_browser_restarts_after_the_idle_close_in_the_mode_it_first_had() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+
+        // A screen is there both times; only a person's session may put a window on it.
+        for (unattended, expected) in [(true, Mode::Headless), (false, Mode::Headed)] {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path().to_path_buf();
+            let channel = channel_in(&home);
+            let _turn = FakeTurnOwner::start(&channel, "turn-bu29");
+            let modes = Arc::new(Mutex::new(Vec::new()));
+            let launched = Arc::clone(&modes);
+            let seams = Seams {
+                attach: Box::new(|| panic!("the user's browser must not be asked")),
+                start_browser: Box::new(|_| panic!("the user's browser must not start")),
+                start_wait: Duration::ZERO,
+                clean: Box::new(move |_, mode| {
+                    launched.lock().unwrap().push(mode);
+                    Ok(MockChromium::spawn(sample_pages(), false).0)
+                }),
+            };
+            let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+                move |_| Situation {
+                    attended: !unattended,
+                    screen: true,
+                    airgapped: false,
+                    setting: crate::policy::BrowserSetting::Clean,
+                    unattended,
+                },
+                seams,
+            ));
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                home.clone(),
+                home.join("requirements.toml"),
+                |_| ragon_airgapped::Level::Off,
+            );
+            let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+            dispatcher.enable_host_safety(Box::new(FakeProbe(Arc::new(Mutex::new(
+                reading(60_000, 0.0, 0.0),
+            )))));
+            let elapsed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let ticks = Arc::clone(&elapsed);
+            let base = Instant::now();
+            dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+                base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+            });
+            let dispatcher = Arc::new(dispatcher);
+            let open = || {
+                call_mcp_sync(
+                    Arc::clone(&dispatcher),
+                    &channel,
+                    "turn-bu29",
+                    "thr-7",
+                    "browser_open",
+                    json!({"url": "http://127.0.0.1:8080/shop"}),
+                )
+            };
+
+            assert_eq!(open()["isError"], false);
+            elapsed.fetch_add(601, Ordering::SeqCst);
+            assert!(dispatcher.close_if_idle());
+            assert!(!dispatcher.session().lock().unwrap().has_runtime());
+            assert_eq!(open()["isError"], false);
+            assert_eq!(*modes.lock().unwrap(), [expected, expected]);
+        }
+    }
+
+    #[test]
     fn the_session_lines_carry_the_choice_notice_outside_the_untrusted_frame() {
         use crate::choice::{LazyBrowserRuntime, Seams, Situation};
         let dir = crate::downloads::canonical_tempdir();

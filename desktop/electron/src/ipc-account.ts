@@ -12,7 +12,7 @@ export interface AccountIpc {
   /** The bundled or installed ragon, or null. */
   ragon: () => string | null;
   locale: () => string;
-  session: { signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult>; clear(): void };
+  session: { signIn(server: Requester, mode: SignInMode, username: string, password: string, newPassword?: string): Promise<SignInResult>; clear(): void };
   companyLogin: CompanyLogin;
 }
 
@@ -29,6 +29,8 @@ export async function accountMessage(message: AccountMessage, ipc: AccountIpc): 
     }
     case "account/signIn":
       return ipc.session.signIn(ipc.server, message.mode as SignInMode, message.username as string, message.password as string);
+    case "account/replacePassword":
+      return ipc.session.signIn(ipc.server, "signIn", message.username as string, message.password as string, message.newPassword as string);
     case "account/companyStart":
       return ipc.companyLogin.start(ipc.server);
     case "account/companyCancel":

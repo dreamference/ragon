@@ -152,6 +152,8 @@ each step with a recorded note (the patch that needs it, its size as written, th
 the digest shows; the comment above the cap lists each raise. No raise without that note, and no
 step larger than the patch that asks for it (owner ruling of 2026-12-01).
 
+One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes; owner ruling of 2026-12-22, for tracker issue #891 only). The test holds that file to 5,699 bytes and the rest of the series to the cap, so no other patch can use the allowance. It lets the shared remote session run a realtime conversation against a local provider on the primary: the node's user config opts in with `[features] remote_sessions = true` and `[remote_sessions] realtime_port`; otherwise the shared server refuses `thread/realtime/*`.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
@@ -180,6 +182,8 @@ Even `cargo tree` rewrites the submodule's `Cargo.lock`. The launcher's unit tes
 ## Codex's own tests
 
 `ragon-admin codex test` (`runner/codex_test_runner.py`) runs Codex's own tests on the patched tree. `codex-tests/` holds what it needs: `ragon-skips.toml` (each skipped test with its reason), `snapshots/` (Ragon's accepted versions of upstream's `.snap` files) and `patches/` (test-only diffs); none of it reaches the build `ragon` comes from.
+
+The nightly release dry run runs the whole suite (`release-dry-run.yml`, job `codex-tests`), and a failure that is not on the skip list fails it. It is the only test of the commands `ragon` inherits (`exec`, `review`, `resume`, `fork`, `apply`, `mcp`, `plugin`, `completion`).
 
 Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory goes under the caller's temporary root, and upstream's tests are written for `/tmp`: once a run under a longer root with `-` in it failed 17 tests for that alone (the app-server's Unix sockets past the 108-byte path limit, the external-agent migration tests' path decoding). The run warns before it starts when the root is not `/tmp`.
 

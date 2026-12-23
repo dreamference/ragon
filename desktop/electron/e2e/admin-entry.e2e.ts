@@ -9,17 +9,20 @@ import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, r
 import { homeEnv } from "./node-bin";
 
 const mode = process.env.RAGON_GATE_ADMIN_CASE;
-test.skip(!mode, "requires the release gate's disposable Admin node");
 
 test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) => {
-  if (!["restart", "cli", "company", "local"].includes(mode!)) throw new Error("unknown Admin gate case");
+  if (!mode || !["loopback", "restart", "cli", "company", "local"].includes(mode)) throw new Error("set RAGON_GATE_ADMIN_CASE to a supported Admin case");
   test.setTimeout(180_000);
   const nodeId = process.env.RAGON_GATE_NODE_ID;
   const node = process.env.RAGON_GATE_NODE;
   if (!nodeId || !node) throw new Error("set RAGON_GATE_NODE_ID and RAGON_GATE_NODE");
+  if (mode === "loopback" && (!process.env.RAGON_GATE_APP || !process.env.RAGON_GATE_LOCAL_HOME || !process.env.RAGON_GATE_JOB_ID)) {
+    throw new Error("the loopback case requires a packaged app, disposable primary home and seeded job");
+  }
   const exe = packagedApp();
   expect(appVersionLine(exe)).toBe(`Ragon ${process.env.RAGON_GATE_VERSION}`);
-  const env: Record<string, string> = { RAGON_NODE: node, DREAMFERENCE_VLLM_HOST: node };
+  const env: Record<string, string> = { DREAMFERENCE_VLLM_HOST: node };
+  if (mode !== "loopback") env.RAGON_NODE = node;
   const localHome = process.env.RAGON_GATE_LOCAL_HOME;
   if (mode === "local") {
     if (!localHome) throw new Error("set RAGON_GATE_LOCAL_HOME to the disposable web server's home");
@@ -38,6 +41,8 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         for (const file of ["node-id", "config.toml"]) {
           fs.copyFileSync(path.join(source, file), path.join(config, file));
         }
+      }
+      if (mode === "local" || mode === "loopback") {
         const tls = path.join(".local", "share", "dreamference", "tls");
         fs.mkdirSync(path.join(home, tls), { recursive: true });
         fs.copyFileSync(path.join(localHome!, tls, "ca.pem"), path.join(home, tls, "ca.pem"));
@@ -54,12 +59,12 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         expect(result.status, "candidate CLI sign-in").toBe(0);
       }
     });
-    if (mode === "restart") {
+    if (mode === "restart" || mode === "loopback") {
       await app.page.locator("#account-username").fill(login!.user);
       await app.page.locator("#account-password").fill(login!.password);
       await app.page.locator(".account-gate button[type=submit]").click();
-      await expect(app.page.locator(".account-chip .account-name")).toHaveText(login!.user);
-      app = await restartDriven(app, exe, env);
+      await expect(app.page.locator(".account-chip .account-name")).toContainText(login!.user);
+      if (mode === "restart") app = await restartDriven(app, exe, env);
     }
     if (mode === "company") {
       await app.page.getByRole("button", { name: "Sign in with company account" }).click();
@@ -85,9 +90,19 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         await browser.close();
       }
     }
-    if (login) await expect(app.page.locator(".account-chip .account-name")).toHaveText(login.user, { timeout: 60_000 });
+    if (login) await expect(app.page.locator(".account-chip .account-name")).toContainText(login.user, { timeout: 60_000 });
     await app.page.getByRole("button", { name: "Admin", exact: true }).click();
     await expect(app.page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 });
+    if (mode === "loopback") {
+      // These selectors name the disposable primary and its actual job. A shell that opens
+      // Admin with empty data, or one that reaches a different primary, cannot pass.
+      await app.page.getByRole("button", { name: "Cards", exact: true }).click({ timeout: 30_000 });
+      await expect(app.page.locator(`.admin-node-card[data-node="${nodeId}"]`)).toBeVisible({ timeout: 30_000 });
+      await app.page.locator(".admin-fleet-tiles").getByRole("button", { name: "Open Jobs", exact: true }).click();
+      const job = app.page.locator(`[data-admin-control="jobs-table"] [data-job-id="${process.env.RAGON_GATE_JOB_ID}"]`);
+      await expect(job).toBeVisible({ timeout: 30_000 });
+      await expect(job).toHaveAttribute("data-job-state", "done");
+    }
   } finally {
     await closeDriven(app);
   }

@@ -405,7 +405,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     let api = IlinkApi::new(&root, TOKEN).with_cdn(&format!("{root}/c2c"));
     let shared: wechat_ilink::SharedRef = Arc::default();
     let shared_out = shared.clone();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).run(out_rx));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_accounts(accounts).with_typing_every(Duration::from_millis(30)).run(out_rx));
     let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared).with_accounts(accounts);
     Rig { stand, dir, poller, events, hub_in, agent_log, responses, root, shared: shared_out, uploads }
 }
@@ -598,8 +598,10 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
 }
 
 async fn open_approval(rig: &mut Rig, task_id: u64, request_id: u64) -> String {
+    // Wait for a new turn: an earlier turn of the same test already satisfies "any turn started".
+    let before = rig.turn_starts().len();
     rig.poll(batch(&format!("t{task_id}"), vec![msg(task_id, USER, "do something", &format!("ctx-{task_id}"))])).await;
-    until("the thread", || !rig.turn_starts().is_empty()).await;
+    until("the thread", || rig.turn_starts().len() > before).await;
     rig.events.send(json!({ "id": request_id, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
     until("the approval text", || rig.stand.sent_texts().iter().any(|t| t.contains("Reply YES or NO (code "))).await;
     let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Reply YES or NO (code ")).unwrap();
@@ -621,6 +623,33 @@ async fn an_approval_is_asked_in_text_and_answered_by_yes() {
     // The reply is a reply: the conversation token of the message that answered it.
     let last = rig.stand.calls_to("/ilink/bot/sendmessage").pop().unwrap();
     assert_eq!(last.body["msg"]["context_token"], "ctx-2");
+}
+
+#[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut rig = rig("acceptance", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "ping", "ctx-1")])).await;
+    until("the agent got ping", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "ping");
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "pong", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    until("pong", || rig.stand.sent_texts().iter().any(|t| t == "pong")).await;
+
+    let first = open_approval(&mut rig, 2, 61).await;
+    assert_eq!(first.len(), 4);
+    rig.poll(batch("a1", vec![msg(3, USER, "YES", "ctx-3")])).await;
+    until("approved", || rig.responses.lock().unwrap().len() == 1).await;
+    assert_eq!(rig.responses.lock().unwrap()[0].1["decision"], "accept");
+    until("the phone reads Approved.", || rig.stand.sent_texts().iter().any(|t| t == "Approved.")).await;
+
+    rig.events.send(json!({ "id": 62, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
+    until("the second approval text", || rig.stand.sent_texts().iter().filter(|t| t.contains("Reply YES or NO (code ")).count() == 2).await;
+    rig.poll(batch("a2", vec![msg(4, USER, "NO", "ctx-4")])).await;
+    until("declined", || rig.responses.lock().unwrap().len() == 2).await;
+    let responses = rig.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[1].0.clone()), (json!(61), json!(62)));
+    assert_eq!(responses[1].1["decision"], "decline");
+    until("the phone reads Declined.", || rig.stand.sent_texts().iter().any(|t| t == "Declined.")).await;
 }
 
 #[tokio::test]
@@ -981,6 +1010,22 @@ fn chat() -> String {
 fn out_renderer(rig: &Rig) -> Renderer {
     let api = IlinkApi::new(&rig.root, TOKEN).with_cdn(&format!("{}/c2c", rig.root));
     Renderer::new(api, rig.dir.clone(), rig.shared.clone())
+}
+
+#[tokio::test]
+async fn renderer_rechecks_revoked_wechat_recipients_before_sending() {
+    let mut rig = rig("late-wechat-reply", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "/help", "reply-context")])).await;
+    until("the help reply", || !rig.stand.sent_texts().is_empty()).await;
+    let mut renderer = out_renderer(&rig);
+    let send = |text: &str| Outbound::Message { chat: chat(), markdown: text.to_string() };
+    renderer.render(send("initial reply")).await;
+    assert!(rig.stand.sent_texts().iter().any(|text| text == "initial reply"));
+    let mut current = config(&rig.root);
+    current.users.clear();
+    current.save(&rig.dir).unwrap();
+    renderer.render(send("late reply")).await;
+    assert!(!rig.stand.sent_texts().iter().any(|text| text == "late reply"));
 }
 
 #[tokio::test]

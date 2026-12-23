@@ -2,7 +2,8 @@
 //! to everything passing through Telegram's servers unencrypted.
 //!
 //! It long-polls `getUpdates` (no webhook, no open port), accepts private chats with paired users
-//! only (pairing is `/pair <code>` with a code `ragon chat telegram pair` wrote), leaves groups, and
+//! only (pairing is `/pair <code>` with a code `ragon chat telegram pair` wrote), leaves groups unless
+//! the owner turned them on (`[chat] telegram_groups`: then a tag in an allowed group is read), and
 //! renders the hub's output: live answers through `sendMessageDraft` (a 30-second preview that is
 //! refreshed, with Telegram's stop button), the final answer as HTML split under 4,096 characters
 //! with a plain-text fallback, approvals as inline buttons. The token is in every request URL, so
@@ -282,6 +283,88 @@ fn topic_of_message(message: &Value) -> Option<i64> {
     (message.get("is_topic_message") == Some(&Value::Bool(true))).then(|| message.get("message_thread_id").and_then(Value::as_i64)).flatten()
 }
 
+/// The topic each allowed group last tagged the bot in, shared by the poller and the renderer.
+pub type GroupTopics = Arc<std::sync::Mutex<HashMap<i64, Option<i64>>>>;
+
+/// The bot's own id and username, to read tags in a group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BotIdentity {
+    id: i64,
+    username: String,
+}
+
+/// A group or a supergroup: a chat the bot answers in when groups are on (MESSENGER_GROUPS GR4).
+fn is_group(chat_type: Option<&str>) -> bool {
+    matches!(chat_type, Some("group" | "supergroup"))
+}
+
+/// A group message's own words without the bot's name, and whether its entities address the bot: a
+/// mention of its username, a mention of its id, or a command written `/command@username`.
+/// Telegram counts entity offsets in UTF-16 units.
+fn without_bot_mentions(message: &Value, bot: &BotIdentity) -> (String, bool) {
+    let (field, entities) = if message.get("text").is_some() { ("text", "entities") } else { ("caption", "caption_entities") };
+    let units: Vec<u16> = message.get(field).and_then(Value::as_str).unwrap_or_default().encode_utf16().collect();
+    let handle = format!("@{}", bot.username).to_lowercase();
+    let mut tagged = false;
+    let mut cuts = Vec::new();
+    for entity in message.get(entities).and_then(Value::as_array).into_iter().flatten() {
+        let at = |key: &str| entity.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+        let Some((start, end)) = at("offset").zip(at("length")).and_then(|(start, len)| Some((start, start.checked_add(len)?))) else { continue };
+        let Some(words) = units.get(start..end).map(|part| String::from_utf16_lossy(part).to_lowercase()) else { continue };
+        match entity.get("type").and_then(Value::as_str) {
+            Some("mention") if words == handle => cuts.push(start..end),
+            Some("bot_command") if words.ends_with(&handle) => cuts.push(end - handle.encode_utf16().count()..end),
+            Some("text_mention") if entity.pointer("/user/id").and_then(Value::as_i64) == Some(bot.id) => {}
+            _ => continue,
+        }
+        tagged = true;
+    }
+    let kept: Vec<u16> = units.iter().enumerate().filter(|(at, _)| !cuts.iter().any(|cut| cut.contains(at))).map(|(_, unit)| *unit).collect();
+    (String::from_utf16_lossy(&kept).trim().to_string(), tagged)
+}
+
+/// What a group message is to the hub, if anything (MESSENGER_GROUPS GR-3, GR-4): a tag (a mention of
+/// the bot, or a reply to a message of its own) or `/stop`. The hub decides whether the group is
+/// allowed and what role the sender has; nothing here stores or answers.
+///
+/// The sender is the user who sent this very message. What is never read, so a stranger cannot put
+/// words in a member's mouth: a forwarded message, the text of the message a reply answers, files,
+/// and anything sent by a bot, by an anonymous admin or in a channel's name.
+fn group_inbound(message: &Value, bot: &BotIdentity) -> Option<Inbound> {
+    let present = |field: &str| message.get(field).is_some_and(|v| !v.is_null());
+    let chat = chat_key(message.pointer("/chat/id").and_then(Value::as_i64)?);
+    let user = message.pointer("/from/id").and_then(Value::as_i64)?;
+    if user <= 0 || user == bot.id || message.pointer("/from/is_bot") != Some(&Value::Bool(false)) {
+        return None;
+    }
+    if ["sender_chat", "via_bot", "is_automatic_forward", "forward_origin", "forward_date"].iter().any(|field| present(field)) {
+        return None;
+    }
+    let (mut text, mentioned) = without_bot_mentions(message, bot);
+    // In a group with topics every plain message answers the topic's first, a service message; the
+    // bot may have made the topic, so that is no reply to the bot.
+    let replied = message.pointer("/reply_to_message/from/id").and_then(Value::as_i64) == Some(bot.id) && message.pointer("/reply_to_message/forum_topic_created").is_none();
+    if text.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("/stop")) {
+        return Some(Inbound::GroupStop { chat, sender: user.to_string() });
+    }
+    // `/ask@bot question`: with privacy mode on, Telegram promises a bot in a group only the commands
+    // addressed to it and the replies to it.
+    if let Some(question) = text.strip_prefix("/ask").filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        text = question.trim().to_string();
+    }
+    if text.is_empty() || !(mentioned || replied) {
+        return None;
+    }
+    let (files, mut left_out) = attachments_of(message);
+    if !files.is_empty() {
+        left_out.insert(0, "attachments".to_string());
+    }
+    if !left_out.is_empty() {
+        text.push_str(&format!("\n\n[left out, not read: {}]", left_out.join(", ")));
+    }
+    Some(Inbound::Group { chat, sender: user.to_string(), tagged: true, text })
+}
+
 /// The commands Telegram offers on `/`; `/app` only when a Mini App address is set.
 pub fn commands(mini_app: bool) -> Value {
     let mut list = vec![
@@ -400,6 +483,11 @@ pub struct Poller {
     /// without, through `ragon chat telegram pair`'s local code as in 0.9.7.
     accounts: bool,
     unpaired_replied: HashMap<i64, Instant>,
+    /// Whether the bot stays in groups ([`Options::groups`]).
+    groups: bool,
+    /// Asked with `getMe` at the first group message; until it answers nothing in a group is a tag.
+    bot: Option<BotIdentity>,
+    group_topics: GroupTopics,
     supervised: bool,
     node_roots: Vec<PathBuf>,
     home: Option<PathBuf>,
@@ -423,6 +511,9 @@ impl Poller {
             wrong_codes: 0,
             accounts: true,
             unpaired_replied: HashMap::new(),
+            groups: false,
+            bot: None,
+            group_topics: GroupTopics::default(),
             supervised: false,
             node_roots: Vec::new(),
             home: None,
@@ -448,6 +539,20 @@ impl Poller {
     #[must_use]
     pub fn with_accounts(mut self, accounts: bool) -> Poller {
         self.accounts = accounts;
+        self
+    }
+
+    /// Sets whether the bot stays in groups and answers those the owner allowed (default: no).
+    #[must_use]
+    pub fn with_groups(mut self, groups: bool) -> Poller {
+        self.groups = groups;
+        self
+    }
+
+    /// The topics the renderer answers groups in.
+    #[must_use]
+    pub fn with_group_topics(mut self, topics: GroupTopics) -> Poller {
+        self.group_topics = topics;
         self
     }
 
@@ -639,7 +744,12 @@ impl Poller {
         let paired = paired_users(&self.dir, self.accounts);
         if let Some(message) = update.get("message") {
             let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else { return };
-            if message.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
+            let chat_type = message.pointer("/chat/type").and_then(Value::as_str);
+            if self.groups && is_group(chat_type) {
+                self.group_message(chat_id, message).await;
+                return;
+            }
+            if chat_type != Some("private") {
                 let _ = self.api.call("leaveChat", json!({ "chat_id": chat_id })).await;
                 return;
             }
@@ -731,6 +841,19 @@ impl Poller {
                 let _ = self.hub.send(Inbound::Stop { chat: topic_key(chat_id, topic) });
             }
         }
+    }
+
+    async fn group_message(&mut self, chat_id: i64, message: &Value) {
+        if self.bot.is_none() {
+            self.bot = self.api.call("getMe", json!({})).await.ok().and_then(|me| {
+                Some(BotIdentity { id: me.get("id").and_then(Value::as_i64)?, username: me.get("username").and_then(Value::as_str)?.to_string() })
+            });
+        }
+        let Some(inbound) = self.bot.as_ref().and_then(|bot| group_inbound(message, bot)) else { return };
+        if matches!(inbound, Inbound::Group { .. }) && crate::groups::Groups::load(&self.dir).is_allowed(&chat_key(chat_id)) {
+            self.group_topics.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id, topic_of_message(message));
+        }
+        let _ = self.hub.send(inbound);
     }
 
     async fn pair(&mut self, chat_id: i64, user: i64, code: &str, paired: &[i64]) {
@@ -857,6 +980,7 @@ pub struct Renderer {
     pub dir: Option<PathBuf>,
     pub topics: bool,
     pub mini_app_url: Option<String>,
+    group_topics: GroupTopics,
     state: Arc<Mutex<RenderState>>,
 }
 
@@ -910,12 +1034,18 @@ impl Renderer {
             dir: None,
             topics: false,
             mini_app_url: None,
+            group_topics: GroupTopics::default(),
             state: Arc::default(),
         }
     }
 
     pub fn with_dir(mut self, dir: PathBuf) -> Renderer {
         self.dir = Some(dir);
+        self
+    }
+
+    pub fn with_group_topics(mut self, topics: GroupTopics) -> Renderer {
+        self.group_topics = topics;
         self
     }
 
@@ -1019,7 +1149,8 @@ impl Renderer {
         if !text.is_empty() && state.last_draft.get(&chat_id).is_some_and(|(at, from)| from != key && at.elapsed() < Duration::from_millis(DRAFT_GAP_MS)) {
             return;
         }
-        if !state.drafts_unsupported {
+        // Telegram has live drafts in private chats only: a group sees that the bot is typing.
+        if !state.drafts_unsupported && chat_id > 0 {
             let draft = match state.drafts.get(key) {
                 Some(id) => *id,
                 None => {
@@ -1056,6 +1187,8 @@ impl Renderer {
     pub async fn render(&self, out: Outbound) {
         let key = out.chat().to_string();
         let Some((chat_id, topic)) = target(&key) else { return };
+        // A group is one conversation and its key names no topic: the answer goes where it was last asked.
+        let topic = topic.or_else(|| self.group_topics.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&chat_id).copied().flatten());
         match out {
             Outbound::Draft { text, .. } => self.draft(&key, chat_id, topic, &text).await,
             Outbound::Message { markdown, .. } => {
@@ -1161,6 +1294,7 @@ impl Renderer {
                     let _ = self.api.call("editForumTopic", json!({ "chat_id": chat_id, "message_thread_id": topic, "name": name })).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => {
                 let mut state = self.state.lock().await;
                 state.drafts.remove(&key);
@@ -1191,14 +1325,16 @@ pub async fn start(
     }
     let has_topics = me.as_ref().is_ok_and(|me| me.get("has_topics_enabled") == Some(&Value::Bool(true)));
     let use_topics = has_topics && options.topics;
+    let group_topics = GroupTopics::default();
     tokio::spawn(
         Renderer::styled(api.clone(), Style { rich: options.rich })
             .with_dir(dir.clone())
             .with_topics(use_topics)
+            .with_group_topics(group_topics.clone())
             .with_mini_app_url(options.mini_app_url.clone())
             .run(outbound),
     );
-    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts);
+    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups).with_group_topics(group_topics);
     poller.topics = use_topics;
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
@@ -1247,7 +1383,9 @@ pub async fn start_supervised(
     let (stop_tx, mut stop_rx_render) = watch::channel(false);
     let stop_rx_poll = stop_tx.subscribe();
     let (status_tx, status_rx) = watch::channel(initial_state);
+    let group_topics = GroupTopics::default();
     let renderer = Renderer::styled(api.clone(), Style { rich: options.rich })
+        .with_group_topics(group_topics.clone())
         .with_dir(dir.clone())
         .with_topics(use_topics)
         .with_mini_app_url(options.mini_app_url.clone());
@@ -1259,6 +1397,8 @@ pub async fn start_supervised(
     });
     let mut poller = Poller::new(api, dir, hub)
         .with_accounts(options.accounts)
+        .with_groups(options.groups)
+        .with_group_topics(group_topics)
         .with_supervised(node_roots, home)
         .with_secret_roots(secret_roots)
         .with_airgapped(airgapped)
@@ -1282,11 +1422,14 @@ pub struct Options {
     pub mini_app_url: Option<String>,
     /// Whether the node has accounts (default yes); without, 0.9.7's local pairing.
     pub accounts: bool,
+    /// `[features] messenger_groups` and `[chat] telegram_groups`, both true: the bot stays in groups
+    /// and answers in those the owner allowed (default off: it leaves every group at once).
+    pub groups: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { topics: true, rich: false, mini_app_url: None, accounts: true }
+        Options { topics: true, rich: false, mini_app_url: None, accounts: true, groups: false }
     }
 }
 

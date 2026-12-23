@@ -244,9 +244,15 @@ struct DraftReceipt {
     stamp: workspace::Stamp,
 }
 
+/// Said by `ragon desk undo` and by the snapshot hook. Windows is the only target without a store:
+/// it needs one that is private by ACL and reaches the folder by handle, so that a link or junction
+/// cannot lead it outside.
+#[cfg(any(test, not(unix)))]
+const NO_UNDO_HERE: &str = "Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there.";
+
 #[cfg(any(test, not(unix)))]
 fn unsupported_store() -> UndoError {
-    UndoError::UnsafeStore("Desk undo requires verified private storage permissions and handle-relative workspace access on this platform.".into())
+    UndoError::UnsafeStore(NO_UNDO_HERE.into())
 }
 
 /// Private bare-git snapshot store for one desk folder (`~/.ragon/desk/undo/<folder id>/`).
@@ -1300,8 +1306,24 @@ mod private_store_gate {
         let documents = Path::new("");
         let result = SnapshotStore::open(home, documents);
         assert!(
-            matches!(result, Err(UndoError::UnsafeStore(message)) if message.contains("verified private storage"))
+            matches!(result, Err(UndoError::UnsafeStore(message)) if message == NO_UNDO_HERE)
         );
+    }
+
+    /// The command as typed, for the restore and for the list: the plain sentence and exit 1.
+    #[cfg(windows)]
+    #[test]
+    fn the_undo_command_says_that_windows_has_no_undo() {
+        let temp = tempfile::tempdir().unwrap();
+        for args in [vec![], vec!["--list".to_string()], vec!["--task".to_string()]] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_cli_with_io(
+                &args, Some(temp.path()), None, Some(temp.path()), None, Some("t1"), &mut out, &mut err,
+            );
+            assert_eq!(code, 1, "{args:?}");
+            assert!(out.is_empty());
+            assert_eq!(String::from_utf8(err).unwrap().trim_end(), NO_UNDO_HERE);
+        }
     }
 
     #[test]
@@ -1316,7 +1338,9 @@ mod private_store_gate {
                 fs::create_dir(&home).unwrap();
             }
             let result = refuse_unverified_store(&home, &folder, Limits::default(), None);
-            assert!(matches!(result, Err(UndoError::UnsafeStore(_))));
+            let error = result.unwrap_err();
+            assert!(matches!(error, UndoError::UnsafeStore(_)));
+            assert_eq!(error.to_string(), "Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there.");
             #[cfg(not(unix))]
             assert!(matches!(
                 SnapshotStore::open(&home, &folder),

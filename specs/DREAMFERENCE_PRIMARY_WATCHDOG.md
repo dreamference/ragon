@@ -50,9 +50,40 @@
 | W-D M | Independent sender and plain status page. Disable web, accounts and every bridge. Receive one test alert and load read-only status. Revoke a recipient, expire credentials, turn air-gap on during retry and test Host, origin, methods, cache headers and non-loopback access. | W-A, parallel with W-B | fixtures then three platforms |
 | W-E M | Integrated fault injection on disposable primaries, including service manager exhaustion, full ledger, one software reboot, repeated hardware resets, streak exhaustion and persistent fault after reboot. Verify last action survives, sender egress and resource ceilings. Two-family review and platform sign-off. | W-B, W-C, W-D | Spark, Mac, Windows with reboot authorization |
 
+The W-A core uses `[features] primary_watchdog`, off by default. Its named policy
+parameters implement W9's limits and waits, with a separate 15-second observation
+wait after the single guarded model-start attempt.
+
+W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
+their install and removal steps. With the switch off, or away from the confirmed primary, the
+install does nothing. No release ships the watchdog program yet, so no installer calls it.
+
+W-D is the crate's `alert`, `status` and `console` modules, behind the same switch. The program's
+loop calls `Console::step` in place of `tick`: one evaluation, at most one alert attempt, and the
+status page. The page shows the last outcome, the last probe, the ledger's action reservations for
+the current incident and the alerts, without an account name.
+
+- **Key.** `sender.json` in the watchdog's protected folder, mode 0600: `id`, `homeserver`,
+  `access_token`, `expires_at` (Unix seconds). It is a login of its own Matrix account, never a
+  bridge's. The homeserver is `http://` and a literal loopback address with a port, so the sender
+  looks up no name and the token crosses no network. A homeserver elsewhere needs an HTTPS
+  transport, which does not exist yet.
+- **Rotation and revocation.** Log the old key out at the homeserver and replace the file with a new
+  `id`. A 401 answer stops every send until a key with another `id` is there. The bridges' keys are
+  untouched.
+- **Recipients.** `recipients.json`, same folder and mode: `issued_at`, `expires_at` and
+  `recipients`, each an administrator's `account` and direct `room`. The accounts side writes a new
+  one when an administrator is added or revoked, and at least daily: after 24 hours, or after
+  `expires_at`, it authorizes nobody.
+- **Attempts.** The switch, role, air-gap, key and recipients are read again before each attempt.
+  Any of them stops the send and keeps the alert pending. Five attempts for each recipient, after
+  waits of 15, 60, 300 and 900 seconds, or longer if the homeserver asks (at most an hour). The
+  count is on disk before the attempt. The same incident is one alert, and a retry repeats its
+  Matrix transaction id.
+
 ## 4. Open design details
 
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
 - W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed.
-- W-D will specify Matrix key setup, rotation and independent revocation, and how the protected admin-recipient snapshot is refreshed and expires. A stale snapshot cannot authorize sending.
+- W-D's key and recipient files have a format and no writer: the installer that ships the watchdog program sets up the key, and the accounts service refreshes the recipient snapshot.
 - W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback.

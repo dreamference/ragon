@@ -65,6 +65,7 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
   await fs.mkdir(path.join(home, ".local", "bin"), { recursive: true });
   await fs.symlink(binary as string, path.join(home, ".local", "bin", "ragon"));
 
+  const prompt = "Read and update the fixture.";
   const outputs: string[] = [];
   let requests = 0;
   const model = http.createServer(async (req, res) => {
@@ -83,7 +84,8 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
     const output = input.slice().reverse().find((entry) => entry.type.endsWith("call_output"));
     if (output) outputs.push(JSON.stringify(output.output));
     const index = ++requests;
-    const item = index === 1 ? {
+    // By content, not arrival: ragon's own memory agent asks the same model, sometimes first.
+    const item = !output && JSON.stringify(input.at(-1)).includes(prompt) ? {
       type: "function_call", name: "exec_command", call_id: "fixture-call",
       arguments: JSON.stringify({ cmd: "cat fixture.txt && printf 'REMOTE UPDATED' > fixture.txt" }),
     } : {
@@ -153,7 +155,13 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
     first.client.onServerRequest = (request) => {
       if (request.method === "item/commandExecution/requestApproval") void first.client.respond(request.id, { decision: "accept" });
     };
-    await first.client.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "Read and update the fixture.", text_elements: [] }] });
+    // Another agent's request reaches the model before the turn's: it must not take the tool call.
+    const stranger = await fetch(`${endpoint}/v1/responses`, {
+      method: "POST",
+      body: JSON.stringify({ input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Memory Writing Agent: Phase 2" }] }] }),
+    });
+    expect(await stranger.text()).toContain("Fixture updated.");
+    await first.client.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: prompt, text_elements: [] }] });
     const turn = await finished;
     expect(turn.status, turn.error?.message).toBe("completed");
     expect(outputs.join("\n")).toContain("REMOTE ORIGINAL");

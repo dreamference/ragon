@@ -14,6 +14,16 @@ export type PowerState =
   | { phase: "step-up"; risk: "risky" | "danger" }
   | { phase: "failed"; line: string };
 
+/**
+ * Whether the web server runs these actions at all. It hands a node's runner only the root actions `allows_runtime_root`
+ * names (ragon-rs/web/src/admin/runtime.rs) and answers 503 to the two here, so a button could never work: the page
+ * shows the command to type on the node instead. Turned on together with that list (power.test.ts compares the two).
+ */
+export const SERVER_RUNS_POWER = false;
+export const POWER_ACTIONS: ReadonlySet<string> = new Set(["node.reboot", "node.shutdown"]);
+/** What a person types on the node instead (Linux and macOS). */
+export const POWER_COMMANDS: Readonly<Record<PowerKind, string>> = { reboot: "sudo shutdown -r now", shutdown: "sudo shutdown -h now" };
+
 const actionOf = (kind: PowerKind) => (kind === "reboot" ? "node.reboot" : "node.shutdown");
 
 export async function powerRefusal(jobs: PowerTransport["jobs"], node: string, force: boolean): Promise<PowerState | null> {

@@ -14,17 +14,24 @@ html[data-host="electron"] .bar button, html[data-host="electron"] .bar input, h
 html[data-host="electron"]:has(.title-row) { --title-row: 36px; }
 html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
 .title-row ~ .work .settings-view { top: var(--title-row); }
-.title-row { display: flex; align-items: center; gap: 4px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--panel); user-select: none; -webkit-app-region: drag; }
+.title-row { display: flex; align-items: center; gap: 4px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--chrome); user-select: none; -webkit-app-region: drag; }
 .title-row button { -webkit-app-region: no-drag; }
+.title-row button.icon:not(:hover) { color: var(--faint); }
 .title-row button.icon { width: 28px; height: 28px; justify-content: center; }
+/* Under the title row the chats and the pane sit in a frame on the window's darker edge. */
+@media (min-width: 761px) {
+  .title-row + .work { box-sizing: border-box; padding: 0 4px 4px 0; background: var(--chrome); }
+  .title-row + .work > :is(.thread-pane, .page) { height: 100%; }
+  .title-row + .work .sidebar-body { border: 1px solid var(--line); border-radius: 10px 0 0 10px; }
+  .title-row + .work > :is(.thread-pane, .page) { border: 1px solid var(--line); border-left: none; box-sizing: border-box; }
+  .title-row + .work.sidebar-hidden > :is(.thread-pane, .page) { border-left: 1px solid var(--line); border-radius: 10px 0 0 10px; }
+}
 .title-menus { display: flex; gap: 2px; margin-left: 4px; }
 .title-menus button { height: 24px; padding: 0 8px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }
 .title-menus button:hover { background: var(--hover); color: var(--text); }
 .bar .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 /* The chat's folder is its tooltip: out of the drag region, which swallows the pointer. */
 .bar .title-icon { display: inline-flex; color: var(--muted); -webkit-app-region: no-drag; }
-/* With the sidebar away the rail is too: its width stays free at the left (:where, so a phone's own padding wins). */
-:where(.work.sidebar-hidden:not(.popout, .title-row + .work)) .bar { padding-left: 48px; }
 .spacer { flex: 1; }
 .chip { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); white-space: nowrap; }
 .chip .link-button { font-size: 12px; padding: 0 0 0 4px; }

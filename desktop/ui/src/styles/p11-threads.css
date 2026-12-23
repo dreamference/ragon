@@ -17,12 +17,11 @@
 .row-actions .menu, .thread-row > .menu { right: 0; top: calc(100% + 2px); }
 /* The selected row shows no Pin and Archive (APP_UI_MATCH R27). */
 .thread-row.selected .row-actions, .thread-row.selected:hover .row-actions, .thread-row.selected:focus-within .row-actions { display: none; }
-.thread-row.selected:hover .age, .thread-row.selected:focus-within .age { display: inline; }
 .find-bar { display: flex; align-items: center; gap: 6px; margin: 4px auto 0; padding: 4px 8px; width: min(var(--column), calc(100% - 32px)); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow); }
 .find-bar input { flex: 1; border: none; background: none; }
 .find-bar input:focus-visible { box-shadow: none; }
 .find-count { color: var(--muted); font-size: 12px; min-width: 56px; text-align: right; }
-::highlight(find) { background-color: var(--accent-soft); }
+::highlight(find) { background-color: var(--accent-soft); color: var(--text); }
 ::highlight(find-current) { background-color: var(--accent); color: var(--on-accent); }
 .work.popout .bar .sidebar-toggle, .work.popout .bar .nav-button { display: none; }
 

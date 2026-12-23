@@ -288,6 +288,11 @@ CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
 # 0045 points it here instead of the vendor's): it runs `ragon update`, nothing else (spec Q3, A9).
 INSTALL_PATH: Final[str] = "/ragon/v1/install.sh"
+DESKTOP_PATH: Final[str] = "/ragon/v1/desktop/"
+DESKTOP_ASSET: Final[re.Pattern[str]] = re.compile(
+    r"SHA256SUMS(?:\.sig)?|Ragon-[0-9][A-Za-z0-9._-]*-(?:arm64|x64)(?:-preview)?\.dmg"
+    r"|Ragon-Setup-[0-9][A-Za-z0-9._-]*-(?:arm64|x64)\.exe"
+)
 INSTALL_SCRIPT: Final[bytes] = (
     b"#!/bin/sh\n"
     b"# Ragon: the daemon's updater runs this; it updates through `ragon update`, nothing else.\n"
@@ -1157,18 +1162,61 @@ class ModelGateService:
         )
         return info
 
+    def desktop_asset(self, name: str) -> Path | None:
+        """Names a public installer asset staged by the primary's release operator."""
+        directory = os.environ.get("RAGON_DESKTOP_DISTRIBUTION")
+        if not directory or not DESKTOP_ASSET.fullmatch(name):
+            return None
+        config = self.placement.config()
+        if self.placement.unusable or (
+            config is not None and config.role != gate_placement.PRIMARY
+        ):
+            return None
+        asset = Path(directory) / name
+        return asset if asset.is_file() and not asset.is_symlink() else None
+
+    async def answer_desktop_asset(
+        self, writer: asyncio.StreamWriter, name: str, *, head_only: bool
+    ) -> None:
+        """Streams a staged asset without loading the complete installer into memory."""
+        path = self.desktop_asset(name)
+        try:
+            source = path.open("rb") if path else None
+        except OSError:
+            source = None
+        if source is None:
+            await self.respond_empty(writer, (NOT_FOUND, "Not Found"))
+            return
+        with source:
+            size = os.fstat(source.fileno()).st_size
+            writer.write(
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                    f"Content-Length: {size}\r\nConnection: close\r\n\r\n"
+                ).encode("ascii")
+            )
+            if not head_only:
+                while chunk := await asyncio.to_thread(source.read, 64 * 1024):
+                    writer.write(chunk)
+                    await writer.drain()
+            await writer.drain()
+
     async def answer_node_route(self, writer: asyncio.StreamWriter, method: str, path: str) -> bool:
-        """Answers `/ragon/v1/info`, `/ragon/v1/ca.pem` and `/ragon/v1/install.sh`.
+        """Answers node identity and installer requests.
 
         True when the path was one of them.
         """
         route = path.split("?", 1)[0]
-        if route not in (INFO_PATH, CA_PATH, INSTALL_PATH) or method not in (
-            METHOD_GET,
-            METHOD_HEAD,
-        ):
+        if method not in (METHOD_GET, METHOD_HEAD):
             return False
         head_only = method == METHOD_HEAD
+        if route.startswith(DESKTOP_PATH):
+            await self.answer_desktop_asset(
+                writer, route.removeprefix(DESKTOP_PATH), head_only=head_only
+            )
+            return True
+        if route not in (INFO_PATH, CA_PATH, INSTALL_PATH):
+            return False
         if route == INSTALL_PATH:
             config = self.placement.config()
             if self.placement.unusable or (
@@ -1578,7 +1626,8 @@ class ModelGateService:
         allowed = frozenset(
             node
             for node in (config.node_id, *config.peers)
-            if node == home or self.placement.node_allows_user(config, node, user, [])
+            if node == home
+            or self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
         )
         tickets = self.routed_tickets(config, user, (first, allowed))
         dialer = module.Dialer(config.node_id, self.app_server_socket, targets, tickets)
@@ -1636,7 +1685,7 @@ class ModelGateService:
         allowed = frozenset(
             node
             for node in (config.node_id, *config.peers)
-            if self.placement.node_allows_user(config, node, user, [])
+            if self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
         )
         for pair in self.pause_registry.orphans(user):
             conn, node_id = pair
@@ -1967,7 +2016,7 @@ class ModelGateService:
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
             if bearer is None
-            else await self.auth.check_credential(bearer, headers)
+            else await self.placed_credential(bearer, headers)
         )
         if outcome["verdict"] != gate_auth.SERVE:
             await self.respond(
@@ -1993,7 +2042,7 @@ class ModelGateService:
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
             if bearer is None
-            else await self.auth.check_credential(bearer, headers)
+            else await self.placed_credential(bearer, headers)
         )
         if outcome["verdict"] != gate_auth.SERVE:
             await self.respond(writer, int(outcome["status"]), "Unauthorized", outcome["body"])
@@ -2069,6 +2118,19 @@ class ModelGateService:
             return False
         return True
 
+    async def placed_credential(
+        self, bearer: str, headers: list[tuple[bytes, bytes]]
+    ) -> dict[str, Any]:
+        """The credential check for placement: a group reservation also needs the caller's group."""
+        config = self.placement.config()
+        rules = config.rules.values() if config is not None else ()
+        if not any(rule.get("reservedGroup") for rule in rules):
+            return await self.auth.check_credential(bearer, headers)
+        outcome = await self.auth.check_credential(bearer, headers, placement_group=True)
+        if outcome["verdict"] == gate_auth.SERVE:
+            self.placement.note_group(str(outcome["user"]), outcome.get("placement_group"))
+        return outcome
+
     async def admit_session(
         self,
         writer: asyncio.StreamWriter,
@@ -2094,7 +2156,7 @@ class ModelGateService:
         elif bearer is None:
             outcome = self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
         else:
-            outcome = await self.auth.check_credential(bearer, headers)
+            outcome = await self.placed_credential(bearer, headers)
         if outcome["verdict"] != gate_auth.SERVE:
             kind = self.auth.client_kind(headers)
             self.log(f"session refused (credential) kind={kind} from {peer_address}")

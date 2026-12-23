@@ -59,7 +59,7 @@ describe("the shell", () => {
   it("filters the command menu by every word, labels that start with the query first", () => {
     const entries: MenuEntry[] = [
       { id: "t1", kind: "thread", label: "Fix the flaky retry test", detail: "/src/fetcher", shortcut: null },
-      { id: "fontBigger", kind: "command", label: "Font size bigger", detail: "General", shortcut: "Ctrl+=" },
+      { id: "fontBigger", kind: "command", label: "Make the font bigger", detail: "General", shortcut: "Ctrl+=" },
       { id: "p", kind: "project", label: "fetcher", detail: "/src/fetcher", shortcut: null },
     ];
     expect(filterEntries(entries, "fetch").map((entry) => entry.id)).toEqual(["p", "t1"]);

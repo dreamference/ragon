@@ -638,3 +638,40 @@ async fn without_accounts_the_users_map_admits_and_a_local_code_pairs_once() {
     events.handle("MESSAGE_CREATE", &dm("333", "444", "hello")).await;
     assert_eq!(drained(&mut rx), vec![Inbound::Text { chat: "discord:444".to_string(), text: "hello".to_string() }]);
 }
+
+/// The owner is shown the whole question before any button: a long prompt's tail is in a message
+/// sent ahead of the card, and a refused or oversized part leaves no buttons at all.
+#[tokio::test]
+async fn a_long_approval_is_shown_in_full_before_its_buttons() {
+    let tail = "END-OF-PROMPT-7f3a";
+    let text = format!("Create this scheduled automation?\n\nPrompt: {} {tail}", "word ".repeat(300));
+    assert!(text.chars().count() > 1000);
+    let options = vec!["Yes".to_string(), "No".to_string()];
+    let (stand, api) = stand_in(default_answer()).await;
+    let mut renderer = Renderer::new(api, "123");
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: text.clone(), options: options.clone() }).await;
+    let posts = stand.bodies("POST /channels/222/messages");
+    let shown: Vec<&str> = posts.iter().filter(|body| body.get("components").is_none()).filter_map(|body| body["content"].as_str()).collect();
+    assert!(shown.concat().contains(tail), "the tail of the prompt was never shown: {posts:?}");
+    let card = posts.last().unwrap();
+    assert!(card["components"][0]["components"].as_array().is_some_and(|buttons| buttons.len() == 2), "{card}");
+    assert!(posts.iter().take(posts.len() - 1).all(|body| body.get("components").is_none()), "buttons came before the text");
+
+    // A refused part: nothing carries buttons.
+    let refuse = Arc::new(|call: &str, _: usize| {
+        if call.ends_with("/messages") { (StatusCode::BAD_REQUEST, json!({ "message": "no" })) } else { (StatusCode::OK, json!({})) }
+    });
+    let (stand, api) = stand_in(refuse).await;
+    let mut renderer = Renderer::new(api, "123");
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: text.clone(), options: options.clone() }).await;
+    assert!(stand.bodies("POST /channels/222/messages").iter().all(|body| body.get("components").is_none()));
+
+    // Too long for any sane number of parts: a notice, no buttons.
+    let (stand, api) = stand_in(default_answer()).await;
+    let mut renderer = Renderer::new(api, "123");
+    let huge = "word ".repeat(5000);
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b3".into(), text: huge, options }).await;
+    let posts = stand.bodies("POST /channels/222/messages");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].get("components").is_none());
+}
