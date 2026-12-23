@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import Iterable
-from http import HTTPStatus
+from http.client import responses
 
 from dreamference.node.group_endpoint.errors import GroupEndpointError
 
@@ -33,7 +33,7 @@ class ForwardClient:
     async def start(self, status: int, headers: Iterable[tuple[str, str]]) -> None:
         """Write the head of the answer."""
         self.status = status
-        reason = HTTPStatus(status).phrase if status in HTTPStatus else "Unknown"
+        reason = responses.get(status, "Unknown")
         lines = [f"HTTP/1.1 {status} {reason}"]
         lines += [f"{name}: {value}" for name, value in (*headers, *self._extra)]
         lines += ["Transfer-Encoding: chunked", "Connection: close", "", ""]
