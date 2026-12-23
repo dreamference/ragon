@@ -30,7 +30,13 @@ def triggers(name: str) -> dict:
     return on if isinstance(on, dict) else dict.fromkeys(on)
 
 
+# Called by the release only, never by a dry run; its uploads of one version take turns on purpose.
+PER_VERSION = {"jetbrains-plugin"}
+
+
 PUSHED = sorted(p.stem for p in WORKFLOWS.glob("*.yml") if "push" in triggers(p.stem))
+CALLED = sorted(p.stem for p in WORKFLOWS.glob("*.yml")
+                if "workflow_call" in triggers(p.stem) and load(p.stem).get("concurrency"))  # fmt: skip
 
 
 class Github(dict):
@@ -55,10 +61,12 @@ def evaluate(text: object, github: Github) -> object:
     return {"True": True, "False": False}.get(result, result)
 
 
-def run(name: str, event: str, ref: str, run_id: int, caller: str = "") -> tuple[object, object]:
+def run(
+    name: str, event: str, ref: str, run_id: int, caller: str = "", pull: int = 0
+) -> tuple[object, object]:
     """The group and the cancel setting of one run of the workflow."""
     concurrency = load(name)["concurrency"]
-    number = {"pull_request": {"number": run_id}} if event == "pull_request" else {}
+    number = {"pull_request": {"number": pull or run_id}} if event == "pull_request" else {}
     github = Github(workflow=caller or load(name)["name"], event_name=event, ref=ref, run_id=run_id,
                     event=number)  # fmt: skip
     return (
@@ -99,6 +107,22 @@ def test_a_release_that_calls_the_workflow_is_never_replaced_by_a_push(name: str
         assert cancel is False
         assert called != run(name, "push", ref, 1)[0]
         assert called != run(name, event, ref, 10, caller="Release dry run")[0]
+
+
+@pytest.mark.parametrize("name", [n for n in CALLED if n not in PER_VERSION])
+def test_a_release_and_a_dry_run_on_one_branch_never_cancel_each_other(name: str) -> None:
+    calls = [("push", 1, "Release"), ("workflow_dispatch", 2, "Release"),
+             ("schedule", 3, "Release dry run"), ("workflow_dispatch", 4, "Release dry run")]  # fmt: skip
+    runs = [run(name, event, "refs/heads/main", number, caller) for event, number, caller in calls]
+    assert [cancel for _, cancel in runs] == [False] * len(calls)
+    assert len({group for group, _ in runs}) == len(calls)
+
+
+def test_a_newer_push_to_a_pull_request_replaces_its_messengers_run_only() -> None:
+    older, _ = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 1, pull=7)
+    newer, cancel = run("messengers-e2e", "pull_request", "refs/pull/7/merge", 2, pull=7)
+    other, _ = run("messengers-e2e", "pull_request", "refs/pull/8/merge", 3, pull=8)
+    assert cancel is True and older == newer != other
 
 
 def test_the_shared_selector_has_no_group_because_one_run_calls_it_several_times() -> None:
