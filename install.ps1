@@ -589,16 +589,20 @@ function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigP
 # The edited file is checked with `sshd -t -f` ($Sshd, the daemon's executable) and the original
 # bytes are put back when the check fails or sshd cannot be found, so a bad edit never reaches a
 # restart.
+function Get-NodeSshdBlockText([string]$User, [bool]$Disable) {
+    $Lines = @($NodeSshdBegin, "Match User $User", "    AuthorizedKeysFile .ssh/authorized_keys")
+    if ($Disable) { $Lines += "    DisableForwarding yes" }
+    $Lines += @("    AllowTcpForwarding no", "    AllowStreamLocalForwarding no", "    GatewayPorts no", "    PermitTunnel no",
+        "    X11Forwarding no", "    AllowAgentForwarding no", "    PermitTTY no", $NodeSshdEnd)
+    return ($Lines -join "`r`n") + "`r`n"
+}
+
 function Set-NodeSshdBlock([string]$Config, [string]$User, [string]$Sshd) {
     if (-not (Test-Path $Config)) { return $false }
     $Original = [IO.File]::ReadAllBytes($Config)
     $Clean = Remove-NodeSshdText ([IO.File]::ReadAllText($Config))
     foreach ($Disable in @($true, $false)) {
-        $Lines = @($NodeSshdBegin, "Match User $User", "    AuthorizedKeysFile .ssh/authorized_keys")
-        if ($Disable) { $Lines += "    DisableForwarding yes" }
-        $Lines += @("    AllowTcpForwarding no", "    AllowStreamLocalForwarding no", "    GatewayPorts no", "    PermitTunnel no",
-            "    X11Forwarding no", "    AllowAgentForwarding no", "    PermitTTY no", $NodeSshdEnd)
-        $Block = ($Lines -join "`r`n") + "`r`n"
+        $Block = Get-NodeSshdBlockText $User $Disable
         # Above the first Match block, that is after every global directive (a Match block runs to
         # the next Match or to the end of the file), or at the end when there is none.
         $Text = $Clean
@@ -631,6 +635,23 @@ function Remove-NodeSshdBlock([string]$Config) {
     if (-not (Test-Path $Config)) { return }
     $Text = [IO.File]::ReadAllText($Config)
     if ($Text.Contains($NodeSshdBegin)) { [IO.File]::WriteAllText($Config, (Remove-NodeSshdText $Text)) }
+}
+
+# The text without the blocks that still read as the installer wrote them ($Known; line ends do not
+# count). A block an administrator changed since is theirs and stays. $AddedNewline: the installer
+# also ended the file's last line, which goes with the block when nothing follows it.
+function Remove-NodeSshdKnownText([string]$Text, [string[]]$Known, [bool]$AddedNewline) {
+    $Plain = @($Known | ForEach-Object { $_.Replace("`r`n", "`n").TrimEnd("`n") })
+    $Pattern = "(?s)" + [regex]::Escape($NodeSshdBegin) + ".*?" + [regex]::Escape($NodeSshdEnd) + "\r?\n?"
+    $Found = @([regex]::Matches($Text, $Pattern))
+    [Array]::Reverse($Found)
+    foreach ($Block in $Found) {
+        if ($Plain -cnotcontains $Block.Value.Replace("`r`n", "`n").TrimEnd("`n")) { continue }
+        $Last = ($Block.Index + $Block.Length) -eq $Text.Length
+        $Text = $Text.Remove($Block.Index, $Block.Length)
+        if ($Last -and $AddedNewline) { $Text = [regex]::Replace($Text, "\r?\n\z", "") }
+    }
+    return $Text
 }
 
 # The standalone installer has no TOML runtime. Recognize the literal boolean in the
@@ -686,11 +707,16 @@ function Remove-NodeSshConsent([string]$Record, $Control) {
     if ($Current -and $Prior.Startup -in @("Manual", "Disabled") -and $Current.Startup -eq "Automatic") {
         & $Control.Startup $Prior.Startup
     }
-    if ($Prior.AddedBlock -and (Test-Path -LiteralPath $Prior.Config) -and
-        [IO.File]::ReadAllText($Prior.Config).Contains($NodeSshdBegin)) {
+    $Changed = $false
+    if ($Prior.AddedBlock -and (Test-Path -LiteralPath $Prior.Config)) {
         $Before = [IO.File]::ReadAllBytes($Prior.Config)
-        Remove-NodeSshdBlock $Prior.Config
-        if ($Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
+        $Text = [IO.File]::ReadAllText($Prior.Config)
+        # A receipt written before the block's text was recorded: the texts this installer writes.
+        $Known = if ($Prior.Blocks) { @($Prior.Blocks) } else { @((Get-NodeSshdBlockText $NodeJobAccount $true), (Get-NodeSshdBlockText $NodeJobAccount $false)) }
+        $Left = Remove-NodeSshdKnownText $Text $Known ([bool]$Prior.AddedNewline)
+        $Changed = $Left.Contains($NodeSshdBegin) -or $Left.Contains($NodeSshdEnd)
+        if ($Left -cne $Text) { [IO.File]::WriteAllText($Prior.Config, $Left) }
+        if ($Left -cne $Text -and $Current -and -not $Prior.Started -and $Current.Status -eq "Running") {
             try { & $Control.Restart }
             catch {
                 # Keep the marked block and receipt so a failed reload can be retried.
@@ -700,6 +726,9 @@ function Remove-NodeSshConsent([string]$Record, $Control) {
         }
     }
     Remove-Item -LiteralPath $Record
+    if ($Changed) {
+        & $Control.Tell "The Ragon block in $($Prior.Config) was changed after the installer wrote it, so it was left as it is. If you do not need it, delete the lines from '$NodeSshdBegin' to '$NodeSshdEnd' and restart sshd."
+    }
 }
 
 function Get-NodeSshConsent([bool]$Enabled, [string]$Config, [string]$Sshd, $Control) {
@@ -730,7 +759,8 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
     if (-not $Current -or $Current.Status -ne $Prior.Status -or $Current.Startup -ne $Prior.Startup) {
         throw "OpenSSH Server (sshd) changed while waiting for consent. Run the installer again."
     }
-    $AddedBlock = -not [IO.File]::ReadAllText($Config).Contains($NodeSshdBegin)
+    $Text = [IO.File]::ReadAllText($Config)
+    $AddedBlock = -not $Text.Contains($NodeSshdBegin)
     $CreatedUserSid = if ($CreatedUser) { & $Control.AccountSid $NodeJobAccount } else { "" }
     if ($CreatedUser -and -not $CreatedUserSid) { throw "The new Ragon job account could not be identified." }
     $State = @{
@@ -738,6 +768,9 @@ function Invoke-NodeSshConsent($Prior, [string]$Config, [string]$Sshd, [string]$
         Started = ($Prior.Status -eq "Stopped")
         Startup = $Prior.Startup
         AddedBlock = $AddedBlock
+        # What undo may remove: exactly these texts, and the line end the file did not have.
+        Blocks = @((Get-NodeSshdBlockText $NodeJobAccount $true), (Get-NodeSshdBlockText $NodeJobAccount $false))
+        AddedNewline = (-not $Text.EndsWith("`n") -and $Text -notmatch "(?im)^\s*Match\s")
         CreatedUserSid = $CreatedUserSid
     }
     New-NodeSshConsentRecord $Record $State
@@ -1197,6 +1230,12 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             }
             Expand-NodeZip $Zip $Paths.Engine
         } finally { Remove-Item -Force -LiteralPath $Zip -ErrorAction SilentlyContinue }
+        if ($Expect.PluginMirror) {
+            $NodeMirrorStage = Join-Path $Paths.Root ".plugins-mirror.tar.zst.new"
+            $NodeMirrorDest = Join-Path $Paths.Root "plugins-mirror.tar.zst"
+            Copy-Item -Force -LiteralPath $Expect.PluginMirror -Destination $NodeMirrorStage
+            Move-Item -Force -LiteralPath $NodeMirrorStage -Destination $NodeMirrorDest
+        }
         if ($Expect.SidecarZip) {
             Invoke-NodeSidecars $Paths $Tools $Expect
             $ModelsPending = $true
@@ -1273,6 +1312,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             Invoke-NodeTool $Tools.Ragon @("sidecars", "commit-models", "--models", $Paths.Models) | Out-Null
             $ModelsPending = $false
         }
+        # The last step: every failure above leaves SSH as it was, and one in here is undone below.
         if ($SshPrior) {
             Invoke-NodeSshConsent $SshPrior $SshdConfig $Tools.Sshd $Paths.SshConsent $Hooks.SshControl $CreatedJobUser
         }
@@ -2269,13 +2309,8 @@ if ($Role -eq "node") {
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         if ($EngineArgs.Count -eq 0) { $EngineArgs = Get-DefaultEngineArgs $NodePaths.Models $Port }
         $PairingV2 = Test-NodeSshConsentEnabled (Join-Path $env:USERPROFILE ".config\dreamference\config.toml")
+        $NodeExpect.PluginMirror = $PluginMirrorInstalled
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso $NodeWeb $PairingV2
-        if ($PluginMirrorInstalled -and (Test-Path -LiteralPath $NodePaths.Root)) {
-            $NodeMirrorStage = Join-Path $NodePaths.Root ".plugins-mirror.tar.zst.new"
-            $NodeMirrorDest = Join-Path $NodePaths.Root "plugins-mirror.tar.zst"
-            Copy-Item -Force -LiteralPath $PluginMirrorInstalled -Destination $NodeMirrorStage
-            Move-Item -Force -LiteralPath $NodeMirrorStage -Destination $NodeMirrorDest
-        }
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
         if ($NodeExpect.SidecarZip) { Remove-Item -Force -Path $NodeExpect.SidecarZip -ErrorAction SilentlyContinue }
