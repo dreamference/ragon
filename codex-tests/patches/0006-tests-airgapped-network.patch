@@ -28,7 +28,7 @@ diff --git a/codex-rs/linux-sandbox/tests/suite/landlock.rs b/codex-rs/linux-san
 diff --git a/codex-rs/sandboxing/src/manager_tests.rs b/codex-rs/sandboxing/src/manager_tests.rs
 --- a/codex-rs/sandboxing/src/manager_tests.rs
 +++ b/codex-rs/sandboxing/src/manager_tests.rs
-@@ -25,6 +25,145 @@
+@@ -25,6 +25,151 @@
  use std::collections::HashMap;
  use tempfile::TempDir;
  
@@ -64,7 +64,13 @@ diff --git a/codex-rs/sandboxing/src/manager_tests.rs b/codex-rs/sandboxing/src/
 +                    "http://127.0.0.1:9".to_string(),
 +                )]),
 +                managed_network: Some(Default::default()),
-+                additional_permissions: None,
++                // Granted network must not reopen what the air gap closes.
++                additional_permissions: Some(AdditionalPermissionProfile {
++                    network: Some(NetworkPermissions {
++                        enabled: Some(true),
++                    }),
++                    file_system: None,
++                }),
 +            },
 +            permissions: &permissions,
 +            sandbox: SandboxType::LinuxSeccomp,
