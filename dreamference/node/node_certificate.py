@@ -113,6 +113,11 @@ class NodeCertificate:
         """
         if not isinstance(request, str) or not cls.is_primary():
             return {}
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
+        # Before the signing: the daily run also gives a node the certificate it did not get here.
+        if not ClusterCertificateTimer.install():
+            sys.stderr.write("⚠️  The daily renewal of the certificates could not be started.\n")
         try:
             trust = ClusterAuthority.ensure()
             certificate = ClusterAuthority.sign_node(node_id, request)

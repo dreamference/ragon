@@ -450,6 +450,27 @@ def test_the_authority_outlives_what_it_signed(tmp_path, port, nodes, authority)
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
 
 
+def test_a_node_whose_clock_is_behind_accepts_the_authority_and_a_new_revocation_list(
+    port, nodes, authority, tmp_path
+):
+    """All the authority issues starts a day ago, so an hour's difference refuses nobody."""
+    ClusterAuthority.revoke_node("another-node")
+    trust, leaf = tmp_path / "trust.pem", nodes[NODE].folder / "node.pem"
+    trust.write_bytes(
+        (authority.ca / "ca.pem").read_bytes() + (authority.ca / "crl.pem").read_bytes()
+    )
+    for behind, good in ((3600, True), (20 * 3600, True), (2 * 86400, False)):
+        checked = subprocess.run(
+            ["openssl", "verify", "-x509_strict", "-crl_check", "-attime"]
+            + [str(int(time.time()) - behind), "-CAfile", str(trust), str(leaf)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (checked.returncode == 0) is good, checked.stdout + checked.stderr
+    assert "Ragon cluster" not in (authority.ca / "index.txt").read_text()
+
+
 def _short(authority, days):
     text = authority.script.read_text()
     assert "'825 days'" in text
@@ -564,9 +585,12 @@ def test_an_older_revocation_list_is_not_taken_back(nodes):
     assert result.returncode == 1 and "older than" in result.stderr
 
 
-def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):
+def test_a_pairing_the_node_asked_for_answers_its_request(nodes, primary, monkeypatch):
     request = json.loads(nodes[NODE].serve("certificate-read").stdout)["request"]
+    primary.clear()
+    shutil.rmtree(NodeMonitorService.unit_dir(), ignore_errors=True)
     signed = NodeCertificate.answer_request(NODE, request)
+    assert ("enable", "--now", TIMER_UNIT) in primary
     NodeCertificateReceiver.check(signed["certificate"], signed["trust"], NODE)
     assert NodeCertificate.answer_request(NODE, None) == {}
     assert NodeCertificate.answer_request(NODE, "nonsense") == {}
