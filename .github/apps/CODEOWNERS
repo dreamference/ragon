@@ -314,6 +314,7 @@
 /ragon-rs/src/relay_cmd.rs                       @dreamference/agent
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_run_queue.py                   @dreamference/nodes
+/tests/test_agent_runs_automation.py             @dreamference/nodes
 /tests/test_agent_runs_cloud.py                  @dreamference/nodes
 /tests/test_agent_runs_night_shift.py            @dreamference/nodes
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
