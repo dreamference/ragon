@@ -1232,5 +1232,8 @@
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
+/scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
+/scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
+/tests/test_web_browser_e2e_redeem.py           @dreamference/quality
 /desktop/electron/src/remote-sessions.ts          @dreamference/desktop
 /desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop
