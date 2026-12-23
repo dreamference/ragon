@@ -480,6 +480,13 @@
         "node": "nodeId",
         "job": "jobId",
         "nonce": "uuid"
+      },
+      "admin/v1/pairingRequests": {
+        "node": "nodeId"
+      },
+      "admin/v1/approvePairing": {
+        "node": "nodeId",
+        "id": "text:32"
       }
     },
     "pickLists": {

@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Сеансы в памяти",
   "admin.shell.en.serverActiveRequests": "Активные запросы",
   "admin.power.powerText.onTheNode": "Веб-сервер не может перезагрузить или выключить машину. Введите команду в терминале на {node}; сначала дождитесь завершения текущих заданий.",
-  "admin.placement.placementText.admin.placement.setAside": "Правила узлов, сохранённые старой версией, отложены и не применяются."
+  "admin.placement.placementText.admin.placement.setAside": "Правила узлов, сохранённые старой версией, отложены и не применяются.",
+  "admin.nodes.pairingText.title": "Запросы на привязку узлов",
+  "admin.nodes.pairingText.check": "Перед одобрением проверьте, что код совпадает с кодом на вторичном узле.",
+  "admin.nodes.pairingText.none": "Нет ожидающих запросов.",
+  "admin.nodes.pairingText.approve": "Одобрить",
+  "admin.nodes.pairingText.approveNode": "Одобрить {node}",
+  "admin.nodes.pairingText.refresh": "Обновить запросы",
+  "admin.nodes.pairingText.approved": "Узел одобрен. Квитанция аудита {receipt}.",
+  "admin.nodes.pairingText.stale": "Срок действия запроса истёк или он уже одобрен.",
+  "admin.nodes.pairingText.denied": "Ваш сеанс администратора не смог одобрить этот запрос.",
+  "admin.nodes.pairingText.failed": "Не удалось обновить запрос на привязку. Обновите запросы, чтобы проверить его состояние."
 }

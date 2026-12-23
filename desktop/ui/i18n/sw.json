@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Vipindi vilivyo kwenye kumbukumbu",
   "admin.shell.en.serverActiveRequests": "Maombi yanayoendelea",
   "admin.power.powerText.onTheNode": "Seva ya wavuti haiwezi kuwasha upya wala kuzima mashine. Andika amri kwenye terminali ya {node}; kwanza subiri kazi zinazoendelea ziishe.",
-  "admin.placement.placementText.admin.placement.setAside": "Kanuni za nodi zilizohifadhiwa na toleo la zamani zimewekwa kando na hazitumiki."
+  "admin.placement.placementText.admin.placement.setAside": "Kanuni za nodi zilizohifadhiwa na toleo la zamani zimewekwa kando na hazitumiki.",
+  "admin.nodes.pairingText.title": "Maombi ya kuoanisha nodi",
+  "admin.nodes.pairingText.check": "Kabla ya kuidhinisha, hakikisha msimbo unalingana na ulio kwenye nodi ya pili.",
+  "admin.nodes.pairingText.none": "Hakuna maombi yanayosubiri.",
+  "admin.nodes.pairingText.approve": "Idhinisha",
+  "admin.nodes.pairingText.approveNode": "Idhinisha {node}",
+  "admin.nodes.pairingText.refresh": "Sasisha maombi",
+  "admin.nodes.pairingText.approved": "Nodi imeidhinishwa. Risiti ya ukaguzi {receipt}.",
+  "admin.nodes.pairingText.stale": "Ombi hili limeisha muda au tayari limeidhinishwa.",
+  "admin.nodes.pairingText.denied": "Kipindi chako cha msimamizi hakikuweza kuidhinisha ombi hili.",
+  "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake."
 }

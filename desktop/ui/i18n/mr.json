@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "मेमरीमधील सेशन्स",
   "admin.shell.en.serverActiveRequests": "सक्रिय विनंत्या",
   "admin.power.powerText.onTheNode": "वेब सर्व्हर मशीन रीस्टार्ट किंवा बंद करू शकत नाही. {node} वरील टर्मिनलमध्ये कमांड टाइप करा; आधी सुरू असलेली कामे पूर्ण होऊ द्या.",
-  "admin.placement.placementText.admin.placement.setAside": "जुन्या आवृत्तीने जतन केलेले नोड नियम बाजूला ठेवले आहेत आणि ते लागू नाहीत."
+  "admin.placement.placementText.admin.placement.setAside": "जुन्या आवृत्तीने जतन केलेले नोड नियम बाजूला ठेवले आहेत आणि ते लागू नाहीत.",
+  "admin.nodes.pairingText.title": "नोड जोडण्याच्या विनंत्या",
+  "admin.nodes.pairingText.check": "मंजूर करण्यापूर्वी कोड दुय्यम नोडवरील कोडशी जुळतो का ते तपासा.",
+  "admin.nodes.pairingText.none": "प्रलंबित विनंत्या नाहीत.",
+  "admin.nodes.pairingText.approve": "मंजूर करा",
+  "admin.nodes.pairingText.approveNode": "{node} मंजूर करा",
+  "admin.nodes.pairingText.refresh": "विनंत्या ताज्या करा",
+  "admin.nodes.pairingText.approved": "नोड मंजूर झाला. ऑडिट पावती {receipt}.",
+  "admin.nodes.pairingText.stale": "या विनंतीची मुदत संपली आहे किंवा ती आधीच मंजूर झाली आहे.",
+  "admin.nodes.pairingText.denied": "तुमच्या Admin सत्राला ही विनंती मंजूर करता आली नाही.",
+  "admin.nodes.pairingText.failed": "जोडण्याची विनंती अद्ययावत करता आली नाही. स्थिती तपासण्यासाठी विनंत्या ताज्या करा."
 }

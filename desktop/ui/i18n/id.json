@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Sesi dalam memori",
   "admin.shell.en.serverActiveRequests": "Permintaan aktif",
   "admin.power.powerText.onTheNode": "Server web tidak dapat memulai ulang atau mematikan mesin. Ketik perintah di terminal pada {node}; tunggu dulu pekerjaan yang sedang berjalan.",
-  "admin.placement.placementText.admin.placement.setAside": "Aturan node yang disimpan oleh versi lama telah disisihkan dan tidak diterapkan."
+  "admin.placement.placementText.admin.placement.setAside": "Aturan node yang disimpan oleh versi lama telah disisihkan dan tidak diterapkan.",
+  "admin.nodes.pairingText.title": "Permintaan pemasangan node",
+  "admin.nodes.pairingText.check": "Sebelum menyetujui, pastikan kode sama dengan yang ada di node sekunder.",
+  "admin.nodes.pairingText.none": "Tidak ada permintaan tertunda.",
+  "admin.nodes.pairingText.approve": "Setujui",
+  "admin.nodes.pairingText.approveNode": "Setujui {node}",
+  "admin.nodes.pairingText.refresh": "Segarkan permintaan",
+  "admin.nodes.pairingText.approved": "Node disetujui. Tanda terima audit {receipt}.",
+  "admin.nodes.pairingText.stale": "Permintaan ini kedaluwarsa atau sudah disetujui.",
+  "admin.nodes.pairingText.denied": "Sesi admin Anda tidak dapat menyetujui permintaan ini.",
+  "admin.nodes.pairingText.failed": "Permintaan pemasangan tidak dapat diperbarui. Segarkan permintaan untuk memeriksa statusnya."
 }

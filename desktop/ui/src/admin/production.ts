@@ -11,6 +11,7 @@ import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
+import { pairingApi } from "./pages/nodes/pairing/api";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -56,7 +57,7 @@ import {
 import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 import { ASK_ACTIONS_IN_APP, ASK_MODELS_CATALOGUE_IN_APP } from "./askSwitch";
 import { accountToken, AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
-import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
+import { pairingRequest, sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
 registerKeysHelp(helpEn);
@@ -208,6 +209,9 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
   if (type === "admin/v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
     return v1Fetch(restRequest({ operation: "cancelOperation", node: fields.node, params: { id: fields.job }, nonce: fields.nonce }), token);
   }
+
+  const pairing = pairingRequest(type, fields);
+  if (pairing) return v1Fetch(pairing, token);
 
   if (type === "admin/v1/unlock") {
     const built = restRequest({ operation: "unlock", inputs: fields });
@@ -1172,6 +1176,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     get primary() {
       return primary;
     },
+    pairing: accounts ? pairingApi(send, () => primary) : undefined,
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);
