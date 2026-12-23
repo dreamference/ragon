@@ -14,6 +14,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.cluster_door_setup import ClusterDoorSetup
 
 
 class PrimaryAccountsEnv:
@@ -394,3 +395,27 @@ def test_usage_period_returns_per_account_totals(primary_env: PrimaryAccountsEnv
             "keys": 0,
         },
     ]
+
+
+def test_a_new_key_names_the_address_other_tools_use(
+    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's answer to a new key says where the key works (FRONTDOOR R15)."""
+    monkeypatch.setattr(
+        ClusterDoorSetup, "client_address", classmethod(lambda _cls: ("https://lab.local", None))
+    )
+    store = primary_env.open_store()
+    try:
+        store.create_user("ann", "ann-old-password")
+    finally:
+        store.db.close()
+    made = primary_env.run("node.user.key", {"name": "ann", "keyName": "ci"}, step_up=True)
+    assert made["ok"] is True, made
+    assert "https://lab.local/v1" in made["summary"]
+    assert made["once"]["key"] not in made["summary"]
+    # The name is not confirmed as this machine's: whoever went there could send another the key.
+    lost = (None, "lab.local is not on the network (the door is starting)")
+    monkeypatch.setattr(ClusterDoorSetup, "client_address", classmethod(lambda _cls: lost))
+    made = primary_env.run("node.user.key", {"name": "ann", "keyName": "two"}, step_up=True)
+    assert made["ok"] is True and "/v1" not in made["summary"], made
+    assert lost[1] in made["summary"]

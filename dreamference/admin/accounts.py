@@ -97,7 +97,9 @@ TEXT: Final[dict[str, str]] = {
     "invite_missing": "That invite is no longer open.",
     "reset_sent": "Reset link {sent}. It is never shown here.",
     "key_revoked": "API key {name} of {user} revoked.",
-    "key_created": "API key {name} created for {user}.",
+    "key_created": "API key {name} created for {user}. Other tools use it at {address}/v1.",
+    "key_created_no_address": "API key {name} created for {user}. Do not use it yet: "
+    "{problem}. `ragon-admin node door` shows when the name is ready.",
     "limits_saved": "Limits updated for {name}.{undo}",
     "group_saved": "Group {group} saved.",
     "group_removed": "Group {group} removed.",
@@ -797,6 +799,7 @@ class AdminAccounts:
         self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
     ) -> dict[str, Any]:
         from dreamference.admin.runner import AdminRunner
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
 
         user = self._active_person(store, str(inputs["name"]))
         if inputs.get("revoke"):
@@ -805,8 +808,14 @@ class AdminAccounts:
         raw_key = store.mint_key(user["username"], key_name, client=f"admin:{admin}")
         AdminRunner.emit_once("key", raw_key)
         safe_label = KEY_SECRET_IN_LABEL.sub("[redacted]", key_name)
+        address, problem = ClusterDoorSetup.client_address()
         return {
-            "summary": TEXT["key_created"].format(name=safe_label, user=user["username"]),
+            "summary": TEXT["key_created" if address else "key_created_no_address"].format(
+                name=safe_label,
+                user=user["username"],
+                address=address,
+                problem=" ".join((problem or "").split()),
+            ),
             "fields": {"name": safe_label},
         }
 

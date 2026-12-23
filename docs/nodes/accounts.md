@@ -130,11 +130,17 @@ it with `ragon-admin node user key <name>`. Ragon stores only a hash, so a lost 
 not recovered. You may hold several and revoke each by name. Use a key where a tool wants an API
 key for an OpenAI-compatible server.
 
-The mint ends by printing what each tool needs. For the OpenAI SDK, or any tool that reads the
-same variables:
+A key can do everything its user can do, so treat it like a password. After you revoke it, it stops
+within a minute.
+
+The address is your cluster's name, `ragon.local` unless you chose another. A node without that
+address, such as a Mac, prints its own name and model port instead.
+
+`ragon-admin node user key` ends by printing what each tool needs. For the OpenAI SDK, or any tool
+that reads the same variables:
 
 ```bash
-export OPENAI_BASE_URL=https://<node>.local:8000/v1
+export OPENAI_BASE_URL=https://ragon.local/v1
 export OPENAI_API_KEY=sk-ragon-…
 ```
 
@@ -165,13 +171,18 @@ ragon login --reset-pin
 ```
 
 The installers and the pairing step also add
-the authority to your own trust store, so a browser shows no warning. For other tools, the mint's
-last lines print the certificate path and the variables to set:
+the authority to your own trust store, so a browser shows no warning. For other tools,
+`ragon-admin node user key` prints the lines to run on the computer that uses the key. They hold
+the SHA-256 of your primary's authority, and your tools trust the file only if it matches. If the
+check says `FAILED`, another machine answered at that name: do not use the key there.
 
 ```bash
-export SSL_CERT_FILE=<ca file>
-export REQUESTS_CA_BUNDLE=<ca file>
-export NODE_EXTRA_CA_CERTS=<ca file>
+curl -fsSk https://ragon.local/ragon/v1/ca.pem -o ragon-ca.pem.new &&
+  echo '<SHA-256 from the printed lines>  ragon-ca.pem.new' |
+  $(command -v sha256sum || echo shasum) -c - &&
+  mv ragon-ca.pem.new ragon-ca.pem &&
+  export SSL_CERT_FILE="$PWD/ragon-ca.pem" REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem" \
+    NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"
 ```
 
 ## The primary and the secondaries
