@@ -12,8 +12,9 @@
 //!   user's own shell: the sandbox cannot write this folder.
 //! - **The desktop app** writes a code of its own (`app-logins/`) and redeems it from its main
 //!   process with a header no link can carry, from this machine only. Its session opens the
-//!   automations list and the monitor's state and nothing else (server.rs, `app_call`), and lasts
-//!   as long as the app and its sign-in do (app_session.rs).
+//!   automations list and the monitor's state, and the automations' runs only while
+//!   `[features] scheduled_view` is on (server.rs, `app_call`, `app_run_call`), and lasts as long
+//!   as the app and its sign-in do (app_session.rs).
 //! - **Another device:** `ragon web pair` writes an 8-digit code valid for ten minutes, for one
 //!   device. The device enters it on `/pair` and gets a long-lived device cookie; only its hash is
 //!   kept, in `devices.json`. `ragon web revoke <device>` ends it.
