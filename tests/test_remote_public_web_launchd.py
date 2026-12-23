@@ -51,14 +51,17 @@ class Mac:
         self.lsof = ""
 
     def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if not self.no_domain or argv[0] == "lsof":
+            return self.signed_in(argv)
+        if argv[1] != "print":
+            self.calls.append((argv[1], argv[2].rpartition("/")[2]))
+        return subprocess.CompletedProcess(argv, self.no_domain, "", "no domain")
+
+    def signed_in(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         code, out = 0, ""
         if argv[0] == "lsof":
             return subprocess.CompletedProcess(argv, 0 if self.lsof else 1, self.lsof, "")
         verb, label = argv[1], argv[2].rpartition("/")[2]
-        if self.no_domain:
-            if verb != "print":
-                self.calls.append((verb, label))
-            return subprocess.CompletedProcess(argv, self.no_domain, "", "no domain")
         if verb == "bootstrap":
             job = plistlib.loads(Path(argv[3]).read_bytes())
             self.calls.append((verb, job["Label"]))

@@ -470,6 +470,12 @@ def _refuse_real_docker(monkeypatch, request):
                 raise AssertionError(
                     f"a test tried to run a real systemd command: {argv!r}; mock it"
                 )
+            # On a Mac the page's units carry the product's own labels: a test would load, or stop,
+            # the agents of the user who runs it.
+            if Path(str(program)).name == "launchctl" and _changes_launchd(argv):
+                raise AssertionError(
+                    f"a test tried to run a real launchd command: {argv!r}; mock it"
+                )
             # Provisioning (specs/DREAMFERENCE_RAGON_FLEET.md §14): no test may reach another
             # machine or become root.
             # Wi-Fi power saving (vllm_server/wifi_power_save.py): a test may never change this
@@ -2357,6 +2363,15 @@ def _changes_systemd(argv) -> bool:
     return bool(verbs) and verbs[0] not in READ_ONLY_SYSTEMCTL
 
 
+# launchctl verbs that only read.
+READ_ONLY_LAUNCHCTL: tuple = ("print", "print-disabled", "list", "managername", "version")
+
+
+def _changes_launchd(argv) -> bool:
+    words = [str(w) for w in argv[1:]] if isinstance(argv, (list, tuple)) else str(argv).split()[1:]
+    return bool(words) and words[0] not in READ_ONLY_LAUNCHCTL
+
+
 # nmcli and iw words that change something; a reading (`device status`, `connection show`,
 # `get power_save`) has none of them.
 NETWORK_CHANGING_WORDS: tuple = (
@@ -2391,6 +2406,32 @@ def _changes_something(argv) -> bool:
     if words[0] in ("image", "container", "network", "volume") and len(words) > 1:
         return words[1] not in ("inspect", "ls")
     return True
+
+
+@pytest.fixture(autouse=True)
+def _no_page_agent_of_this_mac(monkeypatch):
+    # The public page's agents of the user who runs the suite must not decide a test: launchd has
+    # none, and a call that would change something is refused by `_refuse_real_docker`.
+    from dreamference.remote.remote_public_web_launchd import ABSENT, PublicWebLaunchd
+
+    real = PublicWebLaunchd._run
+
+    def run(argv):
+        if argv[:2] == ["launchctl", "print"]:
+            import subprocess
+
+            return subprocess.CompletedProcess(argv, ABSENT, "", "no such service in tests")
+        return real(argv)
+
+    monkeypatch.setattr(PublicWebLaunchd, "_run", staticmethod(run))
+
+
+@pytest.fixture
+def systemd_page(monkeypatch):
+    """The public page's units are systemd's, on a Mac that runs the test too."""
+    from dreamference.remote.remote_public_web_launchd import PublicWebLaunchd
+
+    monkeypatch.setattr(PublicWebLaunchd, "here", staticmethod(lambda: False))
 
 
 @pytest.fixture(autouse=True)
@@ -2701,6 +2742,15 @@ LINUX_ONLY_TESTS = {
             "test_every_add_without_a_cadence_flag_is_daily",
             "test_every_drop_exit_code",
             "test_every_list_prints_one_json_line_per_template",
+        ),
+    ),
+    "test_admin_start_failure.py": (
+        "the test runs a server job, which macOS refuses by design (admin/runner.py)",
+        (
+            "test_a_lost_record_write_leaves_no_context_above_the_plan",
+            "test_the_context_and_the_failure_share_one_write",
+            "test_the_job_record_keeps_the_context_the_engine_was_given",
+            "test_the_job_record_keeps_the_engines_own_smaller_plan",
         ),
     ),
     "test_desktop.py": (
