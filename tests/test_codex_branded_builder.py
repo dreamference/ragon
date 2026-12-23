@@ -609,6 +609,55 @@ def test_the_patches_stay_small():
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
+# A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
+NAMED_FILE = re.compile(
+    r'include_(?:str|bytes)!\s*\(\s*"(?P<beside>[^"]+)"'
+    r'|CARGO_MANIFEST_DIR"\s*\)[^;"]{0,60}"/?(?P<crate>\.\./[^"]*)"'
+)
+# These two look for a file of the checkout and pass without it.
+SKIP_IN_THE_EXPORT = {"ragon-rs/desk/src/folder.rs", "ragon-rs/log/tests/telemetry.rs"}
+
+
+def _files_missing_from_the_export(repo: Path) -> list[str]:
+    exported = (repo / "ragon-rs", repo / "contracts" / "ragon-rs-automations" / "v1")
+    missing = []
+    for source in sorted((repo / "ragon-rs").rglob("*.rs")):
+        name = source.relative_to(repo).as_posix()
+        if "target" in source.parts or not source.is_file() or name in SKIP_IN_THE_EXPORT:
+            continue
+        crate = next(folder for folder in source.parents if (folder / "Cargo.toml").is_file())
+        for match in NAMED_FILE.finditer(source.read_text(encoding="utf-8")):
+            base = source.parent if match["beside"] else crate
+            path = (base / (match["beside"] or match["crate"])).resolve()
+            # A name that is no file here is one of Codex's own sources, beside the crates there.
+            if path.is_file() and not any(path.is_relative_to(root) for root in exported):
+                missing.append(f"{name}: {match['beside'] or match['crate']}")
+    return missing
+
+
+def test_no_crate_reads_a_file_that_the_export_leaves_out(tmp_path):
+    # The release runs the crates' tests in the export, which holds ragon-rs and one contract. A test
+    # reading another file of the repository passes in a checkout and stops the release (#354, #1259).
+    assert _files_missing_from_the_export(Path(builder_module.REPO_ROOT).resolve()) == []
+
+    crate = tmp_path / "ragon-rs" / "one"
+    (crate / "tests").mkdir(parents=True)
+    (crate / "Cargo.toml").touch()
+    for name in ("tests/data/a.json", "ragon-rs/vectors/b.json", "docs/c.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    (crate / "tests" / "a.rs").write_text(
+        'let a = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/data/a.json");\n'
+        'let b = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors/b.json");\n'
+        'let c = include_str!("../../../docs/c.md");\n'
+        'let d = include_str!("../../../tui/src/lib.rs");\n'
+    )
+    assert _files_missing_from_the_export(tmp_path) == [
+        "ragon-rs/one/tests/a.rs: ../../tests/data/a.json",
+        "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+    ]
+
+
 def test_remote_control_is_shown_and_its_host_check_takes_only_the_pinned_primary():
     # Patch 0007 re-pointed (REMOTE_SESSIONS §7.4, D3): nothing hides `remote-control` any more,
     # and the relay's host check gains one https arm for the host the launcher names in

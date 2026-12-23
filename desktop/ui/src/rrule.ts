@@ -1,6 +1,6 @@
 // RFC 5545 schedule parsing, presets, human summary and next-runs preview for the Scheduled form
 // (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§1.1, 3.3, 6.1). Tested against the shared vector
-// file `tests/data/automations/rrule_vectors.json`.
+// file `ragon-rs/vectors/automations/rrule_vectors.json`.
 
 export type RruleFreq = "MINUTELY" | "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
 export type WeekdayCode = "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU";
@@ -471,7 +471,7 @@ function matchingYearDates(year: number, parsed: ParsedRrule, anchor: LocalDateT
 
 /**
  * Computes the next `limit` UTC occurrences strictly after `afterMs` (`t > afterMs`), matching
- * `ragon_automations::next_occurrences` and `tests/data/automations/rrule_vectors.json`.
+ * `ragon_automations::next_occurrences` and `ragon-rs/vectors/automations/rrule_vectors.json`.
  */
 export function previewRrule(options: {
   rrule: string;
