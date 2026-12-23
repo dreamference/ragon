@@ -122,6 +122,12 @@ SUITES: tuple[Suite, ...] = (
     ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
     Suite(
+        "forge-signin-browser",
+        ("tests/test_forge_signin_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1", "RAGON_FORGE_CONTAINER_TESTS": "1"},
+    ),
+    Suite(
         "refine-exec",
         ("tests/test_ragon_refine_exec.py",),
         needs=("RAGON_E2E_RAGON",),
