@@ -57,8 +57,16 @@ impl Drop for Accounts {
     }
 }
 
+/// The interpreter's full path: a test writes it into the first line of a script, where the bare
+/// name `python3` starts nothing.
 fn python() -> String {
-    env("RAGON_BROWSER_E2E_PYTHON").unwrap_or_else(|| "python3".to_string())
+    let name = env("RAGON_BROWSER_E2E_PYTHON").unwrap_or_else(|| "python3".to_string());
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+        .expect("find the Python interpreter with ragon-admin installed")
+        .display()
+        .to_string()
 }
 
 fn seed(dir: &Path, store: &Path) -> Value {

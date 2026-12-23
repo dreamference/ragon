@@ -137,6 +137,8 @@ export type Action =
   | { type: "protocolError"; line: string }
   | { type: "threads"; list: Thread[] }
   | { type: "opened"; thread: Thread }
+  /** The answer to a read of a thread selected when it was asked for: its content only, since the window may show another by now. */
+  | { type: "loaded"; thread: Thread }
   /** A thread read again after it came back from systemError (`stale`): laid over what is known, the selection unchanged. */
   | { type: "reread"; thread: Thread }
   | { type: "select"; threadId: string | null }
@@ -569,6 +571,8 @@ export function reduce(state: WorkState, action: Action): WorkState {
       // whole window (the e2e stand-in once answered thread/resume so, and the composer vanished).
       if (!action.thread?.id) return state;
       return { ...laidOver(state, action.thread), selected: action.thread.id };
+    case "loaded":
+      return action.thread?.id ? laidOver(state, action.thread) : state;
     case "reread":
       return action.thread?.id && state.threads[action.thread.id] ? laidOver(state, action.thread) : state;
     case "select":

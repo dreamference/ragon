@@ -26,7 +26,7 @@ import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
-import { ThreadLoader } from "./loader";
+import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
@@ -1245,19 +1245,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setDrawer(false);
     setInfo(null);
     try {
-      // Read, not resumed: resuming writes to the thread's rollout, which `thread/list` then reports
-      // as activity. A thread loaded already, or running (from another client too), is resumed, so
-      // its events stream here.
-      const known = state.threads[threadId]?.thread;
-      const live = loader.isLoaded(threadId) || known?.status.type === "active";
-      if (live) {
-        const resumed = await client.request("thread/resume", { threadId, model: servedModel });
-        loader.markLoaded(threadId);
-        dispatch({ type: "opened", thread: resumed.thread });
-      } else {
-        const read = await client.request("thread/read", { threadId, includeTurns: true });
-        dispatch({ type: "opened", thread: read.thread });
-      }
+      const live = loader.isLoaded(threadId) || state.threads[threadId]?.thread.status.type === "active";
+      await readThread(client, loader, dispatch, threadId, live, servedModel);
       refreshQueue(threadId);
       client.request("thread/goal/get", { threadId }).then((answer) => dispatch({ type: "goal", threadId, goal: (answer as { goal: ThreadGoal | null }).goal })).catch(() => {});
     } catch (error) {
