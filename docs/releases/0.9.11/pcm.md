@@ -32,6 +32,7 @@
 - **For Mac node, short answer fit carry one `</think>` wey no suppose dey there, and den repeat itself.** We see am for one test with one short question; di answer itself correct every time. 0.9.10.1 dey do di same.
 - **Windows and Mac nodes still dey do less pass DGX Spark node.** Dem no get web search, voice, image search or forge, and dem no dey accept images. Mac node also no dey take pairing, model copy or Night Shift tasks.
 - **Mac node no dey take cloud tasks.** Task wey `ragon cloud` put for Mac node go end as failed. Run cloud tasks for Linux node.
+- **Scheduled automations dey run for Linux only for dis release.** For Mac and Windows, di desktop app go save automation, but e no dey run. Dem plan fix for 0.9.12.
 - **When di connection to di node go silent as answer dey come, di client fit dey wait without end.** For our tests for macOS and Windows, e still dey wait when we stop am after 10 minutes. Stop am and resume di session. If di connection lost right for di start, e fit be sey no session dey to resume; make you ask again den. 0.9.10.1 dey do di same.
 - **For Windows, if you uninstall after update, di install folder go remain.** If you don update Ragon with `ragon update`, `ragon uninstall` go leave one empty `.install.lock` file for dat folder; delete di folder by hand. 0.9.10.1 dey do di same.
 - **`ragon desk undo` never dey work for Windows yet.** E no dey keep any snapshot there before Ragon change file, so make your own copy of important files first.

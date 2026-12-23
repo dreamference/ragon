@@ -40,6 +40,7 @@ messengers, and Ask in Admin to explain what a node is doing.
 - **On a Mac node, a short answer can contain a stray `</think>` and then repeat itself.** We saw it in a test with one short question; the answer itself was right each time. 0.9.10.1 does the same.
 - **Windows and Mac nodes still do less than a DGX Spark node.** They have no web search, voice, image search or forge, and do not accept images. A Mac node also takes no pairing, model copy or Night Shift tasks.
 - **A Mac node does not take cloud tasks.** A task that `ragon cloud` places on a Mac node ends as failed. Run cloud tasks on a Linux node.
+- **Scheduled automations run on Linux only in this release.** On Mac and Windows the desktop app saves an automation, but it does not run. A fix is planned for 0.9.12.
 - **When the connection to the node goes silent during an answer, the client can keep waiting without an end.** In our tests on macOS and Windows it was still waiting when we stopped it after 10 minutes. Stop it and resume the session. If the connection was lost right at the start, there may be no session to resume; ask again then. 0.9.10.1 does the same.
 - **On Windows, uninstalling after an update leaves the install folder behind.** If Ragon was updated with `ragon update`, `ragon uninstall` leaves an empty `.install.lock` file in that folder; delete the folder by hand. 0.9.10.1 does the same.
 - **`ragon desk undo` does not work on Windows yet.** No snapshot is kept before Ragon changes a file there, so make your own copy of important files first.

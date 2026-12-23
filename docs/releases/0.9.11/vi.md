@@ -32,6 +32,7 @@
 - **Trên nút Mac, một câu trả lời ngắn có thể chứa một `</think>` thừa rồi tự lặp lại.** Chúng tôi thấy điều này trong một bài kiểm tra với một câu hỏi ngắn; bản thân câu trả lời lần nào cũng đúng. 0.9.10.1 cũng vậy.
 - **Các nút Windows và Mac vẫn làm ít hơn một nút DGX Spark.** Chúng không có tìm kiếm web, giọng nói, tìm kiếm hình ảnh hay forge, và không nhận hình ảnh. Một nút Mac cũng không nhận ghép cặp, sao chép mô hình hay các tác vụ Night Shift.
 - **Nút Mac không nhận tác vụ đám mây.** Tác vụ mà `ragon cloud` đặt lên nút Mac sẽ kết thúc ở trạng thái thất bại. Hãy chạy tác vụ đám mây trên nút Linux.
+- **Tự động hóa theo lịch chỉ chạy trên Linux trong bản phát hành này.** Trên Mac và Windows, ứng dụng máy tính sẽ lưu được tự động hóa, nhưng không chạy nó. Bản sửa lỗi được dự kiến cho 0.9.12.
 - **Khi kết nối tới nút im lặng giữa chừng một câu trả lời, máy khách có thể chờ mãi không dừng.** Trong các bài kiểm tra của chúng tôi trên macOS và Windows, nó vẫn đang chờ khi chúng tôi dừng nó sau 10 phút. Hãy dừng nó và tiếp tục lại phiên. Nếu kết nối bị mất ngay từ đầu, có thể không có phiên nào để tiếp tục; khi đó hãy hỏi lại. 0.9.10.1 cũng vậy.
 - **Trên Windows, gỡ cài đặt sau khi cập nhật vẫn để lại thư mục cài đặt.** Nếu Ragon đã được cập nhật bằng `ragon update`, `ragon uninstall` để lại một tệp `.install.lock` rỗng trong thư mục đó; hãy tự xóa thư mục. 0.9.10.1 cũng vậy.
 - **`ragon desk undo` chưa hoạt động trên Windows.** Ở đó không có ảnh chụp nhanh nào được lưu trước khi Ragon thay đổi tệp, vì vậy hãy tự sao chép các tệp quan trọng trước.
