@@ -11,8 +11,8 @@ export const REMOVED_ADDRESSES: readonly string[] = [
   "http://",
 ];
 
-/** An address as the bundle test reads one: up to a space, a quote, a bracket, a backslash, a comma or a semicolon. */
-const ADDRESS = /https?:\/\/[^\s"'`<>()[\]{}\\,;]*/g;
+/** An address exactly as the bundle test reads one (URL_PATTERN in ide/vscode/test/bundle.test.ts): keep the two the same. */
+export const ADDRESS = /(?:https?|wss?|ftp):\/\/[^\s"'`<>()[\]{}\\,;]*/gi;
 
 /** `code` without `address`. Only the whole address goes (a sentence's last period stays), never part of a longer one. */
 export function takeOut(code: string, address: string): string {
