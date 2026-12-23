@@ -1335,9 +1335,8 @@ mod connect_first_tests {
 
     #[test]
     fn a_dead_first_address_falls_through_to_the_live_one() {
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        let dead_addr = SocketAddr::from(([127, 0, 0, 1], 1));
         let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let live_addr = live.local_addr().unwrap();
         let tcp = connect_first(&[dead_addr, live_addr]).expect("the second address connects");
@@ -1347,9 +1346,8 @@ mod connect_first_tests {
 
     #[test]
     fn no_live_address_is_offline() {
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        let dead_addr = SocketAddr::from(([127, 0, 0, 1], 1));
         assert!(connect_first(&[dead_addr]).is_none());
         assert!(connect_first(&[]).is_none());
     }
