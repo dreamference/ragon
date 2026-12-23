@@ -33,9 +33,17 @@ class Terminal:
         self.stream = pyte.ByteStream(self.screen)
 
     def wait_for(self, expected):
+        shown = self.read_until(lambda lines: any(expected in line for line in lines))
+        assert expected in shown, shown
+
+    def wait_until_gone(self, unexpected):
+        shown = self.read_until(lambda lines: not any(unexpected in line for line in lines))
+        assert unexpected not in shown, shown
+
+    def read_until(self, done):
         # A redraw sends only the cells that changed, so the text need not be in the raw output.
         deadline = time.monotonic() + 40
-        while not any(expected in line for line in self.screen.display):
+        while not done(self.screen.display):
             remaining = max(0, deadline - time.monotonic())
             if not select.select([self.controller], [], [], remaining)[0]:
                 break
@@ -46,12 +54,11 @@ class Terminal:
             if not chunk:
                 break
             self.stream.feed(chunk)
-        shown = "\n".join(line.rstrip() for line in self.screen.display)
-        assert expected in shown, shown
+        return "\n".join(line.rstrip() for line in self.screen.display)
 
     def command(self, text):
         os.write(self.controller, text.encode())
-        self.wait_for(text)
+        self.wait_for(text.removeprefix("!"))  # the "!" becomes the prompt of the shell mode
         # Codex takes an Enter within 120 ms of fast typing for a line break in a paste.
         time.sleep(0.5)
         os.write(self.controller, b"\r")
@@ -143,6 +150,9 @@ def write_settings(config, *, switch=None, daemon=None):
         text += f"remote_sessions = {str(switch).lower()}\n"
     if daemon is not None:
         text += f"daemon_auto_start = {str(daemon).lower()}\n"
+    # The sandbox puts an empty .git into each folder a command may write and takes it out after the
+    # command. A daemon stopped before that would leave one in /tmp, for every later test there.
+    text += "[sandbox_workspace_write]\nexclude_slash_tmp = true\nexclude_tmpdir_env_var = true\n"
     config.write_text(text, encoding="utf-8")
 
 
@@ -151,6 +161,7 @@ def test_two_ordinary_tuis_share_the_managed_daemon(installed_session):
     write_settings(config, switch=True)
     pid_file = config.parent / "app-server-daemon" / "daemon.pid"
     first_prompt = "first shared thread"
+    env = {**env, "WINDOWID": "885"}
     with tui(path, env, project, first_prompt) as first:
         first.wait_for(REPLY)
         assert control.is_socket(), "ordinary launch did not create the daemon control socket"
@@ -165,6 +176,89 @@ def test_two_ordinary_tuis_share_the_managed_daemon(installed_session):
             assert len(both_threads) == 2
             second.command("/resume")
             second.wait_for(first_prompt)
+            os.write(second.controller, first_prompt.encode())  # the picker's search
+            second.wait_until_gone("second shared thread")
+            os.write(second.controller, b"\r")
+            second.wait_for(REPLY)
+            # The first terminal still holds the thread, and sees what the second does in it.
+            second.command('!echo "[$WINDOWID]"')
+            second.wait_for("[885]")
+            first.wait_for("[885]")
+            assert loaded_threads(control) <= both_threads
+
+
+PER_WINDOW = [
+    "OLDPWD",
+    "COLUMNS",
+    "LINES",
+    "WINDOWID",
+    "TERM_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "WT_SESSION",
+]
+
+
+@pytest.mark.parametrize(
+    ("variable", "is_set"),
+    [(name, True) for name in ["R885_MARKER", *PER_WINDOW]]
+    + [("R885_MARKER", False), ("WINDOWID", False)],
+)
+def test_a_terminal_with_another_environment_runs_its_commands_in_its_own(
+    installed_session, variable, is_set
+):
+    path, env, project, config, control, _ = installed_session
+    write_settings(config, switch=True)
+    with config.open("a", encoding="utf-8") as settings:
+        settings.write('[shell_environment_policy]\ninherit = "all"\n')
+    pid_file = config.parent / "app-server-daemon" / "daemon.pid"
+    # Real folders: bash itself drops an OLDPWD that is none.
+    one, two = project.parent / "one", project.parent / "two"
+    one.mkdir()
+    two.mkdir()
+    env = {name: value for name, value in env.items() if name != variable}
+    own = {**env, variable: str(one)}
+    other = {**env, variable: str(two)} if is_set else env
+    show = f'!echo "[${{{variable}-none}}]"'
+    with tui(path, own, project, "thread of the first terminal") as first:
+        first.wait_for(REPLY)
+        owner = pid_file.read_bytes()
+        shared = loaded_threads(control)
+        assert len(shared) == 1
+        with tui(path, other, project, "thread of the second terminal") as second:
+            second.wait_for(REPLY)
+            second.command(show)
+            second.wait_for(f"[{two if is_set else 'none'}]")
+        assert loaded_threads(control) == shared
+        assert pid_file.read_bytes() == owner
+        first.command(show)
+        first.wait_for(f"[{one}]")
+        with tui(path, own, project, "third terminal, first environment") as third:
+            third.wait_for(REPLY)
+            assert shared < loaded_threads(control)
+
+
+def test_a_projects_own_shell_policy_sees_the_terminals_window(installed_session):
+    path, env, project, config, control, _ = installed_session
+    write_settings(config, switch=True)
+    with config.open("a", encoding="utf-8") as settings:
+        settings.write('[shell_environment_policy]\ninherit = "none"\n')
+    show = '!echo "[${WINDOWID-none}]"'
+    env = {**env, "WINDOWID": "885"}
+    with tui(path, env, project, "thread under the home policy") as terminal:
+        terminal.wait_for(REPLY)
+        assert control.is_socket()
+        terminal.command(show)
+        terminal.wait_for("[none]")
+    (project / ".codex").mkdir()
+    (project / ".codex" / "config.toml").write_text(
+        '[shell_environment_policy]\ninherit = "all"\n', encoding="utf-8"
+    )
+    before = loaded_threads(control)
+    with tui(path, env, project, "thread under the project policy") as terminal:
+        terminal.wait_for(REPLY)
+        assert loaded_threads(control) - before, "the launch did not reach the daemon"
+        terminal.command(show)
+        terminal.wait_for("[885]")
 
 
 def test_a_daemon_on_a_flat_install_restarts(installed_session):

@@ -65,6 +65,7 @@ pub mod compat_keys;
 pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
+pub mod daemon_env;
 pub mod delegate;
 pub mod desk_path;
 pub mod desk_release;
@@ -423,6 +424,7 @@ fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> 
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
+    daemon_env::note();
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {
@@ -1301,7 +1303,20 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && std::env::var_os("OPENAI_API_KEY").is_none()
         && adapter_flag.is_none()
         && ordinary_daemon_launch(command, &original, &codex_home);
-    IMPLICIT_DAEMON.store(implicit_daemon, std::sync::atomic::Ordering::Relaxed);
+    // A command runs with the daemon's environment, so only a terminal with the same one joins.
+    let shares = implicit_daemon && daemon_env::may_join(&codex_home);
+    if implicit_daemon && !shares {
+        notice::say("ragon: this terminal's environment differs from the shared server's, so this chat runs on its own.");
+    }
+    let given = |word: &str| user_args.iter().any(|arg| arg == word);
+    let starts_daemon = app_server && given("daemon") || subcommand.is_some_and(|index| user_args[index] == "remote-control");
+    // Codex also asks `app-server --managed-daemon --help` whether the option exists.
+    if app_server && given("--managed-daemon") && given("--listen") {
+        daemon_env::record(&codex_home);
+    } else if shares || starts_daemon {
+        daemon_env::pass_on();
+    }
+    IMPLICIT_DAEMON.store(shares, std::sync::atomic::Ordering::Relaxed);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 
