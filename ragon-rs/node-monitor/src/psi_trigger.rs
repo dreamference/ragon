@@ -98,8 +98,8 @@ mod tests {
         assert_eq!(window % 2_000_000, 0);
     }
 
-    // Kernel PSI POLLPRI descriptor polling is Unix/Linux-only.
-    #[cfg(unix)]
+    // Pressure events are a Linux kernel feature: macOS answers the poll at once.
+    #[cfg(target_os = "linux")]
     #[test]
     fn arming_writes_the_trigger_and_a_quiet_file_times_out() {
         let dir = std::env::temp_dir().join(format!("psi-trigger-{}", std::process::id()));
