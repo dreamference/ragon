@@ -1377,6 +1377,15 @@ jobs:
             python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
       - name: Check signed update of a prior node in Docker
         run: python scripts/ci/node_update_container.py
+      # The built watchdog and node monitor against services of their own, in a computer of their own.
+      - name: Test the primary's watchdog against real services
+        run: |
+          ~/.cargo/bin/cargo build --release --manifest-path "$HOME/.cache/dreamference/ragon-codex/src/codex-rs/Cargo.toml" \
+            --target-dir "$HOME/.cache/dreamference/ragon-codex/target" -p ragon-primary-watchdog
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          mkdir "$RUNNER_TEMP/watchdog"
+          cp "$bin/ragon-node-monitor" "$HOME/.cache/dreamference/ragon-codex/target/release/ragon-primary-watchdog" "$RUNNER_TEMP/watchdog/"
+          sudo python3 scripts/ci/primary_watchdog_container.py "$RUNNER_TEMP/watchdog"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

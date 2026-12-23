@@ -1041,6 +1041,7 @@
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /scripts/ci/node_update_container.py             @dreamference/release
+/scripts/ci/primary_watchdog_container.py       @dreamference/nodes
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /.github/workflows/desktop-remote-awake.yml     @dreamference/release @dreamference/desktop
 /tests/test_linux_node_update.py                @dreamference/release

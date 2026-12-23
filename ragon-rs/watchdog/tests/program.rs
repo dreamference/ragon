@@ -291,6 +291,11 @@ fn the_program_alerts_and_serves_its_page_with_no_other_service() {
     // It took no reading, so it may not say that anything is well.
     assert!(shown.contains("waiting"));
     assert!(!shown.contains("healthy") && !shown.contains("passing"));
+    // Only Linux has repairs yet; elsewhere the page says so.
+    assert_eq!(
+        shown.contains("every repair: Ragon cannot repair services on this system yet"),
+        !cfg!(target_os = "linux")
+    );
 
     // Air-gap on, then no recipient left: the next alert waits, and the page says why.
     node.switch(true, "on");

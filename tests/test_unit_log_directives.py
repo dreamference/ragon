@@ -56,6 +56,10 @@ RUST_UNIT_READERS = {
             'unit.lines().find_map(|line| line.trim().strip_prefix("ExecStart=").and_then(program_of))',
         ),
     ),
+    "ragon-rs/watchdog/src/linux.rs": (
+        "reads the port of the running web server from what systemctl shows of its unit; writes no unit",
+        ('.filter_map(|line| line.strip_prefix("ExecStart="));',),
+    ),
 }
 # A top-level `#[cfg(test)] mod name {` up to its closing `}` in column 0 (rustfmt's layout). A
 # raw string inside the module with a lone `}` line would end it early: the fixtures after it then

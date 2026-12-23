@@ -15,9 +15,9 @@ pub trait Monitor {
     fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)>;
 }
 
-/// The command in front of the arguments: the account's own rights, home and service manager, and
-/// nothing of the watchdog's environment.
-pub fn command(program: &str, account: u32, group: u32, home: &Path) -> Vec<String> {
+/// What runs a program with the account's own rights and home, and with nothing of the watchdog's
+/// environment. Further variables and the program follow.
+pub fn as_account(account: u32, group: u32, home: &Path) -> Vec<String> {
     vec![
         "/usr/bin/setpriv".to_owned(),
         format!("--reuid={account}"),
@@ -28,9 +28,14 @@ pub fn command(program: &str, account: u32, group: u32, home: &Path) -> Vec<Stri
         "-i".to_owned(),
         format!("HOME={}", home.display()),
         "PATH=/usr/bin:/bin".to_owned(),
-        program.to_owned(),
-        "watchdog-repair".to_owned(),
     ]
+}
+
+/// The monitor's command in front of the arguments. It finds the account's service manager itself.
+pub fn command(program: &str, account: u32, group: u32, home: &Path) -> Vec<String> {
+    let mut line = as_account(account, group, home);
+    line.extend([program.to_owned(), "watchdog-repair".to_owned()]);
+    line
 }
 
 /// The monitor's word for the service. Signal is not the account's.
