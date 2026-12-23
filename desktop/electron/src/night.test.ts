@@ -269,4 +269,21 @@ if (process.argv[4] === "list") {
       fs.rmSync(binDir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.runIf(process.platform === "linux")("reads the timer's files when the installed ragon-admin is too old for --json, and reports any other failure", async () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-old-admin-")));
+    const codexHome = path.join(home, ".ragon");
+    const admin = path.join(home, "ragon-admin");
+    const answer = (stderr: string) => fs.writeFileSync(admin, `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(stderr)} >&2\nexit 2\n`, { mode: 0o755 });
+    try {
+      answer("usage: ragon-admin [-h] {night} ...\nragon-admin: error: unrecognized arguments: --json");
+      expect(await nightStatus(home, "linux", codexHome, admin)).toEqual({ timer: "off", window: null });
+      setRealNightTimer(home, codexHome, "01:30-06:15");
+      expect(await nightStatus(home, "linux", codexHome, admin)).toEqual({ timer: "on", window: "01:30-06:15" });
+      answer("ragon-admin: error: the queue cannot be read");
+      await expect(nightStatus(home, "linux", codexHome, admin)).rejects.toThrow("the queue cannot be read");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
