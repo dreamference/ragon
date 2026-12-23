@@ -107,7 +107,7 @@ Four runner/installer pairs (Codex, Cline, Continue, OpenHands; Goose and Aider 
 ### 3.5. `chat/`: the sidecars, the desktop app and what the web chat left
 
 - `docker_bridge.py`: the loopback-to-bridge rewrite a container needs to reach the model server (OpenHands).
-- `gmail_search_service.py`, `google_workspace_reader.py`, `gmail_credentials.py`, `gmail_client.py`: the Google service (read-only Gmail, Drive and Calendar) and the Gmail client; `google_service.py` starts that service (`ragon-admin google start|stop|status`).
+- `gmail_search_service.py`, `google_workspace_reader.py`, `google_drive_upload.py` (the one Drive write, behind `desk_work`), `gmail_credentials.py`, `gmail_client.py`: the Google service (read-only Gmail, Drive and Calendar) and the Gmail client; `google_service.py` starts that service (`ragon-admin google start|stop|status`).
 - `image_search_service.py`, `image_search_sidecar.py`, `image_search_mcp.py`: the image search sidecar, `ragon-admin images start|stop|status`, and the `image_search` MCP tool (`images mcp`); `speech_sidecar.py`: speech-to-text, `ragon-admin voice`.
 - `searxng_sidecar.py`, `searxng_settings.py`, `searxng_status.py`, `searxng_engine_event.py`, `sidecar_network.py`: the SearXNG container (`ragon-admin searxng start`), its engine settings/status, and the user-defined network the sidecars are created on.
 - `matrix_homeserver.py`: the private Matrix homeserver behind `ragon chat` (`ragon-admin matrix`), off by default.

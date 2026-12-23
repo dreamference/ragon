@@ -3,6 +3,7 @@
 import os
 import pathlib
 import subprocess
+import sys
 
 import pytest
 
@@ -115,11 +116,30 @@ def test_store_once_replaces_an_empty_file(tmp_path):
     assert path.read_text(encoding="utf-8") == "mine"
 
 
-def test_stage_copies_both_files_then_leaves_them_alone(tmp_path):
+def test_the_staged_files_load_without_the_package(tmp_path):
+    """As in the container: only the mounted folder and the standard library."""
+    folder = tmp_path / "cfg"
+    assert GoogleService.stage(str(folder)) is True
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import service; "
+        "print(service.GoogleDriveUpload.__module__, service.GoogleWorkspaceReader.__module__)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(folder)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.split() == ["google_drive_upload", "google_workspace_reader"], done.stderr
+
+
+def test_stage_copies_the_files_then_leaves_them_alone(tmp_path):
     folder = tmp_path / "cfg"
     assert GoogleService.stage(str(folder)) is True
     assert GoogleService.restaged is True
     assert (folder / module.STAGED_SERVICE).is_file() and (folder / module.STAGED_READER).is_file()
+    assert (folder / module.STAGED_UPLOAD).is_file()
     assert GoogleService.stage(str(folder)) is True
     assert GoogleService.restaged is False
     (folder / module.STAGED_READER).write_text("stale", encoding="utf-8")

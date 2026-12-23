@@ -71,8 +71,16 @@ def test_a_send_is_refused_without_a_connection_or_with_a_bad_request(monkeypatc
 
 def test_an_upload_goes_to_the_first_drive_account_and_refuses_without_one(monkeypatch):
     sent = connect(monkeypatch, [DRIVE_SCOPE])
+    waits = []
+    opener = GoogleWorkspaceReader.opener
+    monkeypatch.setattr(
+        GoogleWorkspaceReader,
+        "opener",
+        staticmethod(lambda request, timeout: waits.append(timeout) or opener(request, timeout)),
+    )
     got = GmailSearchService.upload_file({"name": "l.pdf", "type": "application/pdf"}, b"%PDF")
     assert got["id"] == "9" and "multipart" in sent[0].full_url
+    assert waits == [120], "a large file needs longer than a read"
     assert "error" in GmailSearchService.upload_file({"name": "../l.pdf"}, b"x")
     connect(monkeypatch, [GMAIL_SCOPE])
     assert "error" in GmailSearchService.upload_file({"name": "l.pdf"}, b"x")
