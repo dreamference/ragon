@@ -25,6 +25,10 @@ PROBE_TIMEOUT = "probe_timeout_second"
 # The Models control is the product's, not the node's: once the reference carries it, every
 # node has it; until then `plan` names the gap.
 MODELS = "models_control"
+# Row 34 is for an install without the picker: the runner reads the reference of the install
+# under test, and leaves the row out where the picker is registered.
+MODELS_ABSENT = "models_control_absent"
+MODELS_CONTROL = "main-model.set.modelName"
 # A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
 # status read with the failed backup this part records in its home.
 BACKUP_FAILED = "backup_failed_second"

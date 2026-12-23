@@ -104,11 +104,15 @@ pub fn policy_is_full_access(policy: &Value) -> bool {
 }
 
 /// Whether a resolved sandbox is one Ragon can hold without a network at `/airgapped on`:
-/// read-only or workspace-write. Anything else (full access, an external sandbox, a profile the
+/// read-only or workspace-write with the network off. Anything else (full access, an external sandbox, a profile the
 /// legacy field cannot express, a missing field) is refused: the rule fails closed.
 pub fn policy_is_contained(policy: &Value) -> bool {
-    matches!(
-        policy.get("type").and_then(Value::as_str),
-        Some("readOnly" | "workspaceWrite")
-    )
+    let network = policy.get("networkAccess");
+    match policy.get("type").and_then(Value::as_str) {
+        // A read-only sandbox has no network unless it says otherwise.
+        Some("readOnly") => network.is_none() || network == Some(&Value::Bool(false)),
+        // Workspace-write must say that its network is off: absent or `true` is refused.
+        Some("workspaceWrite") => network == Some(&Value::Bool(false)),
+        _ => false,
+    }
 }

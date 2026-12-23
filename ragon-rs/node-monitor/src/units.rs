@@ -29,6 +29,14 @@ pub fn parse_show(text: &str) -> HashMap<&str, &str> {
     text.lines().filter_map(|l| l.split_once('=')).collect()
 }
 
+/// Whether `UnitFileState` says that the unit is meant to run.
+fn enabled(unit_file_state: &str) -> bool {
+    matches!(
+        unit_file_state,
+        "enabled" | "enabled-runtime" | "linked" | "linked-runtime"
+    )
+}
+
 fn unit_item(host: &dyn Host, unit: &str) -> Item {
     let name = format!("unit:{unit}");
     let out = match host.run(
@@ -55,10 +63,7 @@ fn unit_item(host: &dyn Host, unit: &str) -> Item {
         get("SubState"),
         get("Result"),
     );
-    let enabled = matches!(
-        get("UnitFileState"),
-        "enabled" | "enabled-runtime" | "linked" | "linked-runtime"
-    );
+    let enabled = enabled(get("UnitFileState"));
     let restarts: u64 = get("NRestarts").parse().unwrap_or(0);
     if load != "loaded" || !enabled {
         return Item::new(&name, State::Off, Weight::Item, "not enabled");

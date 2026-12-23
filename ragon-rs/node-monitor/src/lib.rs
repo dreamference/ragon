@@ -24,6 +24,10 @@ pub mod nvme;
 mod paired_probe;
 pub mod power;
 pub mod psi_trigger;
+pub mod repair;
+pub mod repair_run;
+#[cfg(test)]
+mod repair_tests;
 pub mod sampler;
 pub mod server;
 pub mod store;
