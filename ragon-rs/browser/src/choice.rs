@@ -56,6 +56,20 @@ impl Situation {
         }
     }
 
+    /// Whether this session may be given the user's own browser at all: a person is there, with a
+    /// screen for the consent dialog, no air gap and no `clean` setting. Every field is named, so
+    /// a new kind of session cannot be added without deciding this for it.
+    pub(crate) const fn may_use_users_browser(self) -> bool {
+        let Self {
+            attended,
+            screen,
+            airgapped,
+            setting,
+            unattended,
+        } = self;
+        attended && screen && !airgapped && !unattended && matches!(setting, BrowserSetting::User)
+    }
+
     /// How the clean browser starts, the first time and after each idle close: in a window only
     /// for a person at a screen, never for an unattended run.
     fn clean_mode(&self) -> Mode {
@@ -474,6 +488,20 @@ mod tests {
 
     fn never() -> Outcome {
         Box::new(|_| panic!("the user's browser must not be tried"))
+    }
+
+    #[test]
+    fn only_an_attended_session_with_a_screen_may_use_the_users_browser() {
+        assert!(client().may_use_users_browser());
+        for other in [
+            Situation { attended: false, ..client() },
+            Situation { screen: false, ..client() },
+            Situation { airgapped: true, ..client() },
+            Situation { setting: BrowserSetting::Clean, ..client() },
+            Situation { unattended: true, ..client() },
+        ] {
+            assert!(!other.may_use_users_browser(), "{other:?}");
+        }
     }
 
     #[test]

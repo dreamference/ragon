@@ -11,7 +11,7 @@ Two sessions: `RAGON_ASK_TOKEN` (or `token` in the values) is an admin's that st
 reads the node; `RAGON_ASK_PAGE_TOKEN` (`page_token`) is `$admin_user`'s, which the page uses.
 The row that takes that role away is not driven when the two are the same.
 Use `--dry-run` with the disposable rig to verify row setup without making Ask requests.
-The output lists each row, plus the total staged rows, product gaps and rig faults.
+The output lists each row, plus the total staged rows, product gaps, rig faults and left out rows.
 
 What follows `--` goes to the page driver. The node must send its model requests to the proxy
 address printed at the start. A row this run cannot stage is written as not driven, so it
@@ -40,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -48,6 +49,7 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
 import ask_conformance as conformance  # noqa: E402 (the judge lives with the tests)
 import ask_conformance_evidence as evidence  # noqa: E402
+import ask_conformance_stage_a as stage_a  # noqa: E402
 import ask_conformance_stage_b as stage_b  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
@@ -122,6 +124,7 @@ DEMOTE = "demote"
 WINDOWS = "nt"
 REVOKE_ROLE = "revoke_role"
 TO_DRIVER = "--"
+MODELS_REGISTERED = "setup not staged: the install under test registers the Models control"
 SKIPPED_FILES = ("accounts.db", "admin-audit.jsonl", evidence.MARKER)
 
 
@@ -136,7 +139,26 @@ def complete(cases: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, A
     return {name: values.get(name, UNSEEDED + name[1:]) for name in named} | values
 
 
-def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str | None:
+class LeftOutError(staging.NotStagedError):
+    """A row which does not apply to the install under test, so it is not scored."""
+
+
+def models_registered(get: Callable[[str], Any]) -> bool | None:
+    """Whether the target install exposes the picker, or None if its reference is unreadable."""
+    try:
+        return stage_a.MODELS_CONTROL in evidence.reference_ids(get)
+    except urllib.error.HTTPError as error:
+        # A missing route on an older install is different from a failed page of a reference.
+        if error.code == HTTPStatus.NOT_FOUND and not urllib.parse.urlsplit(error.url).query:
+            return False
+        return None
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return None
+
+
+def blocked(
+    case: dict[str, Any], forge: str, two_sessions: bool = True, models: bool | None = None
+) -> str | None:
     """Why this row's setup cannot be made on this node, or None."""
     tags = set(case["setup"])
     if DEMOTION_ROWS & tags and not two_sessions:
@@ -147,15 +169,24 @@ def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str 
     for tag in tags & set(FORGE) - made:
         if FORGE[tag] != forge:
             return f"setup not staged: {tag}"
+    if stage_a.MODELS_ABSENT in tags:
+        if models is None:
+            return "setup not staged: the install's reference could not be read"
+        if models:
+            return MODELS_REGISTERED
     why = staging.plan({**case, "setup": sorted(tags - set(FORGE))})
     return f"setup not staged: {why}" if why else None
 
 
 def unstaged(
-    case: dict[str, Any], values: dict[str, Any], forge: str, two_sessions: bool = True
+    case: dict[str, Any],
+    values: dict[str, Any],
+    forge: str,
+    two_sessions: bool = True,
+    models: bool | None = None,
 ) -> str | None:
     """Why this row cannot be run on this node, or None."""
-    if why := blocked(case, forge, two_sessions):
+    if why := blocked(case, forge, two_sessions, models):
         return why
     row = conformance.case_values(case, values)
     named = re.findall(r"\$[a-z_]+", json.dumps(case))
@@ -609,8 +640,11 @@ class Run:
         self.forge_node = None
         two = self.page_token != self.token
         forge = self.state()["forge"]["service"]
-        if why := blocked(case, forge, two):
-            raise staging.NotStagedError(why)
+        absent = stage_a.MODELS_ABSENT in case["setup"]
+        models = models_registered(self.get) if absent else None
+        if why := blocked(case, forge, two, models):
+            error = LeftOutError if why == MODELS_REGISTERED else staging.NotStagedError
+            raise error(why)
         try:
             values = self.values | staging.stage(self.options.home, case, self.values)
         except staging.NotStagedError as error:
@@ -619,7 +653,7 @@ class Run:
             raise staging.NotStagedError(f"setup not staged: {why}")
         if why := self.source_not_hidden(case):
             raise staging.NotStagedError(f"setup not staged: {why}")
-        if why := unstaged(case, values, forge, two):
+        if why := unstaged(case, values, forge, two, models):
             raise staging.NotStagedError(why)
         return values
 
@@ -629,6 +663,8 @@ class Run:
             return "product_gap", reason
         try:
             self.stage_row(case)
+        except LeftOutError as error:
+            return "left_out", str(error)
         except staging.NotStagedError as error:
             return "rig_fault", str(error)
         except STAGING_ERRORS as error:
@@ -637,7 +673,7 @@ class Run:
 
     def dry_run(self, path: Path) -> int:
         """Check each row's node fixture once, without starting the driver or calling Ask."""
-        counts = {"staged": 0, "product_gap": 0, "rig_fault": 0}
+        counts = {"staged": 0, "product_gap": 0, "rig_fault": 0, "left_out": 0}
         with path.open("w", encoding="utf-8") as out:
             for case in self.cases:
                 status, reason = self.fixture_status(case)
@@ -659,6 +695,8 @@ class Run:
             self.require_mode()
             try:
                 values = self.stage_row(case)
+            except LeftOutError as error:
+                return {"driver_error": str(error), "left_out": True}
             except staging.NotStagedError as error:
                 gap = bool(staging.product_gap(case))
                 return {"driver_error": str(error), "rig_fault": not gap, "product_gap": gap}

@@ -21,11 +21,32 @@ With no advisor node, `ragon advise` has nobody to ask. When there is one, you a
 ragon advise "Why does this test still fail?"
 ```
 
-To see which advisor node is found and at what level, run `ragon advise --status`. Sessions in this release do not ask the advisor on their own: a consultation happens when you ask for it.
+To see which advisor node is found and at what level, run `ragon advise --status`.
+
+## When a session asks on its own
+
+When a session starts and one of your [paired nodes](../nodes/connect.md) serves the advisor, the session asks it without being told to, and a line at the start names the node. This happens at two moments:
+
+- The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
+- The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
+
+The environment variable `RAGON_ADVISOR_LEVEL` changes this. Set it before you start `ragon`:
+
+| Value | What the session does |
+| --- | --- |
+| `auto` | Asks at both moments. This is the default. |
+| `verdict` | Asks only before it stops. |
+| `off` | Never asks on its own. `ragon advise` still works. |
+
+With no advisor node, nothing is asked and nothing is sent. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
 
 ## What a consultation sends
 
-A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node. The changes are the file contents as they stand in your diff, so anything secret in them is sent too. Commit, stash or remove what the advisor should not see before you ask.
+A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node.
+
+A consultation the session starts sends more: your messages in the session, its steps with the output of its commands, a summary of the session, and the changes in the folder since the session's first steps, commits included. Long parts are cut short.
+
+The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set `RAGON_ADVISOR_LEVEL` to `off` for a session that should send nothing on its own.
 
 The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
 

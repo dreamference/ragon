@@ -19,21 +19,28 @@ def test_advisor_page_is_listed_says_preview_and_is_not_thin() -> None:
 
 
 def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None:
-    """The page states what the build does: no engine yet, no hook registration, the diff is sent."""
+    """The page states what the build does: no engine yet, sessions ask on their own, what is sent."""
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
     launcher = "".join(
         path.read_text(encoding="utf-8") for path in (REPO / "ragon-rs" / "src").glob("*.rs")
     )
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
+    gate = (REPO / "ragon-rs" / "advise" / "src" / "gate.rs").read_text(encoding="utf-8")
 
-    # When the engine or the automatic consultations land, the page has to say so.
+    # When the engine lands, or the automatic consultations change, the page has to say so.
     assert "StubAdvisorEngine()" in engine
-    assert "hook_registration" not in launcher
+    assert "advise::register(&codex_home" in launcher
+    assert 'var("RAGON_ADVISOR_LEVEL")' in ask and "0 if failures >= 3" in gate
     assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::command(cwd, &args)" in ask
 
     assert "This release cannot set the advisor up yet" in page
     assert "ragon-admin advisor setup --half" not in page
-    assert "do not ask the advisor on their own" in page
+    assert "do not ask the advisor on their own" not in page
+    assert "## When a session asks on its own" in page
+    assert "The same command has failed three times" in page
+    assert all(f"| `{level}` |" in page for level in ("auto", "verdict", "off"))
+    assert "`RAGON_ADVISOR_LEVEL` to `off`" in page
+    assert "your messages in the session" in page and "the output of its commands" in page
     assert "uncommitted changes (`git diff HEAD`" in page
