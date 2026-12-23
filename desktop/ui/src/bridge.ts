@@ -16,6 +16,16 @@ import type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
+import {
+  mutationPathForOwner,
+  type AutomationApplyResult,
+  type AutomationDiscardResult,
+  type AutomationListResponse,
+  type AutomationRun,
+  type AutomationRunDiff,
+  type AutomationRunsResponse,
+  type AutomationView,
+} from "./automations";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { RemoteControlClientsListResponse } from "./protocol/v2/RemoteControlClientsListResponse";
 import type { RemoteControlPairingStartResponse } from "./protocol/v2/RemoteControlPairingStartResponse";
@@ -72,6 +82,8 @@ export const WINDOW_COMMANDS = [
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
 export interface LinkTarget extends WorkTarget {
+  /** `ragon://automations/<run>`: the automation run to show; null for the form of a new one (`scheduled_view`). */
+  automationRun?: string | null;
   prompt?: string | null;
   page?: "new" | "settings" | "skills" | "night" | "plugins" | "pets" | "ask" | "quick";
   plugin?: string;
@@ -857,7 +869,30 @@ async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", p
 /** Scheduled automations (`automation_update`, specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §5). */
 export const automations = {
   request: <T = unknown>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => automationsCall<T>(method, path, body),
+  list: () => automationsCall<AutomationListResponse>("GET", "/api/automations"),
+  /** `at.machine` answers here; an automation `at.owner` holds is changed over that machine's own route. */
+  create: (body: Record<string, unknown>, at: AutomationPlace) =>
+    automationsCall<{ automation: AutomationView }>("POST", mutationPathForOwner(at.machine, at.owner), body),
+  patch: (id: string, body: Record<string, unknown>, at: AutomationPlace) =>
+    automationsCall<{ automation: AutomationView }>("PATCH", mutationPathForOwner(at.machine, at.owner, `/${encodeURIComponent(id)}`), body),
+  remove: (id: string, at: AutomationPlace) =>
+    automationsCall<{ deleted: string }>("DELETE", mutationPathForOwner(at.machine, at.owner, `/${encodeURIComponent(id)}`)),
+  runNow: (id: string, at: AutomationPlace) =>
+    automationsCall<{ accepted: boolean; run_id: string }>("POST", mutationPathForOwner(at.machine, at.owner, `/${encodeURIComponent(id)}/run`), {}),
+  /** The runs and their actions (`[features] scheduled_view`): `ragon web`'s scheduler alone answers them. */
+  runs: (kept?: "inbox") => automationsCall<AutomationRunsResponse>("GET", `/api/automations/runs${kept ? "?archived=false" : ""}`),
+  diff: (run: string) => automationsCall<AutomationRunDiff>("GET", `/api/automations/runs/${encodeURIComponent(run)}/diff`),
+  mark: (run: string, what: "read" | "archive" | "pin", value: boolean) =>
+    automationsCall<{ run: AutomationRun }>("POST", `/api/automations/runs/${encodeURIComponent(run)}/${what}`, { value }),
+  apply: (run: string, cwd: string | null) =>
+    automationsCall<AutomationApplyResult>("POST", `/api/automations/runs/${encodeURIComponent(run)}/apply`, cwd ? { cwd } : {}),
+  discard: (run: string) => automationsCall<AutomationDiscardResult>("POST", `/api/automations/runs/${encodeURIComponent(run)}/discard`, {}),
 };
+
+export interface AutomationPlace {
+  machine: string | null;
+  owner: string | null;
+}
 /** Settings › Pets: a picture for the pet; null when the dialog was cancelled. */
 export const chooseImage = () => send<string | null>({ type: "dialog/open-image" });
 
