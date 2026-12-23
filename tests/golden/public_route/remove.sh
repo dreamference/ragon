@@ -6,6 +6,10 @@ cfg=/etc/haproxy/haproxy.cfg
 drop=/etc/ssh/sshd_config.d/ragon-tunnel.conf
 keys=/etc/ssh/ragon-public-authorized_keys
 user=ragon-tunnel
+rsyslog=/etc/rsyslog.d/48-ragon-relay-haproxy.conf
+logrotate=/etc/logrotate.d/ragon-relay-haproxy
+logfolder=/var/lib/ragon-relay-log
+logfile=/var/log/ragon-relay-haproxy.log
 exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
@@ -78,5 +82,20 @@ if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
         dnf remove -y -q haproxy
     fi
 fi
+if [ -d "$state/original" ]; then
+    restore rsyslog "$rsyslog"
+    restore logrotate "$logrotate"
+fi
+if [ -f "$state/rsyslog-package" ] && command -v rsyslogd >/dev/null; then
+    systemctl disable --now rsyslog
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rsyslog
+    else
+        dnf remove -y -q rsyslog
+    fi
+elif [ -d "$logfolder" ] && command -v rsyslogd >/dev/null; then
+    systemctl restart rsyslog
+fi
+rm -rf "$logfolder" "$logfile" "$logfile".*
 rm -rf "$state"
 echo ragon-public-route-removed
