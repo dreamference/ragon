@@ -6,10 +6,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { TYPE_LABELS, caveat, itemKey, resultLines, scopeOf, startsTicked } from "./imports";
+import { TYPE_LABELS, caveat, itemKey, resultLines, scopeOf, shortPaths, startsTicked } from "./imports";
 import type { ExternalAgentConfigImportHistory } from "./protocol/v2/ExternalAgentConfigImportHistory";
 import type { ExternalAgentConfigImportTypeResult } from "./protocol/v2/ExternalAgentConfigImportTypeResult";
 import type { ExternalAgentConfigMigrationItem } from "./protocol/v2/ExternalAgentConfigMigrationItem";
+import { SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
 
@@ -74,16 +75,14 @@ export function ImportPanel(props: { client: RpcClient; listen: Listen; cwd: str
             const note = caveat(item);
             return (
               <li key={key}>
-                <label title={note ?? undefined}>
-                  <input type="checkbox" disabled={running !== null} checked={ticked.has(key)} onChange={(event) => setTicked((set) => {
+                <SwitchRow title={`${TYPE_LABELS[item.itemType] ?? item.itemType} ${scopeOf(item)}`} disabled={running !== null} checked={ticked.has(key)}
+                  note={<span title={item.description}>{shortPaths(item.description)}{note ? ` ${note}` : ""}</span>}
+                  onChange={(value) => setTicked((set) => {
                     const next = new Set(set);
-                    if (event.target.checked) next.add(key);
+                    if (value) next.add(key);
                     else next.delete(key);
                     return next;
                   })} />
-                  <strong>{TYPE_LABELS[item.itemType] ?? item.itemType}</strong> <span className="planned-note">{scopeOf(item)}</span>
-                </label>
-                <div className="import-description">{note ? `${item.description} ${note}` : item.description}</div>
               </li>
             );
           })}
@@ -101,7 +100,7 @@ export function ImportPanel(props: { client: RpcClient; listen: Listen; cwd: str
           <h3>Earlier imports</h3>
           <ul className="import-history">
             {history.slice(0, 10).map((entry) => (
-              <li key={entry.importId}>{new Date(Number(entry.completedAtMs)).toLocaleString()}: {entry.successes.length} imported{entry.failures.length ? `, ${entry.failures.length} failed` : ""}</li>
+              <li key={entry.importId}><time title={new Date(Number(entry.completedAtMs)).toLocaleString()}>{new Date(Number(entry.completedAtMs)).toLocaleDateString(undefined, { dateStyle: "medium" })}</time><span>{entry.successes.length} imported{entry.failures.length ? `, ${entry.failures.length} failed` : ""}</span></li>
             ))}
           </ul>
         </>

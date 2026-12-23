@@ -31,6 +31,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         let settings = crate::compaction::dreamference_settings();
         env.set_time_limit(&settings, started);
         env.set_short_context(&settings);
+        env.set_effort_rule(&settings);
         bind_trusted_record(&mut env, &discover(), config.as_deref());
     }
     match args.first().map(String::as_str) {
@@ -53,7 +54,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             0
         }
         Some("--status") => {
-            println!("{}", status(&env, config.as_deref()));
+            println!("{}", status(&env, config.as_deref(), &discover));
             0
         }
         Some(question) if !question.starts_with("--") => {
@@ -137,7 +138,14 @@ fn bind_trusted_record(env: &mut ragon_advise::Env, found: &Discovery, config: O
 
 /// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
 /// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
-fn status(env: &ragon_advise::Env, config: Option<&str>) -> String {
+///
+/// At air-gap `on` it never browses: a browse is multicast DNS, and the desktop app runs this
+/// command by itself for its "Advisor" line, so nobody asked for those packets (#864). It then says
+/// what this machine remembers. A consult still looks for its paired node.
+fn status(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn Fn() -> Discovery) -> String {
+    if env.airgap {
+        return resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level);
+    }
     let found = discover();
     let resolved = resolve_among(&found, &env.home, config).map(|(selected, source)| {
         let peer = peer(&selected.advert);
@@ -186,5 +194,29 @@ mod tests {
             (env.paired, env.url.as_deref(), env.ca_file.as_deref()),
             (true, Some("https://two.invalid:9443"), Some(home.path().join("device-b.pem").as_path()))
         );
+    }
+
+    #[test]
+    fn the_status_browses_the_network_at_off_and_never_at_on() {
+        let home = std::env::temp_dir().join(format!("ragon-advise-status-{}", std::process::id()));
+        resolve::remember(&home, "advisor-box");
+        let browses = std::cell::Cell::new(0);
+        let discover = || {
+            browses.set(browses.get() + 1);
+            Discovery { paired: Vec::new(), unpaired: Vec::new() }
+        };
+        let mut env = ragon_advise::Env::from_process();
+        env.home = home.clone();
+
+        env.airgap = true;
+        let on = status(&env, None, &discover);
+        assert_eq!(browses.get(), 0);
+        assert!(on.starts_with("advisor node: advisor-box (remembered from the last session)\n"), "{on}");
+
+        env.airgap = false;
+        let off = status(&env, None, &discover);
+        assert_eq!(browses.get(), 1);
+        assert!(off.starts_with("advisor node: none\n"), "{off}");
+        let _ = std::fs::remove_dir_all(home);
     }
 }

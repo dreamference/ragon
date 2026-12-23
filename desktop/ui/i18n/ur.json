@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "پروجیکٹ بن گیا، لیکن {count, plural, one {# فائل شامل نہیں ہو سکی} other {# فائلیں شامل نہیں ہو سکیں}}۔",
   "admin.shell.en.serverResidentSessions": "میموری میں موجود سیشنز",
   "admin.shell.en.serverActiveRequests": "فعال درخواستیں",
-  "admin.placement.placementText.admin.placement.setAside": "پرانے ورژن کے محفوظ کردہ نوڈ کے اصول الگ رکھ دیے گئے ہیں اور لاگو نہیں ہیں۔"
+  "admin.placement.placementText.admin.placement.setAside": "پرانے ورژن کے محفوظ کردہ نوڈ کے اصول الگ رکھ دیے گئے ہیں اور لاگو نہیں ہیں۔",
+  "admin.power.powerText.onTheNode": "ویب سرور کسی مشین کو ری بوٹ یا بند نہیں کر سکتا۔ {node} کے ٹرمینل میں کمانڈ لکھیں؛ پہلے جاری کاموں کے ختم ہونے کا انتظار کریں۔"
 }

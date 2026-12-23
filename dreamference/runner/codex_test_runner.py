@@ -84,6 +84,7 @@ NEXTEST_URL: Final[str] = (
 )
 NEXTEST_SHA256: Final[dict] = {
     "aarch64-unknown-linux-gnu": "caf1cbf376a485a30795d08dad21f1d9d2baddc6c102d24b60432e7ae7d9d7a4",
+    "x86_64-unknown-linux-gnu": "b6b5daad02ddef2d0e1f1114c4cd708f2960fd421a415693f995cef3bef90036",
 }
 
 # A closed local port. The launcher steps aside under RAGON_UPSTREAM_TESTS, so no test should look

@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "Di project don ready, but we no fit add {count, plural, one {# file} other {# file dem}}.",
   "admin.shell.en.serverResidentSessions": "Session wey dey memory",
   "admin.shell.en.serverActiveRequests": "Request wey dey run now",
-  "admin.placement.placementText.admin.placement.setAside": "Node rules wey old version save don dey put for one side and dem no dey work."
+  "admin.placement.placementText.admin.placement.setAside": "Node rules wey old version save don dey put for one side and dem no dey work.",
+  "admin.power.powerText.onTheNode": "Web server no fit restart or off machine. Type the command for terminal wey dey {node}; first wait make the jobs wey dey run finish."
 }

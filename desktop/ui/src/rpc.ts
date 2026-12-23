@@ -25,6 +25,14 @@ import type { TurnInterruptResponse } from "./protocol/v2/TurnInterruptResponse"
 import type { TurnStartResponse } from "./protocol/v2/TurnStartResponse";
 import type { TurnSteerResponse } from "./protocol/v2/TurnSteerResponse";
 
+/** Ragon's app-server extension. Text is a cumulative snapshot of one hook run. */
+export interface AdvisorProgress {
+  threadId: string;
+  turnId: string;
+  runId: string;
+  text: string;
+}
+
 export type Method = ClientRequest["method"];
 export type ParamsOf<M extends Method> = Extract<ClientRequest, { method: M }>["params"];
 
@@ -74,6 +82,7 @@ export class RpcClient {
   private nextId = 1;
   private readonly waiting = new Map<string, Waiting>();
   onNotification: (notification: ServerNotification) => void = () => {};
+  onAdvisorProgress: (progress: AdvisorProgress) => void = () => {};
   onServerRequest: (request: ServerRequest) => void = () => {};
   private readonly transport: Transport;
 
@@ -96,6 +105,18 @@ export class RpcClient {
 
   /** Sees each answer before the caller does (App.tsx: the threads a start, fork or resume loaded, loader.ts). */
   afterResponse: (method: string, result: unknown) => void = () => {};
+
+  /**
+   * Stops the turn before closing unified exec sessions, which can outlive it. `refused` runs when the turn
+   * itself was not stopped, not when only the closing failed.
+   */
+  async interruptTurn(threadId: string, turnId: string, refused: () => void = () => {}): Promise<void> {
+    await this.request("turn/interrupt", { threadId, turnId }).catch((error: unknown) => {
+      refused();
+      throw error;
+    });
+    await this.request("thread/backgroundTerminals/clean", { threadId });
+  }
 
   private send<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {
     const id = this.nextId++;
@@ -129,6 +150,12 @@ export class RpcClient {
     const m = message as Record<string, unknown>;
     if (typeof m.method === "string" && "id" in m) {
       this.onServerRequest(message as ServerRequest);
+    } else if (m.method === "advisor/progress") {
+      const progress = m.params as Partial<AdvisorProgress> | null | undefined;
+      if (typeof progress?.threadId === "string" && typeof progress.turnId === "string" &&
+          typeof progress.runId === "string" && typeof progress.text === "string") {
+        this.onAdvisorProgress(progress as AdvisorProgress);
+      }
     } else if (typeof m.method === "string") {
       this.onNotification(message as ServerNotification);
     } else if ("id" in m) {

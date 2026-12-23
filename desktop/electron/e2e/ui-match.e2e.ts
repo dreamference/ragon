@@ -40,7 +40,7 @@ async function open(folderless: string[] = []) {
   return { app, page, home, shoot, close: () => closeApp(app) };
 }
 
-test("R1, R8: Work with nothing selected shows the composer under a heading; the mic comes before Send, which is last", async () => {
+test("R1, R8: Work with nothing selected shows the composer under a heading; the mic comes before the main button, which is last: dictation while the box is empty, Send once text is typed", async () => {
   const { page, shoot, close } = await open();
   try {
     await mode(page, "Work");
@@ -49,11 +49,62 @@ test("R1, R8: Work with nothing selected shows the composer under a heading; the
     await expect(box).toBeEnabled();
     await expect(page.locator("main").getByRole("heading").first()).toBeVisible();
     const buttons = page.locator(".composer-actions").getByRole("button");
-    const names = await buttons.evaluateAll((list) => list.map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim() ?? ""));
-    expect(names[names.length - 1]).toBe("Send");
-    const mic = names.findIndex((name) => /dictat/i.test(name));
-    if (mic >= 0) expect(mic).toBe(names.length - 2);
+    const names = () => buttons.evaluateAll((list) => list.map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim() ?? ""));
+    const lastTwo = async () => (await names()).slice(-2);
+    // The app can always record (it has the microphone API), so an empty box offers dictation.
+    await expect.poll(lastTwo).toEqual(["Dictate", "Start dictation"]);
+    await box.fill("hello there");
+    await expect.poll(lastTwo).toEqual(["Dictate", "Send"]);
+    expect(await names()).not.toContain("Start dictation");
+    await box.fill("");
+    await expect.poll(lastTwo).toEqual(["Dictate", "Start dictation"]);
     await shoot("work-home.png");
+  } finally {
+    await close();
+  }
+});
+
+test("a composer too narrow for one line keeps the controls that wrap at its right edge, packed together", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    await mode(page, "Work");
+    await page.getByRole("textbox", { name: "Message" }).fill("hello there");
+    await expect(page.locator(".composer-actions .send")).toBeVisible();
+    const measured = await page.locator(".composer-actions").evaluate((row) => {
+      const card = row.parentElement!;
+      const seen: { width: number; lines: number; sendAlone: boolean; faults: string[] }[] = [];
+      for (let width = 460; width >= 120; width -= 4) {
+        card.style.width = `${width}px`;
+        const right = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
+        const shown = [...row.children].filter((child) => !child.classList.contains("spacer")).map((child) => ({ child, box: child.getBoundingClientRect() })).filter(({ box }) => box.width > 0);
+        // A new line starts where a control is not to the right of the one before it.
+        const lines: (typeof shown)[] = [];
+        for (const item of shown) {
+          const before = lines.at(-1)?.at(-1);
+          if (before && item.box.left >= before.box.right) lines.at(-1)!.push(item);
+          else lines.push([item]);
+        }
+        const faults: string[] = [];
+        for (const line of lines.slice(1)) {
+          const afterSpacer = row.querySelector(":scope > .spacer")!.compareDocumentPosition(line[0].child) & Node.DOCUMENT_POSITION_FOLLOWING;
+          if (!afterSpacer) continue;
+          const gap = right - line.at(-1)!.box.right;
+          if (Math.abs(gap) > 1) faults.push(`${line.at(-1)!.child.className} ends ${Math.round(gap)}px before the edge`);
+          line.slice(1).forEach((item, index) => {
+            const space = item.box.left - line[index].box.right;
+            if (space > 7) faults.push(`${Math.round(space)}px before ${item.child.className}`);
+          });
+        }
+        seen.push({ width, lines: lines.length, sendAlone: lines.length > 1 && lines.at(-1)!.length === 1 && lines.at(-1)![0].child.classList.contains("send"), faults });
+      }
+      card.style.width = "";
+      return seen;
+    });
+    // Both cases came up: everything on one line, and the send button alone on its own.
+    expect(measured[0].lines).toBe(1);
+    expect(measured.some((at) => at.sendAlone)).toBe(true);
+    expect(measured.filter((at) => at.faults.length > 0)).toEqual([]);
+    await shoot("work-narrow-composer.png");
   } finally {
     await close();
   }

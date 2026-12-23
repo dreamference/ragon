@@ -318,10 +318,10 @@ fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
     let requirements = system_requirements_file();
-    let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
-    enabled()?;
     // BR-2: a run with nobody to answer and the marker set by the runner browses read-only.
     let unattended = crate::unattended::is_on(|name| std::env::var_os(name));
+    let enabled = || browser_enabled(&home, &requirements, unattended);
+    enabled()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let dispatcher = std::sync::Arc::new(
@@ -366,6 +366,12 @@ fn serve_stdio() -> io::Result<()> {
     run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |name, params| {
         unavailable_tool(name, &params["arguments"], unattended)
     })
+}
+
+/// Whether the browser tools are on; an unattended run needs `[features] bridge_browser` as well.
+fn browser_enabled(home: &std::path::Path, requirements: &std::path::Path, unattended: bool) -> io::Result<bool> {
+    let config = BrowserConfig::load(home, requirements)?;
+    Ok(config.enabled() && (!unattended || config.bridge_browser_enabled()))
 }
 
 /// The attach route's tool dispatcher, shared by the local server and the reverse channel.
@@ -824,6 +830,24 @@ mod tests {
         assert_eq!(result["isError"], true);
         assert!(result["_meta"]["ragon/browserDenials"][0].as_str().unwrap().contains("click"));
         assert!(unavailable_tool("browser_click", &json!({}), false).get("_meta").is_none());
+    }
+
+    #[test]
+    fn an_unattended_run_browses_only_with_bridge_browser_on() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let config = home.path().join("config.toml");
+        let on = |unattended| browser_enabled(home.path(), &requirements, unattended).unwrap();
+        assert!(on(false) && !on(true), "off by default");
+        std::fs::write(&config, "[features]\nbridge_browser = false\n").unwrap();
+        assert!(on(false) && !on(true));
+        std::fs::write(&config, "[features]\nbridge_browser = true\n").unwrap();
+        assert!(on(false) && on(true));
+        std::fs::write(&config, "[features]\nbrowser_use = false\nbridge_browser = true\n").unwrap();
+        assert!(!on(false) && !on(true));
+        std::fs::write(&config, "[features]\nbridge_browser = true\n").unwrap();
+        std::fs::write(&requirements, "[feature_requirements]\nbridge_browser = false\n").unwrap();
+        assert!(on(false) && !on(true), "requirements can forbid it");
     }
 
     fn ask(lines: &[Value]) -> Vec<Value> {

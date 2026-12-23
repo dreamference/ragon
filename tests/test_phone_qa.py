@@ -851,7 +851,10 @@ def _write_node_standins(
     python = bin_dir / "python"
     python.write_text(
         f"#!{sys.executable}\n"
+        "import sys\n"
         "from pathlib import Path\n"
+        # The accounts service under test is this checkout's, not the installed package.
+        f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
         f"peers_file = Path({str(peers_file)!r})\n"
         f"events_file = Path({str(events_file)!r})\n"
         f"setup_secret = {SETUP_SECRET!r}\n"

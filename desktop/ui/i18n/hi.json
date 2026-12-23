@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "प्रोजेक्ट बन गया, लेकिन {count, plural, one {# फ़ाइल नहीं जोड़ी गई} other {# फ़ाइलें नहीं जोड़ी गईं}}।",
   "admin.shell.en.serverResidentSessions": "मेमोरी में मौजूद सत्र",
   "admin.shell.en.serverActiveRequests": "सक्रिय अनुरोध",
-  "admin.placement.placementText.admin.placement.setAside": "पुराने संस्करण द्वारा सहेजे गए नोड नियम अलग रख दिए गए हैं और लागू नहीं हैं।"
+  "admin.placement.placementText.admin.placement.setAside": "पुराने संस्करण द्वारा सहेजे गए नोड नियम अलग रख दिए गए हैं और लागू नहीं हैं।",
+  "admin.power.powerText.onTheNode": "वेब सर्वर किसी मशीन को रीस्टार्ट या बंद नहीं कर सकता। {node} के टर्मिनल में कमांड टाइप करें; पहले चल रहे काम पूरे होने दें।"
 }

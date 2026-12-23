@@ -245,8 +245,8 @@ export const sshProject = {
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
-export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
-export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
+export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
+export const advise = (question: string, cwd: string | null, thread: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd, thread });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
@@ -1084,8 +1084,8 @@ export const preview = {
   /** The recent console of a thread's previews (or of every preview), for the agent's console tool. */
   console: (thread: string | null) => send<{ url: string; lines: string[] }[]>({ type: "preview/console", thread }),
   available: () => host() === "electron",
-  open: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/open", id, url, thread }),
-  navigate: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/navigate", id, url, thread }),
+  open: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/open", id, url, thread, cwd }),
+  navigate: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/navigate", id, url, thread, cwd }),
   go: (id: string, step: "back" | "forward") => send<null>({ type: "preview/go", id, step }),
   reload: (id: string, fresh = false) => send<null>({ type: "preview/reload", id, fresh }),
   place: (id: string, bounds: { x: number; y: number; width: number; height: number }, visible: boolean) => send<null>({ type: "preview/place", id, bounds, visible }),

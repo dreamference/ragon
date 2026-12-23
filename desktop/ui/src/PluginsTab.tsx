@@ -5,7 +5,7 @@
 // says of the plugin first: only the details' Install sends `plugin/install`, which the app's policy
 // still refuses at airgapped on (AIRGAPPED §14.12).
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
 
@@ -22,13 +22,20 @@ export function PluginsTab(props: {
   client: RpcClient;
   marketplaces: PluginMarketplaceEntry[] | null;
   focusPlugin?: string | null;
+  /** The words of the page header's search. */
+  search?: string;
+  /** Whether Add a marketplace, in the page header's Add menu, opened the form. */
+  adding?: boolean;
+  onCloseAdd?: () => void;
   act: (method: PluginChange, params: Record<string, unknown>) => Promise<boolean>;
   writeConfig: (params: ConfigBatchWriteParams) => Promise<void>;
   notice: (error: unknown) => void;
 }) {
   const { act, marketplaces } = props;
   const [source, setSource] = useState("");
-  const [search, setSearch] = useState("");
+  const search = props.search ?? "";
+  const sourceInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (props.adding) sourceInput.current?.focus(); }, [props.adding]);
   /** The plugin whose details are shown, with what installing it takes. */
   const [details, setDetails] = useState<{ facts: PluginFacts; marketplacePath: string; pluginName: string } | null>(null);
 
@@ -53,15 +60,14 @@ export function PluginsTab(props: {
 
   return (
     <>
-      <details className="plugin-add">
-        <summary>Add</summary>
+      <section className="plugin-add" aria-label="Add a marketplace" hidden={!props.adding}>
         <p className="dialog-note">Plugins from marketplaces in git repositories and folders on this machine. A plugin's MCP servers and hooks run as you, outside the sandbox: add only what you trust. The vendor's own catalogue is closed in Ragon, and while airgapped is on, plugins are off and nothing is installed.</p>
-        <form className="plugin-market-add" onSubmit={(event) => { event.preventDefault(); const chosen = source.trim(); if (chosen) void act("marketplace/add", { source: chosen }).then((added) => added && setSource("")); }}>
-          <input aria-label="Marketplace source" placeholder="owner/repo, a git URL or a folder" value={source} onChange={(event) => setSource(event.target.value)} />
+        <form className="plugin-market-add" onSubmit={(event) => { event.preventDefault(); const chosen = source.trim(); if (chosen) void act("marketplace/add", { source: chosen }).then((added) => { if (added) { setSource(""); props.onCloseAdd?.(); } }); }}>
+          <input ref={sourceInput} aria-label="Marketplace source" placeholder="owner/repo, a git URL or a folder" value={source} onChange={(event) => setSource(event.target.value)} />
           <button type="submit" disabled={!source.trim()}>Add marketplace</button>
+          <button type="button" onClick={() => props.onCloseAdd?.()}>Cancel</button>
         </form>
-      </details>
-      <input className="plugin-search" type="search" aria-label="Search plugins" placeholder="Search plugins" value={search} onChange={(event) => setSearch(event.target.value)} />
+      </section>
       {facts ? (
         <section className="plugin-detail-card" aria-label="Plugin details">
           <h3>{facts.title}</h3>

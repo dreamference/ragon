@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "项目已创建，但有 {count, plural, other {# 个文件}}未添加。",
   "admin.shell.en.serverResidentSessions": "内存中的会话",
   "admin.shell.en.serverActiveRequests": "活动请求",
-  "admin.placement.placementText.admin.placement.setAside": "旧版本保存的节点规则已被搁置，不再生效。"
+  "admin.placement.placementText.admin.placement.setAside": "旧版本保存的节点规则已被搁置，不再生效。",
+  "admin.power.powerText.onTheNode": "Web 服务器无法重启或关闭机器。请在 {node} 的终端中输入该命令；请先等待正在运行的作业完成。"
 }

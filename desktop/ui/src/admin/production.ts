@@ -3,6 +3,7 @@ import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
+import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
 import { settingsEn } from "./pages/settings/strings";
@@ -735,7 +736,7 @@ const families: Readonly<Record<string, Area>> = {
   adapter: "adapters", gmail: "mail", index: "mail",
 };
 // The dedicated Power page owns the helper and running-job checks for these actions.
-const powerIds = new Set(["node.reboot", "node.shutdown"]);
+const powerIds = POWER_ACTIONS;
 
 // Identify the affected object for the confirmation button. The step-up proof belongs to the selected node.
 const subjectFields: Record<string, string> = {
@@ -963,7 +964,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
     available = [...presentedActions(), ...(accounts ? [adminKeyMintAction] : [])].filter(
-      action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk,
+      action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk
+        && (SERVER_RUNS_POWER || !powerIds.has(action.id)),
     );
     available.push(...catalogueForms(actions, available, nextNodes));
     for (const node of nextNodes) {

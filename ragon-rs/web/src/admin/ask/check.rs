@@ -41,21 +41,30 @@ pub struct Settings {
     pub budget: Duration,
     /// Whether a proposal becomes a review card (`ask::ACTING_ENV`), so that its inputs matter.
     pub acting: bool,
+    /// `[features] ask_typed_reply` (default off): in advisor mode the reply is typed and checked by `typed`
+    /// instead of this pass, and its second attempt may take this long.
+    pub typed: Option<Duration>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true }
+        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true, typed: None }
     }
 }
 
 impl Settings {
-    /// The switches of `[ask]` in the configuration's text; what it does not say keeps its default, and
+    /// The budget of the typed reply where this question gets one: the switch is on and Ask is an advisor.
+    pub fn typed_reply(&self) -> Option<Duration> {
+        self.typed.filter(|_| !self.acting)
+    }
+
+    /// The switches of `[ask]` and `[features]` in the configuration's text; what it does not say keeps its default, and
     /// an unreadable file is the defaults.
     pub fn parse(text: &str) -> Settings {
         let table = toml::from_str::<toml::Table>(text).ok();
         let flag = |name: &str, default: bool| table.as_ref().and_then(|table| table.get("ask")?.get(name)?.as_bool()).unwrap_or(default);
-        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), ..Settings::default() }
+        let typed = table.as_ref().and_then(|table| table.get("features")?.get("ask_typed_reply")?.as_bool()) == Some(true);
+        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), typed: typed.then_some(typed::RETRY_BUDGET), ..Settings::default() }
     }
 
     /// The switches of the user's configuration file (`Config::user_config`); the defaults without one.
@@ -1034,26 +1043,49 @@ fn spoken(id: &str) -> String {
     id.chars().flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else { vec![c] }).collect()
 }
 
+/// Bare words of confirmation with no review open, which the model met by asking for more.
+fn confirms_nothing(question: &Question, reply: &Reply) -> bool {
+    question.pending.is_none() && confirms_by_words(&question.words) && (reply.body.get("clarify").is_some() || lacks_an_input(reply))
+}
+
+fn nothing_to_confirm(reference: &Reference, catalogue: &AdminCatalogue, question: &Question) -> (Reply, Option<String>) {
+    let reply = checked(
+        reference,
+        catalogue,
+        question,
+        r#"{"answer":"There is no review to confirm. Ask can show you where to make the change.","refuse":true}"#,
+    );
+    let kept = Some(history_turn(&reply));
+    (reply, kept)
+}
+
 /// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
-    let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
-    if !settings.acting
-        && question.pending.is_none()
-        && confirms_by_words(&question.words)
-        && (first.body.get("clarify").is_some() || lacks_an_input(&first))
-    {
-        let reply = checked(
-            reference,
-            catalogue,
-            question,
-            r#"{"answer":"There is no review to confirm. Ask can show you where to make the change.","refuse":true}"#,
-        );
-        let kept = Some(history_turn(&reply));
-        return (reply, kept);
+    if let Some(budget) = settings.typed_reply() {
+        let (reply, kept) = typed::answer(model, reference, catalogue, question, history, budget).await;
+        return if confirms_nothing(question, &reply) { nothing_to_confirm(reference, catalogue, question) } else { (reply, kept) };
     }
-    if !settings.enabled || exempt(&first) {
+    let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
+    if !settings.acting && confirms_nothing(question, &first) {
+        return nothing_to_confirm(reference, catalogue, question);
+    }
+    if exempt(&first) {
         return (first, kept);
+    }
+    // A first reply that lacks an input and asks for none needs a question, even without the second pass.
+    // Keep an answer to a plain question as it is.
+    let finish_first = |first: Reply, kept| {
+        let missing = needs(&first);
+        if missing.is_empty() || first.body.get("clarify").is_some() || expected_kind(question) == Some("answer") {
+            return (first, kept);
+        }
+        let asks = asking_for(reference, &first, &proposed_action(&first_raw), &missing);
+        let keep = Some(history_turn(&asks));
+        (asks, keep)
+    };
+    if !settings.enabled {
+        return finish_first(first, kept);
     }
     CHECKED.fetch_add(1, Ordering::Relaxed);
     let until = tokio::time::Instant::now() + settings.budget;
@@ -1146,16 +1178,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         if after.is_empty() { "none".to_string() } else { codes(&after) },
         if chosen.is_some() { "second" } else { "first" },
     );
-    chosen.unwrap_or_else(|| {
-        // A first reply that lacks an input and asks for none is no use without the question; the answer to a
-        // plain question is.
-        if !lacks_an_input(&first) || first.body.get("clarify").is_some() || expected_kind(question) == Some("answer") {
-            return (first, kept);
-        }
-        let asks = asking_for(reference, &first, &proposed_action(&first_raw), &needs(&first));
-        let keep = Some(history_turn(&asks));
-        (asks, keep)
-    })
+    chosen.unwrap_or_else(|| finish_first(first, kept))
 }
 
 #[cfg(test)]
@@ -1370,6 +1393,25 @@ mod tests {
         assert!(reply.proposal.is_none(), "{:?}", reply.proposal);
         assert_eq!(reply.body["needs"], needs, "{}", reply.body);
         assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains(asks)), "{}", reply.body);
+    }
+
+    fn asks_for_missing_group_with_self_check(config: &str, calls: usize) {
+        let first = object("Review it.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": {} }));
+        let model = Script::new(vec![Ok(&first), Err(ModelError::Busy)]);
+        let (reply, kept) = run(&model, &accounts("Remove a group."), Settings::parse(config));
+        still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
+        assert_eq!(kept, Some(history_turn(&reply)));
+        assert_eq!(model.calls(), calls);
+    }
+
+    #[test]
+    fn asks_for_missing_group_with_self_check_off() {
+        asks_for_missing_group_with_self_check("[ask]\nself_check = false\n", 1);
+    }
+
+    #[test]
+    fn asks_for_missing_group_with_self_check_on() {
+        asks_for_missing_group_with_self_check("[ask]\nself_check = true\n", 2);
     }
 
     #[test]

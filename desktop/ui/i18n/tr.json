@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "Proje oluşturuldu ancak {count, plural, one {# dosya} other {# dosya}} eklenemedi.",
   "admin.shell.en.serverResidentSessions": "Bellekteki oturumlar",
   "admin.shell.en.serverActiveRequests": "Etkin istekler",
-  "admin.placement.placementText.admin.placement.setAside": "Eski bir sürümün kaydettiği düğüm kuralları kenara ayrıldı ve uygulanmıyor."
+  "admin.placement.placementText.admin.placement.setAside": "Eski bir sürümün kaydettiği düğüm kuralları kenara ayrıldı ve uygulanmıyor.",
+  "admin.power.powerText.onTheNode": "Web sunucusu bir makineyi yeniden başlatamaz veya kapatamaz. Komutu {node} üzerindeki bir terminale yazın; önce çalışan işlerin bitmesini bekleyin."
 }

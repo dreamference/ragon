@@ -524,6 +524,36 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
 }
 
 #[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    assert!(w.say("alice", "ping", Some(&url)).await.uses_callback());
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "ping".into() }));
+    w.hub_says(message("pong"));
+    w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+    until("pong", || w.callbacks.count(&path) == 1).await;
+    assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "pong");
+
+    // KakaoTalk shows the turn's own words after a tap, never the bare outcome: that is why the script asks the tester to confirm.
+    for (id, tap, choice, outcome, shown) in [("acc-1", "/approve acc-1", 0, "Approved.", "it ran"), ("acc-2", "/decline acc-2", 1, "Declined.", "I did not run it.")] {
+        let (url, path) = w.callback_url();
+        assert!(w.say("alice", "run ls", Some(&url)).await.uses_callback());
+        let _ = w.forwarded();
+        w.hub_says(approval(id));
+        until("the approval callback", || w.callbacks.count(&path) == 1).await;
+        let (next, next_path) = w.callback_url();
+        w.say("alice", tap, Some(&next)).await;
+        assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: id.into(), choice }));
+        w.hub_says(Outbound::ApprovalClosed { chat: "kakao:alice".into(), id: id.into(), outcome: outcome.into() });
+        w.hub_says(message(shown));
+        w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+        until("the rest of the turn", || w.callbacks.count(&next_path) == 1).await;
+        let outputs = w.callbacks.body(&next_path).unwrap()["template"]["outputs"].clone();
+        assert_eq!(outputs, json!([{ "simpleText": { "text": shown } }]));
+    }
+}
+
+#[tokio::test]
 async fn decline_is_the_last_option() {
     let mut w = world().await;
     let (url, _) = w.callback_url();

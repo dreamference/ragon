@@ -29,6 +29,9 @@ from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
 UNIT: Final[str] = "ragon-night"
 LINUX_PLATFORM: Final[str] = "linux"
+TIMER_ON: Final[str] = "on"
+TIMER_OFF: Final[str] = "off"
+TIMER_UNSUPPORTED: Final[str] = "unsupported"
 
 # The comment line the launcher reads to show the enabled window in `/night list`.
 WINDOW_MARKER: Final[str] = "# Night Shift window: "
@@ -456,11 +459,7 @@ class NightShiftScheduler:
                 lines.append("Timer: not enabled (ragon-admin night enable --window 01:00-07:00)")
         if NightShiftQueue.runner_active():
             lines.append("A night run is in progress.")
-        tasks = NightShiftQueue.tasks(NightShiftQueue.night_dir())
-        by_repo: dict[str, dict[str, int]] = {}
-        for task in tasks:
-            counts = by_repo.setdefault(task.get("repo", "?"), {})
-            counts[task.get("status", "?")] = counts.get(task.get("status", "?"), 0) + 1
+        by_repo = cls._queue_counts()
         if not by_repo:
             lines.append("Queue: empty")
         for repo, counts in by_repo.items():
@@ -469,6 +468,62 @@ class NightShiftScheduler:
                 + ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
             )
         return "\n".join(lines)
+
+    @classmethod
+    def _queue_counts(cls) -> dict[str, dict[str, int]]:
+        tasks = NightShiftQueue.tasks(NightShiftQueue.night_dir())
+        by_repo: dict[str, dict[str, int]] = {}
+        for task in tasks:
+            counts = by_repo.setdefault(task.get("repo", "?"), {})
+            counts[task.get("status", "?")] = counts.get(task.get("status", "?"), 0) + 1
+        return by_repo
+
+    @classmethod
+    def status_json(cls) -> dict[str, object]:
+        """Describes Night Shift's timer state, window and queue counts as JSON-serializable data.
+
+        Returns:
+            dict[str, object]: `timer` (`"on"`, `"off"` or `"unsupported"`), `window`
+            (`"HH:MM-HH:MM"` or None), `running` (bool) and `queue` (per-repo task status counts).
+        """
+        if sys.platform != LINUX_PLATFORM:
+            return {
+                "timer": TIMER_UNSUPPORTED,
+                "window": None,
+                "running": False,
+                "queue": cls._queue_counts(),
+            }
+        timer = TIMER_OFF
+        window: str | None = None
+        if cls._uses_automations():
+            codex_home = NightShiftAutomations.codex_home()
+            auto = NightShiftAutomations.window_from_automation(codex_home)
+            if auto is not None and auto[0] == STATUS_ACTIVE:
+                timer = TIMER_ON
+                window = auto[1]
+        if timer != TIMER_ON:
+            timer_path = cls.unit_dir() / f"{UNIT}.timer"
+            if timer_path.exists():
+                timer = TIMER_ON
+                raw_window = next(
+                    (
+                        line[len(WINDOW_MARKER) :].strip()
+                        for line in timer_path.read_text(encoding="utf-8").splitlines()
+                        if line.startswith(WINDOW_MARKER)
+                    ),
+                    "",
+                )
+                try:
+                    NightShiftSettings.parse_window(raw_window)
+                    window = raw_window
+                except ValueError:
+                    window = None
+        return {
+            "timer": timer,
+            "window": window,
+            "running": bool(NightShiftQueue.runner_active()),
+            "queue": cls._queue_counts(),
+        }
 
     @classmethod
     def lingering(cls) -> bool:

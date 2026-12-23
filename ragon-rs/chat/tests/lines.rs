@@ -34,6 +34,8 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::LabelAnswer,
         Line::LabelApprove,
         Line::LabelDecline,
+        Line::GroupUnknown,
+        Line::NotNamed,
     ]
 }
 

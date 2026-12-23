@@ -179,7 +179,7 @@ Requirements:
 
 ### 3.6 On by default (A4)
 
-When a node resolves (§2), consults are on. `advisor.level` takes `off`, `verdict` (no `stuck` consults) and `auto` (both, the default); `ragon advise --status` prints what a session would do. With no advisor node the level is moot. The advice is never forced on the model: findings are text it weighs.
+When a node resolves (§2), consults are on. `advisor.level` takes `off`, `verdict` (no `stuck` consults) and `auto` (both, the default); `ragon advise --status` prints what a session would do; at air-gap `on` it sends no browse and names the remembered node, because the desktop app runs it unasked. With no advisor node the level is moot. The advice is never forced on the model: findings are text it weighs.
 
 ### 3.7 Night Shift, automations and the benchmark
 

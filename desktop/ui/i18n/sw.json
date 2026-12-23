@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "Mradi umeundwa, lakini {count, plural, one {faili # haikuongezwa} other {faili # hazikuongezwa}}.",
   "admin.shell.en.serverResidentSessions": "Vipindi vilivyo kwenye kumbukumbu",
   "admin.shell.en.serverActiveRequests": "Maombi yanayoendelea",
-  "admin.placement.placementText.admin.placement.setAside": "Kanuni za nodi zilizohifadhiwa na toleo la zamani zimewekwa kando na hazitumiki."
+  "admin.placement.placementText.admin.placement.setAside": "Kanuni za nodi zilizohifadhiwa na toleo la zamani zimewekwa kando na hazitumiki.",
+  "admin.power.powerText.onTheNode": "Seva ya wavuti haiwezi kuwasha upya wala kuzima mashine. Andika amri kwenye terminali ya {node}; kwanza subiri kazi zinazoendelea ziishe."
 }

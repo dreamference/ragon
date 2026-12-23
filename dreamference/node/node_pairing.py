@@ -462,6 +462,36 @@ class NodePairing:
         return candidates
 
     @classmethod
+    def monitor_ssh_routes(cls, node_ids: list[str], *, lookup: bool) -> dict[str, dict[str, Any]]:
+        """What the node monitor needs to ask paired nodes for `monitor-status`.
+
+        The options pin each node's host key to its id, so an address that moved to another machine
+        is refused by ssh.
+
+        Args:
+            node_ids: Paired node IDs.
+            lookup: Also find where the nodes are now, with one LAN browse for all of them. The
+                monitor charges it to each node's hourly allowance.
+
+        Returns:
+            dict[str, dict[str, Any]]: `options`, `user` and the numeric `hosts` by node; no hosts
+            without `lookup`. A node whose record is missing or damaged is absent.
+        """
+        found = cls.model_probe_addresses(node_ids) if lookup else {}
+        routes = {}
+        for node in node_ids:
+            record = cls._monitor_record(node)
+            if record is None or not isinstance(record.get("user"), str) or not record["user"]:
+                continue
+            hosts = (item.rpartition(":")[0].strip("[]") for item in found.get(node, []))
+            routes[node] = {
+                "options": cls.ssh_options(record),
+                "user": record["user"],
+                "hosts": list(dict.fromkeys(hosts)),
+            }
+        return routes
+
+    @classmethod
     def _monitor_record(cls, node_id: str) -> dict[str, Any] | None:
         loaded = cls._monitor_record_with_stamp(node_id)
         return loaded[0] if loaded is not None else None

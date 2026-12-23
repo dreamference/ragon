@@ -193,7 +193,7 @@ export function PullRequestsTab(props: {
       <div className="prs-list">
         <nav className="review-scopes" aria-label="Inbox">
           {INBOXES.map((entry) => <button key={entry.id} className={inbox === entry.id ? "selected" : ""} aria-pressed={inbox === entry.id} onClick={() => setInbox(entry.id)}>{entry.label}</button>)}
-          <button className="icon" aria-label="Read the pull requests again" title="Read again" onClick={load}><Icon name="refresh" size={13} /></button>
+          <button className="icon" aria-label="Read the pull requests again" title="Read again" onClick={load}><Icon name="refresh" size={14} /></button>
           <button className={creating ? "selected" : ""} disabled={props.airgapOn} title={props.airgapOn ? "Airgapped is on: creating a pull request would reach the network" : "gh pr create, from this branch"} onClick={startCreating}>Create pull request</button>
         </nav>
         {error ? <div className="notice">{error}</div> : null}
