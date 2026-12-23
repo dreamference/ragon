@@ -209,6 +209,10 @@
       "default": false,
       "type": "boolean"
     },
+    "installJoin": {
+      "default": false,
+      "type": "boolean"
+    },
     "petSize": {
       "default": "medium",
       "enum": ["small", "medium", "large"]

@@ -1,5 +1,6 @@
 //! `ragon node request` on a node without Python, for tests/test_secondary_pairing_native.py:
-//! `pairing_request <home> <node id> <host key> [<title>|<address>|<port>|<node>]...`.
+//! `pairing_request [--join] <home> <node id> <host key> [<title>|<address>|<port>|<node>]...`.
+//! An empty node id or host key is a machine without one.
 //!
 //! The person's answers come on standard input. What the launcher does to the authorized keys is
 //! written to `<home>/steps`, one line for each step; a file `<home>/stop` is Ctrl-C.
@@ -37,7 +38,7 @@ impl ThisNode for Machine {
         &self.home
     }
     fn node_id(&self) -> Option<String> {
-        Some(self.id.clone())
+        Some(self.id.clone()).filter(|id| !id.is_empty())
     }
     fn primaries(&self) -> Vec<Primary> {
         self.primaries.clone()
@@ -46,10 +47,10 @@ impl ThisNode for Machine {
         std::fs::read(self.home.join(".ragon").join("nodes").join(primary).join("ca.pem")).ok()
     }
     fn host_key(&self) -> Option<String> {
-        Some(self.host_key.clone())
+        Some(self.host_key.clone()).filter(|key| !key.is_empty())
     }
     fn no_ssh_server(&self) -> String {
-        unreachable!("it has a host key")
+        "No SSH server.".into()
     }
     fn key(&self) -> Option<(String, PathBuf)> {
         let private = self.home.join(".ssh").join("ragon-node_ed25519");
@@ -76,7 +77,9 @@ impl ThisNode for Machine {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let join = args.first().is_some_and(|first| first == "--join");
+    args.drain(..usize::from(join));
     let [home, id, host_key, adverts @ ..] = &args[..] else { panic!("pairing_request <home> <node id> <host key> [advert]...") };
     let primaries = adverts
         .iter()
@@ -98,5 +101,6 @@ fn main() {
         }
     });
     let console = Console { input: &mut std::io::stdin().lock(), out: &mut std::io::stdout(), stop };
-    std::process::exit(Flow::new(&machine, console).waiting(Duration::from_millis(100), Duration::from_secs(60)).run(false));
+    let flow = Flow::new(&machine, console).waiting(Duration::from_millis(100), Duration::from_secs(60));
+    std::process::exit(if join { flow.joining() } else { flow }.run(false));
 }
