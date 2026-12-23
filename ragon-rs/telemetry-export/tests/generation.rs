@@ -177,7 +177,9 @@ fn settings(ca: &str) -> Settings {
         "ca_pem": ca,
         "owner_confirmed": true,
     });
-    Settings::from_json(&text.to_string()).unwrap()
+    let mut settings = Settings::from_json(&text.to_string()).unwrap();
+    settings.approved = vec!["203.0.113.7".parse().unwrap()];
+    settings
 }
 
 fn start(ca: &str, net: TestNet) -> Bench {
@@ -356,6 +358,23 @@ fn a_record_that_does_not_say_its_turn_may_leave_stays_here() {
     assert_eq!(b.generation.counts().not_admitted, 1);
     thread::sleep(GATHER * 4);
     assert!(b.net.connections.lock().unwrap().is_empty());
+}
+
+/// O7: another answer than the approved one is not connected to, also when it is an address that
+/// could be a collector's.
+#[test]
+fn a_name_that_moves_to_another_address_is_not_connected_to_there() {
+    let (ca, tls) = certificate(NAME);
+    let (at, _sees) = collector(tls, ok());
+    let b = start(&ca, TestNet::to(at));
+    b.generation.take(turn(now_ns()).as_bytes());
+    until(|| b.generation.counts().sent == 1);
+    let before = b.net.connections.lock().unwrap().len();
+    *b.net.answers.lock().unwrap() = vec!["198.51.100.9".parse().unwrap()];
+    b.generation.take(turn(now_ns()).as_bytes());
+    until(|| b.generation.counts().dropped + b.generation.counts().sent == 2);
+    let connections = b.net.connections.lock().unwrap().clone();
+    assert_eq!(connections.len(), before, "{connections:?}");
 }
 
 /// Runs one batch into a refusal and returns what was said. It is tried once and then dropped.

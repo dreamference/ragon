@@ -1,7 +1,7 @@
 //! One signal of one batch: a lookup, a checked address, a new TLS connection, one `POST`.
 
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,12 +10,16 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
 use crate::net::{Net, forbidden};
-use crate::settings::Settings;
+use crate::settings::{Collector, Settings};
 
 const CONNECT: Duration = Duration::from_secs(5);
 /// For everything after the connection stands.
 const EXCHANGE: Duration = Duration::from_secs(15);
 const ANSWER_MAX: usize = 64 * 1024;
+
+/// Export waits after this until the collector is set again (O7).
+pub const MOVED: &str = "the collector's name leads to another address than the approved one; \
+    set the collector again to approve it";
 
 /// Why a batch was not taken. No text of the collector is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +28,8 @@ pub enum Refusal {
     Lookup,
     /// The name, or one of its answers, stands for an address that cannot be a collector.
     Address(&'static str),
+    /// One of its answers was not there when the owner approved the collector.
+    Moved,
     Unreachable,
     /// Not the collector's certificate, or no TLS at all.
     Certificate,
@@ -43,6 +49,7 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::Lookup => f.write_str("the collector's name has no address"),
             Refusal::Address(why) => write!(f, "the collector's name leads to {why}"),
+            Refusal::Moved => f.write_str(MOVED),
             Refusal::Unreachable => f.write_str("the collector cannot be reached"),
             Refusal::Certificate => f.write_str("the collector's certificate is not accepted"),
             Refusal::Redirect(n) => write!(f, "the collector redirects (HTTP {n}); not followed"),
@@ -91,6 +98,21 @@ pub trait Guard {
     fn close(&self);
 }
 
+/// Every address the collector's name stands for now, if each could be a collector's.
+pub fn addresses(net: &dyn Net, collector: &Collector) -> Result<Vec<IpAddr>, Refusal> {
+    let answers = net
+        .resolve(&collector.host, collector.port)
+        .map_err(|_| Refusal::Lookup)?;
+    // One forbidden answer among good ones is still a name somebody points at this machine.
+    if let Some(why) = answers.iter().find_map(|ip| forbidden(*ip)) {
+        return Err(Refusal::Address(why));
+    }
+    if answers.is_empty() {
+        return Err(Refusal::Lookup);
+    }
+    Ok(answers)
+}
+
 /// Sends `body` to `/v1/{signal}`. Tried once: a batch that fails is dropped by the caller.
 pub fn post(
     net: &dyn Net,
@@ -101,12 +123,10 @@ pub fn post(
     body: &[u8],
 ) -> Result<(), Refusal> {
     let collector = &settings.collector;
-    let answers = net
-        .resolve(&collector.host, collector.port)
-        .map_err(|_| Refusal::Lookup)?;
-    // One forbidden answer among good ones is still a name somebody points at this machine.
-    if let Some(why) = answers.iter().find_map(|ip| forbidden(*ip)) {
-        return Err(Refusal::Address(why));
+    let answers = addresses(net, collector)?;
+    // The whole answer: an address that joined the approved ones is as new as one that replaced them.
+    if answers.iter().any(|ip| !settings.approved.contains(ip)) {
+        return Err(Refusal::Moved);
     }
     let ip = *answers.first().ok_or(Refusal::Lookup)?;
     let stream = net

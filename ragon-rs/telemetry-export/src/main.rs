@@ -10,10 +10,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ragon_log::telemetry::TraceContext;
 use ragon_telemetry_export::export::{GATHER, Generation, WATCH, next_line, now_ns};
 use ragon_telemetry_export::net::System;
 use ragon_telemetry_export::policy::{Closed, Files, Policy};
-use ragon_telemetry_export::settings::{self, FILE, STATUS_FILE, Settings};
+use ragon_telemetry_export::settings::{self, FILE, MOVED_FILE, STATUS_FILE, Settings};
+use ragon_telemetry_export::addresses;
 use serde_json::{Value, json};
 
 /// Every variable this program may see. The rest is removed before anything reads it: proxies, the
@@ -74,9 +76,13 @@ fn enable(files: &Files) -> Result<(), String> {
         .take(256 * 1024)
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
-    let settings = Settings::from_json(&text)?;
+    let mut settings = Settings::from_json(&text)?;
     files.switched_on().map_err(|e| e.to_string())?;
     files.network_allowed().map_err(|e| e.to_string())?;
+    // What the name stands for now is what the owner approves with it (O7).
+    settings.approved = addresses(&System, &settings.collector).map_err(|e| e.to_string())?;
+    let approval = TraceContext::root().map_err(|e| e.to_string())?;
+    settings.approval = approval.trace_id();
     settings.write(&files.dir).map_err(|e| e.to_string())?;
     println!("{}", settings.collector.authority());
     Ok(())
@@ -88,7 +94,8 @@ fn disable(dir: &Path) -> Result<(), String> {
     remove(dir, FILE)?;
     let _stopped = stopped(dir)?;
     // What it said last goes after it.
-    remove(dir, STATUS_FILE)
+    remove(dir, STATUS_FILE)?;
+    remove(dir, MOVED_FILE)
 }
 
 fn remove(dir: &Path, name: &str) -> Result<(), String> {
@@ -100,12 +107,14 @@ fn remove(dir: &Path, name: &str) -> Result<(), String> {
 
 fn status(files: &Files) -> Result<(), String> {
     let permission = files.read();
+    let settings = Settings::read(&files.dir).ok();
     let last = std::fs::read_to_string(files.dir.join(STATUS_FILE)).ok();
     let last: Option<Value> = last.and_then(|text| serde_json::from_str(&text).ok());
     let shown = json!({
         "allowed": permission.is_ok(),
         "why_not": permission.as_ref().err().map(Closed::to_string),
-        "collector": Settings::read(&files.dir).ok().map(|s| s.collector.authority()),
+        "collector": settings.as_ref().map(|s| s.collector.authority()),
+        "approved": settings.map(|s| s.approved),
         "last": last,
     });
     println!("{shown}");
