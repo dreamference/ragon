@@ -119,3 +119,29 @@ export function processesRunning(args: string): number {
     }
   }).length;
 }
+
+/** The answers of a real app-server over `home`, started once the app is closed: a result, or null where it refused. */
+export async function serverAnswers(modelUrl: string, home: string, calls: { method: string; params: object }[]): Promise<(Record<string, unknown> | null)[]> {
+  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const env = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), ...appEnv(modelUrl) };
+  const server = spawn(ragon, ["app-server"], { cwd: home, env, stdio: ["pipe", "pipe", "ignore"] });
+  const lines = readline.createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+  const ask = async (id: number, method: string, params: object) => {
+    server.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+    for (;;) {
+      const { value, done } = await lines.next();
+      if (done) throw new Error(`the app-server ended before it answered ${method}`);
+      const message = JSON.parse(value) as { id?: number; method?: string; result?: Record<string, unknown> };
+      if (message.id === id && !message.method) return message.result ?? null;
+    }
+  };
+  try {
+    await ask(0, "initialize", { clientInfo: { name: "e2e", title: null, version: "0" } });
+    server.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
+    const answers: (Record<string, unknown> | null)[] = [];
+    for (const [index, call] of calls.entries()) answers.push(await ask(index + 1, call.method, call.params));
+    return answers;
+  } finally {
+    server.kill();
+  }
+}
