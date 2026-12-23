@@ -27,6 +27,8 @@ const SCRIPT_PATH: &str = "/ragon/v1/install.ps1";
 
 /// How long the daemon may take to say what it is doing.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// A daemon calls a chat idle for a few hundred milliseconds after it took its turn.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(2);
 /// How long another `daemon` command may hold the lock.
 const LOCK_WITHIN: Duration = Duration::from_secs(10);
 /// In the daemon's state folder: a selection to drop before the daemon is next started.
@@ -120,7 +122,7 @@ pub(crate) async fn settle(home: &Path, words: &[String]) {
         return;
     }
     let restarts = words == ["app-server", "daemon", "restart"];
-    if (restarts || matches!(daemon(home).await, Daemon::Stopped))
+    if (restarts || matches!(connect(home).await, Err(Daemon::Stopped)))
         && let Err(err) = drop_selection(home).await
     {
         eprintln!("ragon: the daemon still starts from its old package: {err:#}");
@@ -137,13 +139,19 @@ enum Daemon {
     Silent(String),
 }
 
+async fn connect(home: &Path) -> Result<codex_uds::UnixStream, Daemon> {
+    let socket = home.join("app-server-control").join("app-server-control.sock");
+    codex_uds::UnixStream::connect(&socket).await.map_err(|err| match err.kind() {
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => Daemon::Stopped,
+        _ => Daemon::Silent(err.to_string()),
+    })
+}
+
 /// What the daemon behind the control socket is doing.
 async fn daemon(home: &Path) -> Daemon {
-    let socket = home.join("app-server-control").join("app-server-control.sock");
-    let stream = match codex_uds::UnixStream::connect(&socket).await {
+    let stream = match connect(home).await {
         Ok(stream) => stream,
-        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Daemon::Stopped,
-        Err(err) => return Daemon::Silent(err.to_string()),
+        Err(daemon) => return daemon,
     };
     match tokio::time::timeout(ANSWER_WITHIN, ask(stream)).await {
         Ok(Ok(daemon)) => daemon,
@@ -178,15 +186,26 @@ async fn ask(stream: codex_uds::UnixStream) -> anyhow::Result<Daemon> {
     let agent = hello["userAgent"].as_str().unwrap_or_default();
     let version = agent.split_once('/').and_then(|(_, rest)| rest.split_whitespace().next()).context("it named no version")?.to_string();
     socket.send(Message::Text(json!({ "method": "initialized" }).to_string().into())).await?;
-    let mut chats = 0;
     let mut id = 0;
+    let mut chats = working(&mut socket, &mut id).await?;
+    if chats == 0 {
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        chats = working(&mut socket, &mut id).await?;
+    }
+    let _ = socket.close(None).await;
+    Ok(if chats == 0 { Daemon::Idle { version } } else { Daemon::Working { version, chats } })
+}
+
+/// How many of the daemon's chats are at work.
+async fn working(socket: &mut Socket, id: &mut u64) -> anyhow::Result<usize> {
+    let mut chats = 0;
     let mut cursor = Value::Null;
     loop {
-        id += 1;
-        let page = call(&mut socket, id, "thread/loaded/list", json!({ "cursor": cursor })).await?;
+        *id += 1;
+        let page = call(socket, *id, "thread/loaded/list", json!({ "cursor": cursor })).await?;
         for thread in page["data"].as_array().context("it listed no chats")? {
-            id += 1;
-            let read = call(&mut socket, id, "thread/read", json!({ "threadId": thread })).await?;
+            *id += 1;
+            let read = call(socket, *id, "thread/read", json!({ "threadId": thread })).await?;
             match read["thread"]["status"]["type"].as_str().context("a chat has no status")? {
                 "active" => chats += 1,
                 "idle" | "notLoaded" | "systemError" => {}
@@ -195,11 +214,9 @@ async fn ask(stream: codex_uds::UnixStream) -> anyhow::Result<Daemon> {
         }
         cursor = page["nextCursor"].clone();
         if cursor.is_null() {
-            break;
+            return Ok(chats);
         }
     }
-    let _ = socket.close(None).await;
-    Ok(if chats == 0 { Daemon::Idle { version } } else { Daemon::Working { version, chats } })
 }
 
 /// `ragon app-server daemon update`: the process's exit code.
@@ -486,6 +503,20 @@ mod tests {
         let working = answering(home(&[]).path(), |method, params| two_pages("active", method, params)).await;
         assert_eq!(working, Daemon::Working { version, chats: 1 });
         assert_eq!(daemon(home(&[]).path()).await, Daemon::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chat_that_took_its_turn_just_now_is_at_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        // The daemon still calls it idle when it is first asked.
+        let working = answering(home(&[]).path(), |method, params| {
+            let seen = READS.fetch_add(usize::from(method == "thread/read"), Ordering::Relaxed);
+            two_pages(if seen < 2 { "idle" } else { "active" }, method, params)
+        })
+        .await;
+        assert_eq!(working, Daemon::Working { version: "0.9.11".into(), chats: 1 });
     }
 
     #[cfg(unix)]
