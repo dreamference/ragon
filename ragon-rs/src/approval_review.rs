@@ -24,7 +24,57 @@ pub(crate) fn install(registry: &mut ExtensionRegistryBuilder<Config>) {
         registry.approval_review_contributor(Arc::new(DesktopReviewer));
         // Electron consumes this before exposing the mode. Older binaries never advertise it.
         eprintln!("ragon-desktop-approval-review-v1");
+    } else {
+        registry.thread_lifecycle_contributor(Arc::new(RestoredReviewer));
+        registry.approval_review_contributor(Arc::new(RestoredReviewer));
     }
+}
+
+/// Where Desktop's restricted reviewer is not installed (its switch is off, `ragon web`, a phone bridge, a
+/// terminal), a chat last used with "Approve for me" still comes back with the automatic reviewer: the
+/// app-server saves the reviewer with the chat and restores it on resume. Codex's own reviewer would then
+/// answer every request, commands outside the sandbox included. Such a request goes to the user, unless the
+/// user chose the automatic reviewer in their own configuration.
+struct RestoredReviewer;
+struct ReviewerFromConfig;
+
+impl ThreadLifecycleContributor<Config> for RestoredReviewer {
+    fn on_thread_start<'a>(
+        &'a self,
+        input: ThreadStartInput<'a, Config>,
+    ) -> ExtensionFuture<'a, ()> {
+        Box::pin(async move {
+            // The layers, not `config.approvals_reviewer`: that one already holds the restored value.
+            if chosen_in_config(&input.config.config_layer_stack.effective_config()) {
+                input.thread_store.insert(ReviewerFromConfig);
+            }
+        })
+    }
+}
+
+impl ApprovalReviewContributor for RestoredReviewer {
+    fn decide<'a>(
+        &'a self,
+        input: &'a ApprovalDecisionInput<'_>,
+    ) -> ExtensionFuture<'a, Option<ApprovalDecision>> {
+        Box::pin(async move {
+            let restored = input.approvals_reviewer == ApprovalsReviewer::AutoReview
+                && !input.require_guardian
+                && input.thread_store.get::<ReviewerFromConfig>().is_none();
+            restored.then_some(ApprovalDecision::AskUser)
+        })
+    }
+}
+
+/// The reviewer set in the configuration, or Codex's own "Approve for me" turned on there: Ragon turns that
+/// feature off by default, and with it on the terminal's `/permissions` offers the mode for the open chat.
+fn chosen_in_config(config: &toml::Value) -> bool {
+    let reviewer = config.get("approvals_reviewer").and_then(toml::Value::as_str);
+    let feature = config
+        .get("features")
+        .and_then(|features| features.get("guardian_approval"))
+        .and_then(toml::Value::as_bool);
+    matches!(reviewer, Some("auto_review" | "guardian_subagent")) || feature == Some(true)
 }
 
 impl ThreadLifecycleContributor<Config> for DesktopReviewer {
@@ -143,8 +193,22 @@ fn is_system_shell(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_read_only_probe;
+    use super::{chosen_in_config, is_read_only_probe};
     use serde_json::json;
+
+    #[test]
+    fn only_the_configuration_makes_the_automatic_reviewer_the_users_choice() {
+        for (text, chosen) in [
+            ("", false),
+            ("approvals_reviewer = \"user\"", false),
+            ("[features]\nguardian_approval = false", false),
+            ("approvals_reviewer = \"auto_review\"", true),
+            ("approvals_reviewer = \"guardian_subagent\"", true),
+            ("[features]\nguardian_approval = true", true),
+        ] {
+            assert_eq!(chosen_in_config(&toml::from_str(text).unwrap()), chosen, "{text}");
+        }
+    }
 
     #[test]
     fn only_a_sandboxed_directory_probe_is_eligible_for_desktop_review() {
