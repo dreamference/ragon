@@ -13,8 +13,8 @@ let root: Root;
 let host: HTMLElement;
 const signIn = vi.fn<(password: string, binding: string) => Promise<AdminSignInAnswer>>();
 const retry = vi.fn();
-const show = (binding: string) => act(async () =>
-  root.render(<AdminConnecting failed modes={null} retry={retry} state={{ wants: "password", binding }} signIn={signIn} />));
+const show = (binding: string, account = "ada", node = "box") => act(async () =>
+  root.render(<AdminConnecting failed modes={null} retry={retry} state={{ wants: "password", binding, account, node }} signIn={signIn} />));
 const box = () => host.querySelector<HTMLInputElement>('[data-admin-control="admin-password"]')!;
 const type = (text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box(), text);
@@ -44,6 +44,14 @@ it("sends the password with the value it was asked under", async () => {
   expect(retry).toHaveBeenCalledTimes(1);
 });
 
+it("shows the account and node the password goes to", async () => {
+  const shown = () => ["account", "node"].map(field => host.querySelector(`form [data-admin-field="${field}"]`)?.textContent);
+  await show("asked-1");
+  expect(shown()).toEqual(["ada", "box"]);
+  await show("asked-2", "bob", "studio");
+  expect(shown()).toEqual(["bob", "studio"]);
+});
+
 it("keeps what is typed while the value stays, and starts empty for another", async () => {
   await show("asked-1");
   await type("fixture-password");
@@ -68,7 +76,9 @@ it("says a wrong password was not accepted, and holds the button while the serve
     expect(signIn).toHaveBeenCalledTimes(1);
     await act(async () => vi.advanceTimersByTime(2000));
     expect(button.disabled).toBe(false);
+    signIn.mockResolvedValue({ ok: true });
     await submit();
+    expect(retry).toHaveBeenCalledTimes(1);
     expect(signIn).toHaveBeenLastCalledWith("fixture-password", "asked-1");
   } finally {
     vi.useRealTimers();

@@ -23,17 +23,18 @@ export type AdminSignInResult = { ok: true } | { ok: false; reason: "changed" | 
 export type AdminWants = "password" | "company" | "unknown" | null;
 
 /**
- * `binding` stands for the node, account and session the answer is about. The page hands it back
- * with the password, which goes nowhere else: an opaque value, made anew in each run of the app.
+ * One look at the launcher's files. `binding` stands for the node, account and session it found, an
+ * opaque value made anew in each run of the app; the page hands it back with the password, which goes
+ * nowhere else. `account` and `node` are the names of that same account and node, for the page to show.
  */
-export type AdminState = { wants: null; binding: null } | { wants: Exclude<AdminWants, null>; binding: string };
+export type AdminState = { wants: null } | { wants: Exclude<AdminWants, null>; binding: string; account: string; node: string };
 
 interface Claims {
   aud?: string;
   exp?: number;
   sub?: string;
   preferred_username?: string;
-  [RAGON_CLAIM]?: { org?: string; sid?: number };
+  [RAGON_CLAIM]?: { org?: string; sid?: number; primary_name?: string };
   [ROLE_CLAIM]?: { chatgpt_plan_type?: string };
 }
 
@@ -86,11 +87,18 @@ interface Primary {
   accountSession: number;
 }
 
-function readPrimary(home: string, localHome: string, gate: URL, nodeId: string): Primary | null {
+/** The primary with what only one question needs of the same read: the launcher's bearer and the node's name. */
+interface Snapshot extends Primary {
+  bearer: string;
+  nodeName: string;
+}
+
+function readPrimary(home: string, localHome: string, gate: URL, nodeId: string): Snapshot | null {
   try {
     const auth = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
     if (auth.version !== 2 || auth.active !== nodeId) return null;
-    const identity = claims(auth.entries?.[nodeId]?.tokens?.access_token);
+    const bearer = auth.entries?.[nodeId]?.tokens?.access_token;
+    const identity = claims(bearer);
     const account = identity?.[RAGON_CLAIM];
     if (account?.org !== nodeId || typeof account.sid !== "number" || typeof identity?.sub !== "string" ||
         typeof identity.preferred_username !== "string" || identity[ROLE_CLAIM]?.chatgpt_plan_type !== "admin") return null;
@@ -103,7 +111,10 @@ function readPrimary(home: string, localHome: string, gate: URL, nodeId: string)
     const web = new URL(gate);
     web.protocol = "https:";
     web.port = WEB_PORT;
-    return { gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid };
+    return {
+      gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid,
+      bearer, nodeName: account.primary_name || gate.hostname,
+    };
   } catch {
     return null;
   }
@@ -158,9 +169,13 @@ export class AdminSession {
    * person could type ("company"). Null when it lacks something else.
    */
   async state(): Promise<AdminState> {
-    const primary = (await this.target()) ? null : this.signedInPrimary();
-    if (!primary) return { wants: null, binding: null };
-    return { wants: await this.signInMethod(primary), binding: this.binding(primary) };
+    const asked = (await this.target()) ? null : this.signedInPrimary();
+    if (!asked) return { wants: null };
+    const wants = await this.signInMethod(asked);
+    // The launcher may have changed its files while the node answered: then the answer is about nobody signed in now.
+    const now = this.signedInPrimary();
+    const same = samePrimary(asked, now) && asked.bearer === now?.bearer && asked.nodeName === now.nodeName;
+    return { wants: same ? wants : "unknown", binding: this.binding(asked), account: asked.user, node: asked.nodeName };
   }
 
   /** The same value for as long as the node, its pin, the account and its session stay the same. */
@@ -170,15 +185,14 @@ export class AdminSession {
   }
 
   /** What the node says the account signs in with. Only its 200 answer says anything. */
-  private async signInMethod(primary: Primary): Promise<"password" | "company" | "unknown"> {
+  private async signInMethod(primary: Snapshot): Promise<"password" | "company" | "unknown"> {
     try {
-      const auth = JSON.parse(fs.readFileSync(path.join(this.home() ?? "", "auth.json"), "utf8"));
       const url = new URL("/ragon/v1/users/me/sign-in-methods", primary.gate);
       // The gate answers TLS on the same port where the launcher may use loopback HTTP.
       url.protocol = "https:";
       const reply = await this.transport({
         url: url.href, method: "GET", ca: primary.ca, body: null,
-        headers: { Authorization: `Bearer ${auth.entries[primary.nodeId].tokens.access_token}`, Accept: "application/json" },
+        headers: { Authorization: `Bearer ${primary.bearer}`, Accept: "application/json" },
       });
       if (reply.status !== 200) return "unknown";
       const methods = JSON.parse(reply.body);
@@ -204,7 +218,7 @@ export class AdminSession {
   }
 
   /** The primary and the administrator the launcher's own files name now. */
-  private signedInPrimary(): Primary | null {
+  private signedInPrimary(): Snapshot | null {
     const home = this.home();
     const gate = issuerGate(configuredGate(home) ?? undefined);
     if (!home || !gate) return null;

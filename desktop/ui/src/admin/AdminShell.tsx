@@ -148,7 +148,11 @@ export function AdminConnection({ failed, retry, lastSuccess }: { failed: boolea
 }
 
 /** Admin's own sign-in in the desktop app: its grant is kept in memory only, so a restart asks for the password once. */
-export function AdminPassword({ signIn, done }: { signIn(password: string): Promise<AdminSignInAnswer>; done(): void }) {
+export function AdminPassword({ account, node, signIn, done }: {
+  /** Whose password, and for which node: the names main sends it by, not the ones the window shows elsewhere. */
+  account: string; node: string;
+  signIn(password: string): Promise<AdminSignInAnswer>; done(): void;
+}) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -175,6 +179,7 @@ export function AdminPassword({ signIn, done }: { signIn(password: string): Prom
         if (!answer.ok && answer.reason !== "changed") setError(answer.reason === "password" ? en.idleUnlockFailed : answer.reason === "limited" ? accountsText.lockedFor(Math.ceil(answer.seconds / 60)) : checkText.primaryFailed);
       });
     }}>
+      <p><bdi data-admin-field="account">{account}</bdi> · <bdi data-admin-field="node">{node}</bdi></p>
       <label>{en.accountPassword}
         <input data-admin-control="admin-password" type="password" autoComplete="current-password" autoFocus
           disabled={busy} value={password} onChange={event => setPassword(event.target.value)} />
@@ -552,7 +557,7 @@ export function AdminConnecting({ failed, modes, lastSuccess, retry, state, sign
   useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
   const { lang, dir } = adminLocaleAttributes(adminLocale());
   return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside>{state?.wants === "company" ? <section><h1>{en.admin}</h1><p data-admin-state="company-account">{en.companyAccount}</p></section>
-    : state?.wants === "password" && signIn ? <AdminPassword key={state.binding} signIn={password => signIn(password, state.binding)} done={() => retry?.()} />
+    : state?.wants === "password" && signIn ? <AdminPassword key={state.binding} account={state.account} node={state.node} signIn={password => signIn(password, state.binding)} done={() => retry?.()} />
     : <AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} />}</main>;
 }
 

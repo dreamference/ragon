@@ -326,12 +326,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
   // The question is about one node, account and session, which the name shown does not tell apart: when
   // another one is active at the next account read, what was typed goes and Admin asks for that one.
-  const askedBinding = attempted && connectedAdmin?.transport === null ? connectedAdmin.state?.binding : null;
+  const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
   useEffect(() => {
     if (!askedBinding) return;
     let active = true;
     void bridge.account.adminState().then(state => {
-      if (active && state.binding !== askedBinding) setConnectAttempt(attempt => attempt + 1);
+      if (active && (state.wants ? state.binding : null) !== askedBinding) setConnectAttempt(attempt => attempt + 1);
     }, () => undefined);
     return () => { active = false; };
   }, [account, askedBinding]);

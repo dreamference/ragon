@@ -254,7 +254,7 @@ describe("the desktop window's account messages (desktopAccount)", () => {
         }
       }, testCase.name).toThrow();
       const carried = testCase.message && typeof testCase.message === "object" && !Array.isArray(testCase.message) ? (testCase.message as Record<string, unknown>) : {};
-      for (const key of ["username", "password", "confirm"]) {
+      for (const key of ["username", "password", "confirm", "binding"]) {
         const value = carried[key];
         if (typeof value === "string" && value.length > 0) expect(refusal.includes(value), `${testCase.name}: the refusal names ${key}'s value`).toBe(false);
       }
