@@ -793,10 +793,14 @@ class NodePairing:
         """Saves a new pairing. It ends a removal that was still open for the node's last one.
 
         Args:
-            record: The pairing record.
+            record: The pairing record. It says from now on that this release paired the node, so
+                a backup never has to guess it.
             confirmed: The node answered through the new key. Until then an open removal stays,
                 and the record waits.
         """
+        from dreamference.node.old_way_nodes import OLD_WAY
+
+        record[OLD_WAY] = False
         with cls.node_lock(record["node"]):
             removal = cls.removal_path(record["node"])
             if confirmed or not removal.is_file():
