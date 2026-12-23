@@ -1276,9 +1276,9 @@ mod tests {
             ("$input | findstr tool", 0, "{\"tool\": 1}"),
             ("$inputText = [Console]::In.ReadToEnd(); $inputText", 0, "{\"tool\": 1}"),
             ("function f { $input }; [Console]::ReadLine() | f", 0, "{\"tool\": 1}"),
-            ("$input | findstr tool; [IO.File]::ReadAllText((Resolve-Path -LiteralPath answer).ProviderPath)", 0, "{\"tool\": 1}\r\ndeny"),
+            ("$input | findstr tool; [IO.File]::ReadAllText($PWD.ProviderPath + '\\answer')", 0, "{\"tool\": 1}\r\ndeny"),
             ("[Console]::In.ReadToEnd() # not $input", 0, "{\"tool\": 1}"),
-            ("1 | % { $input }; [Console]::In.ReadToEnd()", 0, "{\"tool\": 1}"),
+            ("1 | % { $input }; [Console]::In.ReadToEnd()", 0, "1\r\n{\"tool\": 1}"),
             ("findstr tool", 0, "{\"tool\": 1}"),
         ] {
             let sent = windows_hook_line_in("powershell.exe", line, &brackets).unwrap();
