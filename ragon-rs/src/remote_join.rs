@@ -1685,6 +1685,8 @@ fn reset_pin_with(home: &Path, id: &str, os: &str, tool: Option<&str>, run: &mut
 pub enum Request {
     Watch(std::net::SocketAddr),
     Join { code: String, node: Option<String> },
+    /// `join --code` with only the eight digits an older node shows.
+    ShortCode,
     BundleFile(PathBuf),
     TrustCa { remove: bool },
     /// `reset-pin [--node <id>]`: forget a node id's pins and its CA entry in the system store.
@@ -1700,6 +1702,7 @@ pub enum Request {
 impl Request {
     pub fn from_args(args: &[String]) -> Request {
         let mut code = None;
+        let mut short = false;
         let mut node = None;
         let mut rest = args.iter();
         match rest.next().map(String::as_str) {
@@ -1743,19 +1746,23 @@ impl Request {
         while let Some(arg) = rest.next() {
             match arg.as_str() {
                 "--code" => {
-                    code = rest
-                        .next()
-                        .and_then(|value| enrol_server::parse_pairing_code(value))
+                    let value = rest.next().map(String::as_str).unwrap_or_default();
+                    code = enrol_server::parse_pairing_code(value);
+                    short = parse_code(value).is_some();
                 }
                 "--node" => node = rest.next().cloned(),
                 other => match other.strip_prefix("--code=") {
-                    Some(value) => code = enrol_server::parse_pairing_code(value),
+                    Some(value) => {
+                        code = enrol_server::parse_pairing_code(value);
+                        short = parse_code(value).is_some();
+                    }
                     None => return Request::Usage,
                 },
             }
         }
         match code {
             Some(code) => Request::Join { code, node },
+            None if short => Request::ShortCode,
             None => Request::Usage,
         }
     }
@@ -1782,7 +1789,7 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
     let adverts = crate::node::primaries(adverts);
     if adverts.is_empty() {
         return Err("Only nodes of a cluster answered, not their primary. Start the primary and run this again, \
-                    or name a node: ragon node remote join --code <digits> --node <name>"
+                    or name a node: ragon node remote join --code <pairing code> --node <name>"
             .to_string());
     }
     if let [only] = adverts.as_slice() {
@@ -1812,7 +1819,7 @@ fn print_wide_ca_notice() {
 /// Runs `ragon node remote …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
-    if !matches!(request, Request::Join { .. } | Request::BundleFile(_) | Request::Usage | Request::Watch(_) | Request::ResetPin { .. }) {
+    if !matches!(request, Request::Join { .. } | Request::BundleFile(_) | Request::ShortCode | Request::Usage | Request::Watch(_) | Request::ResetPin { .. }) {
         print_wide_ca_notice();
     }
     match &request {
@@ -1897,6 +1904,10 @@ pub async fn run_cli(args: &[String]) -> i32 {
             };
         }
         Request::Primary(command) => return primary::run(command.clone()).await,
+        Request::ShortCode => {
+            eprintln!("{}", enrol_server::SHORT_CODE);
+            return 2;
+        }
         Request::Usage => {
             println!("{USAGE}");
             return 2;
@@ -1933,23 +1944,14 @@ fn lan_enrolment_address(address: &std::net::IpAddr) -> bool {
 }
 
 async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
-    let (code, pin) = enrol_server::pairing_parts(code)
-        .ok_or("Copy the full pairing code from the node, including its certificate pin.")?;
     let adverts = MdnsBrowser.browse(None);
     let advert = choose(&adverts, named, ragon_node_locator::remembered().as_ref())?;
     let mut addresses = advert.addresses.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok())
         .map(|ip| ip.to_canonical()).filter(lan_enrolment_address);
     let address = addresses.clone().find(std::net::IpAddr::is_ipv4).or_else(|| addresses.next())
         .ok_or("the node advertised no LAN address for enrolment")?;
-    let nonce = hex(&rand::random::<[u8; 16]>());
-    let client_name = hostname();
-    let (local, url) = enrol_server::pairing_client((address, ENROL_PORT).into(), pin)?;
-    let response = local
-        .post(&url)
-        .json(&serde_json::json!({"nonce": nonce, "proof": client_proof(&code, &nonce), "client": client_name}))
-        .send()
-        .await
-        .map_err(|_| format!("Could not verify or reach the pairing listener on {}. Get a fresh full code from the node.", advert.node.name))?;
+    let (code, nonce, response) =
+        enrol_server::exchange(code, (address, ENROL_PORT).into(), &advert.node.name, &hostname()).await?;
     let status = response.status();
     let answer: serde_json::Value = response.json().await.unwrap_or_default();
     if status.as_u16() == 401 {
@@ -2808,11 +2810,20 @@ mod tests {
         );
         for bad in [
             "join",
-            "join --code 12345678",
             "join --code 12345678.bad",
             "leave --code 12345678",
         ] {
             assert_eq!(Request::from_args(&args(bad)), Request::Usage, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_eight_digits_of_an_older_node_do_not_start_a_join() {
+        for line in [["--code", "12345678"].as_slice(), &["--code=1234-5678"]] {
+            let args: Vec<String> = ["join"].iter().chain(line).map(|word| word.to_string()).collect();
+            let request = Request::from_args(&args);
+            assert!(!matches!(request, Request::Join { .. }), "a join needs the full pairing code");
+            assert_ne!(request, Request::Usage, "the refusal says what to do");
         }
     }
 
@@ -3957,21 +3968,3 @@ mod box_proof;
 #[cfg(test)]
 #[path = "remote_join_r17_proof_tests.rs"]
 mod r17_proof_tests;
-
-#[cfg(test)]
-mod known_bug_487 {
-    use super::*;
-
-    /// The enrolment request must keep the pairing code private to the node and the client.
-    #[test]
-    #[ignore = "bug #487"]
-    fn the_enrolment_request_keeps_the_pairing_code_private() {
-        let code = "12345678";
-        let nonce = "00112233445566778899aabbccddeeff";
-        let proof = client_proof(code, nonce);
-        let bare = hex(&hmac_sha256(code.as_bytes(), nonce.as_bytes()));
-        let labelled = hex(&hmac_sha256(code.as_bytes(), format!("ragon-enrol-client|{nonce}").as_bytes()));
-        assert_ne!(proof, bare, "the enrolment request must keep the pairing code private");
-        assert_ne!(proof, labelled, "the enrolment request must keep the pairing code private");
-    }
-}

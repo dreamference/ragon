@@ -12,15 +12,16 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime
 use rustls::{CertificateError, DigitallySignedStruct, Error, SignatureScheme};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 use tokio::time::{Instant, timeout, timeout_at};
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tokio_rustls::TlsAcceptor;
 
 use super::{ENROL_PATH, client_proof, lan_enrolment_address, parse_code, same, server_mac};
 
 const WRONG_ATTEMPTS: u8 = 10;
+const WITHDRAWN: &str = "Code withdrawn after ten wrong attempts.";
 pub(super) const CODE_LIFETIME: Duration = Duration::from_secs(600);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a refused peer's request is read before the 403 (see `serve`).
@@ -33,6 +34,14 @@ pub(super) fn new_code() -> String {
 }
 
 const PAIRING_NAME: &str = "pairing.invalid";
+/// The first byte of a TLS connection (a handshake record).
+const TLS_HANDSHAKE: u8 = 0x16;
+pub(super) const SHORT_CODE: &str = "This pairing code is incomplete. Copy the full code the node shows, with the part after the dot. \
+     A node that shows only eight digits runs an older Ragon: update it, then make a new code there.";
+const OLDER_CLIENT_ANSWER: &str = "this node needs the full pairing code. Update Ragon on this computer, make a new code on \
+     the node, then run the command it shows";
+const OLDER_CLIENT_USED: &str = "A client with an older Ragon used this code, so the code is withdrawn and nothing was \
+     enrolled. Update Ragon on the client, then make a new code.";
 
 pub(super) fn pairing_parts(text: &str) -> Option<(String, [u8; 32])> {
     let (code, pin) = text.trim().split_once('.')?;
@@ -154,6 +163,72 @@ pub(super) fn pairing_client(
     Ok((client, url))
 }
 
+/// Sends one enrolment request to `address` over the connection the full code names.
+/// Returns the code's digits, the nonce and the node's answer.
+pub(super) async fn exchange(
+    full_code: &str,
+    address: SocketAddr,
+    node_name: &str,
+    client_name: &str,
+) -> Result<(String, String, reqwest::Response), String> {
+    let (code, pin) = pairing_parts(full_code).ok_or(SHORT_CODE)?;
+    let (client, url) = pairing_client(address, pin)?;
+    let nonce = super::hex(&rand::random::<[u8; 16]>());
+    let answer = client
+        .post(&url)
+        .json(&json!({"nonce": nonce, "proof": client_proof(&code, &nonce), "client": client_name}))
+        .send()
+        .await
+        .map_err(|_| {
+            format!(
+                "Node {node_name} did not answer on the connection this code names, so the pairing stopped. \
+                 Update Ragon on the node and on this computer, then make a new code on the node and copy it in full."
+            )
+        })?;
+    Ok((code, nonce, answer))
+}
+
+/// Refuses a request that came without TLS, as an older client sends it. Returns the end of the
+/// session when that request used the code.
+fn refuse_older_client(
+    runtime: &Handle,
+    stream: &mut TcpStream,
+    code: &str,
+    deadline: Instant,
+    denied: bool,
+    left: &mut u8,
+) -> Result<(), String> {
+    let Ok(Ok(request)) = runtime.block_on(timeout_at(deadline, read_request(stream))) else {
+        return Ok(());
+    };
+    let used = match &request {
+        Request::Proof(request) => {
+            let used = valid_nonce(code, request).is_some();
+            if !used && !denied {
+                *left -= 1;
+            }
+            used
+        }
+        _ => false,
+    };
+    // The refusal stands whether or not the client reads it.
+    let _ = runtime.block_on(timeout(
+        REQUEST_TIMEOUT,
+        send(
+            stream,
+            "426 Upgrade Required",
+            json!({"error": OLDER_CLIENT_ANSWER}),
+        ),
+    ));
+    if used {
+        return Err(OLDER_CLIENT_USED.into());
+    }
+    if *left == 0 {
+        return Err(WITHDRAWN.into());
+    }
+    Ok(())
+}
+
 fn allowed(peer: IpAddr) -> bool {
     lan_enrolment_address(&peer.to_canonical())
 }
@@ -164,7 +239,7 @@ enum Request {
     WrongMethod,
 }
 
-async fn read_request(stream: &mut TlsStream<TcpStream>) -> io::Result<Request> {
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0; 1024];
     let (offset, length) = loop {
@@ -218,7 +293,7 @@ async fn read_request(stream: &mut TlsStream<TcpStream>) -> io::Result<Request> 
     ))
 }
 
-async fn send(stream: &mut TlsStream<TcpStream>, status: &str, body: Value) -> io::Result<()> {
+async fn send(stream: &mut (impl AsyncWrite + Unpin), status: &str, body: Value) -> io::Result<()> {
     let body = body.to_string();
     let header = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -255,7 +330,7 @@ pub(super) fn serve(
 ) -> Result<(), String> {
     let mut left = WRONG_ATTEMPTS;
     while Instant::now() < deadline {
-        let (stream, peer) = match runtime.block_on(timeout_at(deadline, listener.accept())) {
+        let (mut stream, peer) = match runtime.block_on(timeout_at(deadline, listener.accept())) {
             Ok(Ok(connection)) => connection,
             Ok(Err(err)) => return Err(format!("Enrolment listener: {err}")),
             Err(_) => break,
@@ -267,6 +342,22 @@ pub(super) fn serve(
         } else {
             request_deadline
         };
+        let mut first = [0];
+        match runtime.block_on(timeout_at(handshake_deadline, stream.peek(&mut first))) {
+            Ok(Ok(1)) if first[0] == TLS_HANDSHAKE => (),
+            Ok(Ok(1)) => {
+                refuse_older_client(
+                    runtime,
+                    &mut stream,
+                    code,
+                    handshake_deadline,
+                    denied,
+                    &mut left,
+                )?;
+                continue;
+            }
+            _ => continue,
+        }
         let mut stream = match runtime.block_on(timeout_at(handshake_deadline, tls.accept(stream)))
         {
             Ok(Ok(stream)) => stream,
@@ -344,7 +435,7 @@ pub(super) fn serve(
             };
         }
         if left == 0 {
-            return Err("Code withdrawn after ten wrong attempts.".into());
+            return Err(WITHDRAWN.into());
         }
     }
     Err("Code expired; nobody used it.".into())
@@ -504,6 +595,165 @@ mod tests {
         assert!(server.await.unwrap().is_ok());
     }
 
+    /// One pairing window of a node: its address and the full code it shows.
+    async fn window() -> (
+        SocketAddr,
+        String,
+        tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tls, fingerprint) = new_tls().unwrap();
+        let code = new_code();
+        let full = format!("{code}.{fingerprint}");
+        let server = tokio::task::spawn_blocking(move || {
+            serve(
+                &Handle::current(),
+                listener,
+                &code,
+                tls,
+                Instant::now() + REQUEST_TIMEOUT,
+                || true,
+                |_| Some(json!({"node":"fixture"})),
+            )
+        });
+        (address, full, server)
+    }
+
+    /// A listener on the way: passes one connection on to `node`, or answers it itself as an older
+    /// node does, and returns every byte it saw in both directions.
+    async fn on_the_way(
+        node: Option<SocketAddr>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let (mut up, mut down) = ([0; 4096], [0; 4096]);
+            let Some(node) = node else {
+                while let Ok(Ok(n)) = timeout(Duration::from_secs(1), client.read(&mut up)).await {
+                    if n == 0 {
+                        break;
+                    }
+                    seen.extend_from_slice(&up[..n]);
+                    let _ = send(&mut client, "200 OK", json!({"mac":"","bundle":"{}"})).await;
+                }
+                return seen;
+            };
+            let mut server = TcpStream::connect(node).await.unwrap();
+            loop {
+                tokio::select! {
+                    Ok(n) = client.read(&mut up) => {
+                        if n == 0 { break; }
+                        seen.extend_from_slice(&up[..n]);
+                        server.write_all(&up[..n]).await.unwrap();
+                    }
+                    Ok(n) = server.read(&mut down) => {
+                        if n == 0 { break; }
+                        seen.extend_from_slice(&down[..n]);
+                        client.write_all(&down[..n]).await.unwrap();
+                    }
+                    else => break,
+                }
+            }
+            seen
+        });
+        (address, seen)
+    }
+
+    fn holds(seen: &[u8], text: &str) -> bool {
+        seen.windows(text.len()).any(|part| part == text.as_bytes())
+    }
+
+    #[test]
+    async fn a_pairing_shows_nothing_made_from_the_code_on_the_way() {
+        let (node, full, server) = window().await;
+        let (address, seen) = on_the_way(Some(node)).await;
+        let (code, nonce, answer) = exchange(&full, address, "fixture", "laptop").await.unwrap();
+        let answer = answer.json::<Value>().await.unwrap();
+        let bundle = answer["bundle"].as_str().unwrap();
+        assert_eq!(answer["mac"], server_mac(&code, &nonce, bundle));
+        assert!(server.await.unwrap().is_ok());
+        let seen = seen.await.unwrap();
+        assert!(!seen.is_empty(), "the pairing went another way");
+        for private in [
+            &code,
+            &nonce,
+            &client_proof(&code, &nonce),
+            &server_mac(&code, &nonce, bundle),
+            "\"proof\"",
+            "fixture",
+        ] {
+            assert!(
+                !holds(&seen, private),
+                "the pairing must stay private on the way"
+            );
+        }
+    }
+
+    #[test]
+    async fn a_pairing_without_its_pinned_connection_is_refused_before_it_sends_a_request() {
+        let pin = URL_SAFE_NO_PAD.encode([7; 32]);
+        // An older node: it listens without TLS.
+        let (address, seen) = on_the_way(None).await;
+        let older = exchange(&format!("12345678.{pin}"), address, "fixture", "laptop").await;
+        let seen = seen.await.unwrap();
+        assert!(
+            !holds(&seen, "\"proof\""),
+            "a request went out without the pinned connection"
+        );
+        let refused = older.err().expect("an older node must be refused");
+        assert!(refused.contains("Update Ragon on the node"), "{refused}");
+
+        // Another certificate than the one the code names.
+        let (node, full, server) = window().await;
+        let (code, _) = full.split_once('.').unwrap();
+        let refused = exchange(&format!("{code}.{pin}"), node, "fixture", "laptop").await;
+        assert!(refused.err().unwrap().contains("Update Ragon on the node"));
+        assert!(
+            !server.is_finished(),
+            "the node answered a request that must not arrive"
+        );
+        exchange(&full, node, "fixture", "laptop").await.unwrap();
+        assert!(server.await.unwrap().is_ok());
+
+        // The eight digits an older node shows: nothing connects.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let refused = exchange("12345678", address, "fixture", "laptop").await;
+        assert_eq!(refused.err().as_deref(), Some(SHORT_CODE));
+        assert!(
+            timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    async fn an_older_client_is_refused_in_plain_words_and_its_code_is_withdrawn() {
+        let (address, full, server) = window().await;
+        let code = full.split_once('.').unwrap().0.to_string();
+        let nonce = "1a".repeat(16);
+        let older = reqwest::Client::builder().no_proxy().build().unwrap();
+        for proof in ["".to_string(), client_proof(&code, &nonce)] {
+            assert!(
+                !server.is_finished(),
+                "a wrong proof is one attempt, not the end"
+            );
+            let answer = older
+                .post(format!("http://{address}{ENROL_PATH}"))
+                .json(&json!({"nonce":nonce,"proof":proof}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), 426);
+            let answer = answer.json::<Value>().await.unwrap();
+            assert_eq!(answer, json!({"error": OLDER_CLIENT_ANSWER}));
+        }
+        assert_eq!(server.await.unwrap().unwrap_err(), OLDER_CLIENT_USED);
+    }
+
     #[test]
     async fn protected_pairing_requires_the_pinned_tls_listener() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -536,15 +786,6 @@ mod tests {
         });
         let nonce = "1a".repeat(16);
         let request = json!({"nonce":nonce,"proof":client_proof(&digits, &nonce)});
-        let plain = reqwest::Client::builder().no_proxy().build().unwrap();
-        assert!(
-            plain
-                .post(format!("http://{address}{ENROL_PATH}"))
-                .json(&request)
-                .send()
-                .await
-                .is_err()
-        );
         let (wrong_client, wrong_url) = pairing_client(address, [0; 32]).unwrap();
         assert!(
             wrong_client
