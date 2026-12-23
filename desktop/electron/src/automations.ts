@@ -1358,17 +1358,49 @@ export async function localWebSession(codexHome: string, fresh = false, renew?: 
   return session && authenticatedSession(session);
 }
 
-function allowedRoute(method: unknown, routePath: unknown): { method: AutomationHttpMethod; routePath: string } {
+/** `[features] scheduled_view`: the runs, their actions and other machines' automations in Scheduled. Off by default. */
+export function scheduledViewEnabled(codexHome: string | null): boolean {
+  if (codexHome === null) return false;
+  try {
+    const { features } = parseToml(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8"));
+    return isObject(features) && features.scheduled_view === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Routes only `ragon web`'s scheduler answers: the local store keeps automations, not their runs. */
+const WEB_ROUTES: Array<[AutomationHttpMethod, RegExp]> = [
+  ["GET", /^\/api\/automations\/runs(\?archived=false)?$/],
+  ["GET", /^\/api\/automations\/reports\?after=\d{1,16}&desktop=1$/],
+  ["GET", /^\/api\/automations\/runs\/[A-Za-z0-9_-]{1,128}\/diff$/],
+  ["POST", /^\/api\/automations\/runs\/[A-Za-z0-9_-]{1,128}\/(read|archive|pin|apply|discard)$/],
+  ["POST", /^\/api\/automations\/(?!(?:runs|reports|owners)\/)[A-Za-z0-9_-]{1,128}\/run$/],
+  ["POST", /^\/api\/automations\/owners\/(?:[A-Za-z0-9._~-]|%(?!2E|2F|5C)[0-9A-F]{2}){1,384}\/entries(?:\/[A-Za-z0-9_-]{1,128}\/run)?$/],
+  ["PATCH", /^\/api\/automations\/owners\/(?:[A-Za-z0-9._~-]|%(?!2E|2F|5C)[0-9A-F]{2}){1,384}\/entries\/[A-Za-z0-9_-]{1,128}$/],
+  ["DELETE", /^\/api\/automations\/owners\/(?:[A-Za-z0-9._~-]|%(?!2E|2F|5C)[0-9A-F]{2}){1,384}\/entries\/[A-Za-z0-9_-]{1,128}$/],
+];
+
+/** Apply, Discard and the diff run Git over a whole checkout. */
+const GIT_TIMEOUT_MS = 120_000;
+
+export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web`.";
+
+function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): { method: AutomationHttpMethod; routePath: string; webOnly: boolean } {
   if (method !== "GET" && method !== "POST" && method !== "PATCH" && method !== "DELETE") {
     throw new Error("unsupported automations method");
   }
   if (typeof routePath !== "string") throw new Error("automations path must be a string");
   if (routePath === "/api/automations" && (method === "GET" || method === "POST")) {
-    return { method, routePath };
+    return { method, routePath, webOnly: false };
   }
   const match = /^\/api\/automations\/([A-Za-z0-9_-]{1,128})$/.exec(routePath);
   if (match && match[1] !== "runs" && match[1] !== "reports" && (method === "PATCH" || method === "DELETE")) {
-    return { method, routePath };
+    return { method, routePath, webOnly: false };
+  }
+  // A machine named `.` or `..` would leave the route once the path is resolved.
+  if (webRoutes && !/\/owners\/\.{1,2}\//.test(routePath) && WEB_ROUTES.some(([verb, shape]) => verb === method && shape.test(routePath))) {
+    return { method, routePath, webOnly: true };
   }
   throw new Error(`disallowed automations route: ${method} ${routePath}`);
 }
@@ -1379,7 +1411,8 @@ function allowedRoute(method: unknown, routePath: unknown): { method: Automation
  * `ragon web` is not running or has no scheduler handler installed (503). `renew` renews the app's own
  * sign-in when `ragon web` wants one (main.ts). A `ragon web` that runs
  * and refuses the app is an error the window shows: an automation written past it could be one its
- * scheduler never runs.
+ * scheduler never runs. Runs and their actions (`WEB_ROUTES`, with `scheduled_view` on) have no local
+ * fallback: Apply and Discard change checkouts, and only the scheduler's own code does that.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1389,18 +1422,19 @@ export async function automationsRequest(
   body?: unknown,
   renew?: RenewSignIn,
 ): Promise<unknown> {
-  const { method, routePath } = allowedRoute(rawMethod, rawPath);
+  const { method, routePath, webOnly } = allowedRoute(rawMethod, rawPath, scheduledViewEnabled(codexHome));
   const session = await localWebSession(codexHome, false, renew);
 
   if (session) {
     const serialized = body !== undefined ? JSON.stringify(body) : undefined;
+    const timeout = /\/(apply|discard|diff)$/.test(routePath) ? GIT_TIMEOUT_MS : undefined;
     try {
-      let res = await session.request(method, routePath, serialized);
+      let res = await session.request(method, routePath, serialized, timeout);
       if (res.status === 401) {
         const fresh = await localWebSession(codexHome, true, renew);
-        if (fresh) res = await fresh.request(method, routePath, serialized);
+        if (fresh) res = await fresh.request(method, routePath, serialized, timeout);
       }
-      if (res.status !== 503 && res.status !== 0) {
+      if ((webOnly || res.status !== 503) && res.status !== 0) {
         const ok = res.status >= 200 && res.status < 300;
         let parsed: JsonObject = {};
         try {
@@ -1417,10 +1451,11 @@ export async function automationsRequest(
       // reset may have been applied, and the local store would create the automation a second time.
       const unsent = err instanceof Error && err.message.includes("ECONNREFUSED");
       const dropped = err instanceof Error && (err.message === "timeout" || err.message.includes("ECONNRESET"));
-      if (!unsent && !(dropped && method !== "POST")) throw err;
+      if (webOnly ? !unsent : !unsent && !(dropped && method !== "POST")) throw err;
     }
   }
 
+  if (webOnly) throw new Error(WEB_NEEDED);
   if (method === "GET") {
     return localAutomationsRequest(codexHome, homeDir, method, routePath, body);
   }
